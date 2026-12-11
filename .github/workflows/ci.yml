@@ -28,6 +28,7 @@ jobs:
           filters: |
             backend:
               - 'backend/**'
+              - 'supabase/**'
               - '.github/workflows/ci.yml'
             frontend:
               - 'frontend/**'
@@ -55,6 +56,18 @@ jobs:
       - run: uv sync --locked
       - run: uv run ruff check .
       - run: uv run ruff format --check .
+      # Integration tests need the Supabase database; start it when the repo has one.
+      - id: supabase
+        run: echo "present=$([ -f ../supabase/config.jsonc ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - if: steps.supabase.outputs.present == 'true'
+        uses: supabase/setup-cli@v1
+        with:
+          version: 3.6.0
+      - if: steps.supabase.outputs.present == 'true'
+        working-directory: .
+        run: |
+          supabase db start
+          echo "TEST_DATABASE_URL=postgresql+asyncpg://postgres:postgres@127.0.0.1:54322/postgres" >> "$GITHUB_ENV"
       - run: uv run pytest
 
   frontend:
