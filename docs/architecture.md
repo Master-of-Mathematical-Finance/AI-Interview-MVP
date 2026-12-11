@@ -55,14 +55,17 @@ Users can read and write only their own sessions, turns and feedback (RLS). Trac
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/health` | Liveness. |
+| GET | `/api/v1/me` | The signed-in user (id and email). |
 | GET | `/api/v1/tracks` | List tracks. |
 | GET | `/api/v1/questions` | Question bank, filterable by track, topic and difficulty. |
 | POST | `/api/v1/sessions` | Start an interview session. |
-| POST | `/api/v1/sessions/{id}/realtime-secret` | Mint a Realtime client secret with server-built instructions. |
+| GET | `/api/v1/sessions/{id}` | One of the user's sessions. |
+| POST | `/api/v1/sessions/{id}/realtime-secret` | Mint a Realtime client secret with server-built instructions. Also returns those instructions and the voice, because the browser SDK re-sends them when it connects. |
 | POST | `/api/v1/sessions/{id}/turns` | Append transcript turns. |
+| GET | `/api/v1/sessions/{id}/turns` | The transcript, in spoken order. |
 | POST | `/api/v1/sessions/{id}/complete` | End the session and score it. |
 | GET | `/api/v1/sessions/{id}/feedback` | Feedback for a session. |
-| GET | `/api/v1/me/progress` | Scores over time. |
+| GET | `/api/v1/me/progress` | Scores over time: each session's overall and per-topic scores, plus per-topic averages. |
 
 ## Repository layout
 

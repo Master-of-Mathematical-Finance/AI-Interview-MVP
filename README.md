@@ -1,1 +1,99 @@
-# AI-Interview-MVP
+# Superday
+
+Interview practice for students in the University of Toronto Master of Mathematical Finance (MMF) program. Students sign in with a UofT email, pick a role track, browse its questions, run a spoken mock interview with an AI interviewer, and get per-question scores and next steps. Their progress is tracked by topic over time.
+
+See [`PRODUCT.md`](PRODUCT.md) for who it's for, [`docs/architecture.md`](docs/architecture.md) for how it's built, and [`DESIGN.md`](DESIGN.md) for the visual system.
+
+## Repository layout
+
+| Path | What |
+|---|---|
+| `frontend/` | Next.js (App Router, TypeScript), Vitest |
+| `backend/` | FastAPI, Python 3.13, `uv`, pytest, ruff |
+| `supabase/` | Supabase CLI config, SQL migrations, seed data, pgTAP tests, email template |
+| `docs/` | Architecture decision record |
+| `.github/` | CI, the Sonnet PR review, issue and PR templates |
+| `.claude/` | Project skills (including the required [workflow](.claude/skills/superday-workflow/SKILL.md)) and hooks |
+
+## Prerequisites
+
+- Node.js 24.15 or later (`frontend/.nvmrc`)
+- Python 3.13 and [`uv`](https://docs.astral.sh/uv/)
+- Docker, for local Supabase
+- Supabase CLI 3.6 (`npx supabase@3.6.0 …` works without installing it)
+
+## Run it locally
+
+**1. Database and auth (local Supabase).** From the repo root:
+
+```bash
+npx supabase@3.6.0 start
+```
+
+This applies the migrations and the seed data (4 tracks, 6 placeholder questions). It prints the API URL, the database URL and a **publishable key**; `npx supabase@3.6.0 status` shows them again. Sign-in emails go to Mailpit at http://127.0.0.1:54324.
+
+**2. Backend.**
+
+```bash
+cd backend
+cp .env.example .env        # local Supabase defaults are already filled in
+uv sync
+uv run uvicorn app.main:app --reload    # http://localhost:8000/health
+```
+
+**3. Frontend.**
+
+```bash
+cd frontend
+cp .env.example .env.local  # set NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY from step 1
+npm install
+npm run dev                 # http://localhost:3000
+```
+
+**4. Sign in.** Open http://localhost:3000, enter any address ending in `@mail.utoronto.ca` or `@utoronto.ca`, and read the 6-digit code from Mailpit. Other domains are refused.
+
+### Without an OpenAI key
+
+Sign-in, the track picker and question bank, and the progress page all work. Starting a voice interview says voice interviews aren't switched on (the backend answers 503), and scoring can't run. To enable both, set `OPENAI_API_KEY` in `backend/.env`. The key stays on the server: the browser only gets a short-lived Realtime client secret.
+
+## Environment variables
+
+| Where | Variable | Purpose |
+|---|---|---|
+| backend | `SUPABASE_URL` | Supabase project; access tokens are checked against its JWKS |
+| backend | `DATABASE_URL` | Postgres connection (privileged role) |
+| backend | `FRONTEND_ORIGIN` | Allowed CORS origin |
+| backend | `ALLOWED_EMAIL_DOMAINS` | Email domains the API accepts |
+| backend | `OPENAI_API_KEY` | Server-only. Voice interviews and scoring |
+| backend | `REALTIME_MODEL`, `REALTIME_VOICE`, `SCORING_MODEL` | OpenAI models and voice |
+| frontend | `NEXT_PUBLIC_API_URL` | Backend URL |
+| frontend | `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Supabase project and its public key |
+| frontend | `NEXT_PUBLIC_ALLOWED_EMAIL_DOMAINS` | Domains the sign-in form accepts |
+
+Full lists with defaults: `backend/.env.example` and `frontend/.env.example`.
+
+## Tests
+
+```bash
+cd frontend && npm run lint && npm run typecheck && npm run test
+cd backend && uv run ruff check . && uv run ruff format --check . && uv run pytest
+npx supabase@3.6.0 test db       # pgTAP: schema, row-level security, sign-up hook
+```
+
+Backend integration tests run against local Supabase when you set `TEST_DATABASE_URL=postgresql+asyncpg://postgres:postgres@127.0.0.1:54322/postgres`. CI runs all of these on every PR (`.github/workflows/ci.yml`).
+
+## Contributing
+
+Every change goes through the [workflow skill](.claude/skills/superday-workflow/SKILL.md): an issue first, a `claude/<fe|be|infra>-<issue>-<slug>` branch, unit tests for each acceptance criterion, then a PR. Frontend and backend changes go in separate PRs. Every PR gets CI and a Claude Sonnet review (`.github/workflows/ai-review.yml`). Nothing is pushed straight to `main`.
+
+## Setup outside the code
+
+- **GitHub repo secrets:** `ANTHROPIC_API_KEY` (the Sonnet PR review).
+- **Hosted Supabase project:** `supabase/config.jsonc` only configures local Supabase. In the hosted dashboard:
+  - set the sign-in email (Auth → Emails) to `supabase/templates/sign-in-code.html` for both the confirmation and magic-link emails, with an OTP expiry of 600 s;
+  - enable the before-user-created hook (Auth → Hooks) using `public.hook_before_user_created`.
+- **Hosting:** not set up yet (see `docs/architecture.md`).
+
+## Content
+
+All seeded questions are placeholders (`is_placeholder = true`): generic practice prompts, not vetted MMF material and not tied to any firm.
