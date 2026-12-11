@@ -98,6 +98,13 @@
       "source": "addyosmani/agent-skills",
       "sourceType": "github"
     },
+    "github-issues": {
+      "commit": "104906fb35e7e9a9d4149a3217f29937eabcf2a4",
+      "computedHash": "2f264ec8b6728b145806031d0e98c3d6e076684bce64ca596be8e82d5495814a",
+      "skillPath": "skills/github-issues/SKILL.md",
+      "source": "github/awesome-copilot",
+      "sourceType": "github"
+    },
     "idea-refine": {
       "commit": "57d90c8b288b6d87787e6451f24af6e095ef4488",
       "computedHash": "f93acea3b4a197e2fda976bc9b7aa1aafedfd819fe190c7b33e70eaf745820fb",
@@ -138,6 +145,13 @@
       "computedHash": "fcce61a29cf1364e78761639c0eaddd97c033e64531749f62b000c9d0a257f21",
       "skillPath": "skills/planning-and-task-breakdown/SKILL.md",
       "source": "addyosmani/agent-skills",
+      "sourceType": "github"
+    },
+    "pr-address-feedback": {
+      "commit": "104906fb35e7e9a9d4149a3217f29937eabcf2a4",
+      "computedHash": "a3f044e6700e2974290b6b5e0ad08f0f805014d8bff304e4c2006cb1bcfe9847",
+      "skillPath": "skills/pr-address-feedback/SKILL.md",
+      "source": "github/awesome-copilot",
       "sourceType": "github"
     },
     "security-and-hardening": {
