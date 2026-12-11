@@ -46,6 +46,7 @@ Model names come from `@openai/agents-realtime@0.23.2`; check OpenAI's voice age
 - `track_questions`: which questions belong to which track.
 - `interview_sessions`: user, track, mode (voice or text), status, started and ended times.
 - `session_turns`: session, speaker (interviewer or candidate), text, timestamp.
+- `session_questions`: the questions a focused-drill session covers, in order. Sessions without rows use their track's default set.
 - `feedback`: session, overall and per-question scores (jsonb), summary, next steps.
 
 Users can read and write only their own sessions, turns and feedback (RLS). Tracks and questions are readable by every signed-in user and written only with the service role.
