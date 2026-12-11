@@ -1,0 +1,47 @@
+import { render } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+
+import { MathText, splitMath } from "./math-text";
+
+describe("splitMath", () => {
+  it("separates inline maths from text", () => {
+    expect(splitMath("Find $E[X]$ when $X \\sim N(0,1)$.")).toEqual([
+      { kind: "text", value: "Find " },
+      { kind: "math", value: "E[X]" },
+      { kind: "text", value: " when " },
+      { kind: "math", value: "X \\sim N(0,1)" },
+      { kind: "text", value: "." },
+    ]);
+  });
+
+  it("keeps escaped dollar signs as text", () => {
+    expect(splitMath("It costs \\$5.")).toEqual([{ kind: "text", value: "It costs $5." }]);
+  });
+
+  it("leaves a lone dollar sign alone", () => {
+    expect(splitMath("Pay $5 now")).toEqual([{ kind: "text", value: "Pay $5 now" }]);
+  });
+});
+
+describe("MathText", () => {
+  it("renders maths as MathML that screen readers can read", () => {
+    const { container } = render(<MathText text="Show $d\ln S_t$ here" />);
+    const math = container.querySelector("math");
+    expect(math).not.toBeNull();
+    expect(container.querySelector("annotation")?.textContent).toBe("d\\ln S_t");
+    // The visual rendering is hidden from assistive technology.
+    expect(container.querySelector(".katex-html")?.getAttribute("aria-hidden")).toBe("true");
+    expect(container.textContent).toContain("Show ");
+  });
+
+  it("shows invalid maths as an error instead of throwing", () => {
+    const { container } = render(<MathText text="Bad $\frac{1}{$" />);
+    expect(container.querySelector(".katex-error")).not.toBeNull();
+  });
+
+  it("does not render HTML from the input", () => {
+    const { container } = render(<MathText text={'<img src=x onerror="alert(1)"> $\\href{javascript:alert(1)}{x}$'} />);
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.querySelector("a")).toBeNull();
+  });
+});
