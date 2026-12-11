@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     realtime_model: str = "gpt-realtime-2.1"
     realtime_voice: str = "marin"
     realtime_secret_ttl_seconds: int = 600
+    scoring_model: str = "gpt-5.5"
 
     @field_validator("allowed_email_domains", mode="before")
     @classmethod

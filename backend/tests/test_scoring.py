@@ -1,0 +1,282 @@
+import json
+import uuid
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from pydantic import SecretStr
+
+from app.auth import current_user
+from app.config import Settings
+from app.main import create_app
+from app.repository import get_repository
+from app.schemas import Question, Track, TurnIn
+from app.scoring import FEEDBACK_SCHEMA, ScoringClient, get_scoring_client
+from tests.fakes import FakeRepository
+from tests.test_sessions_api import ALICE, BOB
+
+API_KEY = "sk-test-scoring-key"
+TRACK = Track(id=uuid.uuid4(), slug="trading", name="Trading", kind="role", description=None)
+Q1 = Question(id=uuid.uuid4(), topic="probability", difficulty=2, prompt="Two heads in a row?")
+
+
+def model_output(**overrides) -> dict:
+    feedback = {
+        "overall_score": 7.5,
+        "summary": "Solid recursion, slow to start.",
+        "question_scores": [
+            {
+                "question_id": str(Q1.id),
+                "topic": "probability",
+                "score": 7.5,
+                "strengths": "Set up the states correctly.",
+                "improvements": "State the answer before the derivation.",
+            }
+        ],
+        "next_steps": ["Drill Markov-chain expected-time questions."],
+    }
+    feedback.update(overrides)
+    return feedback
+
+
+def responses_api_reply(payload: dict | str) -> httpx.Response:
+    text = payload if isinstance(payload, str) else json.dumps(payload)
+    return httpx.Response(
+        200,
+        json={
+            "id": "resp_1",
+            "model": "gpt-5.5",
+            "output": [
+                {"type": "reasoning", "summary": []},
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": text, "annotations": []}],
+                },
+            ],
+        },
+    )
+
+
+class Upstream:
+    def __init__(self, *responses: httpx.Response) -> None:
+        self.responses = list(responses)
+        self.requests: list[httpx.Request] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        return self.responses.pop(0)
+
+
+@pytest.fixture
+def repo() -> FakeRepository:
+    repo = FakeRepository()
+    repo.tracks = [TRACK]
+    repo.questions = [(Q1, {"trading"})]
+    repo.reference_answers[Q1.id] = ("6, by a two-state recursion.", ["Sets up states"])
+    return repo
+
+
+def client_for(repo: FakeRepository, upstream: Upstream, *, user=ALICE, api_key=API_KEY):
+    settings = Settings(environment="test", openai_api_key=SecretStr(api_key) if api_key else None)
+    app = create_app(settings)
+    app.dependency_overrides[get_repository] = lambda: repo
+    app.dependency_overrides[current_user] = lambda: user
+    app.dependency_overrides[get_scoring_client] = lambda: ScoringClient(
+        settings, transport=httpx.MockTransport(upstream)
+    )
+    return TestClient(app)
+
+
+async def session_with_transcript(repo: FakeRepository, user=ALICE) -> uuid.UUID:
+    session = await repo.create_session(user_id=user.id, track_id=TRACK.id, mode="voice")
+    await repo.add_turns(
+        session_id=session.id,
+        turns=[
+            TurnIn(speaker="interviewer", content="Two heads in a row?", question_id=Q1.id),
+            TurnIn(speaker="candidate", content="Six, using states H and start."),
+        ],
+    )
+    return session.id
+
+
+async def test_complete_scores_and_stores_feedback(repo: FakeRepository) -> None:
+    upstream = Upstream(responses_api_reply(model_output()))
+    session_id = await session_with_transcript(repo)
+
+    response = client_for(repo, upstream).post(f"/api/v1/sessions/{session_id}/complete")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["overall_score"] == 7.5
+    assert body["question_scores"][0]["topic"] == "probability"
+    assert body["next_steps"] == ["Drill Markov-chain expected-time questions."]
+    assert body["model"] == "gpt-5.5"
+    assert repo.sessions[session_id][1].status == "scored"
+    assert repo.sessions[session_id][1].ended_at is not None
+
+
+async def test_scoring_request_uses_strict_schema_and_reference_answers(
+    repo: FakeRepository,
+) -> None:
+    upstream = Upstream(responses_api_reply(model_output()))
+    session_id = await session_with_transcript(repo)
+
+    client_for(repo, upstream).post(f"/api/v1/sessions/{session_id}/complete")
+
+    [request] = upstream.requests
+    assert str(request.url) == "https://api.openai.com/v1/responses"
+    assert request.headers["Authorization"] == f"Bearer {API_KEY}"
+    body = json.loads(request.content)
+    assert body["model"] == "gpt-5.5"
+    assert body["text"]["format"] == {
+        "type": "json_schema",
+        "name": "interview_feedback",
+        "schema": FEEDBACK_SCHEMA,
+        "strict": True,
+    }
+    prompt = body["input"]
+    assert "6, by a two-state recursion." in prompt
+    assert "Sets up states" in prompt
+    assert "CANDIDATE: Six, using states H and start." in prompt
+
+
+async def test_complete_is_idempotent_once_scored(repo: FakeRepository) -> None:
+    upstream = Upstream(responses_api_reply(model_output()))
+    session_id = await session_with_transcript(repo)
+    client = client_for(repo, upstream)
+
+    first = client.post(f"/api/v1/sessions/{session_id}/complete").json()
+    second = client.post(f"/api/v1/sessions/{session_id}/complete")
+
+    assert second.status_code == 200
+    assert second.json() == first
+    assert len(upstream.requests) == 1
+
+
+@pytest.mark.parametrize(
+    "bad_reply",
+    [
+        "not json at all",
+        model_output(overall_score=42),
+        model_output(question_scores=[{"topic": "x"}]),
+    ],
+)
+async def test_invalid_model_output_fails_and_can_be_retried(
+    repo: FakeRepository, bad_reply
+) -> None:
+    upstream = Upstream(responses_api_reply(bad_reply), responses_api_reply(model_output()))
+    session_id = await session_with_transcript(repo)
+    client = client_for(repo, upstream)
+
+    failed = client.post(f"/api/v1/sessions/{session_id}/complete")
+
+    assert failed.status_code == 502
+    assert repo.sessions[session_id][1].status == "failed"
+    assert session_id not in repo.feedback
+
+    retried = client.post(f"/api/v1/sessions/{session_id}/complete")
+
+    assert retried.status_code == 200
+    assert repo.sessions[session_id][1].status == "scored"
+
+
+async def test_upstream_error_is_502_without_leaking_details(repo: FakeRepository) -> None:
+    upstream = Upstream(httpx.Response(500, json={"error": {"message": f"boom {API_KEY}"}}))
+    session_id = await session_with_transcript(repo)
+
+    response = client_for(repo, upstream).post(f"/api/v1/sessions/{session_id}/complete")
+
+    assert response.status_code == 502
+    assert API_KEY not in response.text
+    assert repo.sessions[session_id][1].status == "failed"
+
+
+async def test_missing_api_key_is_503_and_session_still_ends(repo: FakeRepository) -> None:
+    upstream = Upstream()
+    session_id = await session_with_transcript(repo)
+
+    response = client_for(repo, upstream, api_key=None).post(
+        f"/api/v1/sessions/{session_id}/complete"
+    )
+
+    assert response.status_code == 503
+    assert repo.sessions[session_id][1].status == "completed"
+
+
+async def test_empty_transcript_is_422(repo: FakeRepository) -> None:
+    upstream = Upstream()
+    session = await repo.create_session(user_id=ALICE.id, track_id=TRACK.id, mode="voice")
+
+    response = client_for(repo, upstream).post(f"/api/v1/sessions/{session.id}/complete")
+
+    assert response.status_code == 422
+    assert upstream.requests == []
+
+
+async def test_other_users_session_is_404(repo: FakeRepository) -> None:
+    upstream = Upstream()
+    session_id = await session_with_transcript(repo, user=ALICE)
+    bob = client_for(repo, upstream, user=BOB)
+
+    assert bob.post(f"/api/v1/sessions/{session_id}/complete").status_code == 404
+    assert bob.get(f"/api/v1/sessions/{session_id}/feedback").status_code == 404
+
+
+async def test_get_feedback(repo: FakeRepository) -> None:
+    upstream = Upstream(responses_api_reply(model_output()))
+    session_id = await session_with_transcript(repo)
+    client = client_for(repo, upstream)
+
+    assert client.get(f"/api/v1/sessions/{session_id}/feedback").status_code == 404
+    client.post(f"/api/v1/sessions/{session_id}/complete")
+    response = client.get(f"/api/v1/sessions/{session_id}/feedback")
+
+    assert response.status_code == 200
+    assert response.json()["summary"] == "Solid recursion, slow to start."
+
+
+async def test_progress_over_time_by_topic(repo: FakeRepository) -> None:
+    upstream = Upstream(
+        responses_api_reply(model_output(overall_score=5.0)),
+        responses_api_reply(
+            model_output(
+                overall_score=8.0,
+                question_scores=[
+                    {
+                        "question_id": None,
+                        "topic": "probability",
+                        "score": 9.0,
+                        "strengths": "Fast",
+                        "improvements": "None",
+                    }
+                ],
+            )
+        ),
+    )
+    client = client_for(repo, upstream)
+    first = await session_with_transcript(repo)
+    client.post(f"/api/v1/sessions/{first}/complete")
+    second = await session_with_transcript(repo)
+    client.post(f"/api/v1/sessions/{second}/complete")
+    await session_with_transcript(repo, user=BOB)
+
+    response = client.get("/api/v1/me/progress")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert [p["overall_score"] for p in body["sessions"]] == [5.0, 8.0]
+    assert body["topics"] == [{"topic": "probability", "average_score": 8.25, "attempts": 2}]
+
+
+def test_feedback_schema_is_strict() -> None:
+    def check(node: dict) -> None:
+        if node.get("type") == "object":
+            assert node["additionalProperties"] is False
+            assert set(node["required"]) == set(node["properties"])
+            for child in node["properties"].values():
+                check(child)
+        if node.get("type") == "array":
+            check(node["items"])
+
+    check(FEEDBACK_SCHEMA)

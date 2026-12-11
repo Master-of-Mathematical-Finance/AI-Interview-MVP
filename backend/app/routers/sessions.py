@@ -6,7 +6,15 @@ from app.auth import CurrentUser, CurrentUserDep
 from app.interviewer import build_instructions
 from app.realtime import RealtimeClientDep, RealtimeUnavailableError, RealtimeUpstreamError
 from app.repository import Repository, RepositoryDep
-from app.schemas import RealtimeSecret, Session, SessionCreate, TurnsCreate, TurnsCreated
+from app.schemas import (
+    Feedback,
+    RealtimeSecret,
+    Session,
+    SessionCreate,
+    TurnsCreate,
+    TurnsCreated,
+)
+from app.scoring import ScoringClientDep, ScoringError, ScoringUnavailableError
 
 router = APIRouter(prefix="/api/v1/sessions", tags=["sessions"])
 
@@ -68,3 +76,55 @@ async def create_realtime_secret(
         ) from exc
 
     return RealtimeSecret(client_secret=secret, expires_at=expires_at, model=model)
+
+
+@router.post("/{session_id}/complete")
+async def complete_session(
+    session_id: uuid.UUID,
+    user: CurrentUserDep,
+    repo: RepositoryDep,
+    scorer: ScoringClientDep,
+) -> Feedback:
+    """Ends the session and scores it. Safe to call again: a scored session
+    returns its feedback; a failed one is re-scored."""
+    session = await owned_session(repo, user, session_id)
+
+    if session.status == "scored":
+        feedback = await repo.get_feedback(session_id=session.id)
+        if feedback is not None:
+            return feedback
+
+    transcript = await repo.get_transcript(session_id=session.id)
+    if not any(turn.speaker == "candidate" for turn in transcript):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, detail="There is no answer to score yet"
+        )
+
+    if session.status == "active":
+        await repo.set_session_status(session_id=session.id, status="completed")
+
+    material = await repo.get_scoring_material(session_id=session.id)
+    try:
+        draft = await scorer.score(material, transcript)
+    except ScoringUnavailableError as exc:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, detail="Scoring is not configured"
+        ) from exc
+    except ScoringError as exc:
+        await repo.set_session_status(session_id=session.id, status="failed")
+        raise HTTPException(
+            status.HTTP_502_BAD_GATEWAY, detail="Scoring failed; try again"
+        ) from exc
+
+    return await repo.save_feedback(session_id=session.id, draft=draft, model=scorer.model)
+
+
+@router.get("/{session_id}/feedback")
+async def get_feedback(
+    session_id: uuid.UUID, user: CurrentUserDep, repo: RepositoryDep
+) -> Feedback:
+    session = await owned_session(repo, user, session_id)
+    feedback = await repo.get_feedback(session_id=session.id)
+    if feedback is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Feedback is not ready")
+    return feedback
