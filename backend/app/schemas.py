@@ -123,6 +123,8 @@ class ProgressPoint(BaseModel):
     track_name: str
     started_at: datetime
     overall_score: float
+    # The session's average score per topic, for per-topic trends over time.
+    topic_scores: dict[str, float] = {}
 
 
 class TopicProgress(BaseModel):

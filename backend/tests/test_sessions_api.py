@@ -60,6 +60,7 @@ def client(make_client) -> TestClient:
         ("post", "/api/v1/sessions"),
         ("get", f"/api/v1/sessions/{uuid.uuid4()}"),
         ("post", f"/api/v1/sessions/{uuid.uuid4()}/turns"),
+        ("get", f"/api/v1/sessions/{uuid.uuid4()}/turns"),
     ],
 )
 def test_endpoints_require_auth(make_client, method: str, path: str) -> None:
@@ -131,6 +132,7 @@ def test_other_users_session_is_404(make_client) -> None:
     assert bob.get(f"/api/v1/sessions/{created['id']}").status_code == 404
     turns = {"turns": [{"speaker": "candidate", "content": "hi"}]}
     assert bob.post(f"/api/v1/sessions/{created['id']}/turns", json=turns).status_code == 404
+    assert bob.get(f"/api/v1/sessions/{created['id']}/turns").status_code == 404
 
 
 def test_add_turns(client: TestClient, repo: FakeRepository) -> None:
@@ -149,6 +151,27 @@ def test_add_turns(client: TestClient, repo: FakeRepository) -> None:
     assert [t.content for t in repo.turns[uuid.UUID(created["id"])]] == [
         "What is 100! trailing zeros?",
         "24",
+    ]
+
+
+def test_list_turns_in_order(client: TestClient) -> None:
+    created = client.post("/api/v1/sessions", json={"track_id": str(TRADING.id)}).json()
+    assert client.get(f"/api/v1/sessions/{created['id']}/turns").json() == []
+    client.post(
+        f"/api/v1/sessions/{created['id']}/turns",
+        json={"turns": [{"speaker": "interviewer", "content": "Q1"}]},
+    )
+    client.post(
+        f"/api/v1/sessions/{created['id']}/turns",
+        json={"turns": [{"speaker": "candidate", "content": "A1"}]},
+    )
+
+    response = client.get(f"/api/v1/sessions/{created['id']}/turns")
+
+    assert response.status_code == 200
+    assert response.json() == [
+        {"speaker": "interviewer", "content": "Q1", "question_id": None},
+        {"speaker": "candidate", "content": "A1", "question_id": None},
     ]
 
 

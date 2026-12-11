@@ -121,12 +121,16 @@ class FakeRepository:
             if owner != user_id or feedback is None:
                 continue
             track = next(t for t in self.tracks if t.id == session.track_id)
+            per_topic: dict[str, list[float]] = {}
+            for qs in feedback.question_scores:
+                per_topic.setdefault(qs.topic, []).append(qs.score)
             points.append(
                 ProgressPoint(
                     session_id=session_id,
                     track_name=track.name,
                     started_at=session.started_at,
                     overall_score=feedback.overall_score,
+                    topic_scores={t: round(sum(v) / len(v), 2) for t, v in per_topic.items()},
                 )
             )
             for qs in feedback.question_scores:

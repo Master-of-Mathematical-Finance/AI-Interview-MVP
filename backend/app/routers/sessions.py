@@ -11,6 +11,7 @@ from app.schemas import (
     RealtimeSecret,
     Session,
     SessionCreate,
+    TurnIn,
     TurnsCreate,
     TurnsCreated,
 )
@@ -48,6 +49,15 @@ async def add_turns(
         raise HTTPException(status.HTTP_409_CONFLICT, detail="Session is no longer active")
     count = await repo.add_turns(session_id=session.id, turns=body.turns)
     return TurnsCreated(count=count)
+
+
+@router.get("/{session_id}/turns")
+async def list_turns(
+    session_id: uuid.UUID, user: CurrentUserDep, repo: RepositoryDep
+) -> list[TurnIn]:
+    """The session's transcript, in the order it was spoken."""
+    session = await owned_session(repo, user, session_id)
+    return await repo.get_transcript(session_id=session.id)
 
 
 @router.post("/{session_id}/realtime-secret", status_code=status.HTTP_201_CREATED)
