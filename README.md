@@ -19,7 +19,7 @@ See [`PRODUCT.md`](PRODUCT.md) for who it's for, [`docs/architecture.md`](docs/a
 
 - Node.js 24.15 or later (`frontend/.nvmrc`)
 - Python 3.13 and [`uv`](https://docs.astral.sh/uv/)
-- Docker, for local Supabase
+- Docker, for local Supabase (not needed if you use a hosted Supabase project: see below)
 - Supabase CLI 3.6 (`npx supabase@3.6.0 …` works without installing it)
 
 ## Run it locally
@@ -56,6 +56,33 @@ npm run dev                 # http://localhost:3000
 
 Sign-in, the track picker and question bank, and the progress page all work. Starting a voice interview says voice interviews aren't switched on (the backend answers 503), and scoring can't run. To enable both, set `OPENAI_API_KEY` in `backend/.env`. The key stays on the server: the browser only gets a short-lived Realtime client secret.
 
+### With a hosted Supabase project (no Docker)
+
+Use this instead of step 1 if you can't run Docker. You need a Supabase project and its database password. Everything else stays the same.
+
+**a. Database.** In the dashboard, open **Connect** and copy the **Session pooler** connection string. It works on IPv4 networks; the "Direct connection" host is IPv6 only. Put your database password in place of `[YOUR-PASSWORD]`, percent-encoding any special characters. Then, from the repo root, apply the migrations and seed data:
+
+```bash
+npx supabase@3.6.0 db push --db-url "<session pooler connection string>" --include-seed
+```
+
+**b. Auth settings (dashboard).**
+- **Auth → Emails:** use `supabase/templates/sign-in-code.html` for the confirmation and magic-link emails, and set the OTP expiry to 600 s, so emails carry the 6-digit code.
+- **Auth → Hooks:** turn on the before-user-created hook with `public.hook_before_user_created`, so only UofT addresses can sign up.
+- **Auth → URL Configuration:** set the site URL to `http://localhost:3000`.
+- **Email sending:** Supabase's built-in email only reaches members of your Supabase organisation, a few per hour. That's enough for testing with your own address. Set up custom SMTP (Auth → Emails → SMTP) before real students sign in.
+
+**c. `backend/.env`.** Copy `.env.example`, then set:
+
+| Variable | Value |
+|---|---|
+| `SUPABASE_URL` | `https://<project-ref>.supabase.co` |
+| `DATABASE_URL` | the Session pooler string from (a); `postgresql://` works as-is |
+
+**d. `frontend/.env.local`.** Copy `.env.example`, then set `NEXT_PUBLIC_SUPABASE_URL` to `https://<project-ref>.supabase.co` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` to the project's publishable key (`sb_publishable_…`).
+
+Then run steps 2–4 as above; sign-in codes arrive in your real inbox. Superday doesn't use the project's **secret key** (`sb_secret_…`): the backend talks to Postgres directly. Never put the secret key or the database password in the frontend, in a `NEXT_PUBLIC_*` variable, or in git.
+
 ## Environment variables
 
 | Where | Variable | Purpose |
@@ -89,7 +116,7 @@ Every change goes through the [workflow skill](.claude/skills/superday-workflow/
 ## Setup outside the code
 
 - **GitHub repo secrets:** `ANTHROPIC_API_KEY` (the Sonnet PR review).
-- **Hosted Supabase project:** `supabase/config.jsonc` only configures local Supabase. In the hosted dashboard:
+- **Hosted Supabase project:** `supabase/config.jsonc` only configures local Supabase. Follow "With a hosted Supabase project" above; in short, in the hosted dashboard:
   - set the sign-in email (Auth → Emails) to `supabase/templates/sign-in-code.html` for both the confirmation and magic-link emails, with an OTP expiry of 600 s;
   - enable the before-user-created hook (Auth → Hooks) using `public.hook_before_user_created`.
 - **Hosting:** not set up yet (see `docs/architecture.md`).
