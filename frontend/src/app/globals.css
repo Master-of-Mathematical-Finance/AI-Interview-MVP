@@ -1,0 +1,24 @@
+/* Placeholder styles. The visual design is set later with /impeccable shape. */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  color-scheme: light;
+}
+
+body {
+  margin: 0;
+  font-family: system-ui, sans-serif;
+  line-height: 1.5;
+  color: #1a1a1a;
+  background: #ffffff;
+}
+
+.home {
+  max-width: 65ch;
+  margin: 0 auto;
+  padding: 4rem 1.5rem;
+}
