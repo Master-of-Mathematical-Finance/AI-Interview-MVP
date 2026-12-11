@@ -11,8 +11,9 @@ export default function SignInPage() {
   return (
     <>
       <AppHeader />
-      <main className="page page--narrow">
-        <section className="panel" aria-labelledby="sign-in-title">
+      <main className="page page--narrow page--auth">
+        <section className="panel panel--raised" aria-labelledby="sign-in-title">
+          <p className="eyebrow">UofT MMF students</p>
           <h1 id="sign-in-title">Sign in</h1>
           <p className="lede">
             Practise quant interviews out loud and see exactly what to fix. For students in the

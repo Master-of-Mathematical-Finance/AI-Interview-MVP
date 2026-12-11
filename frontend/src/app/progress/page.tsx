@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 
 import { AppHeader } from "@/components/app-header";
+import { PageIntro } from "@/components/page-intro";
 
 import { ProgressView } from "./progress-view";
 
@@ -11,8 +12,9 @@ export default function ProgressPage() {
     <>
       <AppHeader signedIn />
       <main className="page">
-        <h1>Progress</h1>
-        <p className="lede">How your interview scores move, topic by topic.</p>
+        <PageIntro eyebrow="Your record" title="Progress">
+          How your interview scores move, topic by topic.
+        </PageIntro>
         <ProgressView />
       </main>
     </>

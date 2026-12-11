@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 
 import { AppHeader } from "@/components/app-header";
+import { PageIntro } from "@/components/page-intro";
 
 import { FeedbackView } from "./feedback-view";
 
@@ -17,7 +18,7 @@ export default function FeedbackPage({ params }: PageProps<"/feedback/[sessionId
     <>
       <AppHeader signedIn />
       <main className="page page--interview">
-        <h1>Interview feedback</h1>
+        <PageIntro eyebrow="Debrief" title="Interview feedback" />
         <Suspense fallback={<p className="status">Loading feedback…</p>}>
           <View params={params} />
         </Suspense>

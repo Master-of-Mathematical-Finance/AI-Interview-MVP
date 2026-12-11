@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 
 import { AppHeader } from "@/components/app-header";
+import { PageIntro } from "@/components/page-intro";
 
 import { PracticeBoard } from "./practice-board";
 
@@ -11,8 +12,9 @@ export default function PracticePage() {
     <>
       <AppHeader signedIn />
       <main className="page">
-        <h1>Practice</h1>
-        <p className="lede">Pick a track, then browse the questions it covers.</p>
+        <PageIntro eyebrow="Question bank" title="Practice">
+          Pick a track, then browse the questions it covers.
+        </PageIntro>
         <PracticeBoard />
       </main>
     </>

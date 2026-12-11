@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 
 import { AppHeader } from "@/components/app-header";
+import { PageIntro } from "@/components/page-intro";
 
 import { InterviewRoom } from "./interview-room";
 
@@ -17,7 +18,7 @@ export default function InterviewPage({ params }: PageProps<"/interview/[session
     <>
       <AppHeader signedIn />
       <main className="page page--interview">
-        <h1>Mock interview</h1>
+        <PageIntro eyebrow="Live session" title="Mock interview" />
         <Suspense fallback={<p className="status">Loading interview…</p>}>
           <Room params={params} />
         </Suspense>
