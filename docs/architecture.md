@@ -49,7 +49,7 @@ Model names come from `@openai/agents-realtime@0.23.2`; check OpenAI's voice age
 - `session_questions`: the questions a focused-drill session covers, in order. Sessions without rows use their track's default set.
 - `feedback`: session, overall and per-question scores (jsonb), summary, next steps.
 
-Users can read and write only their own sessions, turns and feedback (RLS). Tracks and questions are readable by every signed-in user and written only with the service role.
+The browser uses Supabase only for sign-in; all app data goes through the backend, which connects to Postgres with a privileged role. Through the Data API, signed-in users can only read: their own profile, sessions, turns, session questions and feedback (RLS), plus every track and question. They have no insert, update or delete privileges, and anonymous visitors have none at all. New tables and functions in `public` are not exposed by default; a migration that needs Data API access grants it explicitly (and enables RLS).
 
 ## API (v1, initial)
 
