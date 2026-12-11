@@ -562,3 +562,133 @@ select.input {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.practice__side {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.start-interview {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.start-interview .button {
+  width: 100%;
+}
+
+/* Voice interview */
+
+.page--interview {
+  max-width: 52rem;
+}
+
+.interview {
+  display: grid;
+  gap: var(--space-5);
+}
+
+.interview__bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+}
+
+.interview__status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.status-dot {
+  width: 0.625rem;
+  height: 0.625rem;
+  border-radius: 999px;
+  border: 2px solid var(--rule-strong);
+}
+
+/* Status uses ink, never a topic colour (DESIGN.md: one topic, one colour). */
+.status-dot[data-state="connecting"],
+.status-dot[data-state="ending"] {
+  border-color: var(--ink);
+}
+
+.status-dot[data-state="live"] {
+  border-color: var(--ink);
+  background: var(--ink);
+}
+
+.interview__controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.interview__intro {
+  justify-items: start;
+}
+
+.interview__intro p {
+  margin: 0;
+  max-width: 65ch;
+}
+
+.interview__notice {
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--rule-strong);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.transcript {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.transcript__heading {
+  font-size: 1rem;
+  color: var(--text-muted);
+}
+
+.transcript__list {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.transcript__turn {
+  display: grid;
+  gap: var(--space-1);
+  max-width: 85%;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.transcript__turn[data-speaker="candidate"] {
+  justify-self: end;
+  background: color-mix(in srgb, var(--ink) 6%, var(--surface));
+}
+
+.transcript__turn p {
+  margin: 0;
+}
+
+.transcript__speaker {
+  font-size: 0.8125rem;
+  font-weight: 650;
+  color: var(--text-muted);
+}

@@ -7,6 +7,9 @@ import type { ApiCall, Question, Track } from "@/lib/catalog";
 
 import { PracticeBoard } from "./practice-board";
 
+const push = vi.fn();
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
+
 const tracks: Track[] = [
   { id: "t1", slug: "trading", name: "Trading", kind: "role", description: "Market-making interviews." },
   { id: "t2", slug: "risk", name: "Risk", kind: "role", description: null },
@@ -166,5 +169,27 @@ describe("PracticeBoard", () => {
       />,
     );
     expect(await screen.findByRole("alert")).toHaveTextContent("Sign in again");
+  });
+
+  it("starts a voice interview on the selected track", async () => {
+    const user = userEvent.setup();
+    const api = fakeApi({ ...happyRoutes, "/api/v1/sessions": { id: "s-1" } });
+    render(<PracticeBoard api={api} />);
+    await user.click(await screen.findByRole("radio", { name: /Risk/ }));
+    await user.click(screen.getByRole("button", { name: "Start Risk interview" }));
+
+    expect(api).toHaveBeenCalledWith("/api/v1/sessions", {
+      method: "POST",
+      body: JSON.stringify({ track_id: "t2", mode: "voice" }),
+    });
+    expect(push).toHaveBeenCalledWith("/interview/s-1");
+  });
+
+  it("explains when an interview can't be started", async () => {
+    const user = userEvent.setup();
+    render(<PracticeBoard api={fakeApi({ ...happyRoutes, "/api/v1/sessions": new ApiError(500, "x") })} />);
+    await user.click(await screen.findByRole("button", { name: "Start Trading interview" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("couldn't start the interview");
+    expect(screen.getByRole("button", { name: "Start Trading interview" })).toBeEnabled();
   });
 });

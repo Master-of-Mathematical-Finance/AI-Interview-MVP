@@ -1,3 +1,4 @@
+import type { ApiFetchOptions } from "@/lib/api";
 import { TOPIC_ORDER } from "@/lib/topics";
 
 /** Shapes returned by the backend catalog API (`/api/v1/tracks`, `/api/v1/questions`). */
@@ -47,7 +48,8 @@ function topicRank(topic: string): number {
   return index === -1 ? TOPIC_ORDER.length : index;
 }
 
-export type ApiCall = <T>(path: string) => Promise<T>;
+/** Calls the backend as the signed-in user (injectable for tests). */
+export type ApiCall = <T>(path: string, init?: Omit<ApiFetchOptions, "accessToken">) => Promise<T>;
 
 export function fetchTracks(api: ApiCall): Promise<Track[]> {
   return api<Track[]>("/api/v1/tracks");
