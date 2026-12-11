@@ -73,3 +73,59 @@ class RealtimeSecret(BaseModel):
     client_secret: str
     expires_at: int
     model: str
+
+
+class ScoringQuestion(Question):
+    """A question with the private material used for scoring (never sent to browsers)."""
+
+    reference_answer: str | None
+    rubric: list[str]
+
+
+class ScoringMaterial(BaseModel):
+    track: Track
+    questions: list[ScoringQuestion]
+
+
+Score = Annotated[float, Field(ge=0, le=10)]
+
+
+class QuestionScore(BaseModel):
+    question_id: uuid.UUID | None
+    topic: Annotated[str, Field(min_length=1)]
+    score: Score
+    strengths: str
+    improvements: str
+
+
+class FeedbackDraft(BaseModel):
+    """What the scoring model returns, validated before it is stored."""
+
+    overall_score: Score
+    summary: Annotated[str, Field(min_length=1)]
+    question_scores: list[QuestionScore]
+    next_steps: list[str]
+
+
+class Feedback(FeedbackDraft):
+    session_id: uuid.UUID
+    model: str
+    created_at: datetime
+
+
+class ProgressPoint(BaseModel):
+    session_id: uuid.UUID
+    track_name: str
+    started_at: datetime
+    overall_score: float
+
+
+class TopicProgress(BaseModel):
+    topic: str
+    average_score: float
+    attempts: int
+
+
+class Progress(BaseModel):
+    sessions: list[ProgressPoint]
+    topics: list[TopicProgress]

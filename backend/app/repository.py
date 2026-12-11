@@ -1,5 +1,6 @@
 """Data access for tracks, questions, sessions and turns."""
 
+import json
 import uuid
 from typing import Annotated, Protocol
 
@@ -8,7 +9,22 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_db
-from app.schemas import InterviewMaterial, Question, Session, SessionMode, Track, TurnIn
+from app.schemas import (
+    Feedback,
+    FeedbackDraft,
+    InterviewMaterial,
+    Progress,
+    ProgressPoint,
+    Question,
+    ScoringMaterial,
+    ScoringQuestion,
+    Session,
+    SessionMode,
+    SessionStatus,
+    TopicProgress,
+    Track,
+    TurnIn,
+)
 
 
 class Repository(Protocol):
@@ -30,8 +46,28 @@ class Repository(Protocol):
 
     async def get_interview_material(self, *, session_id: uuid.UUID) -> InterviewMaterial: ...
 
+    async def set_session_status(
+        self, *, session_id: uuid.UUID, status: SessionStatus
+    ) -> Session: ...
+
+    async def get_scoring_material(self, *, session_id: uuid.UUID) -> ScoringMaterial: ...
+
+    async def get_transcript(self, *, session_id: uuid.UUID) -> list[TurnIn]: ...
+
+    async def save_feedback(
+        self, *, session_id: uuid.UUID, draft: FeedbackDraft, model: str
+    ) -> Feedback: ...
+
+    async def get_feedback(self, *, session_id: uuid.UUID) -> Feedback | None: ...
+
+    async def get_progress(self, *, user_id: uuid.UUID) -> Progress: ...
+
 
 SESSION_COLUMNS = "id, track_id, mode::text, status::text, started_at, ended_at"
+FEEDBACK_COLUMNS = (
+    "session_id, overall_score::float as overall_score, summary, question_scores, "
+    "next_steps, model, created_at"
+)
 
 
 class SqlRepository:
@@ -126,17 +162,17 @@ class SqlRepository:
         await self.db.commit()
         return len(turns)
 
-    async def get_interview_material(self, *, session_id: uuid.UUID) -> InterviewMaterial:
+    async def _session_track_and_questions(self, session_id: uuid.UUID):
         track_row = (
             (
                 await self.db.execute(
                     text(
                         """
-                    select t.id, t.slug, t.name, t.kind, t.description
-                    from public.interview_sessions s
-                    join public.tracks t on t.id = s.track_id
-                    where s.id = :session_id
-                    """
+                        select t.id, t.slug, t.name, t.kind, t.description
+                        from public.interview_sessions s
+                        join public.tracks t on t.id = s.track_id
+                        where s.id = :session_id
+                        """
                     ),
                     {"session_id": session_id},
                 )
@@ -144,10 +180,11 @@ class SqlRepository:
             .mappings()
             .one()
         )
+        # The interviewer and the scorer must see the same questions, in the same order.
         question_rows = await self.db.execute(
             text(
                 """
-                select q.id, q.topic, q.difficulty, q.prompt
+                select q.id, q.topic, q.difficulty, q.prompt, q.reference_answer, q.rubric
                 from public.track_questions tq
                 join public.questions q on q.id = tq.question_id
                 where tq.track_id = :track_id
@@ -157,9 +194,141 @@ class SqlRepository:
             ),
             {"track_id": track_row["id"], "limit": MAX_INTERVIEW_QUESTIONS},
         )
-        return InterviewMaterial(
-            track=Track.model_validate(track_row),
-            questions=[Question.model_validate(row) for row in question_rows.mappings()],
+        return Track.model_validate(track_row), list(question_rows.mappings())
+
+    async def get_interview_material(self, *, session_id: uuid.UUID) -> InterviewMaterial:
+        track, rows = await self._session_track_and_questions(session_id)
+        return InterviewMaterial(track=track, questions=[Question.model_validate(r) for r in rows])
+
+    async def get_scoring_material(self, *, session_id: uuid.UUID) -> ScoringMaterial:
+        track, rows = await self._session_track_and_questions(session_id)
+        return ScoringMaterial(
+            track=track,
+            questions=[
+                ScoringQuestion.model_validate(
+                    {**r, "rubric": [str(item) for item in (r["rubric"] or [])]}
+                )
+                for r in rows
+            ],
+        )
+
+    async def set_session_status(self, *, session_id: uuid.UUID, status: SessionStatus) -> Session:
+        result = await self.db.execute(
+            text(
+                f"""
+                update public.interview_sessions
+                set status = cast(:status as public.session_status),
+                    ended_at = coalesce(
+                      ended_at, case when :status <> 'active' then now() end
+                    )
+                where id = :id
+                returning {SESSION_COLUMNS}
+                """
+            ),
+            {"id": session_id, "status": status},
+        )
+        session = Session.model_validate(result.mappings().one())
+        await self.db.commit()
+        return session
+
+    async def get_transcript(self, *, session_id: uuid.UUID) -> list[TurnIn]:
+        rows = await self.db.execute(
+            text(
+                """
+                select speaker::text as speaker, content, question_id
+                from public.session_turns where session_id = :id order by id
+                """
+            ),
+            {"id": session_id},
+        )
+        return [TurnIn.model_validate(row) for row in rows.mappings()]
+
+    async def save_feedback(
+        self, *, session_id: uuid.UUID, draft: FeedbackDraft, model: str
+    ) -> Feedback:
+        data = draft.model_dump(mode="json")
+        result = await self.db.execute(
+            text(
+                f"""
+                insert into public.feedback
+                  (session_id, overall_score, summary, question_scores, next_steps, model)
+                values (:session_id, :overall_score, :summary,
+                        cast(:question_scores as jsonb), cast(:next_steps as jsonb), :model)
+                on conflict (session_id) do update set
+                  overall_score = excluded.overall_score,
+                  summary = excluded.summary,
+                  question_scores = excluded.question_scores,
+                  next_steps = excluded.next_steps,
+                  model = excluded.model,
+                  created_at = now()
+                returning {FEEDBACK_COLUMNS}
+                """
+            ),
+            {
+                "session_id": session_id,
+                "overall_score": data["overall_score"],
+                "summary": data["summary"],
+                "question_scores": json.dumps(data["question_scores"]),
+                "next_steps": json.dumps(data["next_steps"]),
+                "model": model,
+            },
+        )
+        feedback = Feedback.model_validate(result.mappings().one())
+        await self.db.execute(
+            text(
+                """
+                update public.interview_sessions
+                set status = 'scored', ended_at = coalesce(ended_at, now())
+                where id = :id
+                """
+            ),
+            {"id": session_id},
+        )
+        await self.db.commit()
+        return feedback
+
+    async def get_feedback(self, *, session_id: uuid.UUID) -> Feedback | None:
+        result = await self.db.execute(
+            text(f"select {FEEDBACK_COLUMNS} from public.feedback where session_id = :id"),
+            {"id": session_id},
+        )
+        row = result.mappings().one_or_none()
+        return Feedback.model_validate(row) if row else None
+
+    async def get_progress(self, *, user_id: uuid.UUID) -> Progress:
+        sessions = await self.db.execute(
+            text(
+                """
+                select s.id as session_id, t.name as track_name, s.started_at,
+                       f.overall_score::float as overall_score
+                from public.interview_sessions s
+                join public.tracks t on t.id = s.track_id
+                join public.feedback f on f.session_id = s.id
+                where s.user_id = :user_id and f.overall_score is not null
+                order by s.started_at
+                """
+            ),
+            {"user_id": user_id},
+        )
+        topics = await self.db.execute(
+            text(
+                """
+                select qs ->> 'topic' as topic,
+                       round(avg((qs ->> 'score')::numeric), 2)::float as average_score,
+                       count(*)::int as attempts
+                from public.interview_sessions s
+                join public.feedback f on f.session_id = s.id
+                cross join lateral jsonb_array_elements(f.question_scores) qs
+                where s.user_id = :user_id
+                group by qs ->> 'topic'
+                order by topic
+                """
+            ),
+            {"user_id": user_id},
+        )
+        return Progress(
+            sessions=[ProgressPoint.model_validate(r) for r in sessions.mappings()],
+            topics=[TopicProgress.model_validate(r) for r in topics.mappings()],
         )
 
 

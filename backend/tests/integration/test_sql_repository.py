@@ -70,3 +70,69 @@ async def test_interview_material_has_track_questions_in_order(
     expected = await repo.list_questions(track_slug="trading", topic=None, difficulty=None)
     assert {q.id for q in material.questions} == {q.id for q in expected}
     assert 0 < len(material.questions) <= 5
+
+
+async def test_scoring_flow_persists_feedback_and_progress(
+    db: AsyncSession, repo: SqlRepository
+) -> None:
+    from app.schemas import FeedbackDraft, QuestionScore
+
+    alice = await make_user(db, "alice@mail.utoronto.ca")
+    bob = await make_user(db, "bob@mail.utoronto.ca")
+    trading = next(t for t in await repo.list_tracks() if t.slug == "trading")
+    session = await repo.create_session(user_id=alice, track_id=trading.id, mode="voice")
+    await repo.add_turns(
+        session_id=session.id,
+        turns=[
+            TurnIn(speaker="interviewer", content="Q1"),
+            TurnIn(speaker="candidate", content="A1"),
+        ],
+    )
+
+    material = await repo.get_scoring_material(session_id=session.id)
+    assert material.questions and all(q.reference_answer for q in material.questions)
+    assert all(q.rubric for q in material.questions)
+    interview = await repo.get_interview_material(session_id=session.id)
+    assert [q.id for q in material.questions] == [q.id for q in interview.questions]
+
+    transcript = await repo.get_transcript(session_id=session.id)
+    assert [(t.speaker, t.content) for t in transcript] == [
+        ("interviewer", "Q1"),
+        ("candidate", "A1"),
+    ]
+
+    ended = await repo.set_session_status(session_id=session.id, status="completed")
+    assert ended.status == "completed" and ended.ended_at is not None
+
+    question = material.questions[0]
+    draft = FeedbackDraft(
+        overall_score=6.5,
+        summary="Fine",
+        question_scores=[
+            QuestionScore(
+                question_id=question.id,
+                topic=question.topic,
+                score=6.5,
+                strengths="s",
+                improvements="i",
+            )
+        ],
+        next_steps=["Practise"],
+    )
+    saved = await repo.save_feedback(session_id=session.id, draft=draft, model="gpt-5.5")
+    assert saved.overall_score == 6.5
+    assert (await repo.get_session(user_id=alice, session_id=session.id)).status == "scored"
+
+    # Re-scoring replaces the row instead of failing on the unique constraint.
+    rescored = await repo.save_feedback(
+        session_id=session.id, draft=draft.model_copy(update={"overall_score": 8.0}), model="m2"
+    )
+    assert rescored.overall_score == 8.0
+    assert (await repo.get_feedback(session_id=session.id)).model == "m2"
+
+    progress = await repo.get_progress(user_id=alice)
+    assert [p.overall_score for p in progress.sessions] == [8.0]
+    assert [(t.topic, t.average_score, t.attempts) for t in progress.topics] == [
+        (question.topic, 6.5, 1)
+    ]
+    assert (await repo.get_progress(user_id=bob)).sessions == []

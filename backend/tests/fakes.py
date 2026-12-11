@@ -3,7 +3,22 @@
 import uuid
 from datetime import UTC, datetime
 
-from app.schemas import InterviewMaterial, Question, Session, SessionMode, Track, TurnIn
+from app.schemas import (
+    Feedback,
+    FeedbackDraft,
+    InterviewMaterial,
+    Progress,
+    ProgressPoint,
+    Question,
+    ScoringMaterial,
+    ScoringQuestion,
+    Session,
+    SessionMode,
+    SessionStatus,
+    TopicProgress,
+    Track,
+    TurnIn,
+)
 
 
 class FakeRepository:
@@ -12,6 +27,8 @@ class FakeRepository:
         self.questions: list[tuple[Question, set[str]]] = []  # question, track slugs
         self.sessions: dict[uuid.UUID, tuple[uuid.UUID, Session]] = {}  # id -> (owner, session)
         self.turns: dict[uuid.UUID, list[TurnIn]] = {}
+        self.feedback: dict[uuid.UUID, Feedback] = {}
+        self.reference_answers: dict[uuid.UUID, tuple[str | None, list[str]]] = {}
 
     async def list_tracks(self) -> list[Track]:
         return sorted(self.tracks, key=lambda t: t.name)
@@ -58,3 +75,67 @@ class FakeRepository:
         track = next(t for t in self.tracks if t.id == session.track_id)
         questions = [q for q, slugs in self.questions if track.slug in slugs]
         return InterviewMaterial(track=track, questions=questions)
+
+    async def set_session_status(self, *, session_id: uuid.UUID, status: SessionStatus) -> Session:
+        owner, session = self.sessions[session_id]
+        ended_at = session.ended_at or (datetime.now(UTC) if status != "active" else None)
+        updated = session.model_copy(update={"status": status, "ended_at": ended_at})
+        self.sessions[session_id] = (owner, updated)
+        return updated
+
+    async def get_scoring_material(self, *, session_id: uuid.UUID) -> ScoringMaterial:
+        material = await self.get_interview_material(session_id=session_id)
+        return ScoringMaterial(
+            track=material.track,
+            questions=[
+                ScoringQuestion(
+                    **q.model_dump(),
+                    reference_answer=self.reference_answers.get(q.id, (None, []))[0],
+                    rubric=self.reference_answers.get(q.id, (None, []))[1],
+                )
+                for q in material.questions
+            ],
+        )
+
+    async def get_transcript(self, *, session_id: uuid.UUID) -> list[TurnIn]:
+        return list(self.turns[session_id])
+
+    async def save_feedback(
+        self, *, session_id: uuid.UUID, draft: FeedbackDraft, model: str
+    ) -> Feedback:
+        feedback = Feedback(
+            session_id=session_id, model=model, created_at=datetime.now(UTC), **draft.model_dump()
+        )
+        self.feedback[session_id] = feedback
+        await self.set_session_status(session_id=session_id, status="scored")
+        return feedback
+
+    async def get_feedback(self, *, session_id: uuid.UUID) -> Feedback | None:
+        return self.feedback.get(session_id)
+
+    async def get_progress(self, *, user_id: uuid.UUID) -> Progress:
+        points = []
+        topics: dict[str, list[float]] = {}
+        for session_id, (owner, session) in self.sessions.items():
+            feedback = self.feedback.get(session_id)
+            if owner != user_id or feedback is None:
+                continue
+            track = next(t for t in self.tracks if t.id == session.track_id)
+            points.append(
+                ProgressPoint(
+                    session_id=session_id,
+                    track_name=track.name,
+                    started_at=session.started_at,
+                    overall_score=feedback.overall_score,
+                )
+            )
+            for qs in feedback.question_scores:
+                topics.setdefault(qs.topic, []).append(qs.score)
+        points.sort(key=lambda p: p.started_at)
+        return Progress(
+            sessions=points,
+            topics=[
+                TopicProgress(topic=t, average_score=round(sum(v) / len(v), 2), attempts=len(v))
+                for t, v in sorted(topics.items())
+            ],
+        )
