@@ -1,8 +1,10 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.config import Settings, get_settings
-from app.routers import me
+from app.db import create_engine
+from app.routers import catalog, me, sessions
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -10,6 +12,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title="Superday API", version="0.1.0")
     app.state.settings = settings
+    app.state.sessionmaker = async_sessionmaker(create_engine(settings), expire_on_commit=False)
 
     app.add_middleware(
         CORSMiddleware,
@@ -24,6 +27,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"status": "ok"}
 
     app.include_router(me.router)
+    app.include_router(catalog.router)
+    app.include_router(sessions.router)
 
     return app
 

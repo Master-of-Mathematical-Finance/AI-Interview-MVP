@@ -15,6 +15,8 @@ class Settings(BaseSettings):
 
     # Supabase project URL, e.g. https://<ref>.supabase.co (local: http://127.0.0.1:54321)
     supabase_url: str = "http://127.0.0.1:54321"
+    # Postgres connection for the backend (privileged; bypasses RLS). Local CLI default shown.
+    database_url: str = "postgresql+asyncpg://postgres:postgres@127.0.0.1:54322/postgres"
     supabase_jwt_audience: str = "authenticated"
     # Comma-separated in the environment: ALLOWED_EMAIL_DOMAINS=mail.utoronto.ca,utoronto.ca
     allowed_email_domains: Annotated[list[str], NoDecode] = ["mail.utoronto.ca", "utoronto.ca"]

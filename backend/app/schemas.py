@@ -1,0 +1,62 @@
+"""API request and response models."""
+
+import uuid
+from datetime import datetime
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+SessionMode = Literal["voice", "text"]
+SessionStatus = Literal["active", "completed", "scored", "failed"]
+TurnSpeaker = Literal["interviewer", "candidate"]
+
+
+class Track(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    slug: str
+    name: str
+    kind: Literal["role", "firm"]
+    description: str | None
+
+
+class Question(BaseModel):
+    """A question as shown to students: no reference answer or rubric."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    topic: str
+    difficulty: int
+    prompt: str
+
+
+class SessionCreate(BaseModel):
+    track_id: uuid.UUID
+    mode: SessionMode = "voice"
+
+
+class Session(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    track_id: uuid.UUID
+    mode: SessionMode
+    status: SessionStatus
+    started_at: datetime
+    ended_at: datetime | None
+
+
+class TurnIn(BaseModel):
+    speaker: TurnSpeaker
+    content: Annotated[str, Field(min_length=1, max_length=20_000)]
+    question_id: uuid.UUID | None = None
+
+
+class TurnsCreate(BaseModel):
+    turns: Annotated[list[TurnIn], Field(min_length=1, max_length=100)]
+
+
+class TurnsCreated(BaseModel):
+    count: int
