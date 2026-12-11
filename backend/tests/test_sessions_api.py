@@ -202,3 +202,77 @@ def test_add_turns_validates_payload(client: TestClient, payload: dict) -> None:
     response = client.post(f"/api/v1/sessions/{created['id']}/turns", json=payload)
 
     assert response.status_code == 422
+
+
+# Focused drills: sessions on questions the student chose.
+def trading_questions(repo: FakeRepository) -> list[str]:
+    return [str(q.id) for q, slugs in repo.questions if "trading" in slugs]
+
+
+def test_full_interview_has_no_chosen_questions(client: TestClient) -> None:
+    body = client.post("/api/v1/sessions", json={"track_id": str(TRADING.id)}).json()
+
+    assert body["question_ids"] == []
+
+
+def test_drill_on_chosen_questions_keeps_their_order(
+    client: TestClient, repo: FakeRepository
+) -> None:
+    chosen = list(reversed(trading_questions(repo)))
+
+    response = client.post(
+        "/api/v1/sessions", json={"track_id": str(TRADING.id), "question_ids": chosen}
+    )
+
+    assert response.status_code == 201
+    body = response.json()
+    assert body["question_ids"] == chosen
+    assert client.get(f"/api/v1/sessions/{body['id']}").json()["question_ids"] == chosen
+
+
+async def test_drill_material_uses_only_the_chosen_questions(
+    client: TestClient, repo: FakeRepository
+) -> None:
+    second = trading_questions(repo)[1]
+    body = client.post(
+        "/api/v1/sessions", json={"track_id": str(TRADING.id), "question_ids": [second]}
+    ).json()
+
+    session_id = uuid.UUID(body["id"])
+    interview = await repo.get_interview_material(session_id=session_id)
+    scoring = await repo.get_scoring_material(session_id=session_id)
+
+    assert [str(q.id) for q in interview.questions] == [second]
+    assert [str(q.id) for q in scoring.questions] == [second]
+
+
+def test_drill_questions_must_belong_to_the_track(client: TestClient, repo: FakeRepository) -> None:
+    risk_only = next(str(q.id) for q, slugs in repo.questions if slugs == {"risk"})
+
+    response = client.post(
+        "/api/v1/sessions", json={"track_id": str(TRADING.id), "question_ids": [risk_only]}
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "Every question must belong to the chosen track"
+    assert repo.sessions == {}
+
+
+def test_unknown_question_is_422(client: TestClient) -> None:
+    response = client.post(
+        "/api/v1/sessions",
+        json={"track_id": str(TRADING.id), "question_ids": [str(uuid.uuid4())]},
+    )
+
+    assert response.status_code == 422
+
+
+def test_drill_size_and_duplicates_are_validated(client: TestClient) -> None:
+    def create(ids: list[str]) -> int:
+        return client.post(
+            "/api/v1/sessions", json={"track_id": str(TRADING.id), "question_ids": ids}
+        ).status_code
+
+    same = str(uuid.uuid4())
+    assert create([same, same]) == 422
+    assert create([str(uuid.uuid4()) for _ in range(6)]) == 422

@@ -137,3 +137,37 @@ async def test_scoring_flow_persists_feedback_and_progress(
         (question.topic, 6.5, 1)
     ]
     assert (await repo.get_progress(user_id=bob)).sessions == []
+
+
+async def test_drill_session_uses_chosen_questions_in_order(
+    db: AsyncSession, repo: SqlRepository
+) -> None:
+    alice = await make_user(db, "alice@mail.utoronto.ca")
+    trading = next(t for t in await repo.list_tracks() if t.slug == "trading")
+    in_track = [
+        q.id for q in await repo.list_questions(track_slug="trading", topic=None, difficulty=None)
+    ]
+    risk_only = (await repo.list_questions(track_slug=None, topic="risk", difficulty=None))[0].id
+    chosen = list(reversed(in_track[:2]))
+
+    assert await repo.questions_in_track(track_id=trading.id, question_ids=chosen)
+    assert not await repo.questions_in_track(track_id=trading.id, question_ids=[risk_only])
+    assert not await repo.questions_in_track(track_id=trading.id, question_ids=[uuid.uuid4()])
+
+    session = await repo.create_session(
+        user_id=alice, track_id=trading.id, mode="voice", question_ids=chosen
+    )
+    assert session.question_ids == chosen
+    assert (await repo.get_session(user_id=alice, session_id=session.id)).question_ids == chosen
+
+    interview = await repo.get_interview_material(session_id=session.id)
+    scoring = await repo.get_scoring_material(session_id=session.id)
+    assert [q.id for q in interview.questions] == chosen
+    assert [q.id for q in scoring.questions] == chosen
+
+    ended = await repo.set_session_status(session_id=session.id, status="completed")
+    assert ended.question_ids == chosen
+
+    full = await repo.create_session(user_id=alice, track_id=trading.id, mode="voice")
+    assert full.question_ids == []
+    assert len((await repo.get_interview_material(session_id=full.id)).questions) == len(in_track)

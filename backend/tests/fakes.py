@@ -29,6 +29,7 @@ class FakeRepository:
         self.turns: dict[uuid.UUID, list[TurnIn]] = {}
         self.feedback: dict[uuid.UUID, Feedback] = {}
         self.reference_answers: dict[uuid.UUID, tuple[str | None, list[str]]] = {}
+        self.session_questions: dict[uuid.UUID, list[uuid.UUID]] = {}
 
     async def list_tracks(self) -> list[Track]:
         return sorted(self.tracks, key=lambda t: t.name)
@@ -47,8 +48,20 @@ class FakeRepository:
     async def track_exists(self, track_id: uuid.UUID) -> bool:
         return any(t.id == track_id for t in self.tracks)
 
+    async def questions_in_track(
+        self, *, track_id: uuid.UUID, question_ids: list[uuid.UUID]
+    ) -> bool:
+        track = next(t for t in self.tracks if t.id == track_id)
+        in_track = {q.id for q, slugs in self.questions if track.slug in slugs}
+        return set(question_ids) <= in_track
+
     async def create_session(
-        self, *, user_id: uuid.UUID, track_id: uuid.UUID, mode: SessionMode
+        self,
+        *,
+        user_id: uuid.UUID,
+        track_id: uuid.UUID,
+        mode: SessionMode,
+        question_ids: list[uuid.UUID] | None = None,
     ) -> Session:
         session = Session(
             id=uuid.uuid4(),
@@ -57,6 +70,7 @@ class FakeRepository:
             status="active",
             started_at=datetime.now(UTC),
             ended_at=None,
+            question_ids=list(question_ids or []),
         )
         self.sessions[session.id] = (user_id, session)
         self.turns[session.id] = []
@@ -73,7 +87,11 @@ class FakeRepository:
     async def get_interview_material(self, *, session_id: uuid.UUID) -> InterviewMaterial:
         _, session = self.sessions[session_id]
         track = next(t for t in self.tracks if t.id == session.track_id)
-        questions = [q for q, slugs in self.questions if track.slug in slugs]
+        if session.question_ids:
+            by_id = {q.id: q for q, _ in self.questions}
+            questions = [by_id[qid] for qid in session.question_ids]
+        else:
+            questions = [q for q, slugs in self.questions if track.slug in slugs]
         return InterviewMaterial(track=track, questions=questions)
 
     async def set_session_status(self, *, session_id: uuid.UUID, status: SessionStatus) -> Session:

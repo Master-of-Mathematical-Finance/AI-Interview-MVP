@@ -58,7 +58,7 @@ Users can read and write only their own sessions, turns and feedback (RLS). Trac
 | GET | `/health` | Liveness. |
 | GET | `/api/v1/tracks` | List tracks. |
 | GET | `/api/v1/questions` | Question bank, filterable by track, topic and difficulty. |
-| POST | `/api/v1/sessions` | Start an interview session. |
+| POST | `/api/v1/sessions` | Start an interview session: a full interview on the track's questions, or a focused drill on up to 5 chosen `question_ids` from that track. |
 | POST | `/api/v1/sessions/{id}/realtime-secret` | Mint a Realtime client secret with server-built instructions. |
 | POST | `/api/v1/sessions/{id}/turns` | Append transcript turns. |
 | POST | `/api/v1/sessions/{id}/complete` | End the session and score it. |

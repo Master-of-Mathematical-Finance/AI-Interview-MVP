@@ -32,7 +32,16 @@ async def owned_session(repo: Repository, user: CurrentUser, session_id: uuid.UU
 async def create_session(body: SessionCreate, user: CurrentUserDep, repo: RepositoryDep) -> Session:
     if not await repo.track_exists(body.track_id):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Unknown track")
-    return await repo.create_session(user_id=user.id, track_id=body.track_id, mode=body.mode)
+    if body.question_ids and not await repo.questions_in_track(
+        track_id=body.track_id, question_ids=body.question_ids
+    ):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Every question must belong to the chosen track",
+        )
+    return await repo.create_session(
+        user_id=user.id, track_id=body.track_id, mode=body.mode, question_ids=body.question_ids
+    )
 
 
 @router.get("/{session_id}")
