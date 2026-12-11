@@ -1,0 +1,181 @@
+import uuid
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.auth import CurrentUser, current_user
+from app.config import Settings
+from app.main import create_app
+from app.repository import get_repository
+from app.schemas import Question, Track
+from tests.fakes import FakeRepository
+
+ALICE = CurrentUser(id=uuid.UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"), email="alice@utoronto.ca")
+BOB = CurrentUser(id=uuid.UUID("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"), email="bob@utoronto.ca")
+
+TRADING = Track(id=uuid.uuid4(), slug="trading", name="Trading", kind="role", description=None)
+RISK = Track(id=uuid.uuid4(), slug="risk", name="Risk", kind="role", description="Risk roles")
+
+
+@pytest.fixture
+def repo() -> FakeRepository:
+    repo = FakeRepository()
+    repo.tracks = [TRADING, RISK]
+    repo.questions = [
+        (
+            Question(id=uuid.uuid4(), topic="probability", difficulty=2, prompt="Coin flips"),
+            {"trading", "risk"},
+        ),
+        (
+            Question(id=uuid.uuid4(), topic="derivatives", difficulty=3, prompt="Put-call parity"),
+            {"trading"},
+        ),
+        (Question(id=uuid.uuid4(), topic="risk", difficulty=2, prompt="VaR"), {"risk"}),
+    ]
+    return repo
+
+
+@pytest.fixture
+def make_client(repo: FakeRepository):
+    def _make(user: CurrentUser | None = ALICE) -> TestClient:
+        app = create_app(Settings(environment="test"))
+        app.dependency_overrides[get_repository] = lambda: repo
+        if user is not None:
+            app.dependency_overrides[current_user] = lambda: user
+        return TestClient(app)
+
+    return _make
+
+
+@pytest.fixture
+def client(make_client) -> TestClient:
+    return make_client()
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("get", "/api/v1/tracks"),
+        ("get", "/api/v1/questions"),
+        ("post", "/api/v1/sessions"),
+        ("get", f"/api/v1/sessions/{uuid.uuid4()}"),
+        ("post", f"/api/v1/sessions/{uuid.uuid4()}/turns"),
+    ],
+)
+def test_endpoints_require_auth(make_client, method: str, path: str) -> None:
+    response = getattr(make_client(user=None), method)(path)
+
+    assert response.status_code == 401
+
+
+def test_list_tracks(client: TestClient) -> None:
+    response = client.get("/api/v1/tracks")
+
+    assert response.status_code == 200
+    assert [t["slug"] for t in response.json()] == ["risk", "trading"]
+
+
+def test_list_questions_filters(client: TestClient) -> None:
+    by_track = client.get("/api/v1/questions", params={"track": "trading"}).json()
+    by_topic = client.get("/api/v1/questions", params={"topic": "risk"}).json()
+    combined = client.get("/api/v1/questions", params={"track": "trading", "difficulty": 3}).json()
+
+    assert {q["prompt"] for q in by_track} == {"Coin flips", "Put-call parity"}
+    assert [q["prompt"] for q in by_topic] == ["VaR"]
+    assert [q["prompt"] for q in combined] == ["Put-call parity"]
+
+
+def test_questions_do_not_expose_answers_or_rubric(client: TestClient) -> None:
+    question = client.get("/api/v1/questions").json()[0]
+
+    assert set(question) == {"id", "topic", "difficulty", "prompt"}
+
+
+def test_questions_reject_out_of_range_difficulty(client: TestClient) -> None:
+    assert client.get("/api/v1/questions", params={"difficulty": 9}).status_code == 422
+
+
+def test_create_session(client: TestClient, repo: FakeRepository) -> None:
+    response = client.post("/api/v1/sessions", json={"track_id": str(TRADING.id)})
+
+    assert response.status_code == 201
+    body = response.json()
+    assert body["track_id"] == str(TRADING.id)
+    assert body["mode"] == "voice"
+    assert body["status"] == "active"
+    owner, _ = repo.sessions[uuid.UUID(body["id"])]
+    assert owner == ALICE.id
+
+
+def test_create_session_unknown_track_is_422(client: TestClient) -> None:
+    response = client.post("/api/v1/sessions", json={"track_id": str(uuid.uuid4())})
+
+    assert response.status_code == 422
+
+
+def test_get_own_session(client: TestClient) -> None:
+    created = client.post(
+        "/api/v1/sessions", json={"track_id": str(RISK.id), "mode": "text"}
+    ).json()
+
+    response = client.get(f"/api/v1/sessions/{created['id']}")
+
+    assert response.status_code == 200
+    assert response.json()["mode"] == "text"
+
+
+def test_other_users_session_is_404(make_client) -> None:
+    created = make_client(ALICE).post("/api/v1/sessions", json={"track_id": str(RISK.id)}).json()
+    bob = make_client(BOB)
+
+    assert bob.get(f"/api/v1/sessions/{created['id']}").status_code == 404
+    turns = {"turns": [{"speaker": "candidate", "content": "hi"}]}
+    assert bob.post(f"/api/v1/sessions/{created['id']}/turns", json=turns).status_code == 404
+
+
+def test_add_turns(client: TestClient, repo: FakeRepository) -> None:
+    created = client.post("/api/v1/sessions", json={"track_id": str(TRADING.id)}).json()
+    payload = {
+        "turns": [
+            {"speaker": "interviewer", "content": "What is 100! trailing zeros?"},
+            {"speaker": "candidate", "content": "24"},
+        ]
+    }
+
+    response = client.post(f"/api/v1/sessions/{created['id']}/turns", json=payload)
+
+    assert response.status_code == 201
+    assert response.json() == {"count": 2}
+    assert [t.content for t in repo.turns[uuid.UUID(created["id"])]] == [
+        "What is 100! trailing zeros?",
+        "24",
+    ]
+
+
+def test_add_turns_to_finished_session_is_409(client: TestClient, repo: FakeRepository) -> None:
+    created = client.post("/api/v1/sessions", json={"track_id": str(TRADING.id)}).json()
+    owner, session = repo.sessions[uuid.UUID(created["id"])]
+    repo.sessions[session.id] = (owner, session.model_copy(update={"status": "completed"}))
+
+    response = client.post(
+        f"/api/v1/sessions/{created['id']}/turns",
+        json={"turns": [{"speaker": "candidate", "content": "late"}]},
+    )
+
+    assert response.status_code == 409
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"turns": []},
+        {"turns": [{"speaker": "candidate", "content": ""}]},
+        {"turns": [{"speaker": "narrator", "content": "x"}]},
+    ],
+)
+def test_add_turns_validates_payload(client: TestClient, payload: dict) -> None:
+    created = client.post("/api/v1/sessions", json={"track_id": str(TRADING.id)}).json()
+
+    response = client.post(f"/api/v1/sessions/{created['id']}/turns", json=payload)
+
+    assert response.status_code == 422
