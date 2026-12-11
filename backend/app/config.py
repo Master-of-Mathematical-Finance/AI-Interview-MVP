@@ -1,7 +1,7 @@
 from functools import lru_cache
 from typing import Annotated, Literal
 
-from pydantic import field_validator
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
@@ -20,6 +20,13 @@ class Settings(BaseSettings):
     supabase_jwt_audience: str = "authenticated"
     # Comma-separated in the environment: ALLOWED_EMAIL_DOMAINS=mail.utoronto.ca,utoronto.ca
     allowed_email_domains: Annotated[list[str], NoDecode] = ["mail.utoronto.ca", "utoronto.ca"]
+
+    # OpenAI: the API key stays on the server; browsers get short-lived client secrets.
+    openai_api_key: SecretStr | None = None
+    openai_base_url: str = "https://api.openai.com/v1"
+    realtime_model: str = "gpt-realtime-2.1"
+    realtime_voice: str = "marin"
+    realtime_secret_ttl_seconds: int = 600
 
     @field_validator("allowed_email_domains", mode="before")
     @classmethod
