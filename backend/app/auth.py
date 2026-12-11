@@ -21,6 +21,8 @@ from app.config import Settings
 
 # Supabase signs with asymmetric keys; never accept shared-secret (HS*) tokens here.
 ALLOWED_ALGORITHMS = ["ES256", "RS256", "EdDSA"]
+# Tolerate small clock differences between Supabase Auth and this server.
+CLOCK_SKEW_SECONDS = 30
 
 SigningKeyResolver = Callable[[str], Any]
 
@@ -85,10 +87,19 @@ def current_user(
             audience=settings.supabase_jwt_audience,
             issuer=f"{settings.supabase_url.rstrip('/')}/auth/v1",
             options={"require": ["exp", "sub", "aud", "iss"]},
+            leeway=CLOCK_SKEW_SECONDS,
         )
         user_id = uuid.UUID(claims["sub"])
     except (jwt.PyJWTError, ValueError, KeyError) as exc:
         raise _unauthorized("Invalid or expired token") from exc
+
+    if claims.get("role") != "authenticated":
+        raise _unauthorized("Invalid or expired token")
+    if claims.get("is_anonymous") is True:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Sign in with your University of Toronto email",
+        )
 
     email = claims.get("email")
     if not isinstance(email, str) or not email_domain_allowed(

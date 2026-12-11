@@ -30,6 +30,10 @@ class FakeRepository:
         self.feedback: dict[uuid.UUID, Feedback] = {}
         self.reference_answers: dict[uuid.UUID, tuple[str | None, list[str]]] = {}
         self.session_questions: dict[uuid.UUID, list[uuid.UUID]] = {}
+        self.events: list[str] = []
+
+    async def release(self) -> None:
+        self.events.append("release")
 
     async def list_tracks(self) -> list[Track]:
         return sorted(self.tracks, key=lambda t: t.name)

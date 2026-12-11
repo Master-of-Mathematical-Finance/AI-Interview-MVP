@@ -81,6 +81,7 @@ async def create_realtime_secret(
         raise HTTPException(status.HTTP_409_CONFLICT, detail="Session is no longer active")
 
     material = await repo.get_interview_material(session_id=session.id)
+    await repo.release()
     instructions = build_instructions(material)
     try:
         secret, expires_at, model = await realtime.create_client_secret(instructions)
@@ -128,6 +129,7 @@ async def complete_session(
         await repo.set_session_status(session_id=session.id, status="completed")
 
     material = await repo.get_scoring_material(session_id=session.id)
+    await repo.release()
     try:
         draft = await scorer.score(material, transcript)
     except ScoringUnavailableError as exc:

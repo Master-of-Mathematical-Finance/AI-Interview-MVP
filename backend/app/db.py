@@ -17,10 +17,21 @@ from sqlalchemy.ext.asyncio import (
 
 from app.config import Settings
 
+# Sized for Supabase's Session pooler (port 5432), where every pooled connection
+# holds a server connection and small projects allow only ~15-20 clients in total:
+# keep workers x (POOL_SIZE + MAX_OVERFLOW) below the pooler's pool size.
+POOL_SIZE = 3
+MAX_OVERFLOW = 2
+POOL_RECYCLE_SECONDS = 1800
+
 
 def create_engine(settings: Settings) -> AsyncEngine:
     return create_async_engine(
-        settings.database_url, pool_size=5, max_overflow=5, pool_pre_ping=True
+        settings.database_url,
+        pool_size=POOL_SIZE,
+        max_overflow=MAX_OVERFLOW,
+        pool_recycle=POOL_RECYCLE_SECONDS,
+        pool_pre_ping=True,
     )
 
 

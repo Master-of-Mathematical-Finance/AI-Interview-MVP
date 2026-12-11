@@ -144,3 +144,23 @@ def test_default_resolver_uses_project_jwks_url() -> None:
     from app.auth import jwks_url
 
     assert jwks_url(SUPABASE_URL + "/") == f"{ISSUER}/.well-known/jwks.json"
+
+
+def test_small_clock_skew_is_tolerated(auth_client: TestClient) -> None:
+    # Issued 10 s "in the future" by an auth server whose clock runs ahead.
+    now = int(time.time())
+    token = make_token(iat=now + 10, nbf=now + 10)
+
+    assert auth_client.get("/api/v1/me", headers=bearer(token)).status_code == 200
+
+
+def test_anonymous_user_is_403(auth_client: TestClient) -> None:
+    token = make_token(is_anonymous=True)
+
+    assert auth_client.get("/api/v1/me", headers=bearer(token)).status_code == 403
+
+
+def test_token_without_authenticated_role_is_401(auth_client: TestClient) -> None:
+    token = make_token(role="anon")
+
+    assert auth_client.get("/api/v1/me", headers=bearer(token)).status_code == 401
