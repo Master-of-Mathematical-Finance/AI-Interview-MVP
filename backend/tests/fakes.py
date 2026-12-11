@@ -3,7 +3,7 @@
 import uuid
 from datetime import UTC, datetime
 
-from app.schemas import Question, Session, SessionMode, Track, TurnIn
+from app.schemas import InterviewMaterial, Question, Session, SessionMode, Track, TurnIn
 
 
 class FakeRepository:
@@ -52,3 +52,9 @@ class FakeRepository:
     async def add_turns(self, *, session_id: uuid.UUID, turns: list[TurnIn]) -> int:
         self.turns[session_id].extend(turns)
         return len(turns)
+
+    async def get_interview_material(self, *, session_id: uuid.UUID) -> InterviewMaterial:
+        _, session = self.sessions[session_id]
+        track = next(t for t in self.tracks if t.id == session.track_id)
+        questions = [q for q, slugs in self.questions if track.slug in slugs]
+        return InterviewMaterial(track=track, questions=questions)

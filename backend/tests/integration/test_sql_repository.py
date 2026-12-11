@@ -55,3 +55,18 @@ async def test_session_lifecycle_and_ownership(db: AsyncSession, repo: SqlReposi
         ],
     )
     assert count == 2
+
+
+async def test_interview_material_has_track_questions_in_order(
+    db: AsyncSession, repo: SqlRepository
+) -> None:
+    alice = await make_user(db, "alice@mail.utoronto.ca")
+    trading = next(t for t in await repo.list_tracks() if t.slug == "trading")
+    session = await repo.create_session(user_id=alice, track_id=trading.id, mode="voice")
+
+    material = await repo.get_interview_material(session_id=session.id)
+
+    assert material.track == trading
+    expected = await repo.list_questions(track_slug="trading", topic=None, difficulty=None)
+    assert {q.id for q in material.questions} == {q.id for q in expected}
+    assert 0 < len(material.questions) <= 5

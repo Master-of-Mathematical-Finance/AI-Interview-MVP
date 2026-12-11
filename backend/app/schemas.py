@@ -60,3 +60,16 @@ class TurnsCreate(BaseModel):
 
 class TurnsCreated(BaseModel):
     count: int
+
+
+class InterviewMaterial(BaseModel):
+    """What the interviewer is told about a session: its track and questions."""
+
+    track: Track
+    questions: list[Question]
+
+
+class RealtimeSecret(BaseModel):
+    client_secret: str
+    expires_at: int
+    model: str

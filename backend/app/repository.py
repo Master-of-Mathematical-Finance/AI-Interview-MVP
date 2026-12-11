@@ -8,7 +8,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_db
-from app.schemas import Question, Session, SessionMode, Track, TurnIn
+from app.schemas import InterviewMaterial, Question, Session, SessionMode, Track, TurnIn
 
 
 class Repository(Protocol):
@@ -27,6 +27,8 @@ class Repository(Protocol):
     async def get_session(self, *, user_id: uuid.UUID, session_id: uuid.UUID) -> Session | None: ...
 
     async def add_turns(self, *, session_id: uuid.UUID, turns: list[TurnIn]) -> int: ...
+
+    async def get_interview_material(self, *, session_id: uuid.UUID) -> InterviewMaterial: ...
 
 
 SESSION_COLUMNS = "id, track_id, mode::text, status::text, started_at, ended_at"
@@ -123,6 +125,45 @@ class SqlRepository:
         )
         await self.db.commit()
         return len(turns)
+
+    async def get_interview_material(self, *, session_id: uuid.UUID) -> InterviewMaterial:
+        track_row = (
+            (
+                await self.db.execute(
+                    text(
+                        """
+                    select t.id, t.slug, t.name, t.kind, t.description
+                    from public.interview_sessions s
+                    join public.tracks t on t.id = s.track_id
+                    where s.id = :session_id
+                    """
+                    ),
+                    {"session_id": session_id},
+                )
+            )
+            .mappings()
+            .one()
+        )
+        question_rows = await self.db.execute(
+            text(
+                """
+                select q.id, q.topic, q.difficulty, q.prompt
+                from public.track_questions tq
+                join public.questions q on q.id = tq.question_id
+                where tq.track_id = :track_id
+                order by tq.position, q.id
+                limit :limit
+                """
+            ),
+            {"track_id": track_row["id"], "limit": MAX_INTERVIEW_QUESTIONS},
+        )
+        return InterviewMaterial(
+            track=Track.model_validate(track_row),
+            questions=[Question.model_validate(row) for row in question_rows.mappings()],
+        )
+
+
+MAX_INTERVIEW_QUESTIONS = 5
 
 
 def get_repository(db: Annotated[AsyncSession, Depends(get_db)]) -> Repository:

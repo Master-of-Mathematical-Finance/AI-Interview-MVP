@@ -3,8 +3,10 @@ import uuid
 from fastapi import APIRouter, HTTPException, status
 
 from app.auth import CurrentUser, CurrentUserDep
+from app.interviewer import build_instructions
+from app.realtime import RealtimeClientDep, RealtimeUnavailableError, RealtimeUpstreamError
 from app.repository import Repository, RepositoryDep
-from app.schemas import Session, SessionCreate, TurnsCreate, TurnsCreated
+from app.schemas import RealtimeSecret, Session, SessionCreate, TurnsCreate, TurnsCreated
 
 router = APIRouter(prefix="/api/v1/sessions", tags=["sessions"])
 
@@ -38,3 +40,31 @@ async def add_turns(
         raise HTTPException(status.HTTP_409_CONFLICT, detail="Session is no longer active")
     count = await repo.add_turns(session_id=session.id, turns=body.turns)
     return TurnsCreated(count=count)
+
+
+@router.post("/{session_id}/realtime-secret", status_code=status.HTTP_201_CREATED)
+async def create_realtime_secret(
+    session_id: uuid.UUID,
+    user: CurrentUserDep,
+    repo: RepositoryDep,
+    realtime: RealtimeClientDep,
+) -> RealtimeSecret:
+    session = await owned_session(repo, user, session_id)
+    if session.status != "active":
+        raise HTTPException(status.HTTP_409_CONFLICT, detail="Session is no longer active")
+
+    material = await repo.get_interview_material(session_id=session.id)
+    try:
+        secret, expires_at, model = await realtime.create_client_secret(
+            build_instructions(material)
+        )
+    except RealtimeUnavailableError as exc:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, detail="Voice interviews are not configured"
+        ) from exc
+    except RealtimeUpstreamError as exc:
+        raise HTTPException(
+            status.HTTP_502_BAD_GATEWAY, detail="Could not start the voice interviewer"
+        ) from exc
+
+    return RealtimeSecret(client_secret=secret, expires_at=expires_at, model=model)
