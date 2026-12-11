@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 SessionMode = Literal["voice", "text"]
 SessionStatus = Literal["active", "completed", "scored", "failed"]
@@ -32,9 +32,22 @@ class Question(BaseModel):
     prompt: str
 
 
+MAX_DRILL_QUESTIONS = 5
+
+
+def _unique(ids: list[uuid.UUID]) -> list[uuid.UUID]:
+    if len(set(ids)) != len(ids):
+        raise ValueError("question_ids must not repeat")
+    return ids
+
+
 class SessionCreate(BaseModel):
     track_id: uuid.UUID
     mode: SessionMode = "voice"
+    # A focused drill on these questions, in this order. Empty: the track's default set.
+    question_ids: Annotated[
+        list[uuid.UUID], Field(max_length=MAX_DRILL_QUESTIONS), AfterValidator(_unique)
+    ] = []
 
 
 class Session(BaseModel):
@@ -46,6 +59,7 @@ class Session(BaseModel):
     status: SessionStatus
     started_at: datetime
     ended_at: datetime | None
+    question_ids: list[uuid.UUID] = []
 
 
 class TurnIn(BaseModel):

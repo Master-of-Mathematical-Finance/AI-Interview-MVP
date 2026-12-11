@@ -36,8 +36,17 @@ class Repository(Protocol):
 
     async def track_exists(self, track_id: uuid.UUID) -> bool: ...
 
+    async def questions_in_track(
+        self, *, track_id: uuid.UUID, question_ids: list[uuid.UUID]
+    ) -> bool: ...
+
     async def create_session(
-        self, *, user_id: uuid.UUID, track_id: uuid.UUID, mode: SessionMode
+        self,
+        *,
+        user_id: uuid.UUID,
+        track_id: uuid.UUID,
+        mode: SessionMode,
+        question_ids: list[uuid.UUID] | None = None,
     ) -> Session: ...
 
     async def get_session(self, *, user_id: uuid.UUID, session_id: uuid.UUID) -> Session | None: ...
@@ -63,7 +72,14 @@ class Repository(Protocol):
     async def get_progress(self, *, user_id: uuid.UUID) -> Progress: ...
 
 
-SESSION_COLUMNS = "id, track_id, mode::text, status::text, started_at, ended_at"
+SESSION_COLUMNS = """
+    id, track_id, mode::text, status::text, started_at, ended_at,
+    coalesce(
+      (select array_agg(sq.question_id order by sq.position)
+       from public.session_questions sq where sq.session_id = interview_sessions.id),
+      '{}'
+    ) as question_ids
+"""
 FEEDBACK_COLUMNS = (
     "session_id, overall_score::float as overall_score, summary, question_scores, "
     "next_steps, model, created_at"
@@ -111,21 +127,55 @@ class SqlRepository:
         )
         return bool(result.scalar())
 
+    async def questions_in_track(
+        self, *, track_id: uuid.UUID, question_ids: list[uuid.UUID]
+    ) -> bool:
+        result = await self.db.execute(
+            text(
+                """
+                select count(*) from public.track_questions
+                where track_id = :track_id and question_id = any(:ids)
+                """
+            ),
+            {"track_id": track_id, "ids": question_ids},
+        )
+        return result.scalar() == len(set(question_ids))
+
     async def create_session(
-        self, *, user_id: uuid.UUID, track_id: uuid.UUID, mode: SessionMode
+        self,
+        *,
+        user_id: uuid.UUID,
+        track_id: uuid.UUID,
+        mode: SessionMode,
+        question_ids: list[uuid.UUID] | None = None,
     ) -> Session:
         result = await self.db.execute(
             text(
-                f"""
+                """
                 insert into public.interview_sessions (user_id, track_id, mode)
                 values (:user_id, :track_id, cast(:mode as public.session_mode))
-                returning {SESSION_COLUMNS}
+                returning id
                 """
             ),
             {"user_id": user_id, "track_id": track_id, "mode": mode},
         )
-        session = Session.model_validate(result.mappings().one())
+        session_id = result.scalar_one()
+        if question_ids:
+            await self.db.execute(
+                text(
+                    """
+                    insert into public.session_questions (session_id, question_id, position)
+                    values (:session_id, :question_id, :position)
+                    """
+                ),
+                [
+                    {"session_id": session_id, "question_id": qid, "position": i}
+                    for i, qid in enumerate(question_ids)
+                ],
+            )
+        session = await self.get_session(user_id=user_id, session_id=session_id)
         await self.db.commit()
+        assert session is not None
         return session
 
     async def get_session(self, *, user_id: uuid.UUID, session_id: uuid.UUID) -> Session | None:
@@ -180,19 +230,33 @@ class SqlRepository:
             .mappings()
             .one()
         )
-        # The interviewer and the scorer must see the same questions, in the same order.
+        # The interviewer and the scorer must see the same questions, in the same order:
+        # the drill's chosen questions if it has any, otherwise the track's default set.
         question_rows = await self.db.execute(
             text(
                 """
+                with chosen as (
+                  select sq.question_id, sq.position
+                  from public.session_questions sq where sq.session_id = :session_id
+                ),
+                picked as (
+                  select question_id, position from chosen
+                  union all
+                  select tq.question_id, tq.position from public.track_questions tq
+                  where tq.track_id = :track_id and not exists (select 1 from chosen)
+                )
                 select q.id, q.topic, q.difficulty, q.prompt, q.reference_answer, q.rubric
-                from public.track_questions tq
-                join public.questions q on q.id = tq.question_id
-                where tq.track_id = :track_id
-                order by tq.position, q.id
+                from picked p
+                join public.questions q on q.id = p.question_id
+                order by p.position, q.id
                 limit :limit
                 """
             ),
-            {"track_id": track_row["id"], "limit": MAX_INTERVIEW_QUESTIONS},
+            {
+                "session_id": session_id,
+                "track_id": track_row["id"],
+                "limit": MAX_INTERVIEW_QUESTIONS,
+            },
         )
         return Track.model_validate(track_row), list(question_rows.mappings())
 
