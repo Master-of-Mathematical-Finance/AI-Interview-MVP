@@ -1,11 +1,11 @@
 ---
 name: superday-workflow
-description: The required development workflow for the Superday (AI-Interview-MVP) repo. Use before starting any feature, fix, refactor, migration, or config change in this repository, and whenever opening issues, branching, committing, pushing, opening pull requests, or responding to PR review. Covers issue-first planning, separate frontend/backend issues and PRs, branch naming, regular pushes, unit tests per acceptance criterion, CI, and the OpenAI Codex review that every PR must pass before a human merges it.
+description: The required development workflow for the Superday (AI-Interview-MVP) repo. Use before starting any feature, fix, refactor, migration, or config change in this repository, and whenever opening issues, branching, committing, pushing, opening pull requests, or responding to PR review. Covers issue-first planning, separate frontend/backend issues and PRs, branch naming, regular pushes, unit tests per acceptance criterion, CI, and the Claude Sonnet review that every PR must pass before a human merges it.
 ---
 
 # Superday development workflow
 
-Every change in this repo goes **issue → branch → tested commits → PR → CI + Codex review → human merge**. Nothing lands on `main` any other way.
+Every change in this repo goes **issue → branch → tested commits → PR → CI + Sonnet review → human merge**. Nothing lands on `main` any other way.
 
 Repo: `master-of-mathematical-finance/ai-interview-mvp`. In cloud sessions only `gh api` (REST) works; `gh pr` and `gh issue` are refused. Shorthand below: `R=repos/master-of-mathematical-finance/ai-interview-mvp`.
 
@@ -13,7 +13,7 @@ Repo: `master-of-mathematical-finance/ai-interview-mvp`. In cloud sessions only 
 
 - **Never commit on, or push to, `main`.** The `.claude/hooks/block-main-push.sh` hook enforces this because GitHub branch protection is not available on this plan. Do not work around the hook.
 - **Frontend and backend are always separate.** A single issue or PR touches either `frontend/**` or `backend/**`, never both. Database migrations (`supabase/**`) and tooling (`.github/**`, `.claude/**`, `docs/**`) are `infra`. If a feature needs both sides, open two issues and two PRs, and land the backend first (the API contract is the dependency).
-- **Claude never approves or merges a PR.** The human owner merges once CI is green and the Codex review is addressed.
+- **Claude never approves or merges a PR.** The human owner merges once CI is green and the Sonnet review is addressed.
 - **No PR without tests.** Each acceptance criterion maps to at least one unit test.
 
 ## 1. Issue first
@@ -70,8 +70,8 @@ The body follows `.github/pull_request_template.md`: `Closes #<issue>`, what cha
 
 ## 6. Review by a different model
 
-- `.github/workflows/codex-review.yml` runs OpenAI Codex on every PR update and posts its review as a PR comment. CI runs in `.github/workflows/ci.yml`.
-- When the review or CI arrives, use the `pr-address-feedback` skill: for each Codex finding, either fix it (new commit, push) or reply with the reason it doesn't apply. Never skip, disable, or delete a test to get CI green.
+- `.github/workflows/ai-review.yml` runs Claude Sonnet (`claude-sonnet-5-5`, a different model from the one writing code) on every PR update via `anthropics/claude-code-action`, and it posts its review as a PR comment marked `<!-- ai-review -->`. The prompt is `.github/review/review-prompt.md`. To change the reviewer model, edit `REVIEW_MODEL` in that workflow. CI runs in `.github/workflows/ci.yml`.
+- When the review or CI arrives, use the `pr-address-feedback` skill: for each review finding, either fix it (new commit, push) or reply with the reason it doesn't apply. Never skip, disable, or delete a test to get CI green.
 - When CI is green and every finding is addressed, tell the user the PR is ready to merge. Stop there.
 
 ## 7. After merge

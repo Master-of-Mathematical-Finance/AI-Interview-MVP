@@ -1,7 +1,7 @@
-name: Codex PR review
+name: AI PR review
 
-# Every PR is reviewed by OpenAI Codex, a different model from the one that
-# writes the code. Needs the OPENAI_API_KEY repository secret.
+# Every PR is reviewed by Claude Sonnet, a different model from the one that
+# writes the code. Needs the ANTHROPIC_API_KEY repository secret.
 
 on:
   pull_request:
@@ -11,22 +11,26 @@ permissions:
   contents: read
   pull-requests: write
   issues: read
+  id-token: write
 
 concurrency:
-  group: codex-review-${{ github.event.pull_request.number }}
+  group: ai-review-${{ github.event.pull_request.number }}
   cancel-in-progress: true
+
+env:
+  REVIEW_MODEL: claude-sonnet-5-5
 
 jobs:
   review:
     if: github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     steps:
-      - name: Check for OPENAI_API_KEY
+      - name: Check for ANTHROPIC_API_KEY
         env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
-          if [ -z "$OPENAI_API_KEY" ]; then
-            echo "::error::Add the OPENAI_API_KEY repository secret (Settings > Secrets and variables > Actions) to enable Codex review."
+          if [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo "::error::Add the ANTHROPIC_API_KEY repository secret (Settings > Secrets and variables > Actions) to enable AI review."
             exit 1
           fi
 
@@ -36,6 +40,7 @@ jobs:
           fetch-depth: 0
 
       - name: Build review prompt
+        id: prompt
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -45,10 +50,12 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           git fetch --no-tags origin "$BASE_SHA"
+          f="$RUNNER_TEMP/review-prompt.md"
           {
-            cat .github/codex/review-prompt.md
+            cat .github/review/review-prompt.md
             echo
             echo "## Pull request #$PR_NUMBER: $PR_TITLE"
+            echo "Repository: ${{ github.repository }}"
             echo "Base commit: $BASE_SHA"
             echo "Head commit: $HEAD_SHA"
             echo
@@ -59,29 +66,20 @@ jobs:
               echo "### Linked issue #$n"
               gh api "repos/${{ github.repository }}/issues/$n" --jq '"Title: " + .title + "\n\n" + (.body // "")' || true
             done
-          } > "$RUNNER_TEMP/codex-prompt.md"
+          } > "$f"
+          {
+            echo 'text<<PROMPT_EOF'
+            cat "$f"
+            echo 'PROMPT_EOF'
+          } >> "$GITHUB_OUTPUT"
 
-      - name: Run Codex review
-        id: codex
-        uses: openai/codex-action@v1
+      - name: Claude Sonnet review
+        uses: anthropics/claude-code-action@v1
         with:
-          openai-api-key: ${{ secrets.OPENAI_API_KEY }}
-          prompt-file: ${{ runner.temp }}/codex-prompt.md
-          sandbox: read-only
-          safety-strategy: drop-sudo
-
-      - name: Post review comment
-        if: steps.codex.outputs.final-message != ''
-        uses: actions/github-script@v7
-        env:
-          REVIEW: ${{ steps.codex.outputs.final-message }}
-        with:
-          script: |
-            const marker = '<!-- codex-review -->';
-            const body = `${marker}\n## Codex review (${context.payload.pull_request.head.sha.slice(0, 7)})\n\n${process.env.REVIEW}`;
-            await github.rest.issues.createComment({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: context.payload.pull_request.number,
-              body,
-            });
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          github_token: ${{ github.token }}
+          prompt: ${{ steps.prompt.outputs.text }}
+          claude_args: >-
+            --model ${{ env.REVIEW_MODEL }}
+            --max-turns 30
+            --allowedTools "Read,Glob,Grep,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),mcp__github_inline_comment__create_inline_comment"

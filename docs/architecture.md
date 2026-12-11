@@ -71,10 +71,10 @@ frontend/   Next.js app, Vitest + React Testing Library
 backend/    FastAPI app, pytest + httpx, ruff
 supabase/   config.toml, migrations/, seed.sql
 docs/       architecture and decision records
-.github/    CI, Codex review, issue and PR templates
+.github/    CI, AI review, issue and PR templates
 .claude/    skills (including superday-workflow) and hooks
 ```
 
 ## Development workflow
 
-See `.claude/skills/superday-workflow/SKILL.md`: issue first, separate frontend and backend PRs, unit tests per acceptance criterion, CI, and an OpenAI Codex review on every PR before a human merges. `main` is guarded locally by `.claude/hooks/block-main-push.sh` because GitHub branch protection is not available on this plan.
+See `.claude/skills/superday-workflow/SKILL.md`: issue first, separate frontend and backend PRs, unit tests per acceptance criterion, CI, and a Claude Sonnet review on every PR (`.github/workflows/ai-review.yml`) before a human merges. `main` is guarded locally by `.claude/hooks/block-main-push.sh` because GitHub branch protection is not available on this plan.
