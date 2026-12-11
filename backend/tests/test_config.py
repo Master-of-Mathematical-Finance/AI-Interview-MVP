@@ -84,3 +84,36 @@ def test_sslmode_becomes_asyncpg_ssl_and_keeps_other_params(
         "postgresql+asyncpg://postgres:p%40ss@db.abc.supabase.co:5432/postgres"
         "?ssl=require&application_name=superday"
     )
+
+
+def test_engine_fits_the_supabase_session_pooler() -> None:
+    from app.db import create_engine
+
+    engine = create_engine(Settings(_env_file=None))
+
+    assert engine.pool.size() == 3
+    assert engine.pool._max_overflow == 2
+    assert engine.pool._recycle == 1800
+    assert engine.pool._pre_ping is True
+
+
+def test_engine_is_disposed_on_shutdown(monkeypatch: pytest.MonkeyPatch) -> None:
+    from fastapi.testclient import TestClient
+    from sqlalchemy.ext.asyncio import AsyncEngine
+
+    from app.main import create_app
+
+    disposed: list[bool] = []
+    original = AsyncEngine.dispose
+
+    async def dispose(self: AsyncEngine, *args: object, **kwargs: object) -> None:
+        disposed.append(True)
+        await original(self, *args, **kwargs)
+
+    monkeypatch.setattr(AsyncEngine, "dispose", dispose)
+    app = create_app(Settings(_env_file=None, environment="test"))
+
+    with TestClient(app):
+        assert disposed == []
+
+    assert disposed == [True]

@@ -122,6 +122,26 @@ async def test_calls_openai_with_server_built_session(repo: FakeRepository) -> N
     assert "Trading" in body["session"]["instructions"]
 
 
+async def test_ends_db_transaction_before_calling_openai(repo: FakeRepository) -> None:
+    recorder = Recorder(ok_response())
+    session_id = await start_session(repo)
+
+    def call(request: httpx.Request) -> httpx.Response:
+        repo.events.append("upstream")
+        return recorder(request)
+
+    client = build_client(repo, recorder)
+    settings = client.app.state.settings
+    client.app.dependency_overrides[get_realtime_client] = lambda: RealtimeClient(
+        settings, transport=httpx.MockTransport(call)
+    )
+
+    response = client.post(f"/api/v1/sessions/{session_id}/realtime-secret")
+
+    assert response.status_code == 201
+    assert repo.events == ["release", "upstream"]
+
+
 async def test_other_users_session_is_404(repo: FakeRepository) -> None:
     recorder = Recorder(ok_response())
     session_id = await start_session(repo, user=ALICE)

@@ -28,6 +28,14 @@ from app.schemas import (
 
 
 class Repository(Protocol):
+    async def release(self) -> None:
+        """End the current transaction so its connection returns to the pool.
+
+        Call before slow external calls (OpenAI), so a request never holds a
+        database connection idle in a transaction while it waits.
+        """
+        ...
+
     async def list_tracks(self) -> list[Track]: ...
 
     async def list_questions(
@@ -89,6 +97,9 @@ FEEDBACK_COLUMNS = (
 class SqlRepository:
     def __init__(self, db: AsyncSession) -> None:
         self.db = db
+
+    async def release(self) -> None:
+        await self.db.commit()
 
     async def list_tracks(self) -> list[Track]:
         rows = await self.db.execute(

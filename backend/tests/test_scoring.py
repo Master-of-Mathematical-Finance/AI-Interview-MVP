@@ -116,6 +116,26 @@ async def test_complete_scores_and_stores_feedback(repo: FakeRepository) -> None
     assert repo.sessions[session_id][1].ended_at is not None
 
 
+async def test_ends_db_transaction_before_scoring_call(repo: FakeRepository) -> None:
+    upstream = Upstream(responses_api_reply(model_output()))
+    session_id = await session_with_transcript(repo)
+
+    def call(request: httpx.Request) -> httpx.Response:
+        repo.events.append("upstream")
+        return upstream(request)
+
+    client = client_for(repo, upstream)
+    settings = client.app.state.settings
+    client.app.dependency_overrides[get_scoring_client] = lambda: ScoringClient(
+        settings, transport=httpx.MockTransport(call)
+    )
+
+    response = client.post(f"/api/v1/sessions/{session_id}/complete")
+
+    assert response.status_code == 200
+    assert repo.events == ["release", "upstream"]
+
+
 async def test_scoring_request_uses_strict_schema_and_reference_answers(
     repo: FakeRepository,
 ) -> None:
