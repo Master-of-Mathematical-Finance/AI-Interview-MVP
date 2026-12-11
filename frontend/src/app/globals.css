@@ -692,3 +692,371 @@ select.input {
   font-weight: 650;
   color: var(--text-muted);
 }
+
+/* Main navigation in the ink header */
+
+.app-header__start {
+  display: flex;
+  align-items: center;
+  gap: var(--space-5);
+  min-width: 0;
+}
+
+.app-nav {
+  display: flex;
+  gap: var(--space-1);
+}
+
+.app-nav__link {
+  padding: 0.375rem 0.625rem;
+  border-radius: var(--radius-small);
+  color: var(--ink-text-muted);
+  font-weight: 600;
+  font-size: 0.9375rem;
+  text-decoration: none;
+}
+
+.app-nav__link:hover {
+  color: var(--ink-text);
+  background: var(--ink-raised);
+}
+
+.app-nav__link[aria-current="page"] {
+  color: var(--ink-text);
+  text-decoration: underline;
+  text-underline-offset: 0.4em;
+  text-decoration-thickness: 2px;
+}
+
+@media (max-width: 40rem) {
+  .app-header__user {
+    display: none;
+  }
+
+  .app-header__start {
+    gap: var(--space-2);
+  }
+
+  .app-header__inner {
+    gap: var(--space-2);
+    padding-inline: var(--space-4);
+  }
+
+  .app-nav {
+    gap: 0;
+  }
+
+  .app-nav__link {
+    padding-inline: 0.5rem;
+  }
+
+  .app-header .button--on-ink {
+    padding-inline: 0.625rem;
+  }
+}
+
+/* Feedback */
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.waiting {
+  justify-items: start;
+}
+
+.waiting p {
+  margin: 0;
+}
+
+.report {
+  display: grid;
+  gap: var(--space-6);
+}
+
+.report__section {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.report__label {
+  font-size: 0.9375rem;
+  color: var(--text-muted);
+}
+
+.report__overall {
+  gap: var(--space-3);
+}
+
+.score-hero {
+  margin: 0;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.score-hero__value {
+  font-size: 3rem;
+  font-weight: 750;
+  line-height: 1;
+  letter-spacing: -0.02em;
+}
+
+.score-hero__max,
+.score-card__max {
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.report__summary {
+  margin: 0;
+  max-width: 65ch;
+}
+
+.report__meta {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.score-list {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+}
+
+.score-card {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-5);
+}
+
+.score-card + .score-card {
+  border-top: 1px solid var(--rule);
+}
+
+.score-card__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.score-card__score {
+  font-size: 1.25rem;
+  font-weight: 700;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.score-card__max {
+  font-size: 0.875rem;
+}
+
+.score-card__notes {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--space-2) var(--space-4);
+  margin: 0;
+}
+
+.score-card__notes dt {
+  font-weight: 600;
+  font-size: 0.875rem;
+  color: var(--text-muted);
+}
+
+.score-card__notes dd {
+  margin: 0;
+  max-width: 65ch;
+}
+
+.next-steps {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding-left: 1.5rem;
+}
+
+.report__transcript {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-5);
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+}
+
+.report__transcript summary {
+  cursor: pointer;
+  font-weight: 650;
+  color: var(--ink);
+}
+
+.report__transcript[open] summary {
+  margin-bottom: var(--space-4);
+}
+
+@media (max-width: 40rem) {
+  .score-card__notes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Progress */
+
+.progress {
+  display: grid;
+  gap: var(--space-6);
+}
+
+.trend-grid {
+  display: grid;
+  gap: var(--space-4);
+  grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr));
+}
+
+.trend {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: var(--space-4);
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+}
+
+.trend__caption {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.trend__topic {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-weight: 650;
+  color: var(--text);
+}
+
+.trend__topic::before {
+  content: "";
+  width: 0.625rem;
+  height: 0.625rem;
+  border-radius: 2px;
+  background: var(--topic);
+}
+
+.trend__summary {
+  font-size: 0.875rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.trend__plot {
+  position: relative;
+}
+
+.trend__plot svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+.trend__grid {
+  stroke: var(--rule);
+  stroke-width: 1;
+}
+
+.trend__tick,
+.trend__end {
+  font-size: 11px;
+  fill: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.trend__end {
+  font-weight: 650;
+  fill: var(--text);
+}
+
+.trend__line {
+  fill: none;
+  stroke: var(--topic);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.trend__dot {
+  fill: var(--topic);
+  stroke: var(--surface);
+  stroke-width: 2;
+}
+
+.trend__dot[data-active="true"] {
+  r: 5.5;
+}
+
+.trend__hit {
+  fill: transparent;
+}
+
+.trend__tooltip {
+  position: absolute;
+  transform: translate(-50%, calc(-100% - 10px));
+  padding: var(--space-1) var(--space-2);
+  background: var(--ink);
+  color: var(--ink-text);
+  border-radius: var(--radius-small);
+  font-size: 0.8125rem;
+  white-space: nowrap;
+  pointer-events: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.table-scroll {
+  overflow-x: auto;
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+}
+
+.data-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.data-table th,
+.data-table td {
+  padding: var(--space-3) var(--space-4);
+  text-align: left;
+  border-bottom: 1px solid var(--rule);
+  white-space: nowrap;
+}
+
+.data-table thead th {
+  font-size: 0.8125rem;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.data-table tbody tr:last-child > * {
+  border-bottom: 0;
+}
+
+.data-table tbody th {
+  font-weight: 600;
+}
+
+.data-table .num {
+  text-align: right;
+}
