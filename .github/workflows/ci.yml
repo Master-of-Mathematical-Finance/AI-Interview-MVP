@@ -19,6 +19,7 @@ jobs:
     outputs:
       backend: ${{ steps.filter.outputs.backend == 'true' && steps.exists.outputs.backend == 'true' }}
       frontend: ${{ steps.filter.outputs.frontend == 'true' && steps.exists.outputs.frontend == 'true' }}
+      database: ${{ steps.filter.outputs.database }}
     steps:
       - uses: actions/checkout@v4
       - uses: dorny/paths-filter@v3
@@ -27,9 +28,13 @@ jobs:
           filters: |
             backend:
               - 'backend/**'
+              - 'supabase/**'
               - '.github/workflows/ci.yml'
             frontend:
               - 'frontend/**'
+              - '.github/workflows/ci.yml'
+            database:
+              - 'supabase/**'
               - '.github/workflows/ci.yml'
       - id: exists
         run: |
@@ -51,6 +56,18 @@ jobs:
       - run: uv sync --locked
       - run: uv run ruff check .
       - run: uv run ruff format --check .
+      # Integration tests need the Supabase database; start it when the repo has one.
+      - id: supabase
+        run: echo "present=$([ -f ../supabase/config.jsonc ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - if: steps.supabase.outputs.present == 'true'
+        uses: supabase/setup-cli@v1
+        with:
+          version: 3.6.0
+      - if: steps.supabase.outputs.present == 'true'
+        working-directory: .
+        run: |
+          supabase db start
+          echo "TEST_DATABASE_URL=postgresql+asyncpg://postgres:postgres@127.0.0.1:54322/postgres" >> "$GITHUB_ENV"
       - run: uv run pytest
 
   frontend:
@@ -71,3 +88,15 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - run: npm run test
+
+  database:
+    needs: changes
+    if: needs.changes.outputs.database == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 3.6.0
+      - run: supabase db start
+      - run: supabase test db
