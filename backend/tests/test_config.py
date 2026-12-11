@@ -36,3 +36,51 @@ def test_allowed_email_domains_parse_from_comma_list(monkeypatch: pytest.MonkeyP
     settings = Settings(_env_file=None)
 
     assert settings.allowed_email_domains == ["mail.utoronto.ca", "utoronto.ca"]
+
+
+@pytest.mark.parametrize("value", ["", "   "])
+def test_blank_openai_key_counts_as_not_set(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", value)
+
+    settings = Settings(_env_file=None)
+
+    assert settings.openai_api_key is None
+
+
+@pytest.mark.parametrize(
+    ("given", "expected"),
+    [
+        (
+            "postgresql://postgres.abc:pw@aws-0-ca-central-1.pooler.supabase.com:5432/postgres",
+            "postgresql+asyncpg://postgres.abc:pw@aws-0-ca-central-1.pooler.supabase.com:5432/postgres",
+        ),
+        (
+            "postgres://postgres:pw@db.abc.supabase.co:5432/postgres",
+            "postgresql+asyncpg://postgres:pw@db.abc.supabase.co:5432/postgres",
+        ),
+        (
+            "postgresql+asyncpg://postgres:postgres@127.0.0.1:54322/postgres",
+            "postgresql+asyncpg://postgres:postgres@127.0.0.1:54322/postgres",
+        ),
+    ],
+)
+def test_dashboard_connection_strings_use_asyncpg(
+    monkeypatch: pytest.MonkeyPatch, given: str, expected: str
+) -> None:
+    monkeypatch.setenv("DATABASE_URL", given)
+
+    assert Settings(_env_file=None).database_url == expected
+
+
+def test_sslmode_becomes_asyncpg_ssl_and_keeps_other_params(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(
+        "DATABASE_URL",
+        "postgresql://postgres:p%40ss@db.abc.supabase.co:5432/postgres?sslmode=require&application_name=superday",
+    )
+
+    assert Settings(_env_file=None).database_url == (
+        "postgresql+asyncpg://postgres:p%40ss@db.abc.supabase.co:5432/postgres"
+        "?ssl=require&application_name=superday"
+    )

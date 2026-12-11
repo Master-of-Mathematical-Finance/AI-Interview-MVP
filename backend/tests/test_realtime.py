@@ -158,6 +158,27 @@ async def test_missing_api_key_is_503(repo: FakeRepository) -> None:
     assert recorder.requests == []
 
 
+async def test_blank_api_key_from_env_example_is_503_not_502(
+    repo: FakeRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A fresh copy of .env.example has "OPENAI_API_KEY=" with nothing after it.
+    monkeypatch.setenv("OPENAI_API_KEY", "")
+    recorder = Recorder(ok_response())
+    session_id = await start_session(repo)
+    settings = Settings(_env_file=None, environment="test")
+    app = create_app(settings)
+    app.dependency_overrides[get_repository] = lambda: repo
+    app.dependency_overrides[current_user] = lambda: ALICE
+    app.dependency_overrides[get_realtime_client] = lambda: RealtimeClient(
+        settings, transport=httpx.MockTransport(recorder)
+    )
+
+    response = TestClient(app).post(f"/api/v1/sessions/{session_id}/realtime-secret")
+
+    assert response.status_code == 503
+    assert recorder.requests == []
+
+
 async def test_openai_error_is_502_and_hides_details(repo: FakeRepository) -> None:
     recorder = Recorder(httpx.Response(401, json={"error": {"message": f"bad key {API_KEY}"}}))
     session_id = await start_session(repo)
