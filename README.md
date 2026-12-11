@@ -69,6 +69,7 @@ npx supabase@3.6.0 db push --db-url "<session pooler connection string>" --inclu
 **b. Auth settings (dashboard).**
 - **Auth → Emails:** use `supabase/templates/sign-in-code.html` for the confirmation and magic-link emails, and set the OTP expiry to 600 s, so emails carry the 6-digit code.
 - **Auth → Hooks:** turn on the before-user-created hook with `public.hook_before_user_created`, so only UofT addresses can sign up.
+- **Auth → Sign In / Providers → Email:** keep **Confirm email** on (the hosted default). With it off, anyone can sign up with a password as any UofT address and get a session without owning the inbox. Set the email OTP length to 6, to match the sign-in form.
 - **Auth → URL Configuration:** set the site URL to `http://localhost:3000`.
 - **Email sending:** Supabase's built-in email only reaches members of your Supabase organisation, a few per hour. That's enough for testing with your own address. Set up custom SMTP (Auth → Emails → SMTP) before real students sign in.
 
@@ -77,11 +78,13 @@ npx supabase@3.6.0 db push --db-url "<session pooler connection string>" --inclu
 | Variable | Value |
 |---|---|
 | `SUPABASE_URL` | `https://<project-ref>.supabase.co` |
-| `DATABASE_URL` | the Session pooler string from (a); `postgresql://` works as-is |
+| `DATABASE_URL` | the Session pooler string from (a) with `?sslmode=require` added at the end; `postgresql://` works as-is |
 
 **d. `frontend/.env.local`.** Copy `.env.example`, then set `NEXT_PUBLIC_SUPABASE_URL` to `https://<project-ref>.supabase.co` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` to the project's publishable key (`sb_publishable_…`).
 
-Then run steps 2–4 as above; sign-in codes arrive in your real inbox. Superday doesn't use the project's **secret key** (`sb_secret_…`): the backend talks to Postgres directly. Never put the secret key or the database password in the frontend, in a `NEXT_PUBLIC_*` variable, or in git.
+Then run steps 2–4 as above; sign-in codes arrive in your real inbox.
+
+Before real students use it: set up custom SMTP, turn on CAPTCHA (Auth → Attack Protection) so the sign-in form can't be used to spam inboxes, and check **Advisors** in the dashboard after every migration. The browser uses Supabase only for sign-in, so signed-in users get read-only access to their own rows through the Data API and anonymous visitors get none (see `docs/architecture.md`). Superday doesn't use the project's **secret key** (`sb_secret_…`): the backend talks to Postgres directly. Never put the secret key or the database password in the frontend, in a `NEXT_PUBLIC_*` variable, or in git.
 
 ## Environment variables
 

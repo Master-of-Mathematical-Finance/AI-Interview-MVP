@@ -1,5 +1,5 @@
 begin;
-select plan(14);
+select plan(16);
 
 -- Two students and a session each (created as the superuser, before switching role)
 insert into auth.users (id, email) values
@@ -41,9 +41,9 @@ select is(
 select is((select count(*)::int from public.session_turns), 0, 'Alice cannot read Bob''s turns');
 select is((select count(*)::int from public.feedback), 0, 'Alice cannot read Bob''s feedback');
 
-select lives_ok(
+select throws_ok(
   $$insert into public.interview_sessions (track_id) values ((select id from public.tracks limit 1))$$,
-  'Alice can start a session (owner defaults to her)'
+  '42501', null, 'Alice cannot start a session directly (the backend does)'
 );
 select throws_ok(
   $$insert into public.interview_sessions (user_id, track_id)
@@ -51,10 +51,10 @@ select throws_ok(
   '42501', null, 'Alice cannot create a session for Bob'
 );
 
-select lives_ok(
+select throws_ok(
   $$insert into public.session_turns (session_id, speaker, content)
-    values ('a0000000-0000-0000-0000-000000000001', 'candidate', 'My answer')$$,
-  'Alice can add turns to her session'
+    values ('a0000000-0000-0000-0000-000000000001', 'interviewer', 'Fake question')$$,
+  '42501', null, 'Alice cannot add turns directly, even to her own session'
 );
 select throws_ok(
   $$insert into public.session_turns (session_id, speaker, content)
@@ -67,13 +67,21 @@ select throws_ok(
   '42501', null, 'students cannot write their own feedback'
 );
 
-update public.interview_sessions set status = 'completed'
-  where id = 'b0000000-0000-0000-0000-000000000001';
+select throws_ok(
+  $$update public.interview_sessions set status = 'scored'
+    where id = 'a0000000-0000-0000-0000-000000000001'$$,
+  '42501', null, 'Alice cannot mark her own session scored'
+);
+select throws_ok(
+  $$update public.interview_sessions set status = 'completed'
+    where id = 'b0000000-0000-0000-0000-000000000001'$$,
+  '42501', null, 'Alice cannot update Bob''s session'
+);
 reset role;
 select is(
   (select status::text from public.interview_sessions where id = 'b0000000-0000-0000-0000-000000000001'),
   'active',
-  'Alice cannot update Bob''s session'
+  'Bob''s session is unchanged'
 );
 
 select * from finish();
