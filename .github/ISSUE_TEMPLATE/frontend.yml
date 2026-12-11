@@ -1,0 +1,33 @@
+name: Frontend task
+description: A feature, fix or change to the Next.js app in frontend/. Keep frontend and backend work in separate issues.
+title: "[Frontend] "
+labels: ["frontend"]
+body:
+  - type: textarea
+    id: story
+    attributes:
+      label: User story
+      description: Who needs this, what they do, and why.
+      placeholder: As an MMF student preparing for a quant superday, I want ... so that ...
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: Testable checkboxes. Each one becomes at least one unit test.
+      placeholder: |
+        - [ ] ...
+        - [ ] ...
+    validations:
+      required: true
+  - type: textarea
+    id: dependencies
+    attributes:
+      label: Depends on
+      description: Issues or PRs that must land first (for example the backend endpoint a page calls).
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes
+      description: Design brief, API contract, open questions.

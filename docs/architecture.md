@@ -1,0 +1,80 @@
+# Superday architecture
+
+Status: accepted (2026-12-11). Product context lives in [`PRODUCT.md`](../PRODUCT.md).
+
+## Scale assumption
+
+At most about 5 people use the app at the same time. One backend instance, no queue, cache or background workers. Revisit when that changes.
+
+## Overview
+
+```
+Browser (Next.js app)
+  ├─ Supabase Auth (@supabase/ssr) ── login; session JWT in a cookie
+  ├─ WebRTC audio ⇄ OpenAI Realtime (gpt-realtime-2.1) using a short-lived client secret
+  └─ REST + JWT ⇄ FastAPI backend
+                    ├─ verifies the Supabase JWT against Supabase's public signing keys (PyJWT)
+                    ├─ mints Realtime client secrets (POST /v1/realtime/client_secrets)
+                    ├─ scores transcripts (OpenAI Responses API, structured output)
+                    └─ Supabase Postgres (SQLAlchemy 2 async + asyncpg)
+```
+
+## Decisions
+
+| Area | Choice | Why |
+|---|---|---|
+| Frontend | Next.js (App Router, TypeScript) in `frontend/` | Owner's choice. |
+| Backend | FastAPI, Python 3.13, `uv` in `backend/` | Owner's choice; Python suits the quant/scoring logic. |
+| Database | Supabase Postgres, row-level security on user-owned tables | Managed Postgres with auth built in; plenty for 5 users. |
+| Migrations | SQL files in `supabase/migrations/`, applied with the Supabase CLI | One migration system for schema and RLS policies. The backend does not run migrations. |
+| Auth | Supabase Auth, email one-time codes | Owner's choice. Sign-up limited to `@mail.utoronto.ca` and `@utoronto.ca` by default (a before-user-created hook). |
+| Backend auth | FastAPI dependency that verifies the Supabase access token (JWKS, asymmetric keys) | The backend never trusts a user id sent by the browser. |
+| Storage | Supabase Storage, not used in the MVP | Reserved for audio recordings and question images later. |
+| Voice | OpenAI Realtime, speech-to-speech over WebRTC, via `@openai/agents-realtime` (`RealtimeAgent`, `RealtimeSession`) | Lowest latency and natural interruptions. Browser talks to OpenAI directly. |
+| Interviewer control | The backend builds the interviewer instructions from the track and question set and mints the client secret | `OPENAI_API_KEY` never reaches the browser; prompts can't be tampered with client-side. |
+| Transcripts | Frontend posts each finished turn to `POST /api/v1/sessions/{id}/turns`; `POST /api/v1/sessions/{id}/complete` scores the session | Keeps the voice path direct while the backend holds the record. |
+| Scoring | OpenAI Responses API with a JSON schema per rubric, run inside the request | A few seconds per session is acceptable at this scale. |
+| Hosting | Deferred. Likely Vercel (frontend) and Render or Fly (backend) | Not needed until the first deploy. |
+
+Model names come from `@openai/agents-realtime@0.23.2`; check OpenAI's voice agents guide when implementing the voice feature.
+
+## Data model (first migration)
+
+- `profiles`: one row per auth user (display name, program year).
+- `tracks`: role or firm tracks (e.g. trading, quant research, risk, structuring).
+- `questions`: topic, difficulty, prompt, reference answer, rubric.
+- `track_questions`: which questions belong to which track.
+- `interview_sessions`: user, track, mode (voice or text), status, started and ended times.
+- `session_turns`: session, speaker (interviewer or candidate), text, timestamp.
+- `feedback`: session, overall and per-question scores (jsonb), summary, next steps.
+
+Users can read and write only their own sessions, turns and feedback (RLS). Tracks and questions are readable by every signed-in user and written only with the service role.
+
+## API (v1, initial)
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/health` | Liveness. |
+| GET | `/api/v1/tracks` | List tracks. |
+| GET | `/api/v1/questions` | Question bank, filterable by track, topic and difficulty. |
+| POST | `/api/v1/sessions` | Start an interview session. |
+| POST | `/api/v1/sessions/{id}/realtime-secret` | Mint a Realtime client secret with server-built instructions. |
+| POST | `/api/v1/sessions/{id}/turns` | Append transcript turns. |
+| POST | `/api/v1/sessions/{id}/complete` | End the session and score it. |
+| GET | `/api/v1/sessions/{id}/feedback` | Feedback for a session. |
+| GET | `/api/v1/me/progress` | Scores over time. |
+
+## Repository layout
+
+```
+frontend/   Next.js app, Vitest + React Testing Library
+backend/    FastAPI app, pytest + httpx, ruff
+supabase/   config.toml, migrations/, seed.sql
+docs/       architecture and decision records
+.github/    CI, Codex review, issue and PR templates
+.claude/    skills (including superday-workflow) and hooks
+```
+
+## Development workflow
+
+See `.claude/skills/superday-workflow/SKILL.md`: issue first, separate frontend and backend PRs, unit tests per acceptance criterion, CI, and an OpenAI Codex review on every PR before a human merges. `main` is guarded locally by `.claude/hooks/block-main-push.sh` because GitHub branch protection is not available on this plan.
