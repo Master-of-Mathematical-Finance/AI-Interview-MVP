@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useId, useState } from "react";
+import { useId, useState } from "react";
 
 import { MathText } from "@/components/math-text";
 import { ApiError } from "@/lib/api";
@@ -18,45 +18,14 @@ import {
   topicsIn,
 } from "@/lib/catalog";
 import { authedApiFetch } from "@/lib/supabase/authed-fetch";
+import { useLoad } from "@/lib/use-load";
 import { topicStyle } from "@/lib/topics";
-
-type Load<T> =
-  | { state: "loading" }
-  | { state: "error"; error: unknown }
-  | { state: "ready"; data: T };
 
 const defaultApi: ApiCall = (path, init) => authedApiFetch(path, init);
 
 function errorMessage(error: unknown, what: string): string {
   if (error instanceof ApiError && error.status === 401) return error.message;
   return `We couldn't load ${what}. Check your connection and try again.`;
-}
-
-/**
- * Loads `load()` on mount and whenever `key` changes; `retry` reloads. A result
- * is shown only for the request that produced it, so a new request reads as
- * loading without resetting state inside the effect.
- */
-function useLoad<T>(load: () => Promise<T>, key: string) {
-  const [attempt, setAttempt] = useState(0);
-  const request = `${key}#${attempt}`;
-  const [settled, setSettled] = useState<{ request: string; result: Load<T> } | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    load().then(
-      (data) => !cancelled && setSettled({ request, result: { state: "ready", data } }),
-      (error: unknown) => !cancelled && setSettled({ request, result: { state: "error", error } }),
-    );
-    return () => {
-      cancelled = true;
-    };
-    // `load` is rebuilt each render; `request` is what should re-run it.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [request]);
-
-  const result: Load<T> = settled?.request === request ? settled.result : { state: "loading" };
-  return { result, retry: useCallback(() => setAttempt((n) => n + 1), []) };
 }
 
 export function PracticeBoard({ api = defaultApi }: { api?: ApiCall }) {

@@ -1,13 +1,38 @@
 import Link from "next/link";
+import { Suspense } from "react";
 
-export function AppHeader({ children }: { children?: React.ReactNode }) {
+import { AppNav, AppNavLinks } from "./app-nav";
+import { CurrentUserEmail } from "./current-user-email";
+import { SignOutButton } from "./sign-out-button";
+
+/**
+ * The ink shell. `signedIn` adds the main navigation and account actions;
+ * otherwise `children` fill the actions area (e.g. a sign-in link).
+ */
+export function AppHeader({ children, signedIn = false }: { children?: React.ReactNode; signedIn?: boolean }) {
   return (
     <header className="app-header">
       <div className="app-header__inner">
-        <Link href="/" className="wordmark">
-          Superday
-        </Link>
-        {children ? <div className="app-header__actions">{children}</div> : null}
+        <div className="app-header__start">
+          <Link href="/" className="wordmark">
+            Superday
+          </Link>
+          {signedIn && (
+            <Suspense fallback={<AppNavLinks current={null} />}>
+              <AppNav />
+            </Suspense>
+          )}
+        </div>
+        {signedIn ? (
+          <div className="app-header__actions">
+            <Suspense fallback={null}>
+              <CurrentUserEmail />
+            </Suspense>
+            <SignOutButton />
+          </div>
+        ) : children ? (
+          <div className="app-header__actions">{children}</div>
+        ) : null}
       </div>
     </header>
   );
