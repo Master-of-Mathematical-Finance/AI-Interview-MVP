@@ -81,12 +81,25 @@ async def test_returns_short_lived_secret_without_api_key(repo: FakeRepository) 
     response = client.post(f"/api/v1/sessions/{session_id}/realtime-secret")
 
     assert response.status_code == 201
-    assert response.json() == {
-        "client_secret": "ek_test_ephemeral",
-        "expires_at": 1_900_000_000,
-        "model": "gpt-realtime-2.1",
-    }
+    data = response.json()
+    assert data["client_secret"] == "ek_test_ephemeral"
+    assert data["expires_at"] == 1_900_000_000
+    assert data["model"] == "gpt-realtime-2.1"
     assert API_KEY not in response.text
+
+
+async def test_returns_the_instructions_and_voice_sent_to_openai(repo: FakeRepository) -> None:
+    # The browser SDK re-sends these in session.update, so they must match the secret's session.
+    recorder = Recorder(ok_response())
+    client = build_client(repo, recorder)
+    session_id = await start_session(repo)
+
+    data = client.post(f"/api/v1/sessions/{session_id}/realtime-secret").json()
+
+    sent = json.loads(recorder.requests[0].content)["session"]
+    assert data["instructions"] == sent["instructions"]
+    assert "Two heads in a row?" in data["instructions"]
+    assert data["voice"] == sent["audio"]["output"]["voice"] == "marin"
 
 
 async def test_calls_openai_with_server_built_session(repo: FakeRepository) -> None:
