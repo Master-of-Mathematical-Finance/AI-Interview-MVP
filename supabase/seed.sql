@@ -1,6 +1,7 @@
 -- Sample data for local development and tests.
 -- Every question here is a PLACEHOLDER (is_placeholder = true): generic practice
 -- prompts, not vetted MMF content and not tied to any real firm's interviews.
+-- Inline maths in prompts is written as $…$ (KaTeX) for the question bank.
 
 insert into public.tracks (slug, name, kind, description) values
   ('trading', 'Trading', 'role', 'Sales and trading, market-making and options trading interviews.'),
@@ -18,7 +19,7 @@ insert into public.questions (id, topic, difficulty, prompt, reference_answer, r
    '21. Expected number of rolls is 6; by Wald''s identity, with the conditioning on non-6 rolls averaging 3, E = 5 * 3 + 6 = 21.',
    '["Finds expected number of rolls", "Handles conditioning correctly", "Reaches 21"]', true),
   ('00000000-0000-0000-0000-00000000a003', 'stochastic-calculus', 3,
-   'Use Ito''s lemma to find the dynamics of ln(S_t) when S_t follows geometric Brownian motion dS = mu S dt + sigma S dW.',
+   'Use Itô''s lemma to find the dynamics of $\ln S_t$ when $S_t$ follows geometric Brownian motion $dS_t = \mu S_t\,dt + \sigma S_t\,dW_t$.',
    'd ln S = (mu - sigma^2 / 2) dt + sigma dW.',
    '["States Ito''s lemma", "Computes second-order term", "Correct drift adjustment"]', true),
   ('00000000-0000-0000-0000-00000000a004', 'derivatives', 2,
