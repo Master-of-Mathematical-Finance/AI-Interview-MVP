@@ -62,10 +62,9 @@ async def create_realtime_secret(
         raise HTTPException(status.HTTP_409_CONFLICT, detail="Session is no longer active")
 
     material = await repo.get_interview_material(session_id=session.id)
+    instructions = build_instructions(material)
     try:
-        secret, expires_at, model = await realtime.create_client_secret(
-            build_instructions(material)
-        )
+        secret, expires_at, model = await realtime.create_client_secret(instructions)
     except RealtimeUnavailableError as exc:
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE, detail="Voice interviews are not configured"
@@ -75,7 +74,13 @@ async def create_realtime_secret(
             status.HTTP_502_BAD_GATEWAY, detail="Could not start the voice interviewer"
         ) from exc
 
-    return RealtimeSecret(client_secret=secret, expires_at=expires_at, model=model)
+    return RealtimeSecret(
+        client_secret=secret,
+        expires_at=expires_at,
+        model=model,
+        instructions=instructions,
+        voice=realtime.settings.realtime_voice,
+    )
 
 
 @router.post("/{session_id}/complete")
