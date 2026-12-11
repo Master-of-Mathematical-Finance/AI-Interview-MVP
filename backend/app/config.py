@@ -1,8 +1,27 @@
 from functools import lru_cache
 from typing import Annotated, Literal
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+
+def to_asyncpg_url(url: str) -> str:
+    """Accept the Postgres connection string as the Supabase dashboard shows it.
+
+    The dashboard gives ``postgresql://...``; SQLAlchemy needs the asyncpg driver
+    named in the scheme, and asyncpg spells libpq's ``sslmode`` as ``ssl``.
+    """
+    parts = urlsplit(url)
+    if parts.scheme not in ("postgres", "postgresql", "postgresql+asyncpg"):
+        return url
+    query = [
+        ("ssl" if key == "sslmode" else key, value)
+        for key, value in parse_qsl(parts.query, keep_blank_values=True)
+    ]
+    return urlunsplit(
+        ("postgresql+asyncpg", parts.netloc, parts.path, urlencode(query), parts.fragment)
+    )
 
 
 class Settings(BaseSettings):
@@ -28,6 +47,19 @@ class Settings(BaseSettings):
     realtime_voice: str = "marin"
     realtime_secret_ttl_seconds: int = 600
     scoring_model: str = "gpt-5.5"
+
+    @field_validator("database_url")
+    @classmethod
+    def use_asyncpg(cls, value: str) -> str:
+        return to_asyncpg_url(value)
+
+    @field_validator("openai_api_key", mode="before")
+    @classmethod
+    def blank_key_is_unset(cls, value: object) -> object:
+        # A fresh copy of .env.example has "OPENAI_API_KEY=" with nothing after it.
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
 
     @field_validator("allowed_email_domains", mode="before")
     @classmethod
