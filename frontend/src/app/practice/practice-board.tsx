@@ -1,5 +1,6 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useId, useState } from "react";
 
 import { MathText } from "@/components/math-text";
@@ -24,7 +25,7 @@ type Load<T> =
   | { state: "error"; error: unknown }
   | { state: "ready"; data: T };
 
-const defaultApi: ApiCall = (path) => authedApiFetch(path);
+const defaultApi: ApiCall = (path, init) => authedApiFetch(path, init);
 
 function errorMessage(error: unknown, what: string): string {
   if (error instanceof ApiError && error.status === 401) return error.message;
@@ -87,7 +88,10 @@ export function PracticeBoard({ api = defaultApi }: { api?: ApiCall }) {
 
   return (
     <div className="practice">
-      <TrackPicker tracks={list} selected={track.slug} onSelect={setSelected} />
+      <div className="practice__side">
+        <TrackPicker tracks={list} selected={track.slug} onSelect={setSelected} />
+        <StartInterview track={track} api={api} />
+      </div>
       <QuestionBank key={track.slug} track={track} api={api} />
     </div>
   );
@@ -123,6 +127,44 @@ function TrackPicker({
         </label>
       ))}
     </fieldset>
+  );
+}
+
+function StartInterview({ track, api }: { track: Track; api: ApiCall }) {
+  const router = useRouter();
+  const [starting, setStarting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function start() {
+    setStarting(true);
+    setError(null);
+    try {
+      const session = await api<{ id: string }>("/api/v1/sessions", {
+        method: "POST",
+        body: JSON.stringify({ track_id: track.id, mode: "voice" }),
+      });
+      router.push(`/interview/${encodeURIComponent(session.id)}`);
+    } catch (error) {
+      setError(
+        error instanceof ApiError && error.status === 401
+          ? error.message
+          : "We couldn't start the interview. Check your connection and try again.",
+      );
+      setStarting(false);
+    }
+  }
+
+  return (
+    <div className="start-interview">
+      <button type="button" className="button button--primary" onClick={start} disabled={starting}>
+        {starting ? "Starting…" : `Start ${track.name} interview`}
+      </button>
+      {error && (
+        <p className="form-error" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
   );
 }
 
