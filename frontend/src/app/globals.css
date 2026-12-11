@@ -1,4 +1,47 @@
-/* Placeholder styles. The visual design is set later with /impeccable shape. */
+/*
+ * Superday visual system: a working screen in the colours of a Canadian
+ * polymer banknote. Deep ink shell, cool polymer ground, fine engraved rules,
+ * and one fixed colour per topic.
+ */
+:root {
+  color-scheme: light;
+
+  /* Ink and ground */
+  --ink: #12343a;
+  --ink-raised: #1b4750;
+  --ink-text: #f2f7f6;
+  --ink-text-muted: #b8cfcc;
+  --ground: #eaf1f0;
+  --surface: #ffffff;
+  --rule: #c4d3d1;
+  --rule-strong: #8fa8a5;
+  --text: #13252a;
+  --text-muted: #46595d;
+  --focus: #1f5fa8;
+  --danger: #9e1f33;
+  --danger-tint: #fbecee;
+
+  /* Topic colours, one per note in the series */
+  --topic-probability: #1f5fa8;
+  --topic-stochastic: #5b3d96;
+  --topic-derivatives: #1d6e44;
+  --topic-risk: #a8243a;
+  --topic-brainteaser: #74471f;
+  --topic-other: #46595d;
+
+  --radius: 12px;
+  --radius-small: 8px;
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.5rem;
+  --space-6: 2rem;
+  --space-7: 3rem;
+
+  --font-ui: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+
 *,
 *::before,
 *::after {
@@ -6,19 +49,300 @@
 }
 
 html {
-  color-scheme: light;
+  -webkit-text-size-adjust: 100%;
 }
 
 body {
   margin: 0;
-  font-family: system-ui, sans-serif;
+  min-height: 100vh;
+  font-family: var(--font-ui);
+  font-size: 1rem;
   line-height: 1.5;
-  color: #1a1a1a;
-  background: #ffffff;
+  color: var(--text);
+  background: var(--ground);
+  font-variant-numeric: tabular-nums;
 }
 
-.home {
-  max-width: 65ch;
+::selection {
+  background: color-mix(in srgb, var(--topic-probability) 22%, transparent);
+}
+
+h1,
+h2,
+h3 {
+  margin: 0;
+  color: var(--ink);
+  line-height: 1.2;
+  letter-spacing: -0.015em;
+  text-wrap: balance;
+}
+
+h1 {
+  font-size: 1.75rem;
+  font-weight: 700;
+}
+
+h2 {
+  font-size: 1.25rem;
+  font-weight: 650;
+}
+
+p {
+  margin: 0;
+}
+
+a {
+  color: var(--topic-probability);
+  text-underline-offset: 0.2em;
+}
+
+:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* Shell */
+
+.app-header {
+  background: var(--ink);
+  color: var(--ink-text);
+  border-bottom: 1px solid #0b2428;
+}
+
+.app-header__inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  max-width: 72rem;
   margin: 0 auto;
-  padding: 4rem 1.5rem;
+  padding: var(--space-3) var(--space-5);
+  min-height: 3.5rem;
+}
+
+.wordmark {
+  color: var(--ink-text);
+  font-weight: 750;
+  font-size: 1.125rem;
+  letter-spacing: -0.01em;
+  text-decoration: none;
+}
+
+.app-header__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.app-header__user {
+  color: var(--ink-text-muted);
+  font-size: 0.875rem;
+}
+
+.app-header :focus-visible {
+  outline-color: var(--ink-text);
+}
+
+.page {
+  max-width: 72rem;
+  margin: 0 auto;
+  padding: var(--space-7) var(--space-5);
+  display: grid;
+  gap: var(--space-5);
+}
+
+.page--narrow {
+  max-width: 30rem;
+}
+
+.panel {
+  display: grid;
+  gap: var(--space-4);
+  padding: var(--space-6);
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+}
+
+.lede {
+  color: var(--text-muted);
+  max-width: 65ch;
+}
+
+/* Forms */
+
+.form {
+  display: grid;
+  gap: var(--space-4);
+  margin-top: var(--space-2);
+}
+
+.field {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.field__label {
+  font-weight: 600;
+  font-size: 0.9375rem;
+}
+
+.input {
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius-small);
+  padding: 0.625rem 0.75rem;
+  min-height: 2.75rem;
+  width: 100%;
+}
+
+.input::placeholder {
+  color: #6b7d80;
+}
+
+.input:hover {
+  border-color: var(--ink-raised);
+}
+
+.input[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+
+.input--code {
+  font-size: 1.25rem;
+  letter-spacing: 0.2em;
+}
+
+.form-note {
+  color: var(--text-muted);
+}
+
+.form-error {
+  color: var(--danger);
+  background: var(--danger-tint);
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
+  border-radius: var(--radius-small);
+  padding: var(--space-3) var(--space-4);
+}
+
+/* Buttons */
+
+.button {
+  font: inherit;
+  font-weight: 600;
+  border-radius: var(--radius-small);
+  padding: 0.625rem 1rem;
+  min-height: 2.75rem;
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition:
+    background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.button:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.button--primary {
+  background: var(--ink);
+  color: var(--ink-text);
+}
+
+.button--primary:hover:not(:disabled) {
+  background: var(--ink-raised);
+}
+
+.button--quiet {
+  background: transparent;
+  color: var(--ink);
+  border-color: var(--rule-strong);
+}
+
+.button--quiet:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+}
+
+.button--on-ink {
+  background: transparent;
+  color: var(--ink-text);
+  border-color: color-mix(in srgb, var(--ink-text) 40%, transparent);
+  min-height: 2.25rem;
+  padding: 0.375rem 0.875rem;
+}
+
+.button--on-ink:hover:not(:disabled) {
+  background: var(--ink-raised);
+}
+
+/* Topics: the signature. Each topic keeps its note colour on every screen. */
+
+.topic-legend-block {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.topic-legend-caption {
+  font-size: 0.875rem;
+  color: var(--text-muted);
+}
+
+.topic-legend {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.topic-legend li,
+.topic-chip {
+  --topic: var(--topic-other);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0.25rem 0.625rem 0.25rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--topic);
+  background: color-mix(in srgb, var(--topic) 9%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--topic) 30%, transparent);
+}
+
+.topic-legend li::before,
+.topic-chip::before {
+  content: "";
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 2px;
+  background: var(--topic);
+}
+
+@media (max-width: 40rem) {
+  .page {
+    padding: var(--space-5) var(--space-4);
+  }
+
+  .panel {
+    padding: var(--space-5);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+  }
+}
+
+a.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
 }
