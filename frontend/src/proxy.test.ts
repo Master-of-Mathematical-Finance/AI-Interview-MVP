@@ -1,0 +1,66 @@
+// @vitest-environment node
+import { NextRequest } from "next/server";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const CACHE_HEADERS = {
+  "Cache-Control": "private, no-cache, no-store, must-revalidate, max-age=0",
+  Expires: "0",
+  Pragma: "no-cache",
+};
+
+let signedIn = false;
+
+vi.mock("@supabase/ssr", () => ({
+  createServerClient: (
+    _url: string,
+    _key: string,
+    { cookies }: { cookies: { setAll: (c: unknown[], h: Record<string, string>) => void } },
+  ) => ({
+    auth: {
+      getClaims: async () => {
+        // Refreshing the session writes new cookies, with the cache headers.
+        cookies.setAll(
+          [{ name: "sb-test-auth-token", value: "refreshed", options: { path: "/" } }],
+          CACHE_HEADERS,
+        );
+        return { data: signedIn ? { claims: { sub: "user" } } : null };
+      },
+    },
+  }),
+}));
+
+import { proxy } from "./proxy";
+
+describe("proxy", () => {
+  beforeEach(() => {
+    vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", "http://127.0.0.1:54321");
+    vi.stubEnv("NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY", "sb_publishable_test");
+  });
+
+  it("keeps a refreshed-session response out of shared caches", async () => {
+    signedIn = true;
+    const response = await proxy(new NextRequest("http://localhost:3000/practice"));
+
+    expect(response.headers.get("location")).toBeNull();
+    expect(response.cookies.get("sb-test-auth-token")?.value).toBe("refreshed");
+    expect(response.headers.get("cache-control")).toBe(CACHE_HEADERS["Cache-Control"]);
+    expect(response.headers.get("pragma")).toBe("no-cache");
+  });
+
+  it("puts the cookies and cache headers on a redirect too", async () => {
+    signedIn = false;
+    const response = await proxy(new NextRequest("http://localhost:3000/practice"));
+
+    expect(response.headers.get("location")).toContain("/sign-in?next=%2Fpractice");
+    expect(response.cookies.get("sb-test-auth-token")?.value).toBe("refreshed");
+    expect(response.headers.get("cache-control")).toBe(CACHE_HEADERS["Cache-Control"]);
+    expect(response.headers.get("expires")).toBe("0");
+  });
+
+  it("explains missing Supabase settings", async () => {
+    vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", "");
+    await expect(proxy(new NextRequest("http://localhost:3000/practice"))).rejects.toThrow(
+      /NEXT_PUBLIC_SUPABASE_URL/,
+    );
+  });
+});
