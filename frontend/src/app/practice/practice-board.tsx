@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 
 import { MathText } from "@/components/math-text";
 import { ApiError } from "@/lib/api";
@@ -30,7 +30,6 @@ function errorMessage(error: unknown, what: string): string {
 
 export function PracticeBoard({ api = defaultApi }: { api?: ApiCall }) {
   const tracks = useLoad(() => fetchTracks(api), "tracks");
-  const [selected, setSelected] = useState<string | null>(null);
 
   if (tracks.result.state === "loading") {
     return (
@@ -53,15 +52,21 @@ export function PracticeBoard({ api = defaultApi }: { api?: ApiCall }) {
     );
   }
 
-  const track = list.find((t) => t.slug === selected) ?? list[0];
+  return <TrackWorkspace tracks={list} api={api} />;
+}
+
+function TrackWorkspace({ tracks, api }: { tracks: Track[]; api: ApiCall }) {
+  const [selected, setSelected] = useState<string | null>(null);
+  const track = tracks.find((t) => t.slug === selected) ?? tracks[0];
+  const starter = useStartInterview(api, track);
 
   return (
     <div className="practice">
       <div className="practice__side">
-        <TrackPicker tracks={list} selected={track.slug} onSelect={setSelected} />
-        <StartInterview track={track} api={api} />
+        <TrackPicker tracks={tracks} selected={track.slug} onSelect={setSelected} />
+        <StartInterview track={track} starter={starter} />
       </div>
-      <QuestionBank key={track.slug} track={track} api={api} />
+      <QuestionBank key={track.slug} track={track} api={api} starter={starter} />
     </div>
   );
 }
@@ -99,45 +104,80 @@ function TrackPicker({
   );
 }
 
-function StartInterview({ track, api }: { track: Track; api: ApiCall }) {
-  const router = useRouter();
-  const [starting, setStarting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+/** Which button started the request, so its own error shows next to it. */
+type StartKey = "track" | "drill" | `question:${string}`;
 
-  async function start() {
-    setStarting(true);
+interface Starter {
+  start(key: StartKey, questionIds?: string[]): void;
+  pending: StartKey | null;
+  error: { key: StartKey; message: string } | null;
+}
+
+/** Creates a voice session (a full interview, or a drill on chosen questions) and opens it. */
+function useStartInterview(api: ApiCall, track: Track): Starter {
+  const router = useRouter();
+  const [pending, setPending] = useState<StartKey | null>(null);
+  const [error, setError] = useState<Starter["error"]>(null);
+
+  // Buttons stay disabled while the new interview opens. Next keeps this
+  // page's state when it navigates away, so re-enable them when the page is
+  // hidden; otherwise they are still disabled when the student comes back.
+  useEffect(() => () => setPending(null), []);
+
+  async function start(key: StartKey, questionIds: string[] = []) {
+    setPending(key);
     setError(null);
     try {
       const session = await api<{ id: string }>("/api/v1/sessions", {
         method: "POST",
-        body: JSON.stringify({ track_id: track.id, mode: "voice" }),
+        body: JSON.stringify({
+          track_id: track.id,
+          mode: "voice",
+          ...(questionIds.length > 0 && { question_ids: questionIds }),
+        }),
       });
       router.push(`/interview/${encodeURIComponent(session.id)}`);
     } catch (error) {
-      setError(
-        error instanceof ApiError && error.status === 401
-          ? error.message
-          : "We couldn't start the interview. Check your connection and try again.",
-      );
-      setStarting(false);
+      setError({
+        key,
+        message:
+          error instanceof ApiError && error.status === 401
+            ? error.message
+            : "We couldn't start the interview. Check your connection and try again.",
+      });
+      setPending(null);
     }
   }
 
+  return { start: (key, ids) => void start(key, ids), pending, error };
+}
+
+function StartError({ starter, at }: { starter: Starter; at: StartKey }) {
+  if (starter.error?.key !== at) return null;
+  return (
+    <p className="form-error" role="alert">
+      {starter.error.message}
+    </p>
+  );
+}
+
+function StartInterview({ track, starter }: { track: Track; starter: Starter }) {
   return (
     <div className="start-interview">
-      <button type="button" className="button button--primary" onClick={start} disabled={starting}>
-        {starting ? "Starting…" : `Start ${track.name} interview`}
+      <button
+        type="button"
+        className="button button--primary"
+        onClick={() => starter.start("track")}
+        disabled={starter.pending !== null}
+      >
+        {starter.pending === "track" ? "Starting…" : `Start ${track.name} interview`}
       </button>
-      {error && (
-        <p className="form-error" role="alert">
-          {error}
-        </p>
-      )}
+      <StartError starter={starter} at="track" />
     </div>
   );
 }
 
-function QuestionBank({ track, api }: { track: Track; api: ApiCall }) {
+function QuestionBank({ track, api, starter }: { track: Track; api: ApiCall; starter: Starter }) {
   const questions = useLoad(() => fetchTrackQuestions(api, track.slug), track.slug);
   const [filters, setFilters] = useState<QuestionFilters>(NO_FILTERS);
   const headingId = useId();
@@ -154,7 +194,12 @@ function QuestionBank({ track, api }: { track: Track; api: ApiCall }) {
         <LoadError message={errorMessage(questions.result.error, "questions")} onRetry={questions.retry} />
       )}
       {questions.result.state === "ready" && (
-        <QuestionList questions={questions.result.data} filters={filters} onFilter={setFilters} />
+        <QuestionList
+          questions={questions.result.data}
+          filters={filters}
+          onFilter={setFilters}
+          starter={starter}
+        />
       )}
     </section>
   );
@@ -164,10 +209,12 @@ function QuestionList({
   questions,
   filters,
   onFilter,
+  starter,
 }: {
   questions: Question[];
   filters: QuestionFilters;
   onFilter: (filters: QuestionFilters) => void;
+  starter: Starter;
 }) {
   const topicId = useId();
   const difficultyId = useId();
@@ -230,6 +277,25 @@ function QuestionList({
           : `${shown.length} of ${questions.length} questions`}
       </p>
 
+      {filtered && shown.length > 0 && (
+        <div className="drill">
+          <button
+            type="button"
+            className="button button--primary"
+            disabled={starter.pending !== null}
+            onClick={() =>
+              starter.start(
+                "drill",
+                shown.slice(0, MAX_DRILL_QUESTIONS).map((q) => q.id),
+              )
+            }
+          >
+            {starter.pending === "drill" ? "Starting…" : drillLabel(shown.length)}
+          </button>
+          <StartError starter={starter} at="drill" />
+        </div>
+      )}
+
       {shown.length === 0 ? (
         <div className="empty">
           <p>No questions match these filters.</p>
@@ -263,6 +329,17 @@ function QuestionList({
                 <p className="question__prompt">
                   <MathText text={question.prompt} />
                 </p>
+                <div className="question__actions">
+                  <button
+                    type="button"
+                    className="button button--quiet button--small"
+                    disabled={starter.pending !== null}
+                    onClick={() => starter.start(`question:${question.id}`, [question.id])}
+                  >
+                    {starter.pending === `question:${question.id}` ? "Starting…" : "Practise this question"}
+                  </button>
+                  <StartError starter={starter} at={`question:${question.id}`} />
+                </div>
               </li>
             );
           })}
@@ -275,6 +352,14 @@ function QuestionList({
       )}
     </>
   );
+}
+
+/** The backend accepts at most this many questions per drill. */
+export const MAX_DRILL_QUESTIONS = 5;
+
+function drillLabel(count: number): string {
+  if (count > MAX_DRILL_QUESTIONS) return `Drill the first ${MAX_DRILL_QUESTIONS} of these ${count} questions`;
+  return count === 1 ? "Drill this question" : `Drill these ${count} questions`;
 }
 
 function LoadError({ message, onRetry }: { message: string; onRetry: () => void }) {

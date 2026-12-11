@@ -1,6 +1,6 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError } from "@/lib/api";
 import type { ApiCall, Question, Track } from "@/lib/catalog";
@@ -9,6 +9,8 @@ import { PracticeBoard } from "./practice-board";
 
 const push = vi.fn();
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
+
+beforeEach(() => push.mockReset());
 
 const tracks: Track[] = [
   { id: "t1", slug: "trading", name: "Trading", kind: "role", description: "Market-making interviews." },
@@ -191,5 +193,73 @@ describe("PracticeBoard", () => {
     await user.click(await screen.findByRole("button", { name: "Start Trading interview" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("couldn't start the interview");
     expect(screen.getByRole("button", { name: "Start Trading interview" })).toBeEnabled();
+  });
+
+  it("starts a drill on a single question", async () => {
+    const user = userEvent.setup();
+    const api = fakeApi({ ...happyRoutes, "/api/v1/sessions": { id: "s-2" } });
+    render(<PracticeBoard api={api} />);
+    await screen.findByText("Expected flips for two heads?");
+
+    const question = screen.getByText("Expected sum of die rolls?").closest("li")!;
+    await user.click(within(question).getByRole("button", { name: "Practise this question" }));
+
+    expect(api).toHaveBeenCalledWith("/api/v1/sessions", {
+      method: "POST",
+      body: JSON.stringify({ track_id: "t1", mode: "voice", question_ids: ["q3"] }),
+    });
+    expect(push).toHaveBeenCalledWith("/interview/s-2");
+  });
+
+  it("drills the filtered questions, in the order shown", async () => {
+    const user = userEvent.setup();
+    const api = fakeApi({ ...happyRoutes, "/api/v1/sessions": { id: "s-3" } });
+    render(<PracticeBoard api={api} />);
+    await screen.findByText("Expected flips for two heads?");
+    expect(screen.queryByRole("button", { name: /^Drill/ })).toBeNull();
+
+    await user.selectOptions(screen.getByRole("combobox", { name: "Topic" }), "probability");
+    await user.click(screen.getByRole("button", { name: "Drill these 2 questions" }));
+
+    expect(api).toHaveBeenCalledWith("/api/v1/sessions", {
+      method: "POST",
+      body: JSON.stringify({ track_id: "t1", mode: "voice", question_ids: ["q1", "q3"] }),
+    });
+  });
+
+  it("limits a drill to the first 5 questions and says so", async () => {
+    const user = userEvent.setup();
+    const many: Question[] = Array.from({ length: 7 }, (_, i) => ({
+      id: `m${i}`,
+      topic: "probability",
+      difficulty: 2,
+      prompt: `Question ${i}`,
+    }));
+    const api = fakeApi({
+      ...happyRoutes,
+      "/api/v1/questions?track=trading": many,
+      "/api/v1/sessions": { id: "s-4" },
+    });
+    render(<PracticeBoard api={api} />);
+    await screen.findByText("Question 0");
+
+    await user.selectOptions(screen.getByRole("combobox", { name: "Difficulty" }), "2");
+    await user.click(screen.getByRole("button", { name: "Drill the first 5 of these 7 questions" }));
+
+    const body = JSON.parse((api.mock.calls.at(-1)![1] as { body: string }).body);
+    expect(body.question_ids).toEqual(["m0", "m1", "m2", "m3", "m4"]);
+  });
+
+  it("shows a failed drill's error next to the button that started it", async () => {
+    const user = userEvent.setup();
+    render(<PracticeBoard api={fakeApi({ ...happyRoutes, "/api/v1/sessions": new ApiError(500, "x") })} />);
+    await screen.findByText("Expected flips for two heads?");
+
+    const first = screen.getByText("Expected flips for two heads?").closest("li")!;
+    await user.click(within(first).getByRole("button", { name: "Practise this question" }));
+
+    expect(await within(first).findByRole("alert")).toHaveTextContent("couldn't start the interview");
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(push).not.toHaveBeenCalled();
   });
 });
