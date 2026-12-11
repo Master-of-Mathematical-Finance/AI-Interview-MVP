@@ -5,7 +5,7 @@ description: The required development workflow for the Superday (AI-Interview-MV
 
 # Superday development workflow
 
-Every change in this repo goes **issue → branch → tested commits → PR → CI + Sonnet review → human merge**. Nothing lands on `main` any other way.
+Every change in this repo goes **issue → branch → tested commits → PR → CI + Sonnet review → merge**. Nothing lands on `main` any other way.
 
 Repo: `master-of-mathematical-finance/ai-interview-mvp`. In cloud sessions only `gh api` (REST) works; `gh pr` and `gh issue` are refused. Shorthand below: `R=repos/master-of-mathematical-finance/ai-interview-mvp`.
 
@@ -13,7 +13,8 @@ Repo: `master-of-mathematical-finance/ai-interview-mvp`. In cloud sessions only 
 
 - **Never commit on, or push to, `main`.** The `.claude/hooks/block-main-push.sh` hook enforces this because GitHub branch protection is not available on this plan. Do not work around the hook.
 - **Frontend and backend are always separate.** A single issue or PR touches either `frontend/**` or `backend/**`, never both. Database migrations (`supabase/**`) and tooling (`.github/**`, `.claude/**`, `docs/**`) are `infra`. If a feature needs both sides, open two issues and two PRs, and land the backend first (the API contract is the dependency).
-- **Claude never approves or merges a PR.** The human owner merges once CI is green and the Sonnet review is addressed.
+- **Don't let PRs pile up.** Keep at most 3 open PRs. Merge each one as soon as CI is green and its Sonnet review is addressed, before starting more work on top of it. Avoid long stacks: after a merge, branch the next issue from a fresh `main`. (The owner asked for this on 2026-12-11: "doing some merge pls. dont leave too many prs.")
+- **Merging:** the owner has asked Claude to merge PRs that meet the bar above. Merge through the API with a merge commit (`gh api -X PUT $R/pulls/<n>/merge -f merge_method=merge`), never by pushing to `main`. Never approve your own PR, and never merge with failing CI or unaddressed review findings. The one exception is a review job that fails only because `ANTHROPIC_API_KEY` is missing; say so to the owner.
 - **No PR without tests.** Each acceptance criterion maps to at least one unit test.
 
 ## 1. Issue first
@@ -72,8 +73,8 @@ The body follows `.github/pull_request_template.md`: `Closes #<issue>`, what cha
 
 - `.github/workflows/ai-review.yml` runs Claude Sonnet (`claude-sonnet-5-5`, a different model from the one writing code) on every PR update via `anthropics/claude-code-action`, and it posts its review as a PR comment marked `<!-- ai-review -->`. The prompt is `.github/review/review-prompt.md`. To change the reviewer model, edit `REVIEW_MODEL` in that workflow. CI runs in `.github/workflows/ci.yml`.
 - When the review or CI arrives, use the `pr-address-feedback` skill: for each review finding, either fix it (new commit, push) or reply with the reason it doesn't apply. Never skip, disable, or delete a test to get CI green.
-- When CI is green and every finding is addressed, tell the user the PR is ready to merge. Stop there.
+- When CI is green and every finding is addressed, merge the PR (see Hard rules) and tell the user.
 
 ## 7. After merge
 
-The user merges and deletes the branch. Start the next issue from a fresh `origin/main`.
+Delete the merged branch, unless it is the base of another open PR: retarget that PR to `main` first (`gh api -X PATCH $R/pulls/<n> -f base=main`). Start the next issue from a fresh `origin/main`.
