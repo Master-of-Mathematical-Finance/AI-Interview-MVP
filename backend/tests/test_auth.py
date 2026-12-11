@@ -1,0 +1,146 @@
+import time
+import uuid
+from collections.abc import Callable
+from typing import Any
+
+import jwt
+import pytest
+from cryptography.hazmat.primitives.asymmetric import ec
+from fastapi.testclient import TestClient
+
+from app.auth import get_signing_key_resolver
+from app.config import Settings
+from app.main import create_app
+
+SUPABASE_URL = "https://project.supabase.test"
+ISSUER = f"{SUPABASE_URL}/auth/v1"
+USER_ID = uuid.UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
+
+signing_key = ec.generate_private_key(ec.SECP256R1())
+other_key = ec.generate_private_key(ec.SECP256R1())
+
+
+def make_token(
+    *,
+    key: ec.EllipticCurvePrivateKey = signing_key,
+    email: str = "alice@mail.utoronto.ca",
+    **overrides: Any,
+) -> str:
+    now = int(time.time())
+    claims = {
+        "sub": str(USER_ID),
+        "email": email,
+        "aud": "authenticated",
+        "iss": ISSUER,
+        "role": "authenticated",
+        "iat": now,
+        "exp": now + 3600,
+    }
+    claims.update(overrides)
+    return jwt.encode(claims, key, algorithm="ES256", headers={"kid": "test-key"})
+
+
+@pytest.fixture
+def auth_client() -> TestClient:
+    settings = Settings(
+        environment="test",
+        supabase_url=SUPABASE_URL,
+        allowed_email_domains=["mail.utoronto.ca", "utoronto.ca"],
+    )
+    app = create_app(settings)
+    resolver: Callable[[str], Any] = lambda _token: signing_key.public_key()  # noqa: E731
+    app.dependency_overrides[get_signing_key_resolver] = lambda: resolver
+    return TestClient(app)
+
+
+def bearer(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_valid_token_returns_user(auth_client: TestClient) -> None:
+    response = auth_client.get("/api/v1/me", headers=bearer(make_token()))
+
+    assert response.status_code == 200
+    assert response.json() == {"id": str(USER_ID), "email": "alice@mail.utoronto.ca"}
+
+
+def test_missing_token_is_401(auth_client: TestClient) -> None:
+    response = auth_client.get("/api/v1/me")
+
+    assert response.status_code == 401
+    assert response.headers["www-authenticate"] == "Bearer"
+
+
+def test_expired_token_is_401(auth_client: TestClient) -> None:
+    past = int(time.time()) - 7200
+    token = make_token(iat=past, exp=past + 60)
+
+    assert auth_client.get("/api/v1/me", headers=bearer(token)).status_code == 401
+
+
+def test_token_signed_by_another_key_is_401(auth_client: TestClient) -> None:
+    token = make_token(key=other_key)
+
+    assert auth_client.get("/api/v1/me", headers=bearer(token)).status_code == 401
+
+
+def test_tampered_token_is_401(auth_client: TestClient) -> None:
+    header, payload, signature = make_token().split(".")
+    forged_payload = jwt.utils.base64url_encode(
+        b'{"sub":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","email":"bob@mail.utoronto.ca"}'
+    ).decode()
+    token = f"{header}.{forged_payload}.{signature}"
+
+    assert auth_client.get("/api/v1/me", headers=bearer(token)).status_code == 401
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"aud": "anon"},
+        {"iss": "https://evil.example/auth/v1"},
+        {"sub": "not-a-uuid"},
+    ],
+)
+def test_wrong_audience_issuer_or_subject_is_401(
+    auth_client: TestClient, overrides: dict[str, str]
+) -> None:
+    token = make_token(**overrides)
+
+    assert auth_client.get("/api/v1/me", headers=bearer(token)).status_code == 401
+
+
+def test_hs256_token_is_rejected(auth_client: TestClient) -> None:
+    now = int(time.time())
+    token = jwt.encode(
+        {"sub": str(USER_ID), "aud": "authenticated", "iss": ISSUER, "exp": now + 60},
+        "shared-secret-that-is-long-enough-for-hs256",
+        algorithm="HS256",
+    )
+
+    assert auth_client.get("/api/v1/me", headers=bearer(token)).status_code == 401
+
+
+@pytest.mark.parametrize(
+    "email",
+    ["alice@gmail.com", "alice@evilutoronto.ca", "alice@utoronto.ca.evil.com", None],
+)
+def test_non_uoft_email_is_403(auth_client: TestClient, email: str | None) -> None:
+    token = make_token(email=email)
+
+    assert auth_client.get("/api/v1/me", headers=bearer(token)).status_code == 403
+
+
+def test_uoft_domain_match_is_case_insensitive(auth_client: TestClient) -> None:
+    token = make_token(email="Alice@UTORONTO.CA")
+
+    response = auth_client.get("/api/v1/me", headers=bearer(token))
+
+    assert response.status_code == 200
+    assert response.json()["email"] == "alice@utoronto.ca"
+
+
+def test_default_resolver_uses_project_jwks_url() -> None:
+    from app.auth import jwks_url
+
+    assert jwks_url(SUPABASE_URL + "/") == f"{ISSUER}/.well-known/jwks.json"
