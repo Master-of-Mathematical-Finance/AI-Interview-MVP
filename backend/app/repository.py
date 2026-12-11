@@ -300,7 +300,17 @@ class SqlRepository:
             text(
                 """
                 select s.id as session_id, t.name as track_name, s.started_at,
-                       f.overall_score::float as overall_score
+                       f.overall_score::float as overall_score,
+                       coalesce(
+                         (select jsonb_object_agg(topic, avg_score)
+                          from (
+                            select qs ->> 'topic' as topic,
+                                   round(avg((qs ->> 'score')::numeric), 2)::float as avg_score
+                            from jsonb_array_elements(f.question_scores) qs
+                            group by qs ->> 'topic'
+                          ) per_topic),
+                         '{}'::jsonb
+                       ) as topic_scores
                 from public.interview_sessions s
                 join public.tracks t on t.id = s.track_id
                 join public.feedback f on f.session_id = s.id

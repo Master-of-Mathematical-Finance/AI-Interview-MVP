@@ -132,6 +132,7 @@ async def test_scoring_flow_persists_feedback_and_progress(
 
     progress = await repo.get_progress(user_id=alice)
     assert [p.overall_score for p in progress.sessions] == [8.0]
+    assert [p.topic_scores for p in progress.sessions] == [{question.topic: 6.5}]
     assert [(t.topic, t.average_score, t.attempts) for t in progress.topics] == [
         (question.topic, 6.5, 1)
     ]

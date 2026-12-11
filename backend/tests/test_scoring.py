@@ -266,6 +266,10 @@ async def test_progress_over_time_by_topic(repo: FakeRepository) -> None:
     assert response.status_code == 200
     body = response.json()
     assert [p["overall_score"] for p in body["sessions"]] == [5.0, 8.0]
+    assert [p["topic_scores"] for p in body["sessions"]] == [
+        {"probability": 7.5},
+        {"probability": 9.0},
+    ]
     assert body["topics"] == [{"topic": "probability", "average_score": 8.25, "attempts": 2}]
 
 
