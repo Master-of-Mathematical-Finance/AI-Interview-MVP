@@ -28,3 +28,11 @@ def test_env_example_lists_every_setting() -> None:
     names = {line.split("=", 1)[0] for line in example.splitlines() if "=" in line}
 
     assert {field.upper() for field in Settings.model_fields} <= names
+
+
+def test_allowed_email_domains_parse_from_comma_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ALLOWED_EMAIL_DOMAINS", " Mail.UToronto.ca , utoronto.ca ,")
+
+    settings = Settings(_env_file=None)
+
+    assert settings.allowed_email_domains == ["mail.utoronto.ca", "utoronto.ca"]
