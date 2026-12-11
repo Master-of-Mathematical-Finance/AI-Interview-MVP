@@ -269,7 +269,7 @@
       // Number of characters used in the email OTP.
       "otp_length": 6,
       // Number of seconds before the email OTP expires (defaults to 1 hour).
-      "otp_expiry": 3600,
+      "otp_expiry": 600,
 
       // Use a production-ready SMTP server
       // "smtp": {
@@ -282,13 +282,17 @@
       //   "sender_name": "Admin"
       // },
 
-      // Uncomment to customize email template
-      // "template": {
-      //   "invite": {
-      //     "subject": "You have been invited",
-      //     "content_path": "./supabase/templates/invite.html"
-      //   }
-      // },
+      // Superday signs in with a 6-digit code, so both emails carry {{ .Token }}.
+      "template": {
+        "confirmation": {
+          "subject": "Your Superday sign-in code",
+          "content_path": "./supabase/templates/sign-in-code.html"
+        },
+        "magic_link": {
+          "subject": "Your Superday sign-in code",
+          "content_path": "./supabase/templates/sign-in-code.html"
+        }
+      },
 
       // Uncomment to customize notification email template
       // "notification": {
@@ -336,6 +340,13 @@
     // },
 
     // This hook runs before a new user is created and allows developers to reject the request based on the incoming user object.
+    // Only UofT email addresses may sign up (public.hook_before_user_created).
+    "hook": {
+      "before_user_created": {
+        "enabled": true,
+        "uri": "pg-functions://postgres/public/hook_before_user_created"
+      }
+    },
     // "hook": {
     //   "before_user_created": {
     //     "enabled": true,
