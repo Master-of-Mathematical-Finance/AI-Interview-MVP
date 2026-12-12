@@ -12,7 +12,7 @@ See [`PRODUCT.md`](PRODUCT.md) for who it's for, [`docs/architecture.md`](docs/a
 | `backend/` | FastAPI, Python 3.13, `uv`, pytest, ruff |
 | `supabase/` | Supabase CLI config, SQL migrations, seed data, pgTAP tests, email template |
 | `docs/` | Architecture decision record |
-| `.github/` | CI, the Sonnet PR review, issue and PR templates |
+| `.github/` | CI, the GPT PR review, issue and PR templates |
 | `.claude/` | Project skills (including the required [workflow](.claude/skills/superday-workflow/SKILL.md)) and hooks |
 
 ## Prerequisites
@@ -114,11 +114,11 @@ Backend integration tests run against local Supabase when you set `TEST_DATABASE
 
 ## Contributing
 
-Every change goes through the [workflow skill](.claude/skills/superday-workflow/SKILL.md): an issue first, a `claude/<fe|be|infra>-<issue>-<slug>` branch, unit tests for each acceptance criterion, then a PR. Frontend and backend changes go in separate PRs. Every PR gets CI and a Claude Sonnet review (`.github/workflows/ai-review.yml`). Nothing is pushed straight to `main`.
+Every change goes through the [workflow skill](.claude/skills/superday-workflow/SKILL.md): an issue first, a `claude/<fe|be|infra>-<issue>-<slug>` branch, unit tests for each acceptance criterion, then a PR. Frontend and backend changes go in separate PRs. Every PR gets CI and a GPT review (`.github/workflows/ai-review.yml`) before it is merged, and its branch is deleted after the merge by `.github/workflows/delete-merged-branch.yml`. Nothing is pushed straight to `main`.
 
 ## Setup outside the code
 
-- **GitHub repo secrets:** `ANTHROPIC_API_KEY` (the Sonnet PR review).
+- **GitHub repo secrets:** `AI_REVIEW_API_KEY` (the GPT PR review; the endpoint and model are set in `ai-review.yml`).
 - **Hosted Supabase project:** `supabase/config.jsonc` only configures local Supabase. Follow "With a hosted Supabase project" above; in short, in the hosted dashboard:
   - set the sign-in email (Auth → Emails) to `supabase/templates/sign-in-code.html` for both the confirmation and magic-link emails, with an OTP expiry of 600 s;
   - enable the before-user-created hook (Auth → Hooks) using `public.hook_before_user_created`.
