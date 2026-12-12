@@ -56,17 +56,22 @@ The browser uses Supabase only for sign-in; all app data goes through the backen
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/health` | Liveness. |
-| GET | `/api/v1/me` | The signed-in user (id and email). |
-| GET | `/api/v1/tracks` | List tracks. |
-| GET | `/api/v1/questions` | Question bank, filterable by track, topic and difficulty. |
-| POST | `/api/v1/sessions` | Start an interview session: a full interview on the track's questions, or a focused drill on up to 5 chosen `question_ids` from that track. |
-| GET | `/api/v1/sessions/{id}` | One of the user's sessions. |
-| POST | `/api/v1/sessions/{id}/realtime-secret` | Mint a Realtime client secret with server-built instructions. Also returns those instructions and the voice, because the browser SDK re-sends them when it connects. |
-| POST | `/api/v1/sessions/{id}/turns` | Append transcript turns. |
+| GET | `/api/v1/catalog/summary` | Public. Counts of interview questions and brain teasers, and the firms in the bank (home page). |
+| GET | `/api/v1/me` | The signed-in student's profile (id, email, display name, cohort). |
+| GET | `/api/v1/tracks` | Topic tracks in display order, with question counts. |
+| GET | `/api/v1/questions` | The question bank, filterable by track, topic, difficulty and `source` (repeatable: interview, mock, brainteaser). Never includes reference answers or rubrics. |
+| GET | `/api/v1/me/marks` | The questions the student marked solved or saved. |
+| PUT | `/api/v1/me/marks/{question_id}` | Set `solved` and/or `saved` on a question. |
+| POST | `/api/v1/submissions` | Submit a question for review ("Add a question"). |
+| POST | `/api/v1/sessions` | Start a mock interview on a track: the track's default set, up to 20 chosen `question_ids`, or `question_count` (1–20) questions drawn at random. The response lists the session's `questions` in order. |
+| GET | `/api/v1/sessions/{id}` | One of the student's sessions, with its questions. |
+| POST | `/api/v1/sessions/{id}/speech` | Read one of the session's questions aloud (`audio/mpeg`) in the chosen voice, with an optional interviewer lead-in. |
+| POST | `/api/v1/sessions/{id}/realtime-secret` | Mint a Realtime client secret with server-built instructions (the earlier realtime interview). Also returns those instructions and the voice, because the browser SDK re-sends them when it connects. |
+| POST | `/api/v1/sessions/{id}/turns` | Append transcript turns (questions asked and answers given). |
 | GET | `/api/v1/sessions/{id}/turns` | The transcript, in spoken order. |
-| POST | `/api/v1/sessions/{id}/complete` | End the session and score it. |
+| POST | `/api/v1/sessions/{id}/complete` | End the session and score it: per question a score, sub-scores (content, structure, delivery, concision), a model answer and, for behavioural questions, STAR notes. |
 | GET | `/api/v1/sessions/{id}/feedback` | Feedback for a session. |
-| GET | `/api/v1/me/progress` | Scores over time: each session's overall and per-topic scores, plus per-topic averages. |
+| GET | `/api/v1/me/progress` | Scores over time: each session's overall and per-topic scores and how many of its questions were answered, plus per-topic averages. |
 
 ## Repository layout
 
