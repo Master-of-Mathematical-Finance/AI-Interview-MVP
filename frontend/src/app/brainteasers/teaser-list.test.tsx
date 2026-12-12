@@ -60,6 +60,23 @@ describe("TeaserList", () => {
     expect(hint).toHaveAttribute("aria-hidden", "true");
   });
 
+  it("lists the likely follow-ups, with maths", async () => {
+    params = { id: "t1" };
+    renderTeasers();
+    const dialog = await screen.findByRole("dialog", { name: "The 100 lockers" });
+    const list = within(dialog).getByText("Likely follow-ups").nextElementSibling as HTMLElement;
+    expect(within(list).getAllByRole("listitem").map((li) => li.textContent)).toHaveLength(2);
+    expect(within(list).getByText("Which lockers were toggled exactly twice?")).toBeInTheDocument();
+    expect(list.querySelector(".katex")).not.toBeNull();
+  });
+
+  it("hides follow-ups when a teaser has none", async () => {
+    params = { id: "t2" };
+    renderTeasers();
+    const dialog = await screen.findByRole("dialog", { name: "Ants on a triangle" });
+    expect(within(dialog).queryByText("Likely follow-ups")).not.toBeInTheDocument();
+  });
+
   it("marks a teaser solved and updates the count", async () => {
     params = { id: "t2" };
     const api = renderTeasers();

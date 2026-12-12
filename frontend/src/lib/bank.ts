@@ -20,6 +20,8 @@ export interface BankQuestion {
   title: string | null;
   hint: string | null;
   solution: string | null;
+  /** What an interviewer is likely to ask next (brain teasers for now). */
+  follow_ups?: string[];
 }
 
 export interface BankTrack {

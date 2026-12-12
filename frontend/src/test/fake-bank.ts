@@ -39,6 +39,7 @@ export const TEASERS: BankQuestion[] = [
     prompt: "<p>There are $100$ lockers.</p>",
     hint: "How many times is locker n toggled?",
     solution: "<p>Only the <strong>perfect squares</strong> stay open.</p>",
+    follow_ups: ["Which lockers were toggled exactly twice?", "What about $n$ lockers?"],
   }),
   question({
     id: "t2",
