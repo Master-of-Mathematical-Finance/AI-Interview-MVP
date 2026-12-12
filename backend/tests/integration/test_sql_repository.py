@@ -13,14 +13,6 @@ def repo(db: AsyncSession) -> SqlRepository:
     return SqlRepository(db)
 
 
-async def test_lists_seeded_tracks_sorted(repo: SqlRepository) -> None:
-    tracks = await repo.list_tracks()
-
-    names = [t.name for t in tracks]
-    assert "Quant" in names
-    assert names == sorted(names)
-
-
 async def test_filters_questions_by_track_topic_and_difficulty(repo: SqlRepository) -> None:
     quant = await repo.list_questions(track_slug="quant", topic=None, difficulty=None)
     markets = await repo.list_questions(track_slug=None, topic="markets", difficulty=None)
@@ -64,7 +56,7 @@ async def test_interview_material_has_track_questions_in_order(
 
     material = await repo.get_interview_material(session_id=session.id)
 
-    assert material.track == quant
+    assert material.track.id == quant.id
     expected = await repo.list_questions(track_slug="quant", topic=None, difficulty=None)
     assert {q.id for q in material.questions} <= {q.id for q in expected}
     assert 0 < len(material.questions) <= 5
@@ -170,3 +162,93 @@ async def test_drill_session_uses_chosen_questions_in_order(
     assert full.question_ids == []
     default_set = (await repo.get_interview_material(session_id=full.id)).questions
     assert len(default_set) == min(len(in_track), MAX_INTERVIEW_QUESTIONS)
+
+
+async def test_tracks_are_topic_tracks_in_order_with_counts(repo: SqlRepository) -> None:
+    tracks = await repo.list_tracks()
+
+    assert [(t.slug, t.question_count) for t in tracks] == [
+        ("mixed", 494),
+        ("behavioral", 83),
+        ("markets", 31),
+        ("finance", 171),
+        ("investments", 31),
+        ("quant", 109),
+        ("coding", 44),
+        ("brainteasers", 25),
+    ]
+
+
+async def test_bank_questions_by_source_in_file_order(repo: SqlRepository) -> None:
+    asked = await repo.list_questions(
+        track_slug=None, topic=None, difficulty=None, sources=["interview"]
+    )
+    teasers = await repo.list_questions(
+        track_slug=None, topic=None, difficulty=None, sources=["brainteaser"]
+    )
+
+    assert len(asked) == 297 and asked[0].slug == "iq-aon-001"
+    assert (asked[0].firm, asked[0].role, asked[0].round) == (
+        "AON",
+        "Intern, Client Consulting",
+        "Round 1",
+    )
+    assert len(teasers) == 25 and teasers[0].title == "The 100 lockers"
+    assert teasers[0].solution and teasers[0].hint
+
+
+async def test_catalog_summary_counts_the_bank(repo: SqlRepository) -> None:
+    summary = await repo.catalog_summary()
+
+    assert (summary.interview_questions, summary.brain_teasers) == (297, 25)
+    assert len(summary.firms) == 21
+    assert summary.firms == sorted(summary.firms, key=str.casefold)
+
+
+async def test_profile_marks_and_submissions(db: AsyncSession, repo: SqlRepository) -> None:
+    from sqlalchemy import text
+
+    from app.schemas import QuestionMarkUpdate, SubmissionCreate
+
+    alice = await make_user(db, "alice@mail.utoronto.ca")
+    bob = await make_user(db, "bob@mail.utoronto.ca")
+    await db.execute(
+        text("update public.profiles set display_name = 'Alice', cohort = 'MMF 27' where id = :id"),
+        {"id": alice},
+    )
+    profile = await repo.get_profile(user_id=alice, email="alice@mail.utoronto.ca")
+    assert (profile.display_name, profile.cohort) == ("Alice", "MMF 27")
+
+    question = (
+        await repo.list_questions(
+            track_slug=None, topic=None, difficulty=None, sources=["interview"]
+        )
+    )[0]
+    assert await repo.question_exists(question.id)
+    assert not await repo.question_exists(uuid.uuid4())
+
+    solved = await repo.set_mark(
+        user_id=alice, question_id=question.id, update=QuestionMarkUpdate(solved=True)
+    )
+    both = await repo.set_mark(
+        user_id=alice, question_id=question.id, update=QuestionMarkUpdate(saved=True)
+    )
+    assert solved.solved and not solved.saved
+    assert both.solved and both.saved and both.solved_at == solved.solved_at
+    assert [m.question_id for m in await repo.list_marks(user_id=alice)] == [question.id]
+    assert await repo.list_marks(user_id=bob) == []
+
+    await repo.set_mark(
+        user_id=alice,
+        question_id=question.id,
+        update=QuestionMarkUpdate(solved=False, saved=False),
+    )
+    assert await repo.list_marks(user_id=alice) == []
+
+    created = await repo.create_submission(
+        user_id=alice,
+        submission=SubmissionCreate(
+            title="HH", prompt="Flips until HH?", topic="quant", firm="RBC", follow_ups=["HT?"]
+        ),
+    )
+    assert created.status == "pending"
