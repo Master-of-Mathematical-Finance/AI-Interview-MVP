@@ -1,3 +1,4 @@
+import contextlib
 import email
 import hashlib
 import json
@@ -17,14 +18,12 @@ from app.routers.sessions import read_capped
 from app.schemas import InterviewMaterial, Question, ScoringQuestion
 from app.voice_agent import (
     FINANCE_TERMS,
-    CallLimiter,
     InvalidOfferError,
-    TooManyCallsError,
     VoiceAgentClient,
+    check_answer,
     check_offer,
     get_voice_agent_client,
     interviewer_instructions,
-    plain_text,
     quoted,
     transcription_config,
 )
@@ -34,7 +33,8 @@ from tests.test_sessions_api import ALICE, BOB, RISK, TRADING
 API_KEY = "sk-test-voice-agent-key"
 # What a browser's offer and OpenAI's answer look like: one two-way audio stream
 # over DTLS-SRTP and the data channel the Agents SDK uses for events.
-CREDS = "a=ice-ufrag:abcd\r\na=ice-pwd:0123456789abcdefghijkl\r\na=fingerprint:sha-256 AB:CD\r\n"
+FINGERPRINT = "sha-256 " + ":".join(["AB"] * 32)
+CREDS = f"a=ice-ufrag:abcd\r\na=ice-pwd:0123456789abcdefghijkl\r\na=fingerprint:{FINGERPRINT}\r\n"
 AUDIO = (
     "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\n"
     + CREDS
@@ -71,7 +71,7 @@ TEASER = Question(
     id=uuid.uuid4(),
     topic="brainteasers",
     difficulty=None,
-    prompt="<p>Two <b>ropes</b> burn in 60 minutes &amp; unevenly.</p>",
+    prompt="Two ropes burn in 60 minutes, unevenly.",
     source="brainteaser",
     title="Burning ropes",
 )
@@ -310,6 +310,11 @@ def test_without_an_openai_key_is_503(repo: FakeRepository, endpoint) -> None:
         lambda r: httpx.Response(201, text=ANSWER[: len(ANSWER) // 3]),  # truncated
         lambda r: httpx.Response(201, text=ANSWER.replace("m=audio 3478", "m=audio 0")),
         lambda r: httpx.Response(201, text=sdp(VIDEO)),
+        # Well-formed, but not an answer to this offer.
+        lambda r: httpx.Response(201, text=sdp(AUDIO)),  # drops the data channel
+        lambda r: httpx.Response(201, text=sdp(DATA, AUDIO)),  # reordered
+        lambda r: httpx.Response(201, text=ANSWER.replace("a=mid:0", "a=mid:7")),
+        lambda r: httpx.Response(201, text=ANSWER.replace("SAVPF 111", "SAVPF 96")),
     ],
 )
 def test_an_openai_failure_is_502_without_leaking_the_key(repo: FakeRepository, handler) -> None:
@@ -321,7 +326,12 @@ def test_an_openai_failure_is_502_without_leaking_the_key(repo: FakeRepository, 
 
 @pytest.mark.parametrize(
     "answer",
-    [ANSWER[: len(ANSWER) // 3], ANSWER.replace("m=audio 3478", "m=audio 0")],
+    [
+        ANSWER[: len(ANSWER) // 3],
+        ANSWER.replace("m=audio 3478", "m=audio 0"),
+        sdp(AUDIO.replace("m=audio 9", "m=audio 3478")),  # valid alone, not for this offer
+    ],
+    ids=["truncated", "rejected audio", "audio only for an audio and data offer"],
 )
 def test_an_unusable_answer_hangs_up_the_call(repo: FakeRepository, answer: str) -> None:
     sent: list[httpx.Request] = []
@@ -379,7 +389,26 @@ BAD_OFFERS = {
     "data channel over RTP": sdp(AUDIO, DATA.replace("UDP/DTLS/SCTP", "UDP/TLS/RTP/SAVPF")),
     "data channel port 0": sdp(AUDIO, DATA.replace("m=application 9", "m=application 0")),
     "no ICE password": sdp(without(AUDIO, "a=ice-pwd:0123456789abcdefghijkl\r\n"), DATA),
-    "no DTLS fingerprint": sdp(AUDIO, without(DATA, "a=fingerprint:sha-256 AB:CD\r\n")),
+    "no DTLS fingerprint": sdp(AUDIO, without(DATA, f"a=fingerprint:{FINGERPRINT}\r\n")),
+    "empty ICE user fragment": sdp(AUDIO.replace("a=ice-ufrag:abcd", "a=ice-ufrag:"), DATA),
+    "short ICE password": sdp(AUDIO.replace("0123456789abcdefghijkl", "short"), DATA),
+    "ICE password with spaces": sdp(
+        AUDIO.replace("0123456789abcdefghijkl", "0123456789 abcdefghijkl"), DATA
+    ),
+    "empty fingerprint": sdp(AUDIO.replace(FINGERPRINT, ""), DATA),
+    "fingerprint of the wrong shape": sdp(AUDIO.replace(FINGERPRINT, "sha-256 AB:CD"), DATA),
+    "unknown fingerprint hash": sdp(AUDIO.replace("sha-256", "md5"), DATA),
+    "data channel without an SCTP port": sdp(AUDIO, without(DATA, "a=sctp-port:5000\r\n")),
+    "SCTP port not a number": sdp(AUDIO, DATA.replace("sctp-port:5000", "sctp-port:x")),
+    "SCTP port out of range": sdp(AUDIO, DATA.replace("sctp-port:5000", "sctp-port:70000")),
+    "port in other digits": sdp(AUDIO.replace("m=audio 9", "m=audio \u0663"), DATA),
+    "superscript port": sdp(AUDIO.replace("m=audio 9", "m=audio \u00b2"), DATA),
+    "port out of range": sdp(AUDIO.replace("m=audio 9", "m=audio 70000"), DATA),
+    "payload type in other digits": sdp(AUDIO.replace("SAVPF 111", "SAVPF \u0661"), DATA),
+    "payload type out of range": sdp(AUDIO.replace("SAVPF 111", "SAVPF 300"), DATA),
+    "media line cut short": sdp("m=audio 9\r\n" + CREDS + "a=sendrecv\r\n", DATA),
+    "bad origin line": sdp(AUDIO, DATA, header="o=-\r\ns=-\r\nt=0 0\r\n"),
+    "bad timing line": sdp(AUDIO, DATA, header="o=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=x\r\n"),
     "far too big": sdp(AUDIO + "a=x\r\n" * 10_000, DATA),
 }
 
@@ -404,9 +433,43 @@ def test_a_voice_call_offer_is_accepted() -> None:
     )
 
 
+def test_malformed_descriptions_only_ever_fail_as_invalid() -> None:
+    # Every prefix and every single-character change of a good offer either passes
+    # or raises InvalidOfferError: never another exception (a 500).
+    variants = [OFFER[:n] for n in range(len(OFFER))]
+    variants += [OFFER[:n] + ch + OFFER[n + 1 :] for n in range(len(OFFER)) for ch in "\u0663 x:"]
+    for variant in variants:
+        with contextlib.suppress(InvalidOfferError):
+            check_offer(variant)
+
+
+def test_an_answer_must_fit_its_offer() -> None:
+    check_answer(ANSWER, OFFER)
+    audio_only = sdp(AUDIO)
+    check_answer(sdp(AUDIO.replace("m=audio 9", "m=audio 3478")), audio_only)
+    # The answer may pick a subset of the offered formats.
+    two_formats = sdp(AUDIO.replace("SAVPF 111", "SAVPF 111 0"), DATA)
+    check_answer(ANSWER, two_formats)
+    for bad in (sdp(AUDIO), sdp(DATA, AUDIO), ANSWER.replace("a=mid:1", "a=mid:2")):
+        with pytest.raises(InvalidOfferError):
+            check_answer(bad, OFFER)
+
+
 @pytest.mark.parametrize(
     "name",
-    ["video", "two data channels", "inactive audio", "plain RTP audio", "no DTLS fingerprint"],
+    [
+        "video",
+        "two data channels",
+        "inactive audio",
+        "plain RTP audio",
+        "no DTLS fingerprint",
+        "empty ICE user fragment",
+        "short ICE password",
+        "data channel without an SCTP port",
+        "port in other digits",
+        "superscript port",
+        "media line cut short",
+    ],
 )
 def test_a_bad_offer_is_400_without_calling_openai(repo: FakeRepository, name: str) -> None:
     sent: list[httpx.Request] = []
@@ -541,7 +604,7 @@ def test_the_prompt_lists_the_questions_in_order_with_follow_ups_and_nudges() ->
     plan = prompt[prompt.index("# Interview Plan") :]
     assert "2 questions, in this order" in plan
     first = plan.index("1. «Price a call when $S_0 = 100$ and $\\sigma = 0.2$.»")
-    second = plan.index("2. «Burning ropes. Two ropes burn in 60 minutes & unevenly.»")
+    second = plan.index("2. «Burning ropes. Two ropes burn in 60 minutes, unevenly.»")
     assert first < second
     assert "(topic: «quant», firm: «Jane Street», round: «Superday»)" in plan
     assert "«What if volatility doubles?»; «Is the price convex in S?»" in plan
@@ -605,31 +668,26 @@ def test_long_text_is_trimmed() -> None:
     assert len(quoted("x" * 2000)) < 1510
 
 
-# Maths survives; only HTML is converted.
+# Bank text is plain text: angle brackets are maths, never tags.
 
 
-def test_plain_maths_with_inequalities_is_kept_as_written() -> None:
-    text = "Find P(X < 0) + P(X > 1) when a<b and b>c; is E[X] >= 0?"
-    assert plain_text(text) == text
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Find P(X < 0) + P(X > 1) when a<b and b>c; is E[X] >= 0?",
+        "Is a<b>c possible for reals?",
+        "Compare x<i>y with $a<em>b$.",
+        "Is 1 &lt; 2 written literally?",
+    ],
+)
+def test_question_text_is_read_exactly_as_written(text: str) -> None:
     assert quoted(text) == f"«{text}»"
 
 
-def test_html_text_is_converted_to_plain_text() -> None:
-    assert quoted("<p>Is <strong>P(X &lt; 1)</strong> &gt; 1/2?</p><p>Why?</p>") == (
-        "«Is P(X < 1) > 1/2? Why?»"
-    )
-
-
-def test_a_compact_inequality_inside_tagged_text_is_kept() -> None:
-    assert quoted("<p>Compare a<b and b>c.</p>") == "«Compare a<b and b>c.»"
-    assert quoted("<p>Is x<y<z?</p><ul><li>a&gt;0</li></ul>") == "«Is x<y<z? a>0»"
-
-
-def test_a_brain_teaser_with_html_and_an_inequality_reads_cleanly() -> None:
-    html = "<p>Show that $x &lt; y$ when <em>x</em> < y.</p>"
-    teaser = TEASER.model_copy(update={"prompt": html})
+def test_a_brain_teaser_with_compact_maths_reads_as_written() -> None:
+    teaser = TEASER.model_copy(update={"prompt": "Show that a<b>c implies $a < c$."})
     plan = interviewer_instructions(material(teaser))
-    assert "1. «Burning ropes. Show that $x < y$ when x < y.»" in plan
+    assert "1. «Burning ropes. Show that a<b>c implies $a < c$.»" in plan
 
 
 def test_question_metadata_is_quoted_on_one_line() -> None:
@@ -648,60 +706,6 @@ def test_question_metadata_is_quoted_on_one_line() -> None:
 
 
 # How many voice calls can be started.
-
-
-class Clock:
-    def __init__(self) -> None:
-        self.now = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
-
-
-def test_the_limiter_caps_calls_per_session_and_per_user() -> None:
-    clock = Clock()
-    limiter = CallLimiter(per_session=2, per_user=3, window_seconds=3600, clock=clock)
-    limiter.take("alice", "s1")
-    limiter.take("alice", "s1")
-    with pytest.raises(TooManyCallsError):
-        limiter.take("alice", "s1")
-    limiter.take("alice", "s2")
-    with pytest.raises(TooManyCallsError) as error:
-        limiter.take("alice", "s3")  # the student's cap, even on a new interview
-    assert error.value.retry_after == 3601
-    limiter.take("bob", "s4")  # other students are unaffected
-
-    clock.now += 3600  # the window slides
-    limiter.take("alice", "s1")
-
-
-def test_the_limiter_gives_back_a_call_that_never_started() -> None:
-    limiter = CallLimiter(per_session=1, per_user=5, clock=Clock())
-    stamp = limiter.take("alice", "s1")
-    limiter.give_back("alice", "s1", stamp)
-    assert limiter.keys() == 0  # nothing left behind
-    limiter.take("alice", "s1")
-
-
-def test_a_refused_call_records_nothing() -> None:
-    limiter = CallLimiter(per_session=5, per_user=1, clock=Clock())
-    limiter.take("alice", "s1")
-    for n in range(50):
-        with pytest.raises(TooManyCallsError):
-            limiter.take("alice", f"new-{n}")
-    assert limiter.keys() == 2  # alice and s1 only
-
-
-def test_idle_keys_are_reclaimed() -> None:
-    clock = Clock()
-    limiter = CallLimiter(per_session=5, per_user=50, window_seconds=60, clock=clock)
-    for n in range(20):
-        limiter.take(f"user-{n}", f"s-{n}")
-    assert limiter.keys() == 40
-
-    clock.now += 61  # every call has left the window; none of these keys comes back
-    limiter.take("someone-else", "s-new")
-    assert limiter.keys() == 2
 
 
 def test_too_many_calls_is_429_without_calling_openai(repo: FakeRepository) -> None:
@@ -725,29 +729,44 @@ def test_the_student_cap_spans_their_interviews(repo: FakeRepository) -> None:
     assert len(sent) == 2
 
 
-def test_a_call_that_surely_failed_does_not_count(repo: FakeRepository) -> None:
-    outcomes = iter(["refused", "unreachable", "ok"])
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        outcome = next(outcomes)
-        if outcome == "unreachable":
-            raise httpx.ConnectError("down", request=request)
-        return httpx.Response(500) if outcome == "refused" else ok(request)
-
-    client = make_client(repo, handler, realtime_calls_per_session_hour=1)
+@pytest.mark.parametrize(
+    "handler",
+    [
+        lambda r: (_ for _ in ()).throw(httpx.ConnectError("down", request=r)),
+        lambda r: httpx.Response(400, json={"error": {"message": "bad offer"}}),
+        lambda r: httpx.Response(401),
+        lambda r: httpx.Response(429),
+        lambda r: httpx.Response(302, headers={"Location": "https://example.com/"}),
+    ],
+    ids=["never reached OpenAI", "400", "401", "429 from OpenAI", "redirect"],
+)
+def test_a_call_that_surely_failed_does_not_count(repo: FakeRepository, handler) -> None:
+    attempts = iter([handler, ok])
+    client = make_client(repo, lambda r: next(attempts)(r), realtime_calls_per_session_hour=1)
     session_id = start(client)
-    assert call(client, session_id).status_code == 502  # OpenAI said no: no call
-    assert call(client, session_id).status_code == 502  # never reached OpenAI: no call
-    assert call(client, session_id).status_code == 201  # the slot is still free
+    assert call(client, session_id).status_code == 502  # no call was created
+    assert repo.voice_calls == {}  # the slot was given back
+    assert call(client, session_id).status_code == 201
 
 
 @pytest.mark.parametrize(
     "handler",
     [
         lambda r: (_ for _ in ()).throw(httpx.ReadTimeout("slow", request=r)),
+        lambda r: httpx.Response(500, text="upstream"),
+        lambda r: httpx.Response(502, text="bad gateway"),
+        lambda r: httpx.Response(504, text="gateway timeout"),
         lambda r: httpx.Response(201, text="v=0\r\n"),
+        lambda r: httpx.Response(201, text=sdp(AUDIO)),
     ],
-    ids=["no answer after sending", "unusable answer"],
+    ids=[
+        "no answer after sending",
+        "500",
+        "502",
+        "504",
+        "unusable answer",
+        "answer that does not fit the offer",
+    ],
 )
 def test_a_call_that_may_have_started_still_counts(repo: FakeRepository, handler) -> None:
     sent: list[httpx.Request] = []
@@ -755,7 +774,7 @@ def test_a_call_that_may_have_started_still_counts(repo: FakeRepository, handler
     session_id = start(client)
     assert call(client, session_id).status_code == 502
     assert call(client, session_id).status_code == 429
-    assert len(sent) == 1
+    assert len([r for r in sent if not r.url.path.endswith("/hangup")]) == 1
 
 
 def test_a_cross_origin_429_tells_the_app_when_to_retry(repo: FakeRepository) -> None:

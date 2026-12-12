@@ -24,6 +24,7 @@ from app.schemas import (
     TopicProgress,
     Track,
     TurnIn,
+    VoiceCallReservation,
 )
 
 
@@ -38,6 +39,10 @@ class FakeRepository:
         self.session_questions: dict[uuid.UUID, list[uuid.UUID]] = {}
         self.events: list[str] = []
         self.profiles: dict[uuid.UUID, dict] = {}
+        # Voice calls in the current window: call id -> (session id, user id). The
+        # window itself (expiry, retry time) is tested against Postgres.
+        self.voice_calls: dict[int, tuple[uuid.UUID, uuid.UUID]] = {}
+        self._next_call_id = 1
         self.marks: dict[tuple[uuid.UUID, uuid.UUID], QuestionMark] = {}  # (user, question)
         self.submissions: list[tuple[uuid.UUID, SubmissionCreate]] = []
 
@@ -250,3 +255,26 @@ class FakeRepository:
                 for t, v in sorted(topics.items())
             ],
         )
+
+    async def reserve_voice_call(
+        self,
+        *,
+        session_id: uuid.UUID,
+        user_id: uuid.UUID,
+        per_session: int,
+        per_user: int,
+        window_seconds: int = 3600,
+    ) -> VoiceCallReservation:
+        calls = self.voice_calls.values()
+        if (
+            sum(s == session_id for s, _ in calls) >= per_session
+            or sum(u == user_id for _, u in calls) >= per_user
+        ):
+            return VoiceCallReservation(retry_after=window_seconds)
+        call_id = self._next_call_id
+        self._next_call_id += 1
+        self.voice_calls[call_id] = (session_id, user_id)
+        return VoiceCallReservation(call_id=call_id)
+
+    async def release_voice_call(self, *, call_id: int) -> None:
+        self.voice_calls.pop(call_id, None)

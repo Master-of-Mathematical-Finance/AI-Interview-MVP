@@ -5,7 +5,8 @@ holds an OpenAI credential, not even a short-lived one. It sends its WebRTC offe
 to this server, which opens the call with the server's key and the session config
 below (OpenAI's unified interface, ``POST /v1/realtime/calls``) and returns
 OpenAI's answer. So every call starts here, where it is authorised and counted
-(`CallLimiter`). The browser gets the same config to apply when it connects.
+against hourly caps kept in Postgres (``public.reserve_voice_call``, shared by every
+server process). The browser gets the same config to apply when it connects.
 
 The interviewer's system prompt (``prompts/voice_interviewer.md``) follows OpenAI's realtime
 prompting guide: short labelled sections, bullet rules, sample phrases with a
@@ -16,13 +17,10 @@ start with ``[Interview app]``.
 """
 
 import hashlib
-import html
 import json
 import logging
 import re
-import threading
-import time
-from collections import deque
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import urlsplit
@@ -96,29 +94,17 @@ class VoiceAgentError(Exception):
         self.call_may_exist = call_may_exist
 
 
-# Bank text is plain (maths in LaTeX, so `<` and `>` are real symbols). A few
-# submissions and imported teasers use this small set of bare tags (no attributes,
-# so `a<b and b>c` is not mistaken for one). Only those tags are removed, and only
-# text that carries one has its entities (`&lt;`, `&amp;`) decoded; every other
-# angle bracket is kept as written.
-HTML_TAG = re.compile(r"</?(?:p|br|b|strong|i|em|u|ul|ol|li|sup|sub|code)\s*/?>", re.I)
-
-
-def plain_text(text: str) -> str:
-    """The text a person reads: the known tags removed when the text uses them."""
-    if not HTML_TAG.search(text):
-        return text
-    return html.unescape(HTML_TAG.sub(" ", text))
-
-
 def quoted(text: str, limit: int = MAX_QUESTION_CHARS) -> str:
     """Text as one bounded, quoted line, LaTeX kept for reading.
 
+    Prompts, titles and follow-ups are plain text (pinned by a database test; only
+    brain-teaser solutions are HTML, and they never reach the interviewer), so `<`
+    and `>` are kept as written: `a<b>c` is maths, not a tag.
     The «…» quotes mark it as data for the model; any in the text are swapped
     for ordinary quotes so it can't close the quote and talk to the model, and
     line breaks are folded so it can't start a new line of the prompt.
     """
-    text = plain_text(text).replace("«", '"').replace("»", '"')
+    text = text.replace("«", '"').replace("»", '"')
     text = re.sub(r"\s+", " ", text).strip()
     if len(text) > limit:
         text = text[:limit].rstrip() + "…"
@@ -214,6 +200,26 @@ class InvalidOfferError(Exception):
 
 _DIRECTIONS = ("sendrecv", "sendonly", "recvonly", "inactive")
 _CALL_ID = re.compile(r"^/v1/realtime/calls/(rtc_[A-Za-z0-9_-]+)$")
+# Field syntax (RFC 8866, 8839, 8122, 8841), ASCII digits only: `str.isdigit` also
+# accepts other scripts' digits, which `int` then rejects or misreads.
+_NUMBER = re.compile(r"[0-9]{1,10}")
+_PORT = re.compile(r"[0-9]{1,5}")
+_PAYLOAD_TYPE = re.compile(r"[0-9]{1,3}")
+_ORIGIN = re.compile(r"o=\S+ [0-9]{1,20} [0-9]{1,20} IN IP[46] \S+")
+_TIMING = re.compile(r"t=[0-9]{1,20} [0-9]{1,20}")
+_ICE_UFRAG = re.compile(r"[A-Za-z0-9+/]{4,256}")
+_ICE_PWD = re.compile(r"[A-Za-z0-9+/]{22,256}")
+_FINGERPRINT = re.compile(
+    r"(?i:sha-1|sha-224|sha-256|sha-384|sha-512) [0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){15,63}"
+)
+
+
+@dataclass(frozen=True)
+class MediaSection:
+    kind: str  # audio or application
+    port: int
+    formats: tuple[str, ...]
+    mid: str | None
 
 
 def _sdp_sections(sdp: str) -> tuple[list[str], list[list[str]]]:
@@ -232,61 +238,119 @@ def _sdp_sections(sdp: str) -> tuple[list[str], list[list[str]]]:
     return session, media
 
 
-def _has(name: str, *scopes: list[str]) -> bool:
-    return any(line.startswith(f"a={name}:") for scope in scopes for line in scope)
+def _attribute(name: str, *scopes: list[str]) -> str | None:
+    """The attribute's value at the first scope that sets it (media level before session)."""
+    for scope in scopes:
+        for line in scope:
+            if line.startswith(f"a={name}:"):
+                return line[len(name) + 3 :].strip()
+    return None
 
 
 def _direction(session: list[str], section: list[str]) -> str:
     """The section's direction; a media-level attribute wins over the session's."""
     for scope in (section, session):
         for line in scope:
-            if line[2:] in _DIRECTIONS and line.startswith("a="):
+            if line.startswith("a=") and line[2:] in _DIRECTIONS:
                 return line[2:]
     return "sendrecv"
 
 
-def check_sdp(sdp: str) -> None:
+def _require(ok: bool, message: str) -> None:
+    if not ok:
+        raise InvalidOfferError(message)
+
+
+def _matches(pattern: re.Pattern[str], value: str | None) -> bool:
+    return value is not None and pattern.fullmatch(value) is not None
+
+
+def _check_section(session: list[str], section: list[str]) -> MediaSection:
+    parts = section[0][2:].split(" ")
+    _require(len(parts) >= 4, "A media line is incomplete")
+    kind, port, proto, formats = parts[0], parts[1], parts[2], tuple(parts[3:])
+    _require(kind in ("audio", "application"), "Only audio and a data channel are allowed")
+    _require(_matches(_PORT, port) and 0 < int(port) <= 65535, "A media section has no usable port")
+    if kind == "audio":
+        _require(proto == "UDP/TLS/RTP/SAVPF", "Audio must be RTP over DTLS-SRTP")
+        _require(
+            all(_matches(_PAYLOAD_TYPE, f) and int(f) <= 127 for f in formats),
+            "Audio formats must be RTP payload types",
+        )
+        _require(_direction(session, section) == "sendrecv", "Audio must flow both ways")
+    else:
+        _require(
+            proto == "UDP/DTLS/SCTP" and formats == ("webrtc-datachannel",),
+            "The data channel must be SCTP over DTLS",
+        )
+        sctp_port = _attribute("sctp-port", section)
+        _require(
+            _matches(_PORT, sctp_port) and 0 < int(sctp_port or 0) <= 65535,
+            "The data channel has no SCTP port",
+        )
+    _require(_matches(_ICE_UFRAG, _attribute("ice-ufrag", section, session)), "Bad a=ice-ufrag")
+    _require(_matches(_ICE_PWD, _attribute("ice-pwd", section, session)), "Bad a=ice-pwd")
+    _require(
+        _matches(_FINGERPRINT, _attribute("fingerprint", section, session)), "Bad a=fingerprint"
+    )
+    return MediaSection(kind, int(port), formats, _attribute("mid", section))
+
+
+def check_sdp(sdp: str) -> list[MediaSection]:
     """Checks an offer or an answer is a complete WebRTC description of one voice
-    call: required session fields; exactly one live, two-way audio stream over
-    DTLS-SRTP; at most one data-channel transport (SCTP over DTLS; SDP can't
-    limit how many logical channels open on it); no other media; and the ICE
-    credentials and DTLS fingerprint every section needs to connect."""
-    if len(sdp.encode()) > MAX_OFFER_BYTES or not sdp.startswith("v=0"):
-        raise InvalidOfferError("Not a WebRTC session description")
+    call and returns its media sections in order: well-formed `o=`, `s=` and `t=`
+    lines; exactly one live, two-way audio stream over DTLS-SRTP; at most one
+    data-channel transport (SCTP over DTLS, with its SCTP port; SDP can't limit
+    how many logical channels open on it); no other media; and, for every
+    section, valid ICE credentials and a DTLS fingerprint. Raises
+    `InvalidOfferError` for anything else, malformed numbers included."""
+    _require(len(sdp.encode()) <= MAX_OFFER_BYTES, "The description is too big")
+    _require(sdp.startswith("v=0"), "Not a WebRTC session description")
     session, media = _sdp_sections(sdp)
-    for field in ("o=", "s=", "t="):
-        if not any(line.startswith(field) for line in session):
-            raise InvalidOfferError(f"Missing {field[0]}= line")
-    kinds = [section[0].split()[0][2:] for section in media]
-    if kinds.count("audio") != 1 or kinds.count("application") > 1:
-        raise InvalidOfferError("Expected one audio stream and at most one data channel")
-    if set(kinds) - {"audio", "application"}:
-        raise InvalidOfferError("Only audio and a data channel are allowed")
-    for section in media:
-        parts = section[0].split()
-        if len(parts) < 4 or not parts[1].isdigit() or int(parts[1]) == 0:
-            raise InvalidOfferError("A media section has no usable port")
-        kind, proto, formats = parts[0][2:], parts[2], parts[3:]
-        if kind == "audio":
-            if proto != "UDP/TLS/RTP/SAVPF" or not all(f.isdigit() for f in formats):
-                raise InvalidOfferError("Audio must be RTP over DTLS-SRTP")
-            if _direction(session, section) != "sendrecv":
-                raise InvalidOfferError("Audio must flow both ways")
-        elif proto != "UDP/DTLS/SCTP" or formats != ["webrtc-datachannel"]:
-            raise InvalidOfferError("The data channel must be SCTP over DTLS")
-        for name in ("ice-ufrag", "ice-pwd", "fingerprint"):
-            if not _has(name, session, section):
-                raise InvalidOfferError(f"Missing a={name}")
+    _require(any(_ORIGIN.fullmatch(line) for line in session), "Missing or bad o= line")
+    _require(any(line.startswith("s=") for line in session), "Missing s= line")
+    _require(any(_TIMING.fullmatch(line) for line in session), "Missing or bad t= line")
+    sections = [_check_section(session, section) for section in media]
+    kinds = [section.kind for section in sections]
+    _require(
+        kinds.count("audio") == 1 and kinds.count("application") <= 1,
+        "Expected one audio stream and at most one data channel",
+    )
+    return sections
 
 
-def check_offer(sdp: str) -> None:
+def check_offer(sdp: str) -> list[MediaSection]:
     """The browser's offer must describe one voice call (`check_sdp`)."""
-    check_sdp(sdp)
+    return check_sdp(sdp)
+
+
+def check_answer(answer: str, offer: str) -> None:
+    """OpenAI's answer must describe one voice call and fit the offer: the same
+    media sections in the same order (JSEP: an answer can't add, drop or reorder
+    them), the same mids, and audio formats the browser offered."""
+    offered = check_sdp(offer)
+    answered = check_sdp(answer)
+    _require(
+        [(s.kind, s.mid) for s in answered] == [(s.kind, s.mid) for s in offered],
+        "The answer's media sections don't match the offer",
+    )
+    for mine, theirs in zip(offered, answered, strict=True):
+        if mine.kind == "audio":
+            _require(
+                bool(theirs.formats) and set(theirs.formats) <= set(mine.formats),
+                "The answer picked an audio format the browser didn't offer",
+            )
 
 
 def safety_identifier(user_id: Any) -> str:
     """A stable, non-reversible id for the student, so OpenAI can flag abuse per user."""
     return hashlib.sha256(f"superday:{user_id}".encode()).hexdigest()
+
+
+# OpenAI answered without creating a call: the request was malformed, refused
+# or rate-limited. A 5xx (or a gateway's) may come after the call was created.
+def _surely_refused(status_code: int) -> bool:
+    return 300 <= status_code < 500
 
 
 class VoiceAgentClient:
@@ -316,8 +380,9 @@ class VoiceAgentClient:
         config (OpenAI's unified interface) and returns OpenAI's SDP answer.
 
         On failure, `VoiceAgentError.call_may_exist` says whether a call might
-        have started anyway (the request reached OpenAI but the outcome is
-        unknown, or the answer was unusable). A known call is hung up.
+        have started anyway: only a request that never reached OpenAI, or that
+        OpenAI refused (3xx/4xx), surely started none. An answer that doesn't fit
+        the offer is a failure too, and its call is hung up.
         """
         headers = {
             **self._auth(),
@@ -335,11 +400,13 @@ class VoiceAgentClient:
                 # Sent, but no answer came back: a call may have started.
                 raise VoiceAgentError("No answer from OpenAI", call_may_exist=True) from exc
             if not 200 <= response.status_code < 300:
-                # OpenAI refused (or redirected) the request: no call.
                 logger.warning("OpenAI realtime call failed with status %s", response.status_code)
-                raise VoiceAgentError(f"OpenAI returned {response.status_code}")
+                raise VoiceAgentError(
+                    f"OpenAI returned {response.status_code}",
+                    call_may_exist=not _surely_refused(response.status_code),
+                )
             try:
-                check_sdp(response.text)
+                check_answer(response.text, offer_sdp)
             except InvalidOfferError as exc:
                 call_id = self._call_id(response.headers.get("location"))
                 if call_id:
@@ -369,99 +436,3 @@ def get_voice_agent_client(request: Request) -> VoiceAgentClient:
 
 
 VoiceAgentClientDep = Annotated[VoiceAgentClient, Depends(get_voice_agent_client)]
-
-
-class TooManyCallsError(Exception):
-    """The student has started too many voice calls recently."""
-
-    def __init__(self, retry_after: int):
-        super().__init__(f"Try again in {retry_after} s")
-        self.retry_after = retry_after
-
-
-class CallLimiter:
-    """Caps how many voice calls start per interview and per student.
-
-    Every call starts through this server (the browser has no credential of its
-    own), and each can run, billed, for up to an hour. So an interview gets a few
-    calls an hour (the first, plus reconnects after a drop or a reload) and a
-    student a few interviews' worth. A sliding window in this process: check and
-    record happen under one lock, so concurrent requests can't both take the last
-    slot; with several server processes each keeps its own count. Idle keys are
-    removed, so memory stays bounded by the calls of the last window.
-    """
-
-    def __init__(
-        self,
-        per_session: int,
-        per_user: int,
-        window_seconds: int = 3600,
-        clock=time.monotonic,
-    ):
-        self.per_session = per_session
-        self.per_user = per_user
-        self.window = window_seconds
-        self.clock = clock
-        self._lock = threading.Lock()
-        self._sessions: dict[Any, deque[float]] = {}
-        self._users: dict[Any, deque[float]] = {}
-        self._swept = clock()
-
-    def _recent(self, book: dict[Any, deque[float]], key: Any, now: float) -> deque[float]:
-        """The key's calls inside the window, without adding an entry for a new key."""
-        times = book.get(key)
-        if times is None:
-            return deque()
-        while times and times[0] <= now - self.window:
-            times.popleft()
-        if not times:
-            del book[key]
-        return times
-
-    def _sweep(self, now: float) -> None:
-        """Drops keys whose calls have all left the window (at most once a window)."""
-        if now - self._swept < self.window:
-            return
-        self._swept = now
-        for book in (self._sessions, self._users):
-            idle = [k for k, times in book.items() if not times or times[-1] <= now - self.window]
-            for key in idle:
-                del book[key]
-
-    def take(self, user_id: Any, session_id: Any) -> float:
-        """Records one call, or raises `TooManyCallsError`. Returns its stamp for `give_back`."""
-        with self._lock:
-            now = self.clock()
-            self._sweep(now)
-            by_session = self._recent(self._sessions, session_id, now)
-            by_user = self._recent(self._users, user_id, now)
-            limits = ((by_session, self.per_session), (by_user, self.per_user))
-            full = [times for times, cap in limits if len(times) >= cap]
-            if full:
-                oldest = max(times[0] for times in full)
-                raise TooManyCallsError(max(1, int(oldest + self.window - now) + 1))
-            self._sessions.setdefault(session_id, by_session).append(now)
-            self._users.setdefault(user_id, by_user).append(now)
-            return now
-
-    def give_back(self, user_id: Any, session_id: Any, stamp: float) -> None:
-        """Undoes `take` when the call never started (OpenAI failed)."""
-        with self._lock:
-            for book, key in ((self._sessions, session_id), (self._users, user_id)):
-                times = book.get(key)
-                if times and stamp in times:
-                    times.remove(stamp)
-                if times is not None and not times:
-                    del book[key]
-
-    def keys(self) -> int:
-        """How many interviews and students are being tracked (for tests and metrics)."""
-        with self._lock:
-            return len(self._sessions) + len(self._users)
-
-
-def get_call_limiter(request: Request) -> CallLimiter:
-    return request.app.state.voice_calls
-
-
-CallLimiterDep = Annotated[CallLimiter, Depends(get_call_limiter)]

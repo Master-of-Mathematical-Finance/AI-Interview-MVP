@@ -22,9 +22,7 @@ from app.scoring import ScoringClientDep, ScoringError, ScoringUnavailableError
 from app.speech import SpeechClientDep, SpeechError, SpeechUnavailableError, spoken_text
 from app.voice_agent import (
     MAX_OFFER_BYTES,
-    CallLimiterDep,
     InvalidOfferError,
-    TooManyCallsError,
     VoiceAgentClientDep,
     VoiceAgentError,
     VoiceAgentUnavailableError,
@@ -192,7 +190,6 @@ async def start_voice_call(
     user: CurrentUserDep,
     repo: RepositoryDep,
     agent: VoiceAgentClientDep,
-    limiter: CallLimiterDep,
     voice: Voice = DEFAULT_VOICE,
 ) -> Response:
     """Starts the live voice call: takes the browser's WebRTC offer (``application/sdp``),
@@ -216,21 +213,25 @@ async def start_voice_call(
         agent.require_key()
     except VoiceAgentUnavailableError as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=NOT_CONFIGURED) from exc
-    try:
-        stamp = limiter.take(user.id, session.id)
-    except TooManyCallsError as exc:
+    reservation = await repo.reserve_voice_call(
+        session_id=session.id,
+        user_id=user.id,
+        per_session=agent.settings.realtime_calls_per_session_hour,
+        per_user=agent.settings.realtime_calls_per_user_hour,
+    )
+    if reservation.call_id is None:
         raise HTTPException(
             status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many voice calls started. Try again later.",
-            headers={"Retry-After": str(exc.retry_after)},
-        ) from exc
+            headers={"Retry-After": str(reservation.retry_after or 60)},
+        )
     config = realtime_session(agent.settings, material, voice)
     try:
         answer = await agent.start_call(offer, config, user.id)
     except VoiceAgentError as exc:
         # Give the slot back only when no call can have started.
         if not exc.call_may_exist:
-            limiter.give_back(user.id, session.id, stamp)
+            await repo.release_voice_call(call_id=reservation.call_id)
         raise HTTPException(
             status.HTTP_502_BAD_GATEWAY, detail="Could not start the voice interviewer"
         ) from exc

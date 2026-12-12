@@ -267,6 +267,14 @@ class VoiceAgentRequest(BaseModel):
     voice: Voice = DEFAULT_VOICE
 
 
+class VoiceCallReservation(BaseModel):
+    """A voice call counted against the hourly caps (``call_id``), or a refusal
+    with the seconds until a slot frees up (``retry_after``)."""
+
+    call_id: int | None = None
+    retry_after: int | None = None
+
+
 class VoiceAgentSetup(BaseModel):
     """What the browser needs to run the voice interviewer.
 

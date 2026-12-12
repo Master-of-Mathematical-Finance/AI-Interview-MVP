@@ -8,7 +8,6 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from app.config import Settings, get_settings
 from app.db import create_engine
 from app.routers import catalog, me, sessions, submissions
-from app.voice_agent import CallLimiter
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -24,10 +23,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="Superday API", version="0.1.0", lifespan=lifespan)
     app.state.settings = settings
     app.state.sessionmaker = async_sessionmaker(engine, expire_on_commit=False)
-    app.state.voice_calls = CallLimiter(
-        per_session=settings.realtime_calls_per_session_hour,
-        per_user=settings.realtime_calls_per_user_hour,
-    )
 
     app.add_middleware(
         CORSMiddleware,

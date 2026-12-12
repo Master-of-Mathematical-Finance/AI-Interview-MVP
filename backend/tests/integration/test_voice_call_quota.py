@@ -1,0 +1,87 @@
+"""The voice-call caps hold across API processes (#86).
+
+Each `SqlRepository` here has its own engine and connections, like two workers or
+replicas. These tests commit (the reservation must be visible to the other
+process), so they create their own student and delete it afterwards.
+"""
+
+import asyncio
+import uuid
+from collections.abc import AsyncIterator
+
+import pytest
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
+
+from app.repository import SqlRepository
+from tests.integration.conftest import DATABASE_URL
+
+
+@pytest.fixture
+async def engines() -> AsyncIterator[list[AsyncEngine]]:
+    assert DATABASE_URL
+    engines = [create_async_engine(DATABASE_URL) for _ in range(2)]
+    yield engines
+    for engine in engines:
+        await engine.dispose()
+
+
+@pytest.fixture
+async def interview(engines: list[AsyncEngine]) -> AsyncIterator[tuple[uuid.UUID, uuid.UUID]]:
+    """A committed student and interview, removed (with their calls) afterwards."""
+    user_id, session_id = uuid.uuid4(), uuid.uuid4()
+    async with engines[0].begin() as conn:
+        await conn.execute(
+            text("insert into auth.users (id, email) values (:id, :email)"),
+            {"id": user_id, "email": f"quota-{user_id}@mail.utoronto.ca"},
+        )
+        await conn.execute(
+            text(
+                """
+                insert into public.interview_sessions (id, user_id, track_id)
+                values (:id, :user_id, (select id from public.tracks order by position limit 1))
+                """
+            ),
+            {"id": session_id, "user_id": user_id},
+        )
+    try:
+        yield user_id, session_id
+    finally:
+        async with engines[0].begin() as conn:
+            await conn.execute(text("delete from auth.users where id = :id"), {"id": user_id})
+
+
+async def reserve(engine: AsyncEngine, user_id: uuid.UUID, session_id: uuid.UUID):
+    async with AsyncSession(engine) as db:
+        return await SqlRepository(db).reserve_voice_call(
+            session_id=session_id, user_id=user_id, per_session=3, per_user=10
+        )
+
+
+async def test_two_processes_share_one_cap(engines, interview) -> None:
+    user_id, session_id = interview
+    # Twelve concurrent attempts, split over both "processes".
+    results = await asyncio.gather(
+        *(reserve(engines[n % 2], user_id, session_id) for n in range(12))
+    )
+    granted = [r for r in results if r.call_id is not None]
+    refused = [r for r in results if r.call_id is None]
+    assert len(granted) == 3
+    assert all(r.retry_after and 3590 <= r.retry_after <= 3600 for r in refused)
+
+    # A restart (a fresh engine) still sees the calls.
+    fresh = create_async_engine(DATABASE_URL or "")
+    try:
+        assert (await reserve(fresh, user_id, session_id)).call_id is None
+    finally:
+        await fresh.dispose()
+
+
+async def test_a_released_call_frees_its_slot_for_every_process(engines, interview) -> None:
+    user_id, session_id = interview
+    taken = [await reserve(engines[0], user_id, session_id) for _ in range(3)]
+    assert (await reserve(engines[1], user_id, session_id)).call_id is None
+
+    async with AsyncSession(engines[0]) as db:
+        await SqlRepository(db).release_voice_call(call_id=taken[0].call_id or 0)
+    assert (await reserve(engines[1], user_id, session_id)).call_id is not None

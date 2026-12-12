@@ -30,6 +30,7 @@ from app.schemas import (
     TopicProgress,
     Track,
     TurnIn,
+    VoiceCallReservation,
 )
 
 
@@ -107,6 +108,22 @@ class Repository(Protocol):
     async def get_feedback(self, *, session_id: uuid.UUID) -> Feedback | None: ...
 
     async def get_progress(self, *, user_id: uuid.UUID) -> Progress: ...
+
+    async def reserve_voice_call(
+        self,
+        *,
+        session_id: uuid.UUID,
+        user_id: uuid.UUID,
+        per_session: int,
+        per_user: int,
+        window_seconds: int = 3600,
+    ) -> VoiceCallReservation:
+        """Counts a call against the interview's and the student's caps, or refuses it."""
+        ...
+
+    async def release_voice_call(self, *, call_id: int) -> None:
+        """Uncounts a call that surely never started."""
+        ...
 
 
 # Questions in a session that chose none: the first ones of its track.
@@ -625,6 +642,45 @@ class SqlRepository:
             sessions=[ProgressPoint.model_validate(r) for r in sessions.mappings()],
             topics=[TopicProgress.model_validate(r) for r in topics.mappings()],
         )
+
+    async def reserve_voice_call(
+        self,
+        *,
+        session_id: uuid.UUID,
+        user_id: uuid.UUID,
+        per_session: int,
+        per_user: int,
+        window_seconds: int = 3600,
+    ) -> VoiceCallReservation:
+        # Checked and recorded in one statement under a per-student lock, so the
+        # caps hold across every API process and survive restarts (#86).
+        row = (
+            await self.db.execute(
+                text(
+                    """
+                    select call_id, retry_after
+                    from public.reserve_voice_call(
+                      :session_id, :user_id, :per_session, :per_user, :window_seconds
+                    )
+                    """
+                ),
+                {
+                    "session_id": session_id,
+                    "user_id": user_id,
+                    "per_session": per_session,
+                    "per_user": per_user,
+                    "window_seconds": window_seconds,
+                },
+            )
+        ).one()
+        await self.db.commit()
+        return VoiceCallReservation(call_id=row.call_id, retry_after=row.retry_after)
+
+    async def release_voice_call(self, *, call_id: int) -> None:
+        await self.db.execute(
+            text("delete from public.voice_calls where id = :call_id"), {"call_id": call_id}
+        )
+        await self.db.commit()
 
 
 def get_repository(db: Annotated[AsyncSession, Depends(get_db)]) -> Repository:
