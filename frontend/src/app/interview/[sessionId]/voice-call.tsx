@@ -45,12 +45,6 @@ export interface Handoff {
   reason: string;
   /** What the candidate had said (or typed and not sent) for the current question, to carry on from. */
   draft: string;
-  /**
-   * Speech on the current question that was still being transcribed when the
-   * call dropped. It counts as the start of the answer but isn't saved: the
-   * read-aloud call saves it if the candidate ends without sending an answer.
-   */
-  spoken: string;
   /** Saving what was said; resolves `false` if some of it couldn't be saved. */
   saved: Promise<boolean>;
 }
@@ -142,8 +136,9 @@ export function VoiceCallScreen({
   // if it is shown again.
   const heldResult = useRef<CallResult | null>(null);
   const saveQueue = useRef<Promise<unknown>>(Promise.resolve());
-  // Bumped whenever the screen changes question; a tool call from a response that
-  // began before the latest move is stale (`responseMoves` notes each response's).
+  // Bumped whenever the screen changes question (or the candidate asks to hear it
+  // again); a tool call from a response that began before the latest bump is
+  // stale (`responseMoves` notes each response's).
   const moves = useRef(0);
   const responseMoves = useRef(new Map<string, number>());
 
@@ -173,13 +168,18 @@ export function VoiceCallScreen({
     return run;
   };
 
-  /** Saves a question's lines once its last transcript lands. */
+  /**
+   * Saves a question's lines once its last transcript lands. A transcript can
+   * still land after the wait times out, while the save is in flight: then the
+   * question is saved again (or, still waiting, once its transcript lands).
+   */
   const saveLater = (question: number) => {
     const p = log
       .settled(question)
       .then(() => save(question))
-      .then(() => {
+      .then((ok) => {
         if (log.hasPending(question)) late.current.add(question);
+        else if (ok && log.hasUnsaved(questions, question)) saveLater(question);
       })
       .finally(() => saves.current.delete(p));
     saves.current.add(p);
@@ -211,6 +211,9 @@ export function VoiceCallScreen({
       await log.settled(undefined, DRAIN_MS);
     }
     voiceSession?.close();
+    // No transcript comes after this: keep what was heard of the turns still
+    // being transcribed, under the questions they answered.
+    log.keepInterim();
     if (!(await flush())) toast("Some of your answers couldn't be saved.", "error");
     const answers: Record<string, string> = {};
     questions.forEach((q, i) => {
@@ -257,23 +260,25 @@ export function VoiceCallScreen({
     }
     ended.current = true;
     voiceRef.current?.close();
+    // No transcript comes after the drop: what was heard of each turn still
+    // being transcribed counts as said, under the question and attempt it
+    // began in (and is saved with the rest).
+    log.keepInterim();
     const state = callRef.current;
     // Late transcripts land in the log after the move: every question takes the
     // latest words it was answered with, including one whose transcript arrived
     // only after the candidate left it, and the current one (so ending right
     // away still scores it). What was said on the current question also carries
     // over as the draft below, so it can be edited; a submitted edit replaces it.
-    // Speech still being transcribed on the current question counts too.
-    const spoken = log.interimText(state.current);
     const answers = state.answers.map((a, i) => {
-      const text = [log.candidateText(i), i === state.current ? spoken : ""].filter(Boolean).join(" ");
+      const text = log.candidateText(i);
       if (a) return { ...a, text: text || a.text };
       return text ? { text, typed: false } : a;
     });
     // Everything on screen for the current question carries over: what was
-    // transcribed, what was still being transcribed, and what was typed but not sent.
-    const draft = [log.candidateText(state.current), spoken, typed[state.current]?.trim()].filter(Boolean).join(" ");
-    onFallback({ state: { ...state, answers }, startedAt: startedAt.current, reason, draft, spoken, saved: flush() });
+    // said and what was typed but not sent.
+    const draft = [log.candidateText(state.current), typed[state.current]?.trim()].filter(Boolean).join(" ");
+    onFallback({ state: { ...state, answers }, startedAt: startedAt.current, reason, draft, saved: flush() });
   };
 
   /** Moves the screen to a question and records that it was asked. */
@@ -489,6 +494,9 @@ export function VoiceCallScreen({
   const askAgain = () => {
     if (!voiceSession || !live) return;
     voiceSession.interrupt();
+    // The interrupted reply's tool calls are stale: it must not move on or end
+    // while the candidate is asking to hear the question again.
+    moves.current += 1;
     const at = callRef.current.current;
     voiceSession.say(appMessages.repeat(at, questions[at], count));
   };

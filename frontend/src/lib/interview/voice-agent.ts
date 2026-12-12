@@ -125,7 +125,7 @@ export const toolResults = {
     "The interview has ended at the candidate's request. Close it now as in step 5 and do not ask anything else.",
   /** A tool call from a reply that began before the candidate moved on screen. */
   stale: (index: number, question: BankQuestion, count: number) =>
-    `Ignored: the candidate has since moved to ${of(index, count)} on screen. Nothing changed. Carry on with ${of(index, count)}: ${spokenQuestion(question)}`,
+    `Ignored: the candidate has since used the on-screen controls (now on ${of(index, count)}). Nothing changed. Carry on with ${of(index, count)}: ${spokenQuestion(question)}`,
 };
 
 // ---------------------------------------------------------------------------
@@ -228,6 +228,20 @@ export class TranscriptLog {
     this.failed.add(itemId);
     const line = this.lines.get(itemId);
     if (line) this.lines.set(itemId, { ...line, pending: false, text: line.text || line.interim, interim: "" });
+    this.notify();
+  }
+
+  /**
+   * The line is gone (the call dropped or ended): what was heard of each turn
+   * still being transcribed becomes its final text, under the question and
+   * attempt it began in. Turns with nothing heard stay pending.
+   */
+  keepInterim() {
+    for (const line of this.lines.values()) {
+      if (!line.pending || !line.interim) continue;
+      this.failed.add(line.key);
+      this.lines.set(line.key, { ...line, pending: false, text: line.text || line.interim, interim: "" });
+    }
     this.notify();
   }
 
@@ -351,10 +365,15 @@ export class TranscriptLog {
     for (const key of keys) this.saved.delete(key);
   }
 
-  /** Whether complete lines are still waiting to be saved. */
-  hasUnsaved(questions: BankQuestion[]): boolean {
+  /** Whether complete lines (of one question, or of any) are still waiting to be saved. */
+  hasUnsaved(questions: BankQuestion[], question?: number): boolean {
     return this.ordered().some(
-      (l) => !l.pending && l.text && !this.saved.has(l.key) && !this.isVerbatimReading(l, questions),
+      (l) =>
+        (question === undefined || l.question === question) &&
+        !l.pending &&
+        l.text &&
+        !this.saved.has(l.key) &&
+        !this.isVerbatimReading(l, questions),
     );
   }
 

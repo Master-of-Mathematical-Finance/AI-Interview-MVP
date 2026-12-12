@@ -251,6 +251,34 @@ describe("TranscriptLog: turns reserved when speech starts", () => {
     expect(log.takeUnsaved(Q).turns).toEqual([]);
   });
 
+  it("keeps what was heard of unfinished turns when the line is gone, under their questions", () => {
+    const log = new TranscriptLog();
+    log.reserve("u1", 0);
+    log.interim("u1", "Half about the die", 0);
+    log.reserve("u2", 1); // nothing heard yet
+    log.keepInterim();
+    expect(log.hasPending(0)).toBe(false);
+    expect(log.hasPending(1)).toBe(true);
+    expect(log.candidateText(0)).toBe("Half about the die");
+    expect(log.interimText(0)).toBe("");
+    log.observe([user("u1", null)], 1); // a late history item doesn't reopen it
+    expect(log.candidateText(0)).toBe("Half about the die");
+    expect(log.takeUnsaved(Q, undefined, { force: true }).turns).toEqual([
+      { speaker: "candidate", content: "Half about the die", question_id: "a" },
+    ]);
+  });
+
+  it("tells whether one question still has lines to save", () => {
+    const log = new TranscriptLog();
+    log.observe([user("u1", "One")], 0);
+    log.observe([user("u1", "One"), user("u2", "Two")], 1);
+    expect(log.hasUnsaved(Q, 0)).toBe(true);
+    log.takeUnsaved(Q, 0);
+    expect(log.hasUnsaved(Q, 0)).toBe(false);
+    expect(log.hasUnsaved(Q, 1)).toBe(true);
+    expect(log.hasUnsaved(Q)).toBe(true);
+  });
+
   it("settles across all questions when no index is given", async () => {
     const log = new TranscriptLog();
     log.reserve("u1", 0);

@@ -815,7 +815,7 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     await act(async () => {
       result = await voice.handlers.nextQuestion("answered", { responseId: "resp_old" });
     });
-    expect(result).toMatch(/^Ignored: the candidate has since moved to question 3 of 3 on screen\./);
+    expect(result).toMatch(/^Ignored: the candidate has since used the on-screen controls \(now on question 3 of 3\)\./);
     expect(progress()).toHaveTextContent("Question 3 of 3");
     await act(async () => {
       result = await voice.handlers.endInterview({ responseId: "resp_old" });
@@ -830,6 +830,108 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     });
     expect(result).toBe(toolResults.over());
     expect(screen.getByText("Wrapping up…")).toBeInTheDocument();
+  });
+
+  it("Ask again makes the interrupted reply's tool calls stale", async () => {
+    const { voice } = await connected();
+    act(() => voice.responds("resp_cut"));
+    await userEvent.click(screen.getByRole("button", { name: /Ask again/ }));
+
+    let result = "";
+    await act(async () => {
+      result = await voice.handlers.nextQuestion("answered", { responseId: "resp_cut" });
+    });
+    expect(result).toBe(toolResults.stale(0, CALL_QUESTIONS[0], 3));
+    expect(progress()).toHaveTextContent("Question 1 of 3");
+    await act(async () => {
+      result = await voice.handlers.endInterview({ responseId: "resp_cut" });
+    });
+    expect(result).toMatch(/^Ignored:/);
+    expect(screen.queryByText("Wrapping up…")).not.toBeInTheDocument();
+
+    // The repeat is a reply of its own, begun after: its tools are acted on.
+    act(() => voice.responds("resp_repeat"));
+    await act(async () => {
+      result = await voice.handlers.nextQuestion("answered", { responseId: "resp_repeat" });
+    });
+    expect(progress()).toHaveTextContent("Question 2 of 3");
+  });
+
+  it("saves a transcript that lands while its question's save is in flight", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      const api = fakeInterviewApi();
+      const save = api.saveTurns;
+      let n = 0;
+      api.saveTurns = vi.fn(async (id: string, turns: TurnIn[]) => {
+        if (++n === 1) await gate;
+        return save(id, turns);
+      });
+      const { voice } = await connected({ api });
+      act(() => voice.candidateSays("First part."));
+      let late = "";
+      act(() => {
+        late = voice.candidateStarts(); // not transcribed yet
+      });
+      await act(async () => {
+        await voice.handlers.nextQuestion("answered");
+      });
+      // The wait for the transcript times out, so question 1's save starts (held).
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      await waitFor(() => expect(api.saveTurns).toHaveBeenCalledTimes(1));
+      act(() => voice.transcribed(late, "Second part."));
+      await act(async () => release());
+
+      await waitFor(() =>
+        expect(save).toHaveBeenCalledWith("s1", [{ speaker: "candidate", content: "Second part.", question_id: "q1" }]),
+      );
+      const saved = await api.turns("s1");
+      expect(saved.filter((t) => t.question_id === "q1").map((t) => t.content)).toEqual([
+        CALL_QUESTIONS[0].prompt,
+        "First part.",
+        "Second part.",
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a drop during the goodbye keeps speech still being transcribed, then scores it", async () => {
+    const { api, voice } = await connected();
+    act(() => {
+      const id = voice.candidateStarts();
+      voice.heard(id, "My only answer, cut off"); // never transcribed in full
+    });
+    await act(async () => {
+      await voice.handlers.endInterview();
+    });
+    expect(screen.getByText("Wrapping up…")).toBeInTheDocument();
+    act(() => voice.events.disconnected?.());
+
+    await waitFor(() => expect(api.complete).toHaveBeenCalledWith("s1"));
+    const saved = await api.turns("s1");
+    expect(answersFromTurns(saved, CALL_QUESTIONS)).toEqual({ q1: "My only answer, cut off" });
+  });
+
+  it("a drop keeps speech still being transcribed on a question the candidate had left", async () => {
+    const { api, voice } = await connected();
+    act(() => {
+      const id = voice.candidateStarts();
+      voice.heard(id, "Half an answer to one");
+    });
+    await userEvent.click(within(rail()).getAllByRole("button")[1]); // jump to question 2
+    act(() => voice.events.disconnected?.());
+    await screen.findByText(/Switched to read-aloud mode/);
+    expect(screen.getByRole("textbox", { name: "Your answer" })).toHaveValue(""); // nothing said on question 2
+
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    await waitFor(() => expect(api.complete).toHaveBeenCalledWith("s1"));
+    const saved = await api.turns("s1");
+    expect(answersFromTurns(saved, CALL_QUESTIONS)).toEqual({ q1: "Half an answer to one" });
   });
 
   it("a fatal SDK error hands over to the read-aloud call; a harmless one is ignored", async () => {
