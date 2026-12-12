@@ -866,6 +866,8 @@ def test_a_browser_answer_that_remaps_a_codec_is_502_and_hung_up(repo: FakeRepos
         BROWSER_ANSWER.replace(SERVER_CANDIDATE, "1 1 tcp 2130706431 192.0.2.10 443 typ host"),
         with_data_candidate(BROWSER_ANSWER.replace(f"a=candidate:{SERVER_CANDIDATE}\r\n", "")),
         BROWSER_ANSWER.replace("s=-\r\n", "s=\r\n", 1),
+        BROWSER_ANSWER.replace("a=fmtp:111 minptime=10;useinbandfec=1", "a=fmtp:111", 1),
+        BROWSER_ANSWER.replace("a=group:BUNDLE 0 1", "a=group:BUNDLEX 0 1"),
     ],
     ids=[
         "bundles a missing mid",
@@ -885,6 +887,8 @@ def test_a_browser_answer_that_remaps_a_codec_is_502_and_hung_up(repo: FakeRepos
         "TCP candidate without a tcptype",
         "candidate only off the bundle's tag section",
         "empty session name",
+        "format parameters missing",
+        "a group that isn't BUNDLE, leaving data without candidates",
     ],
 )
 def test_a_browser_answer_with_a_broken_structure_is_502_and_hung_up(
@@ -959,6 +963,10 @@ def test_a_browser_answer_with_a_broken_structure_is_502_and_hung_up(
         with_candidates(BROWSER_OFFER, "1 1 tcp 1518280447 192.0.2.5 0 typ host tcptype passive"),
         with_candidates(BROWSER_OFFER, "1 1 udp 2122260223 192.0.2.5 5000 typ host tcptype active"),
         BROWSER_OFFER.replace("s=-\r\n", "s=\r\n", 1),
+        BROWSER_OFFER.replace("a=fmtp:111 minptime=10;useinbandfec=1", "a=fmtp:111", 1),
+        BROWSER_OFFER.replace("a=fmtp:111 minptime=10;useinbandfec=1", "a=fmtp:111 ", 1),
+        BROWSER_OFFER.replace("a=fmtp:111 minptime=10;useinbandfec=1", "a=fmtp", 1),
+        BROWSER_OFFER.replace("a=fmtp:111 minptime=10", "a=fmtp:99 minptime=10", 1),
     ],
     ids=[
         "bad second t=",
@@ -1005,6 +1013,10 @@ def test_a_browser_answer_with_a_broken_structure_is_502_and_hung_up(
         "passive TCP candidate on port zero",
         "UDP candidate with a tcptype",
         "empty session name",
+        "format parameters missing",
+        "format parameters with a trailing space",
+        "bare a=fmtp",
+        "format parameters for a format not offered",
     ],
 )
 def test_a_structurally_broken_browser_offer_is_400_without_calling_openai(

@@ -236,6 +236,9 @@ _SESSION_ORDER = "vosiuepcbtrzka"
 _SESSION_ONCE = set("vosiuczk")
 _MEDIA_ORDER = "micbka"
 _MEDIA_ONCE = set("mick")
+# a=fmtp:<format> <parameters> (RFC 8866 §6.15): a format of the section, then
+# its parameters, which can't be empty.
+_FMTP = re.compile(r"(?P<format>[!-~]+) (?P<parameters>[!-~](?:[ -~]*[!-~])?)")
 _RTPMAP = re.compile(
     r"(?P<type>[0-9]{1,3}) (?P<name>[A-Za-z0-9._-]{1,64})"
     r"/(?P<rate>[1-9][0-9]{0,9})(?:/(?P<channels>[1-9][0-9]{0,2}))?"
@@ -433,7 +436,8 @@ def _check_order(lines: list[str], order: str, once: set[str], part: str) -> Non
 
 def _bundle(session: list[str]) -> tuple[str, ...] | None:
     """The mids of the session's BUNDLE group (RFC 9143), or None without one."""
-    groups = [line.split()[1:] for line in session if line.startswith("a=group:BUNDLE")]
+    # The semantics token must be exactly BUNDLE (a=group:BUNDLEX is another group).
+    groups = [line.split()[1:] for line in session if line.split()[0] == "a=group:BUNDLE"]
     _require(len(groups) <= 1, "More than one BUNDLE group")
     _require(
         not groups or (_distinct(groups[0]) and all(_TOKEN.fullmatch(mid) for mid in groups[0])),
@@ -503,6 +507,12 @@ def _check_section(session: list[str], section: list[str]) -> MediaSection:
             _matches(_PORT, sctp_port) and 0 < int(sctp_port or 0) <= 65535,
             "The data channel has no SCTP port",
         )
+    # Format parameters: for a format of this section, and never empty (Chromium
+    # refuses a description with a bare a=fmtp line).
+    _require("a=fmtp" not in section, "Bad a=fmtp")
+    for value in _attributes("fmtp", section):
+        fmtp = _FMTP.fullmatch(value)
+        _require(fmtp is not None and fmtp["format"] in formats, "Bad a=fmtp")
     # Every section needs a connection address, its own or the session's (RFC 8866).
     connections = [line for line in section if line.startswith("c=")] or [
         line for line in session if line.startswith("c=")
