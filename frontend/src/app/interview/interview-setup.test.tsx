@@ -1,5 +1,6 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { Activity } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ToastProvider } from "@/components/ui/toast";
@@ -48,6 +49,27 @@ describe("InterviewSetup", () => {
     ]);
     expect(within(topics()).getByRole("radio", { name: /Mixed/ })).toHaveAttribute("aria-checked", "true");
     expect(within(topics()).getByRole("radio", { name: /Quant/ })).toHaveTextContent("9");
+  });
+
+  it("offers Start again when the setup view comes back after a start", async () => {
+    // Next.js keeps a route's state while it is hidden (Activity) and shows it again on return.
+    const api = fakeInterviewApi();
+    const view = (mode: "visible" | "hidden") => (
+      <ToastProvider>
+        <Activity mode={mode}>
+          <InterviewSetup api={api} />
+        </Activity>
+      </ToastProvider>
+    );
+    const { rerender } = render(view("visible"));
+    await screen.findByText(/About/);
+    await userEvent.click(screen.getByRole("button", { name: /Start interview/ }));
+    await waitFor(() => expect(router.push).toHaveBeenCalled());
+    expect(screen.getByRole("button", { name: /Starting/ })).toBeDisabled();
+
+    rerender(view("hidden"));
+    rerender(view("visible"));
+    expect(await screen.findByRole("button", { name: /Start interview/ })).toBeEnabled();
   });
 
   it("creates a session with the chosen track and question count, then opens the call", async () => {
