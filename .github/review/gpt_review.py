@@ -32,6 +32,7 @@ MAX_DIFF_CHARS = 150_000
 VERDICTS = ("Blocking issues", "Changes requested", "Looks good")
 FAILING_VERDICTS = {"Blocking issues"}
 RULES_FILE = Path(__file__).with_name("review-prompt.md")
+USER_AGENT = "superday-pr-review/1.0"
 
 _LINKED = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)", re.IGNORECASE)
 
@@ -83,7 +84,12 @@ def chat(base_url: str, api_key: str, model: str, messages: list[dict[str, str]]
     request = urllib.request.Request(
         base_url.rstrip("/") + "/chat/completions",
         data=json.dumps({"model": model, "messages": messages}).encode(),
-        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            # Some API gateways (Cloudflare error 1010) reject Python's default User-Agent.
+            "User-Agent": USER_AGENT,
+        },
         method="POST",
     )
     for attempt in range(3):

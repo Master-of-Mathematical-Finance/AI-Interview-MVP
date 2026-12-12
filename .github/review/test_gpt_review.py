@@ -83,6 +83,7 @@ class Chat(unittest.TestCase):
         self.assertEqual(request.full_url, "https://api.example/v1/chat/completions")
         self.assertEqual(request.get_header("Authorization"), "Bearer k")
         self.assertEqual(json.loads(request.data)["model"], "m")
+        self.assertEqual(request.get_header("User-agent"), "superday-pr-review/1.0")
 
     def test_client_errors_are_not_retried(self):
         error = urllib.error.HTTPError("u", 401, "no", {}, None)
