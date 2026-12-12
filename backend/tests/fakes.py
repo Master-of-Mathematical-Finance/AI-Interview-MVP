@@ -263,14 +263,13 @@ class FakeRepository:
         user_id: uuid.UUID,
         per_session: int,
         per_user: int,
-        window_seconds: int = 3600,
     ) -> VoiceCallReservation:
         calls = self.voice_calls.values()
         if (
             sum(s == session_id for s, _ in calls) >= per_session
             or sum(u == user_id for _, u in calls) >= per_user
         ):
-            return VoiceCallReservation(retry_after=window_seconds)
+            return VoiceCallReservation(retry_after=3600)
         call_id = self._next_call_id
         self._next_call_id += 1
         self.voice_calls[call_id] = (session_id, user_id)

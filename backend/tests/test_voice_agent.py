@@ -3,6 +3,7 @@ import email
 import hashlib
 import json
 import uuid
+from pathlib import Path
 
 import httpx
 import pytest
@@ -34,11 +35,14 @@ API_KEY = "sk-test-voice-agent-key"
 # What a browser's offer and OpenAI's answer look like: one two-way audio stream
 # over DTLS-SRTP and the data channel the Agents SDK uses for events.
 FINGERPRINT = "sha-256 " + ":".join(["AB"] * 32)
-CREDS = f"a=ice-ufrag:abcd\r\na=ice-pwd:0123456789abcdefghijkl\r\na=fingerprint:{FINGERPRINT}\r\n"
+CREDS = (
+    "a=ice-ufrag:abcd\r\na=ice-pwd:0123456789abcdefghijkl\r\n"
+    f"a=fingerprint:{FINGERPRINT}\r\na=setup:actpass\r\n"
+)
 AUDIO = (
     "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\n"
     + CREDS
-    + "a=mid:0\r\na=sendrecv\r\na=rtpmap:111 opus/48000/2\r\n"
+    + "a=mid:0\r\na=sendrecv\r\na=rtcp-mux\r\na=rtpmap:111 opus/48000/2\r\n"
 )
 DATA = (
     "m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\n"
@@ -53,7 +57,15 @@ def sdp(*sections: str, header: str = "o=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\
 
 
 OFFER = sdp(AUDIO, DATA)
-ANSWER = sdp(AUDIO.replace("m=audio 9", "m=audio 3478"), DATA.replace(" 9 ", " 3478 "))
+ANSWER = sdp(AUDIO.replace("m=audio 9", "m=audio 3478"), DATA.replace(" 9 ", " 3478 ")).replace(
+    "a=setup:actpass", "a=setup:passive"
+)
+
+# A real offer and answer, made by Chromium's RTCPeerConnection (an audio
+# transceiver plus the SDK's data channel), with CRLF line endings as sent.
+FIXTURES = Path(__file__).parent / "fixtures"
+BROWSER_OFFER = (FIXTURES / "chromium_offer.sdp").read_text().replace("\n", "\r\n")
+BROWSER_ANSWER = (FIXTURES / "chromium_answer.sdp").read_text().replace("\n", "\r\n")
 
 PRICE = Question(
     id=uuid.uuid4(),
@@ -350,6 +362,37 @@ def test_an_unusable_answer_hangs_up_the_call(repo: FakeRepository, answer: str)
     assert sent[1].headers["authorization"] == f"Bearer {API_KEY}"
 
 
+def test_a_malformed_location_is_502_keeps_the_slot_and_skips_the_hangup(
+    repo: FakeRepository,
+) -> None:
+    sent: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        # An unusable answer whose Location can't even be parsed (urlsplit raises).
+        return httpx.Response(201, text="v=0\r\n", headers={"Location": "http://[::1/x"})
+
+    client = make_client(repo, recording(sent, handler), realtime_calls_per_session_hour=1)
+    session_id = start(client)
+    assert call(client, session_id).status_code == 502
+    assert [r.url.path for r in sent] == ["/v1/realtime/calls"]  # no hangup to guess at
+    assert call(client, session_id).status_code == 429  # the call may exist: the slot is kept
+
+
+def test_a_refused_hangup_is_logged_without_secrets(
+    repo: FakeRepository, caplog: pytest.LogCaptureFixture
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/hangup"):
+            return httpx.Response(404, text=f"no such call; key {API_KEY}")
+        return httpx.Response(201, text="v=0\r\n", headers={"Location": "/v1/realtime/calls/rtc_3"})
+
+    client = make_client(repo, handler)
+    with caplog.at_level("WARNING", logger="app.voice_agent"):
+        assert call(client, start(client)).status_code == 502
+    assert "OpenAI refused to hang up realtime call rtc_3 (status 404)" in caplog.text
+    assert API_KEY not in caplog.text
+
+
 def test_an_unreachable_openai_is_502(repo: FakeRepository) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("down", request=request)
@@ -409,6 +452,16 @@ BAD_OFFERS = {
     "media line cut short": sdp("m=audio 9\r\n" + CREDS + "a=sendrecv\r\n", DATA),
     "bad origin line": sdp(AUDIO, DATA, header="o=-\r\ns=-\r\nt=0 0\r\n"),
     "bad timing line": sdp(AUDIO, DATA, header="o=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=x\r\n"),
+    "bad version line": "v=00" + OFFER[3:],
+    "no DTLS role": sdp(AUDIO.replace("a=setup:actpass\r\n", ""), DATA),
+    "unknown DTLS role": sdp(AUDIO.replace("a=setup:actpass", "a=setup:holdconn"), DATA),
+    "audio without RTCP multiplexing": sdp(without(AUDIO, "a=rtcp-mux\r\n"), DATA),
+    "fingerprint shorter than its hash": sdp(
+        AUDIO.replace(FINGERPRINT, "sha-256 " + ":".join(["AB"] * 20)), DATA
+    ),
+    "fingerprint longer than its hash": sdp(
+        AUDIO.replace(FINGERPRINT, "sha-1 " + ":".join(["AB"] * 32)), DATA
+    ),
     "far too big": sdp(AUDIO + "a=x\r\n" * 10_000, DATA),
 }
 
@@ -446,13 +499,90 @@ def test_malformed_descriptions_only_ever_fail_as_invalid() -> None:
 def test_an_answer_must_fit_its_offer() -> None:
     check_answer(ANSWER, OFFER)
     audio_only = sdp(AUDIO)
-    check_answer(sdp(AUDIO.replace("m=audio 9", "m=audio 3478")), audio_only)
+    check_answer(
+        sdp(AUDIO.replace("m=audio 9", "m=audio 3478")).replace("actpass", "active"), audio_only
+    )
     # The answer may pick a subset of the offered formats.
     two_formats = sdp(AUDIO.replace("SAVPF 111", "SAVPF 111 0"), DATA)
     check_answer(ANSWER, two_formats)
-    for bad in (sdp(AUDIO), sdp(DATA, AUDIO), ANSWER.replace("a=mid:1", "a=mid:2")):
+    for bad in (
+        sdp(AUDIO),
+        sdp(DATA, AUDIO),
+        ANSWER.replace("a=mid:1", "a=mid:2"),
+        ANSWER.replace("a=setup:passive", "a=setup:actpass"),  # an answer must pick a role
+    ):
         with pytest.raises(InvalidOfferError):
             check_answer(bad, OFFER)
+    # The answer's DTLS role must complement an offer that already chose one.
+    active_offer = OFFER.replace("a=setup:actpass", "a=setup:active")
+    check_answer(ANSWER, active_offer)
+    with pytest.raises(InvalidOfferError):
+        check_answer(ANSWER.replace("a=setup:passive", "a=setup:active"), active_offer)
+
+
+def test_a_real_browser_offer_and_answer_pass() -> None:
+    sections = check_offer(BROWSER_OFFER)
+    assert [(s.kind, s.mid, s.setup) for s in sections] == [
+        ("audio", "0", "actpass"),
+        ("application", "1", "actpass"),
+    ]
+    check_answer(BROWSER_ANSWER, BROWSER_OFFER)
+
+
+BROWSER_REQUIRED = [
+    "a=setup:actpass",
+    "a=rtcp-mux",
+    "a=ice-ufrag:",
+    "a=ice-pwd:",
+    "a=fingerprint:",
+    "a=sctp-port:5000",
+]
+
+
+def drop_lines(text: str, prefix: str) -> str:
+    lines = text.split("\r\n")
+    kept = [line for line in lines if not line.startswith(prefix)]
+    assert len(kept) < len(lines)
+    return "\r\n".join(kept)
+
+
+@pytest.mark.parametrize("field", BROWSER_REQUIRED)
+def test_a_browser_offer_missing_a_required_field_is_400_without_calling_openai(
+    repo: FakeRepository, field: str
+) -> None:
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
+    assert call(client, start(client), drop_lines(BROWSER_OFFER, field)).status_code == 400
+    assert sent == []
+
+
+@pytest.mark.parametrize("field", [f.replace("actpass", "active") for f in BROWSER_REQUIRED])
+def test_a_browser_answer_missing_a_required_field_is_502_and_hung_up(
+    repo: FakeRepository, field: str
+) -> None:
+    sent: list[httpx.Request] = []
+    answer = drop_lines(BROWSER_ANSWER, field)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/hangup"):
+            return httpx.Response(200)
+        return httpx.Response(201, text=answer, headers={"Location": "/v1/realtime/calls/rtc_5"})
+
+    client = make_client(repo, recording(sent, handler))
+    assert call(client, start(client), BROWSER_OFFER).status_code == 502
+    assert sent[-1].url.path.endswith("/realtime/calls/rtc_5/hangup")
+
+
+def test_a_browser_offer_gets_the_browser_answer(repo: FakeRepository) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            201, text=BROWSER_ANSWER, headers={"Location": "/v1/realtime/calls/rtc_6"}
+        )
+
+    client = make_client(repo, handler)
+    response = call(client, start(client), BROWSER_OFFER)
+    assert response.status_code == 201
+    assert response.text == BROWSER_ANSWER
 
 
 @pytest.mark.parametrize(
@@ -469,6 +599,9 @@ def test_an_answer_must_fit_its_offer() -> None:
         "port in other digits",
         "superscript port",
         "media line cut short",
+        "no DTLS role",
+        "audio without RTCP multiplexing",
+        "fingerprint shorter than its hash",
     ],
 )
 def test_a_bad_offer_is_400_without_calling_openai(repo: FakeRepository, name: str) -> None:

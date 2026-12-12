@@ -116,9 +116,8 @@ class Repository(Protocol):
         user_id: uuid.UUID,
         per_session: int,
         per_user: int,
-        window_seconds: int = 3600,
     ) -> VoiceCallReservation:
-        """Counts a call against the interview's and the student's caps, or refuses it."""
+        """Counts a call against the interview's and the student's hourly caps, or refuses it."""
         ...
 
     async def release_voice_call(self, *, call_id: int) -> None:
@@ -650,7 +649,6 @@ class SqlRepository:
         user_id: uuid.UUID,
         per_session: int,
         per_user: int,
-        window_seconds: int = 3600,
     ) -> VoiceCallReservation:
         # Checked and recorded in one statement under a per-student lock, so the
         # caps hold across every API process and survive restarts (#86).
@@ -659,9 +657,7 @@ class SqlRepository:
                 text(
                     """
                     select call_id, retry_after
-                    from public.reserve_voice_call(
-                      :session_id, :user_id, :per_session, :per_user, :window_seconds
-                    )
+                    from public.reserve_voice_call(:session_id, :user_id, :per_session, :per_user)
                     """
                 ),
                 {
@@ -669,7 +665,6 @@ class SqlRepository:
                     "user_id": user_id,
                     "per_session": per_session,
                     "per_user": per_user,
-                    "window_seconds": window_seconds,
                 },
             )
         ).one()

@@ -209,9 +209,10 @@ _ORIGIN = re.compile(r"o=\S+ [0-9]{1,20} [0-9]{1,20} IN IP[46] \S+")
 _TIMING = re.compile(r"t=[0-9]{1,20} [0-9]{1,20}")
 _ICE_UFRAG = re.compile(r"[A-Za-z0-9+/]{4,256}")
 _ICE_PWD = re.compile(r"[A-Za-z0-9+/]{22,256}")
-_FINGERPRINT = re.compile(
-    r"(?i:sha-1|sha-224|sha-256|sha-384|sha-512) [0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){15,63}"
-)
+_FINGERPRINT = re.compile(r"(?P<hash>[A-Za-z0-9-]+) (?P<bytes>[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2})*)")
+# The DTLS fingerprint's length must match its hash (RFC 8122).
+_HASH_BYTES = {"sha-1": 20, "sha-224": 28, "sha-256": 32, "sha-384": 48, "sha-512": 64}
+_SETUP_ROLES = ("actpass", "active", "passive")
 
 
 @dataclass(frozen=True)
@@ -220,6 +221,7 @@ class MediaSection:
     port: int
     formats: tuple[str, ...]
     mid: str | None
+    setup: str  # the DTLS role: actpass, active or passive
 
 
 def _sdp_sections(sdp: str) -> tuple[list[str], list[list[str]]]:
@@ -265,6 +267,14 @@ def _matches(pattern: re.Pattern[str], value: str | None) -> bool:
     return value is not None and pattern.fullmatch(value) is not None
 
 
+def _valid_fingerprint(value: str | None) -> bool:
+    match = _FINGERPRINT.fullmatch(value or "")
+    if not match:
+        return False
+    size = _HASH_BYTES.get(match["hash"].lower())
+    return size is not None and len(match["bytes"].split(":")) == size
+
+
 def _check_section(session: list[str], section: list[str]) -> MediaSection:
     parts = section[0][2:].split(" ")
     _require(len(parts) >= 4, "A media line is incomplete")
@@ -278,6 +288,8 @@ def _check_section(session: list[str], section: list[str]) -> MediaSection:
             "Audio formats must be RTP payload types",
         )
         _require(_direction(session, section) == "sendrecv", "Audio must flow both ways")
+        # WebRTC sends RTP and RTCP on one port (RFC 8834); a peer without it can't connect.
+        _require("a=rtcp-mux" in section, "Audio must multiplex RTCP (a=rtcp-mux)")
     else:
         _require(
             proto == "UDP/DTLS/SCTP" and formats == ("webrtc-datachannel",),
@@ -290,22 +302,25 @@ def _check_section(session: list[str], section: list[str]) -> MediaSection:
         )
     _require(_matches(_ICE_UFRAG, _attribute("ice-ufrag", section, session)), "Bad a=ice-ufrag")
     _require(_matches(_ICE_PWD, _attribute("ice-pwd", section, session)), "Bad a=ice-pwd")
-    _require(
-        _matches(_FINGERPRINT, _attribute("fingerprint", section, session)), "Bad a=fingerprint"
-    )
-    return MediaSection(kind, int(port), formats, _attribute("mid", section))
+    _require(_valid_fingerprint(_attribute("fingerprint", section, session)), "Bad a=fingerprint")
+    setup = _attribute("setup", section, session)
+    _require(setup in _SETUP_ROLES, "Missing or bad a=setup (the DTLS role)")
+    assert setup is not None
+    return MediaSection(kind, int(port), formats, _attribute("mid", section), setup)
 
 
 def check_sdp(sdp: str) -> list[MediaSection]:
     """Checks an offer or an answer is a complete WebRTC description of one voice
-    call and returns its media sections in order: well-formed `o=`, `s=` and `t=`
-    lines; exactly one live, two-way audio stream over DTLS-SRTP; at most one
-    data-channel transport (SCTP over DTLS, with its SCTP port; SDP can't limit
-    how many logical channels open on it); no other media; and, for every
-    section, valid ICE credentials and a DTLS fingerprint. Raises
-    `InvalidOfferError` for anything else, malformed numbers included."""
+    call and returns its media sections in order: a `v=0` first line and
+    well-formed `o=`, `s=` and `t=` lines; exactly one live, two-way audio stream
+    over DTLS-SRTP with RTCP multiplexed; at most one data-channel transport
+    (SCTP over DTLS, with its SCTP port; SDP can't limit how many logical
+    channels open on it); no other media; and, for every section, valid ICE
+    credentials, a DTLS fingerprint whose length matches its hash, and a DTLS
+    role. Raises `InvalidOfferError` for anything else, malformed numbers
+    included."""
     _require(len(sdp.encode()) <= MAX_OFFER_BYTES, "The description is too big")
-    _require(sdp.startswith("v=0"), "Not a WebRTC session description")
+    _require(sdp.splitlines()[:1] == ["v=0"], "Not a WebRTC session description")
     session, media = _sdp_sections(sdp)
     _require(any(_ORIGIN.fullmatch(line) for line in session), "Missing or bad o= line")
     _require(any(line.startswith("s=") for line in session), "Missing s= line")
@@ -327,7 +342,8 @@ def check_offer(sdp: str) -> list[MediaSection]:
 def check_answer(answer: str, offer: str) -> None:
     """OpenAI's answer must describe one voice call and fit the offer: the same
     media sections in the same order (JSEP: an answer can't add, drop or reorder
-    them), the same mids, and audio formats the browser offered."""
+    them), the same mids, audio formats the browser offered, and a DTLS role that
+    complements the offer's (RFC 8842: never `actpass` in an answer)."""
     offered = check_sdp(offer)
     answered = check_sdp(answer)
     _require(
@@ -335,6 +351,11 @@ def check_answer(answer: str, offer: str) -> None:
         "The answer's media sections don't match the offer",
     )
     for mine, theirs in zip(offered, answered, strict=True):
+        compatible = {"actpass": ("active", "passive"), "active": ("passive",)}
+        _require(
+            theirs.setup in compatible.get(mine.setup, ("active",)),
+            "The answer's DTLS role doesn't complement the offer's",
+        )
         if mine.kind == "audio":
             _require(
                 bool(theirs.formats) and set(theirs.formats) <= set(mine.formats),
@@ -418,17 +439,29 @@ class VoiceAgentClient:
 
     @staticmethod
     def _call_id(location: str | None) -> str | None:
+        """The call id in OpenAI's `Location` header, or None if there is none to trust."""
         if not location:
             return None
-        match = _CALL_ID.match(urlsplit(location).path)
+        try:
+            path = urlsplit(location).path
+        except ValueError:
+            return None
+        match = _CALL_ID.match(path)
         return match.group(1) if match else None
 
     async def _hang_up(self, client: httpx.AsyncClient, call_id: str) -> None:
-        """Best effort: ends a call the browser can't use."""
+        """Best effort: ends a call the browser can't use. Logs (status only) if it can't."""
         try:
-            await client.post(f"/realtime/calls/{call_id}/hangup", headers=self._auth())
-        except httpx.HTTPError:
-            logger.warning("Could not hang up an unusable realtime call")
+            response = await client.post(f"/realtime/calls/{call_id}/hangup", headers=self._auth())
+        except httpx.HTTPError as exc:
+            logger.warning("Could not hang up realtime call %s: %s", call_id, type(exc).__name__)
+            return
+        if not response.is_success:
+            logger.warning(
+                "OpenAI refused to hang up realtime call %s (status %s)",
+                call_id,
+                response.status_code,
+            )
 
 
 def get_voice_agent_client(request: Request) -> VoiceAgentClient:
