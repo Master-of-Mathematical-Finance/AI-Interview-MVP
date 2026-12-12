@@ -68,8 +68,13 @@ export interface VoiceEvents {
 export interface VoiceSession {
   /** Opens the call (asks for the microphone). Rejects if it can't. */
   connect(): Promise<void>;
-  /** Tells the agent something as the app (a system message) and lets it respond. */
-  say(appMessage: string): void;
+  /**
+   * Tells the agent something as the app (a system message) and lets it respond.
+   * `received` runs once the server has the message (its `conversation.item.added`),
+   * or after `APP_MESSAGE_ACK_MS` if that never comes: server events that arrive
+   * before it were sent before the server knew of the message.
+   */
+  say(appMessage: string, received?: () => void): void;
   /** The candidate's typed answer, as their own turn. */
   sendText(text: string): void;
   /** Stops the interviewer mid-sentence. */
@@ -85,6 +90,9 @@ export type VoiceSessionFactory = (
   handlers: VoiceHandlers,
   events: Partial<VoiceEvents>,
 ) => VoiceSession;
+
+/** How long `say` waits for the server to confirm a message before assuming it has it. */
+export const APP_MESSAGE_ACK_MS = 3000;
 
 /** Whether this browser can run the live voice call at all. */
 export function voiceCallSupported(): boolean {
@@ -209,9 +217,15 @@ function openSession(
   session.on("audio_interrupted", () => events.agentSpeaking?.(false, true));
   session.on("error", (e) => events.error?.(voiceError(e)));
   let speaking = false;
+  // App messages the server hasn't confirmed yet, by item id.
+  const unconfirmed = new Map<string, () => void>();
+  let said = 0;
   session.on("transport_event", (event) => {
     const id = (event as { item_id?: string }).item_id;
-    if (event.type === "input_audio_buffer.speech_started") {
+    if (event.type === "conversation.item.added") {
+      const itemId = (event as { item?: { id?: string } }).item?.id;
+      if (itemId) unconfirmed.get(itemId)?.();
+    } else if (event.type === "input_audio_buffer.speech_started") {
       speaking = true;
       if (id) events.candidateTurn?.(id);
       events.candidateSpeaking?.(true);
@@ -247,10 +261,21 @@ function openSession(
         if (status === "disconnected" && !closed) events.disconnected?.();
       });
     },
-    say(appMessage) {
+    say(appMessage, received) {
+      // Our own item id, so the server's confirmation can be recognised.
+      const itemId = `app_${++said}_${Math.random().toString(36).slice(2, 10)}`;
+      if (received) {
+        const confirm = () => {
+          if (!unconfirmed.delete(itemId)) return;
+          clearTimeout(timer);
+          received();
+        };
+        const timer = setTimeout(confirm, APP_MESSAGE_ACK_MS);
+        unconfirmed.set(itemId, confirm);
+      }
       session.transport.sendEvent({
         type: "conversation.item.create",
-        item: { type: "message", role: "system", content: [{ type: "input_text", text: appMessage }] },
+        item: { id: itemId, type: "message", role: "system", content: [{ type: "input_text", text: appMessage }] },
       });
       if (session.transport.requestResponse) session.transport.requestResponse();
       else session.transport.sendEvent({ type: "response.create" });

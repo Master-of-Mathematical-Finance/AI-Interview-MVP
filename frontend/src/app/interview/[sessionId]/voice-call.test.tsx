@@ -393,8 +393,14 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     await waitFor(() => expect(api.complete).toHaveBeenCalled());
   });
 
-  it("after a drop, a save that keeps failing is reported, and the interview is still scored", async () => {
-    const api = fakeInterviewApi({ saveTurns: vi.fn(async () => Promise.reject(new Error("offline"))) });
+  it("after a drop, a save that keeps failing holds scoring until a retry saves everything", async () => {
+    let online = false;
+    const api = fakeInterviewApi();
+    const save = api.saveTurns;
+    api.saveTurns = vi.fn(async (id: string, turns: TurnIn[]) => {
+      if (!online) throw new Error("offline");
+      return save(id, turns);
+    });
     const { voice } = await connected({ api });
     act(() => voice.candidateSays("Answer one."));
     await act(async () => {
@@ -404,8 +410,36 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     await screen.findByText(/Switched to read-aloud mode/);
 
     await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
-    expect(await screen.findByText("Some of your answers couldn't be saved.")).toBeInTheDocument();
-    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+    expect(await screen.findByText(/couldn't be saved, so the interview can't be scored yet/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Try again" })); // still offline
+    expect(await screen.findByRole("button", { name: "Try again" })).toBeInTheDocument();
+    expect(api.complete).not.toHaveBeenCalled();
+
+    online = true;
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(api.complete).toHaveBeenCalledWith("s1"));
+    const saved = await api.turns("s1");
+    expect(answersFromTurns(saved, CALL_QUESTIONS)).toEqual({ q1: "Answer one." });
+  });
+
+  it("ending the voice call waits for its answers to be saved before scoring", async () => {
+    let online = false;
+    const api = fakeInterviewApi();
+    const save = api.saveTurns;
+    api.saveTurns = vi.fn(async (id: string, turns: TurnIn[]) => {
+      if (!online) throw new Error("offline");
+      return save(id, turns);
+    });
+    const { voice } = await connected({ api });
+    act(() => voice.candidateSays("My answer."));
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    expect(await screen.findByText(/couldn't be saved, so the interview can't be scored yet/)).toBeInTheDocument();
+    expect(api.complete).not.toHaveBeenCalled();
+
+    online = true;
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(api.complete).toHaveBeenCalledWith("s1"));
+    expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "My answer." });
   });
 
   it("after a drop, an edited answer is saved only once the voice call's saves are in", async () => {
@@ -932,6 +966,54 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     await waitFor(() => expect(api.complete).toHaveBeenCalledWith("s1"));
     const saved = await api.turns("s1");
     expect(answersFromTurns(saved, CALL_QUESTIONS)).toEqual({ q1: "Half an answer to one" });
+  });
+
+  it("speech the server heard before it learned of a jump stays with the question left", async () => {
+    const { api, voice } = await connected();
+    voice.holdAppMessages = true;
+    await userEvent.click(within(rail()).getAllByRole("button")[1]); // jump to question 2: not yet confirmed
+    let id = "";
+    act(() => {
+      id = voice.candidateStarts(); // the server detected this speech before the jump reached it
+    });
+    act(() => voice.confirmAppMessages());
+    act(() => voice.transcribed(id, "The end of my answer to one."));
+    let after = "";
+    act(() => {
+      after = voice.candidateStarts(); // after the server has the jump
+    });
+    act(() => voice.transcribed(after, "Starting on two."));
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+    expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({
+      q1: "The end of my answer to one.",
+      q2: "Starting on two.",
+    });
+  });
+
+  it("a reply the server began before it learned of a jump can't move the screen", async () => {
+    const { voice } = await connected();
+    voice.holdAppMessages = true;
+    await userEvent.click(within(rail()).getAllByRole("button")[1]); // jump to question 2
+    act(() => voice.responds("resp_old")); // its creation was in flight during the jump
+    act(() => voice.confirmAppMessages());
+    let result = "";
+    await act(async () => {
+      result = await voice.handlers.nextQuestion("answered", { responseId: "resp_old" });
+    });
+    expect(result).toMatch(/^Ignored:/);
+    expect(progress()).toHaveTextContent("Question 2 of 3");
+    await act(async () => {
+      result = await voice.handlers.endInterview({ responseId: "resp_old" });
+    });
+    expect(screen.queryByText("Wrapping up…")).not.toBeInTheDocument();
+
+    // The reply to the jump, begun once the server had it, is acted on.
+    act(() => voice.responds("resp_jump"));
+    await act(async () => {
+      result = await voice.handlers.nextQuestion("answered", { responseId: "resp_jump" });
+    });
+    expect(progress()).toHaveTextContent("Question 3 of 3");
   });
 
   it("a fatal SDK error hands over to the read-aloud call; a harmless one is ignored", async () => {

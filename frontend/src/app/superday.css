@@ -2072,6 +2072,7 @@ a.card:hover, .qcard:hover, .emp-chip:hover, .firm-card:hover {
 .call__status { min-height: 20px; font-size: 13.5px; color: var(--ink-3); display: flex; align-items: center; }
 .call__status .sweep { display: inline-flex; align-items: center; gap: 7px; }
 .call__status .i { width: 15px; height: 15px; }
+.call__unsaved { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-radius: 10px; background: var(--warn-soft); color: var(--ink); font-size: 13.5px; }
 .call__status .rec { width: 8px; height: 8px; border-radius: 50%; background: var(--neg); animation: pulse 1.5s infinite; }
 
 .call__controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding-top: 14px; border-top: 1px solid var(--line); }

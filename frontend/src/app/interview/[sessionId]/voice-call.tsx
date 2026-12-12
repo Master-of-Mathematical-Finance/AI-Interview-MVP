@@ -4,7 +4,6 @@ import { useEffect, useMemo, useReducer, useRef, useState } from "react";
 
 import { Orb, type OrbMode } from "@/components/interview/orb";
 import { Icon } from "@/components/ui/icons";
-import { useToast } from "@/components/ui/toast";
 import { topicName } from "@/lib/bank";
 import type { InterviewApi, InterviewSession, Voice } from "@/lib/interview/api";
 import {
@@ -25,6 +24,7 @@ import type {
 import { TranscriptLog, appMessages, toolResults, type MoveReason } from "@/lib/interview/voice-agent";
 
 import { QuestionRail, QuestionText, StarBoard } from "./call-parts";
+import { SaveRetry } from "./save-retry";
 import type { CallResult } from "./interview-call";
 
 type Phase = "connecting" | "live" | "closing" | "ending";
@@ -47,6 +47,8 @@ export interface Handoff {
   draft: string;
   /** Saving what was said; resolves `false` if some of it couldn't be saved. */
   saved: Promise<boolean>;
+  /** Tries again to save what couldn't be; resolves `true` once everything is saved. */
+  retrySave: () => Promise<boolean>;
 }
 
 function statusMessage(phase: Phase, s: { muted: boolean; agent: boolean; candidate: boolean }): React.ReactNode {
@@ -92,7 +94,6 @@ export function VoiceCallScreen({
   /** The voice call couldn't start or dropped: carry on in the read-aloud call. */
   onFallback: (handoff: Handoff) => void;
 }) {
-  const toast = useToast();
   const questions = session.questions;
   const count = questions.length;
   const log = useMemo(() => new TranscriptLog(), []);
@@ -107,6 +108,9 @@ export function VoiceCallScreen({
   // Unsent typed answers, kept per question so moving on doesn't send or lose them.
   const [typed, setTyped] = useState<Record<number, string>>({});
   const [elapsed, setElapsed] = useState(0);
+  // Some answers couldn't be saved: scoring waits for "Try again".
+  const [unsaved, setUnsaved] = useState(false);
+  const retrySave = useRef<(() => void) | null>(null);
 
   const stageRef = useRef<HTMLElement>(null);
   const callRef = useRef(call);
@@ -141,6 +145,10 @@ export function VoiceCallScreen({
   // stale (`responseMoves` notes each response's).
   const moves = useRef(0);
   const responseMoves = useRef(new Map<string, number>());
+  // Where the screen was (move count and question) as far as the server knows:
+  // an app message about a move reaches it a little later, and speech it
+  // detects or replies it begins before then belong to the screen as it was.
+  const serverView = useRef({ moves: 0, question: 0 });
 
   const setCallState = (next: CallState) => {
     callRef.current = next;
@@ -185,6 +193,19 @@ export function VoiceCallScreen({
     saves.current.add(p);
   };
 
+  /**
+   * Saves everything; while some of it can't be saved, shows "Try again" and
+   * waits for it (scoring reads the saved transcript, so it can't go first).
+   */
+  const saveOrWait = async () => {
+    while (!(await flush())) {
+      setUnsaved(true);
+      await new Promise<void>((resolve) => (retrySave.current = resolve));
+      retrySave.current = null;
+      setUnsaved(false);
+    }
+  };
+
   /** Saves everything said so far (one retry). Resolves `false` if some of it couldn't be saved. */
   const flush = async (): Promise<boolean> => {
     await Promise.all(saves.current);
@@ -214,7 +235,7 @@ export function VoiceCallScreen({
     // No transcript comes after this: keep what was heard of the turns still
     // being transcribed, under the questions they answered.
     log.keepInterim();
-    if (!(await flush())) toast("Some of your answers couldn't be saved.", "error");
+    await saveOrWait();
     const answers: Record<string, string> = {};
     questions.forEach((q, i) => {
       const text = log.candidateText(i);
@@ -278,7 +299,27 @@ export function VoiceCallScreen({
     // Everything on screen for the current question carries over: what was
     // said and what was typed but not sent.
     const draft = [log.candidateText(state.current), typed[state.current]?.trim()].filter(Boolean).join(" ");
-    onFallback({ state: { ...state, answers }, startedAt: startedAt.current, reason, draft, saved: flush() });
+    onFallback({
+      state: { ...state, answers },
+      startedAt: startedAt.current,
+      reason,
+      draft,
+      saved: flush(),
+      retrySave: flush,
+    });
+  };
+
+  /** Tells the agent something; once the server has it, it knows the screen as it is now. */
+  const tell = (message: string) => {
+    const view = { moves: moves.current, question: callRef.current.current };
+    voiceRef.current?.say(message, () => {
+      if (view.moves >= serverView.current.moves) serverView.current = view;
+    });
+  };
+
+  /** A move the agent made itself (a tool call): the server knows of it already. */
+  const known = () => {
+    serverView.current = { moves: moves.current, question: callRef.current.current };
   };
 
   /** Moves the screen to a question and records that it was asked. */
@@ -308,6 +349,7 @@ export function VoiceCallScreen({
           ? submitAnswer(state, { text: log.candidateText(from), typed: false })
           : skipQuestion(state);
       show(next);
+      known();
       if (next.finished) {
         startClosing();
         return toolResults.over();
@@ -353,14 +395,15 @@ export function VoiceCallScreen({
         checkClosed();
       },
       candidateSpeaking: (speaking) => setCandidateSpeaking(speaking),
-      candidateTurn: (id) => log.reserve(id, callRef.current.current),
+      // Filed under the question the server saw when it heard the speech start.
+      candidateTurn: (id) => log.reserve(id, serverView.current.question),
       transcriptFailed: (id) => log.drop(id),
       candidateDraft(id, text) {
-        log.interim(id, text, callRef.current.current);
+        log.interim(id, text, serverView.current.question);
         rerender();
       },
       responseStarted(id) {
-        responseMoves.current.set(id, moves.current);
+        responseMoves.current.set(id, serverView.current.moves);
         const c = closing.current;
         if (c) {
           c.goodbye = id;
@@ -441,12 +484,13 @@ export function VoiceCallScreen({
       connected.current = true;
       setPhase("live");
       const at = callRef.current.current;
+      known(); // a new session: it starts from the screen as it is
       if (started.current) {
-        voiceSession.say(appMessages.resumed(at, questions[at], count));
+        tell(appMessages.resumed(at, questions[at], count));
       } else {
         started.current = true;
         log.asked(0, questions[0]);
-        voiceSession.say(appMessages.ready(questions[0], count));
+        tell(appMessages.ready(questions[0], count));
       }
     })().catch(() => {
       clearTimeout(deadline);
@@ -477,9 +521,9 @@ export function VoiceCallScreen({
     show(next);
     if (next.finished) {
       startClosing();
-      voiceSession.say(appMessages.skippedLast(from));
+      tell(appMessages.skippedLast(from));
     } else {
-      voiceSession.say(appMessages.skipped(from, next.current, questions[next.current], count));
+      tell(appMessages.skipped(from, next.current, questions[next.current], count));
     }
   };
 
@@ -488,7 +532,7 @@ export function VoiceCallScreen({
     voiceSession.interrupt();
     const answered = Boolean(callRef.current.answers[index]);
     show(goToQuestion(callRef.current, index));
-    voiceSession.say(appMessages.jumped(index, questions[index], count, answered));
+    tell(appMessages.jumped(index, questions[index], count, answered));
   };
 
   const askAgain = () => {
@@ -498,7 +542,7 @@ export function VoiceCallScreen({
     // while the candidate is asking to hear the question again.
     moves.current += 1;
     const at = callRef.current.current;
-    voiceSession.say(appMessages.repeat(at, questions[at], count));
+    tell(appMessages.repeat(at, questions[at], count));
   };
 
   const toggleMute = () => {
@@ -585,11 +629,15 @@ export function VoiceCallScreen({
               </div>
             ) : null}
           </div>
-          <div className="call__status" aria-live="polite">
-            <span className="sweep" key={`${phase}${call.current}${muted}`}>
-              {statusMessage(phase, { muted, agent: agentSpeaking, candidate: candidateSpeaking })}
-            </span>
-          </div>
+          {unsaved ? (
+            <SaveRetry onRetry={() => retrySave.current?.()} />
+          ) : (
+            <div className="call__status" aria-live="polite">
+              <span className="sweep" key={`${phase}${call.current}${muted}`}>
+                {statusMessage(phase, { muted, agent: agentSpeaking, candidate: candidateSpeaking })}
+              </span>
+            </div>
+          )}
           <div className="call__controls">
             <button
               type="button"

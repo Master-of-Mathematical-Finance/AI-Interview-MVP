@@ -16,6 +16,9 @@ export class FakeVoice {
   connectError: Error | null = null;
   /** The connection settles when this does (never, for an unanswered microphone prompt). */
   connectWaitsFor: Promise<void> | null = null;
+  /** Hold the server's confirmation of app messages until `confirmAppMessages` (else it is immediate). */
+  holdAppMessages = false;
+  private unconfirmed: (() => void)[] = [];
   private n = 0;
 
   session = {
@@ -23,7 +26,11 @@ export class FakeVoice {
       if (this.connectWaitsFor) await this.connectWaitsFor;
       if (this.connectError) throw this.connectError;
     }),
-    say: vi.fn<VoiceSession["say"]>(),
+    say: vi.fn<VoiceSession["say"]>((_message, received) => {
+      if (!received) return;
+      if (this.holdAppMessages) this.unconfirmed.push(received);
+      else received();
+    }),
     sendText: vi.fn<VoiceSession["sendText"]>((text) => {
       this.push({ itemId: this.id(), type: "message", role: "user", status: "completed", content: [{ type: "input_text", text }] });
     }),
@@ -39,6 +46,13 @@ export class FakeVoice {
     this.events = events;
     return this.session;
   };
+
+  /** The server confirms the app messages it was sent (in order). */
+  confirmAppMessages() {
+    const pending = this.unconfirmed;
+    this.unconfirmed = [];
+    pending.forEach((received) => received());
+  }
 
   private id() {
     return `item_${++this.n}`;

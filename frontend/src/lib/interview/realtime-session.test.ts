@@ -64,7 +64,7 @@ vi.mock("@openai/agents/realtime", () => {
   return { OpenAIRealtimeWebRTC, RealtimeAgent, RealtimeSession, tool };
 });
 
-import { realtimeVoiceSession, voiceCallSupported } from "./realtime-session";
+import { APP_MESSAGE_ACK_MS, realtimeVoiceSession, voiceCallSupported } from "./realtime-session";
 import { sessionConfig } from "./voice-agent";
 
 function build() {
@@ -129,13 +129,48 @@ describe("realtimeVoiceSession", () => {
     expect(session.connect).toHaveBeenCalledWith({ apiKey: VOICE_SETUP.token });
   });
 
-  it("sends app messages as system items, then asks for a response", () => {
+  it("sends app messages as system items with their own ids, then asks for a response", () => {
     const { voice, session } = build();
     voice.say("[Interview app] hello");
+    voice.say("[Interview app] again");
     expect(session.sent).toEqual([
-      { type: "conversation.item.create", item: { type: "message", role: "system", content: [{ type: "input_text", text: "[Interview app] hello" }] } },
+      {
+        type: "conversation.item.create",
+        item: { id: expect.stringMatching(/^app_1_/), type: "message", role: "system", content: [{ type: "input_text", text: "[Interview app] hello" }] },
+      },
+      {
+        type: "conversation.item.create",
+        item: { id: expect.stringMatching(/^app_2_/), type: "message", role: "system", content: [{ type: "input_text", text: "[Interview app] again" }] },
+      },
     ]);
-    expect(session.requested).toBe(1);
+    const ids = (session.sent as { item: { id: string } }[]).map((e) => e.item.id);
+    expect(ids.every((id) => id.length <= 32)).toBe(true);
+    expect(session.requested).toBe(2);
+  });
+
+  it("tells when the server has an app message, once, or assumes so after a while", () => {
+    vi.useFakeTimers();
+    try {
+      const { voice, session } = build();
+      const received = vi.fn();
+      voice.say("[Interview app] hello", received);
+      const { id } = (session.sent[0] as { item: { id: string } }).item;
+      session.listeners.transport_event({ type: "conversation.item.added", item: { id: "someone_else" } });
+      expect(received).not.toHaveBeenCalled();
+      session.listeners.transport_event({ type: "conversation.item.added", item: { id } });
+      session.listeners.transport_event({ type: "conversation.item.added", item: { id } });
+      vi.advanceTimersByTime(APP_MESSAGE_ACK_MS);
+      expect(received).toHaveBeenCalledTimes(1);
+
+      const unconfirmed = vi.fn();
+      voice.say("[Interview app] lost", unconfirmed);
+      vi.advanceTimersByTime(APP_MESSAGE_ACK_MS - 1);
+      expect(unconfirmed).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(unconfirmed).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("passes typed answers, interrupts, mute and close through", () => {

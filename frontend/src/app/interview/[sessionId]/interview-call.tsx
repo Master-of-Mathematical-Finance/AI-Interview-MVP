@@ -34,6 +34,7 @@ import { browserRecognition, useDictation, type RecognitionConstructor } from "@
 
 import { callHref } from "../interview-setup";
 import { QuestionRail, QuestionText, StarBoard } from "./call-parts";
+import { SaveRetry } from "./save-retry";
 import { VoiceCallScreen } from "./voice-call";
 import { realtimeVoiceSession, voiceCallSupported, type VoiceSessionFactory } from "@/lib/interview/realtime-session";
 import { answersFromTurns } from "@/lib/interview/voice-agent";
@@ -88,6 +89,7 @@ export function CallScreen({
   startedAt: callStart,
   draft,
   pending,
+  retrySave,
 }: {
   session: InterviewSession;
   label: string;
@@ -104,6 +106,8 @@ export function CallScreen({
   draft?: string;
   /** The voice call's saves still in flight; scoring waits for them. Resolves `false` if some failed. */
   pending?: Promise<boolean>;
+  /** Tries the voice call's failed saves again; resolves `true` once everything is saved. */
+  retrySave?: () => Promise<boolean>;
 }) {
   const toast = useToast();
   const questions = session.questions;
@@ -120,6 +124,9 @@ export function CallScreen({
   const audioCache = useRef(new Map<string, Blob>());
   const startedAt = useRef(0);
   const finishing = useRef(false);
+  // The voice call's answers couldn't all be saved: scoring waits for "Try again".
+  const [unsaved, setUnsaved] = useState(false);
+  const retry = useRef<(() => void) | null>(null);
 
   const switchToTyping = useCallback(() => {
     typedRef.current = true;
@@ -197,8 +204,15 @@ export function CallScreen({
     token.current++;
     speaker.stop();
     await dictationRef.current.stop();
-    const saved = !pending || (await pending);
-    if (!saved) toast("Some of your answers couldn't be saved.", "error");
+    // Scoring reads the saved transcript: everything must be in first.
+    let saved = !pending || (await pending);
+    while (!saved) {
+      setUnsaved(true);
+      await new Promise<void>((resolve) => (retry.current = resolve));
+      retry.current = null;
+      setUnsaved(false);
+      saved = retrySave ? await retrySave() : true;
+    }
     const answers: Record<string, string> = {};
     state.answers.forEach((a, i) => {
       if (a) answers[questions[i].id] = a.text;
@@ -346,11 +360,15 @@ export function CallScreen({
               </div>
             ) : null}
           </div>
-          <div className="call__status" aria-live="polite">
-            <span className="sweep" key={`${mode}${call.current}`}>
-              {saving ? "Saving your answer…" : statusMessage(mode, answered)}
-            </span>
-          </div>
+          {unsaved ? (
+            <SaveRetry onRetry={() => retry.current?.()} />
+          ) : (
+            <div className="call__status" aria-live="polite">
+              <span className="sweep" key={`${mode}${call.current}`}>
+                {saving ? "Saving your answer…" : statusMessage(mode, answered)}
+              </span>
+            </div>
+          )}
           <div className="call__controls">
             <button
               type="button"
@@ -442,6 +460,7 @@ export function InterviewCall({
     startedAt?: number;
     draft?: string;
     pending?: Promise<boolean>;
+    retrySave?: () => Promise<boolean>;
   } | null>(null);
   const agent = useMemo(
     () => (voiceSession !== undefined ? voiceSession : voiceCallSupported() ? realtimeVoiceSession : null),
@@ -517,9 +536,9 @@ export function InterviewCall({
           api={api}
           connect={agent}
           onFinish={onFinish}
-          onFallback={({ state, startedAt, reason, draft, saved }) => {
+          onFallback={({ state, startedAt, reason, draft, saved, retrySave }) => {
             toast(`${reason} Switched to read-aloud mode.`, "error");
-            setClassic({ initial: state, startedAt, draft, pending: saved });
+            setClassic({ initial: state, startedAt, draft, pending: saved, retrySave });
           }}
         />
       </div>
@@ -533,6 +552,7 @@ export function InterviewCall({
           startedAt={classic?.startedAt}
           draft={classic?.draft}
           pending={classic?.pending}
+          retrySave={classic?.retrySave}
           session={session}
           label={label}
           voice={voice}
