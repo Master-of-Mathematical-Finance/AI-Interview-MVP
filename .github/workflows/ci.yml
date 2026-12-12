@@ -39,6 +39,8 @@ jobs:
               - '.github/workflows/ci.yml'
             tooling:
               - '.github/review/**'
+              - '.github/branches/**'
+              - '.github/workflows/delete-merged-branch.yml'
               - '.github/workflows/ai-review.yml'
               - '.claude/hooks/**'
       - id: exists
@@ -46,7 +48,7 @@ jobs:
           echo "backend=$([ -f backend/pyproject.toml ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
           echo "frontend=$([ -f frontend/package.json ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
-  # The GPT reviewer and the main-branch hook. Runs the PR's own copy, with no secrets.
+  # The GPT reviewer, the branch cleanup and the main-branch hook. Runs the PR's own copy, with no secrets.
   tooling:
     needs: changes
     if: needs.changes.outputs.tooling == 'true'
@@ -57,6 +59,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m unittest discover -s .github/review -v
+      - run: python -m unittest discover -s .github/branches -v
       - run: bash .claude/hooks/test-block-main-push.sh
 
   backend:
