@@ -691,6 +691,31 @@ def test_an_answer_must_fit_its_offer() -> None:
         check_answer(ANSWER.replace("a=setup:passive", "a=setup:active"), active_offer)
 
 
+@pytest.mark.parametrize("role", ["active", "passive"])
+def test_a_new_call_offer_must_leave_the_dtls_role_open(role: str) -> None:
+    for offer in (
+        OFFER.replace("a=setup:actpass", f"a=setup:{role}"),
+        OFFER.replace("a=setup:actpass", f"a=setup:{role}", 1),  # audio only
+        BROWSER_OFFER.replace("a=setup:actpass", f"a=setup:{role}"),
+    ):
+        with pytest.raises(InvalidOfferError, match="actpass"):
+            check_offer(offer)
+
+
+def test_bundled_media_in_an_answer_share_one_dtls_role() -> None:
+    mixed = "a=setup:passive".join(BROWSER_ANSWER.rsplit("a=setup:active", 1))
+    assert mixed.count("a=setup:active") == 1 and mixed.count("a=setup:passive") == 1
+    with pytest.raises(InvalidOfferError, match="bundled media"):
+        check_answer(mixed, BROWSER_OFFER)
+    # Unbundled media have their own transports, so their roles may differ.
+    unbundled_offer = BROWSER_OFFER.replace("a=group:BUNDLE 0 1\r\n", "")
+    unbundled = mixed.replace("a=group:BUNDLE 0 1\r\n", "")
+    assert unbundled != mixed and unbundled_offer != BROWSER_OFFER
+    check_answer(unbundled, unbundled_offer)
+    # Media outside the answer's bundle may differ from it too.
+    check_answer(mixed.replace("a=group:BUNDLE 0 1", "a=group:BUNDLE 0"), BROWSER_OFFER)
+
+
 def test_a_real_browser_offer_and_answer_pass() -> None:
     sections = check_offer(BROWSER_OFFER)
     assert [(s.kind, s.mid, s.setup) for s in sections] == [
@@ -779,6 +804,7 @@ def test_a_browser_answer_that_remaps_a_codec_is_502_and_hung_up(repo: FakeRepos
         with_candidates(BROWSER_ANSWER, "1 1 udp 2122260223 192.0.2.5 notaport typ host"),
         BROWSER_ANSWER.replace("a=mid:1", "a=mid:", 1),
         BROWSER_ANSWER.replace("IN IP4 127.0.0.1", "IN IP4 not_a_host!", 1),
+        "a=setup:passive".join(BROWSER_ANSWER.rsplit("a=setup:active", 1)),
     ],
     ids=[
         "bundles a missing mid",
@@ -792,6 +818,7 @@ def test_a_browser_answer_that_remaps_a_codec_is_502_and_hung_up(repo: FakeRepos
         "malformed candidate",
         "empty mid",
         "origin address that isn't an address",
+        "bundled media with two DTLS roles",
     ],
 )
 def test_a_browser_answer_with_a_broken_structure_is_502_and_hung_up(
@@ -808,6 +835,7 @@ def test_a_browser_answer_with_a_broken_structure_is_502_and_hung_up(
     client = make_client(repo, recording(sent, handler))
     assert call(client, start(client), BROWSER_OFFER).status_code == 502
     assert sent[-1].url.path.endswith("/realtime/calls/rtc_8/hangup")
+    assert len(repo.voice_calls) == 1  # the call existed: its slot stays used
 
 
 @pytest.mark.parametrize(
@@ -857,6 +885,8 @@ def test_a_browser_answer_with_a_broken_structure_is_502_and_hung_up(
         ),
         with_candidates(BROWSER_OFFER, "1 1 udp 2122260223 192.0.2.5 5000 typ host generation"),
         with_candidates(BROWSER_OFFER, "1 1 udp 2122260223 224.0.0.1 5000 typ host"),
+        BROWSER_OFFER.replace("a=setup:actpass", "a=setup:active"),
+        BROWSER_OFFER.replace("a=setup:actpass", "a=setup:passive", 1),
     ],
     ids=[
         "bad second t=",
@@ -895,6 +925,8 @@ def test_a_browser_answer_with_a_broken_structure_is_502_and_hung_up(
         "candidate raddr without rport",
         "candidate extension without a value",
         "multicast candidate",
+        "offer that chose the active role",
+        "audio that chose the passive role",
     ],
 )
 def test_a_structurally_broken_browser_offer_is_400_without_calling_openai(
@@ -984,6 +1016,12 @@ def test_an_offer_that_is_not_text_or_sdp_is_refused(repo: FakeRepository) -> No
     assert call(client, session_id, b"v=0\xff\xfe").status_code == 400
     assert call(client, session_id, content_type="application/json").status_code == 415
     assert sent == []
+
+
+@pytest.mark.parametrize("content_type", ["Application/SDP", "APPLICATION/sdp; charset=utf-8"])
+def test_the_offer_media_type_is_case_insensitive(repo: FakeRepository, content_type: str) -> None:
+    client = make_client(repo, ok)
+    assert call(client, start(client), content_type=content_type).status_code == 201
 
 
 def test_an_oversized_offer_is_413(repo: FakeRepository) -> None:

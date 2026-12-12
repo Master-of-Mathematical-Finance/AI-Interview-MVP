@@ -203,7 +203,8 @@ async def start_voice_call(
     """Starts the live voice call: takes the browser's WebRTC offer (``application/sdp``),
     opens the Realtime call with the server's key and this interview's config, and
     returns OpenAI's SDP answer. Each call is counted against the hourly caps."""
-    if request.headers.get("content-type", "").split(";")[0].strip() != "application/sdp":
+    # Media types are case-insensitive (RFC 9110 §8.3.1).
+    if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/sdp":
         raise HTTPException(
             status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
             detail="Send the WebRTC offer as application/sdp",

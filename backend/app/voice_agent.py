@@ -567,16 +567,25 @@ def check_sdp(sdp: str) -> list[MediaSection]:
 
 
 def check_offer(sdp: str) -> list[MediaSection]:
-    """The browser's offer must describe one voice call (`check_sdp`)."""
-    return check_sdp(sdp)
+    """The browser's offer must describe one voice call (`check_sdp`) and leave
+    the DTLS role to the answer in every section (`actpass`): each call is a new
+    peer connection, so there is no association whose role an offer could keep
+    (RFC 8842 §5.2)."""
+    sections = check_sdp(sdp)
+    _require(
+        all(section.setup == "actpass" for section in sections),
+        "A new call's offer must use a=setup:actpass",
+    )
+    return sections
 
 
 def check_answer(answer: str, offer: str) -> None:
     """OpenAI's answer must describe one voice call and fit the offer: the same
     media sections in the same order (JSEP: an answer can't add, drop or reorder
     them), the same mids, audio formats the browser offered with the codecs it
-    offered them as (an answer can't reuse a payload type for another codec), and a DTLS role that
-    complements the offer's (RFC 8842: never `actpass` in an answer)."""
+    offered them as (an answer can't reuse a payload type for another codec), a DTLS role that
+    complements the offer's (RFC 8842: never `actpass` in an answer), and one
+    role for all the media it bundles, which share a single DTLS transport."""
     offered = check_sdp(offer)
     answered = check_sdp(answer)
     _require(
@@ -591,6 +600,8 @@ def check_answer(answer: str, offer: str) -> None:
         or (offered_bundle is not None and set(answered_bundle) <= set(offered_bundle)),
         "The answer bundles media the offer didn't",
     )
+    bundled_roles = {s.setup for s in answered if answered_bundle and s.mid in answered_bundle}
+    _require(len(bundled_roles) <= 1, "The answer gives bundled media different DTLS roles")
     for mine, theirs in zip(offered, answered, strict=True):
         compatible = {"actpass": ("active", "passive"), "active": ("passive",)}
         _require(
