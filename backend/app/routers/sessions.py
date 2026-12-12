@@ -19,6 +19,8 @@ from app.schemas import (
 from app.scoring import ScoringClientDep, ScoringError, ScoringUnavailableError
 from app.speech import SpeechClientDep, SpeechError, SpeechUnavailableError, spoken_text
 from app.voice_agent import (
+    GrantLimiterDep,
+    TooManyGrantsError,
     VoiceAgentClientDep,
     VoiceAgentError,
     VoiceAgentUnavailableError,
@@ -130,6 +132,7 @@ async def start_voice_agent(
     user: CurrentUserDep,
     repo: RepositoryDep,
     agent: VoiceAgentClientDep,
+    limiter: GrantLimiterDep,
 ) -> VoiceAgentGrant:
     """A short-lived client secret for the live voice interviewer, and the exact
     session config it was minted with. The OpenAI key never leaves the server."""
@@ -144,12 +147,22 @@ async def start_voice_agent(
         )
     config = realtime_session(agent.settings, material, body.voice)
     try:
+        stamp = limiter.take(user.id, session.id)
+    except TooManyGrantsError as exc:
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many voice calls started. Try again later.",
+            headers={"Retry-After": str(exc.retry_after)},
+        ) from exc
+    try:
         secret, expires_at = await agent.mint(config)
     except VoiceAgentUnavailableError as exc:
+        limiter.give_back(user.id, session.id, stamp)
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE, detail="The voice interviewer is not configured"
         ) from exc
     except VoiceAgentError as exc:
+        limiter.give_back(user.id, session.id, stamp)
         raise HTTPException(
             status.HTTP_502_BAD_GATEWAY, detail="Could not start the voice interviewer"
         ) from exc

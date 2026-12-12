@@ -2,7 +2,7 @@ from functools import lru_cache
 from typing import Annotated, Literal
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from pydantic import SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
@@ -52,6 +52,9 @@ class Settings(BaseSettings):
     realtime_transcription_model: str = "gpt-live-transcribe"
     # For reasoning-capable realtime models; blank turns it off for models without reasoning.
     realtime_reasoning_effort: Literal["minimal", "low", "medium", "high", "xhigh"] | None = "low"
+    # Each client secret can start an hour-long, billed call: cap them per hour.
+    realtime_grants_per_session_hour: int = Field(6, ge=1)
+    realtime_grants_per_user_hour: int = Field(20, ge=1)
 
     @field_validator("database_url")
     @classmethod
