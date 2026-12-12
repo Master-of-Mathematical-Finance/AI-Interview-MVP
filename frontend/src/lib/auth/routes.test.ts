@@ -9,9 +9,9 @@ describe("routeDecision", () => {
   });
 
   it("sends signed-out visitors of app pages to sign-in, remembering where they were", () => {
-    expect(routeDecision("/practice", false)).toEqual({
+    expect(routeDecision("/interview", false)).toEqual({
       type: "redirect",
-      to: "/sign-in?next=%2Fpractice",
+      to: "/sign-in?next=%2Finterview",
     });
     expect(routeDecision("/sessions/123/feedback", false)).toEqual({
       type: "redirect",
@@ -24,7 +24,7 @@ describe("routeDecision", () => {
   });
 
   it("lets signed-in users through to app pages", () => {
-    expect(routeDecision("/practice", true)).toEqual({ type: "next" });
+    expect(routeDecision("/interview", true)).toEqual({ type: "next" });
   });
 });
 
@@ -32,7 +32,7 @@ describe("safeNextPath", async () => {
   const { safeNextPath } = await import("./routes");
 
   it("only allows same-site paths", () => {
-    expect(safeNextPath("/practice")).toBe("/practice");
+    expect(safeNextPath("/interview")).toBe("/interview");
     expect(safeNextPath("//evil.example")).toBe("/");
     expect(safeNextPath("https://evil.example")).toBe("/");
     expect(safeNextPath(null)).toBe("/");
