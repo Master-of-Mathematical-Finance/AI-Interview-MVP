@@ -116,7 +116,9 @@ export function VoiceCallScreen({
   const ended = useRef(false);
   const connected = useRef(false);
   const speakingRef = useRef(false);
-  const closing = useRef<{ mark: number; timer: ReturnType<typeof setTimeout> } | null>(null);
+  // The goodbye: when it began (a log mark), the fallback timer, and whether the
+  // interviewer's audio last stopped by finishing rather than being interrupted.
+  const closing = useRef<{ mark: number; timer: ReturnType<typeof setTimeout>; played: boolean } | null>(null);
   const saves = useRef(new Set<Promise<void>>());
   const saveQueue = useRef<Promise<unknown>>(Promise.resolve());
   // Bumped whenever the screen changes question; a tool call from a response that
@@ -198,13 +200,19 @@ export function VoiceCallScreen({
   /** The interview is over: let the interviewer say goodbye, then end. */
   const startClosing = () => {
     if (closing.current) return;
-    closing.current = { mark: log.mark(), timer: setTimeout(() => void finish(), CLOSING_TIMEOUT_MS) };
+    closing.current = {
+      mark: log.mark(),
+      timer: setTimeout(() => void finish(), CLOSING_TIMEOUT_MS),
+      played: false,
+    };
     setPhase("closing");
   };
 
   const checkClosed = () => {
     const c = closing.current;
-    if (c && !speakingRef.current && log.spokeSince(c.mark)) void finish();
+    // The goodbye's words are in, and its audio played to the end. If the
+    // candidate cut it off, wait for the interviewer's next reply (or the timer).
+    if (c && c.played && !speakingRef.current && log.spokeSince(c.mark)) void finish();
   };
 
   /** The voice call couldn't start or dropped: hand over to the read-aloud call. */
@@ -218,8 +226,15 @@ export function VoiceCallScreen({
     ended.current = true;
     voiceRef.current?.close();
     const state = callRef.current;
-    // Late transcripts land in the log after the move: the answers take the latest words.
-    const answers = state.answers.map((a, i) => (a ? { ...a, text: log.candidateText(i) || a.text } : a));
+    // Late transcripts land in the log after the move: every question takes the
+    // latest words it was answered with, including one whose transcript arrived
+    // only after the candidate left it. The current question stays open: what
+    // was said there carries over as the draft below.
+    const answers = state.answers.map((a, i) => {
+      const text = log.candidateText(i);
+      if (a) return { ...a, text: text || a.text };
+      return text && i !== state.current ? { text, typed: false } : a;
+    });
     // Everything on screen for the current question carries over: what was
     // transcribed, what was still being transcribed, and what was typed but not sent.
     const draft = [log.candidateText(state.current), log.interimText(state.current), typed[state.current]?.trim()]
@@ -282,8 +297,9 @@ export function VoiceCallScreen({
         rerender();
         checkClosed();
       },
-      agentSpeaking(speaking) {
+      agentSpeaking(speaking, interrupted) {
         speakingRef.current = speaking;
+        if (closing.current) closing.current.played = !speaking && !interrupted;
         setAgentSpeaking(speaking);
         checkClosed();
       },
@@ -318,7 +334,7 @@ export function VoiceCallScreen({
     };
     const stableEvents: Partial<VoiceEvents> = {
       history: (items) => eventsRef.current.history?.(items),
-      agentSpeaking: (s) => eventsRef.current.agentSpeaking?.(s),
+      agentSpeaking: (s, interrupted) => eventsRef.current.agentSpeaking?.(s, interrupted),
       candidateSpeaking: (s) => eventsRef.current.candidateSpeaking?.(s),
       candidateTurn: (id) => eventsRef.current.candidateTurn?.(id),
       transcriptFailed: (id) => eventsRef.current.transcriptFailed?.(id),

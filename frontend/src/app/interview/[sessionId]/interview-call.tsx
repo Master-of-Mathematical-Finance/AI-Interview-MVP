@@ -226,6 +226,9 @@ export function CallScreen({
     if (!text) return;
     setSaving(true);
     try {
+      // After a drop, the voice call's saves go first: an older turn arriving
+      // after this one would put the old answer back on a reload.
+      if (pending) await pending;
       await api.saveTurns(session.id, [
         {
           speaker: "interviewer",

@@ -64,6 +64,11 @@ export class FakeVoice {
     this.events.agentSpeaking?.(false);
   }
 
+  /** The candidate talks over the interviewer, cutting its audio off. */
+  agentInterrupted() {
+    this.events.agentSpeaking?.(false, true);
+  }
+
   /**
    * The candidate starts speaking. As with the real API, only the speech-start
    * event (with the turn's item id) arrives now; the history item comes when

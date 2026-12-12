@@ -44,7 +44,8 @@ export interface VoiceError {
 export interface VoiceEvents {
   /** The conversation so far (user and assistant messages, tool calls). */
   history(items: HistoryItem[]): void;
-  agentSpeaking(speaking: boolean): void;
+  /** The interviewer's audio started or stopped; `interrupted` when the candidate cut it off. */
+  agentSpeaking(speaking: boolean, interrupted?: boolean): void;
   candidateSpeaking(speaking: boolean): void;
   /**
    * The candidate began a turn (speech detected). Arrives before the turn's
@@ -203,7 +204,7 @@ function openSession(
   });
   session.on("audio_start", () => events.agentSpeaking?.(true));
   session.on("audio_stopped", () => events.agentSpeaking?.(false));
-  session.on("audio_interrupted", () => events.agentSpeaking?.(false));
+  session.on("audio_interrupted", () => events.agentSpeaking?.(false, true));
   session.on("error", (e) => events.error?.(voiceError(e)));
   let speaking = false;
   session.on("transport_event", (event) => {

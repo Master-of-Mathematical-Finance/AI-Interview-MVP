@@ -153,8 +153,11 @@ describe("realtimeVoiceSession", () => {
     const { session, events } = build();
     session.listeners.audio_start();
     expect(events.agentSpeaking).toHaveBeenLastCalledWith(true);
-    session.listeners.audio_interrupted();
+    session.listeners.audio_stopped();
     expect(events.agentSpeaking).toHaveBeenLastCalledWith(false);
+    session.listeners.audio_start();
+    session.listeners.audio_interrupted();
+    expect(events.agentSpeaking).toHaveBeenLastCalledWith(false, true); // cut off, not finished
 
     session.listeners.transport_event({ type: "input_audio_buffer.speech_started" });
     expect(events.candidateSpeaking).toHaveBeenLastCalledWith(true);

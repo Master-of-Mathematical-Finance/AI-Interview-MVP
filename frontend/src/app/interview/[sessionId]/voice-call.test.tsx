@@ -407,6 +407,71 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     await waitFor(() => expect(api.complete).toHaveBeenCalled());
   });
 
+  it("after a drop, an edited answer is saved only once the voice call's saves are in", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const api = fakeInterviewApi();
+    const save = api.saveTurns;
+    let n = 0;
+    api.saveTurns = vi.fn(async (id: string, turns: TurnIn[]) => {
+      if (++n === 1) await gate; // the voice call's save is held
+      return save(id, turns);
+    });
+    const { voice } = await connected({ api });
+    act(() => voice.candidateSays("Half an answer."));
+    act(() => voice.events.disconnected?.());
+    await screen.findByText(/Switched to read-aloud mode/);
+
+    // The candidate edits the carried-over answer and submits it while the voice save is held.
+    const box = screen.getByRole("textbox", { name: "Your answer" });
+    await userEvent.clear(box);
+    await userEvent.type(box, "The full, edited answer.");
+    await userEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(api.saveTurns).toHaveBeenCalledTimes(1); // still waiting behind the voice save
+
+    act(() => release());
+    await waitFor(() => expect(api.saveTurns).toHaveBeenCalledTimes(2));
+    await waitFor(async () =>
+      expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "The full, edited answer." }),
+    );
+  });
+
+  it("an answer transcribed after the candidate jumped away still reaches scoring after a drop", async () => {
+    const { api, voice } = await connected();
+    let id = "";
+    act(() => {
+      id = voice.candidateStarts();
+      voice.candidateStops(id); // said under question 1, transcript still pending
+    });
+    await userEvent.click(within(rail()).getAllByRole("button")[1]); // jump to question 2
+    act(() => voice.transcribed(id, "My answer to the first one."));
+    act(() => voice.events.disconnected?.());
+    await screen.findByText(/Switched to read-aloud mode/);
+    expect(progress()).toHaveTextContent("Question 2 of 3");
+
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    await waitFor(() => expect(api.complete).toHaveBeenCalledWith("s1"));
+    expect(router.replace).not.toHaveBeenCalled(); // not the no-answers path
+  });
+
+  it("a goodbye the candidate interrupts doesn't end the call until a goodbye plays out", async () => {
+    const { api, voice } = await connected();
+    act(() => voice.candidateSays("I'd like to stop here."));
+    await act(async () => {
+      await voice.handlers.endInterview();
+    });
+    act(() => voice.agentSays("Thanks for your time, good luck."));
+    act(() => voice.agentInterrupted()); // the transcript is in, but the audio was cut off
+    await new Promise((r) => setTimeout(r, 20));
+    expect(voice.session.close).not.toHaveBeenCalled();
+
+    act(() => voice.agentSays("Sorry, go ahead. Thanks again, goodbye."));
+    act(() => voice.agentStops());
+    await waitFor(() => expect(voice.session.close).toHaveBeenCalled());
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+  });
+
   it("a drop during the goodbye scores the interview instead of reopening it", async () => {
     const { api, voice } = await connected();
     act(() => voice.candidateSays("My answer."));
