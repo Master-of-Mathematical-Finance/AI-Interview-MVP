@@ -133,7 +133,7 @@ def question_plan(material: InterviewMaterial) -> str:
             if value and value.strip()
         )
         lines.append(f"{number}. {question_text(question)} ({about})")
-        follow_ups = [quoted(f, 300) for f in question.follow_ups if f.strip()][:3]
+        follow_ups = [quoted(f, 300) for f in question.follow_ups if f.strip()]
         if follow_ups:
             lines.append(f"   - Follow-ups you may use: {'; '.join(follow_ups)}")
         if question.hint and question.hint.strip():
@@ -275,6 +275,7 @@ class MediaSection:
     setup: str  # the DTLS role: actpass, active or passive
     # Each audio payload type's codec, as `name/rate/channels` in lower case.
     codecs: tuple[tuple[str, str], ...] = ()
+    candidates: int = 0  # the section's ICE candidates
 
 
 def _sdp_lines(sdp: str) -> list[str]:
@@ -384,7 +385,9 @@ def _valid_port(value: str | None, *, zero: bool = False) -> bool:
 
 def _valid_candidate(value: str) -> bool:
     """An `a=candidate` value (RFC 8839): every field well formed, so the peer
-    parses the same candidate. Port 0 or 9 appears on TCP candidates."""
+    parses the same candidate. A UDP candidate has a real port. A TCP candidate
+    names its type (RFC 6544): an active one, which only connects out, may give
+    port 9 (or 0); a passive or simultaneous-open one has a real port."""
     match = _CANDIDATE.fullmatch(value)
     if not match:
         return False
@@ -396,12 +399,21 @@ def _valid_candidate(value: str) -> bool:
         and match["transport"].upper() in ("UDP", "TCP")
         and int(match["priority"]) <= 2**32 - 1
         and _valid_address(match["address"])
-        and _valid_port(match["port"], zero=True)
         and len(extensions) == len(names)
+        and _valid_candidate_port(match["transport"].upper(), match["port"], extensions)
         and ("raddr" not in extensions or _valid_address(extensions["raddr"]))
         and ("rport" not in extensions or _valid_port(extensions["rport"], zero=True))
         and ("raddr" in extensions) == ("rport" in extensions)
     )
+
+
+def _valid_candidate_port(transport: str, port: str, extensions: dict[str, str]) -> bool:
+    if transport == "UDP":
+        return "tcptype" not in extensions and _valid_port(port)
+    tcptype = extensions.get("tcptype")
+    if tcptype == "active":
+        return _valid_port(port, zero=True)
+    return tcptype in ("passive", "so") and _valid_port(port)
 
 
 def _check_order(lines: list[str], order: str, once: set[str], part: str) -> None:
@@ -525,7 +537,8 @@ def _check_section(session: list[str], section: list[str]) -> MediaSection:
     )
     mid = _attribute("mid", section, valid=lambda v: _TOKEN.fullmatch(v) is not None)
     assert setup is not None
-    return MediaSection(kind, int(port), formats, mid, setup, codecs)
+    candidates = len(_attributes("candidate", section)) + len(_attributes("candidate", session))
+    return MediaSection(kind, int(port), formats, mid, setup, codecs, candidates)
 
 
 def check_sdp(sdp: str) -> list[MediaSection]:
@@ -585,7 +598,10 @@ def check_answer(answer: str, offer: str) -> None:
     them), the same mids, audio formats the browser offered with the codecs it
     offered them as (an answer can't reuse a payload type for another codec), a DTLS role that
     complements the offer's (RFC 8842: never `actpass` in an answer), and one
-    role for all the media it bundles, which share a single DTLS transport."""
+    role for all the media it bundles, which share a single DTLS transport. It
+    must also give ICE candidates for every transport (the bundle, and each
+    section outside it): the browser gets no candidates from OpenAI later, so
+    without them the call can't connect."""
     offered = check_sdp(offer)
     answered = check_sdp(answer)
     _require(
@@ -600,8 +616,15 @@ def check_answer(answer: str, offer: str) -> None:
         or (offered_bundle is not None and set(answered_bundle) <= set(offered_bundle)),
         "The answer bundles media the offer didn't",
     )
-    bundled_roles = {s.setup for s in answered if answered_bundle and s.mid in answered_bundle}
-    _require(len(bundled_roles) <= 1, "The answer gives bundled media different DTLS roles")
+    bundled = [s for s in answered if answered_bundle and s.mid in answered_bundle]
+    _require(
+        len({s.setup for s in bundled}) <= 1, "The answer gives bundled media different DTLS roles"
+    )
+    transports = ([bundled] if bundled else []) + [[s] for s in answered if s not in bundled]
+    _require(
+        all(sum(s.candidates for s in transport) > 0 for transport in transports),
+        "The answer gives no ICE candidates for a transport",
+    )
     for mine, theirs in zip(offered, answered, strict=True):
         compatible = {"actpass": ("active", "passive"), "active": ("passive",)}
         _require(

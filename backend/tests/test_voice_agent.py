@@ -57,15 +57,30 @@ def sdp(*sections: str, header: str = "o=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\
 
 
 OFFER = sdp(AUDIO, DATA)
-ANSWER = sdp(AUDIO.replace("m=audio 9", "m=audio 3478"), DATA.replace(" 9 ", " 3478 ")).replace(
-    "a=setup:actpass", "a=setup:passive"
+# OpenAI answers with its server's candidates: nothing trickles back to the browser.
+SERVER_CANDIDATE = "1 1 udp 2130706431 192.0.2.10 3478 typ host"
+ANSWER = (
+    sdp(AUDIO.replace("m=audio 9", "m=audio 3478"), DATA.replace(" 9 ", " 3478 "))
+    .replace("a=setup:actpass", "a=setup:passive")
+    .replace("a=mid:", f"a=candidate:{SERVER_CANDIDATE}\r\na=mid:")
 )
 
 # A real offer and answer, made by Chromium's RTCPeerConnection (an audio
 # transceiver plus the SDK's data channel), with CRLF line endings as sent.
 FIXTURES = Path(__file__).parent / "fixtures"
 BROWSER_OFFER = (FIXTURES / "chromium_offer.sdp").read_text().replace("\n", "\r\n")
-BROWSER_ANSWER = (FIXTURES / "chromium_answer.sdp").read_text().replace("\n", "\r\n")
+# The answer as OpenAI gives it: Chromium's, plus the server's candidate on the
+# bundle (its first section).
+BROWSER_ANSWER = (
+    (FIXTURES / "chromium_answer.sdp")
+    .read_text()
+    .replace("\n", "\r\n")
+    .replace(
+        "a=ice-options:trickle\r\n",
+        f"a=ice-options:trickle\r\na=candidate:{SERVER_CANDIDATE}\r\n",
+        1,
+    )
+)
 
 
 def with_candidates(sdp: str, *lines: str) -> str:
@@ -643,7 +658,10 @@ def test_an_answer_must_fit_its_offer() -> None:
     check_answer(ANSWER, OFFER)
     audio_only = sdp(AUDIO)
     check_answer(
-        sdp(AUDIO.replace("m=audio 9", "m=audio 3478")).replace("actpass", "active"), audio_only
+        sdp(AUDIO.replace("m=audio 9", "m=audio 3478"))
+        .replace("actpass", "active")
+        .replace("a=mid:", f"a=candidate:{SERVER_CANDIDATE}\r\na=mid:"),
+        audio_only,
     )
     # The answer may pick a subset of the offered formats.
     two_formats = sdp(AUDIO.replace("SAVPF 111", "SAVPF 111 0"), DATA)
@@ -707,13 +725,40 @@ def test_bundled_media_in_an_answer_share_one_dtls_role() -> None:
     assert mixed.count("a=setup:active") == 1 and mixed.count("a=setup:passive") == 1
     with pytest.raises(InvalidOfferError, match="bundled media"):
         check_answer(mixed, BROWSER_OFFER)
-    # Unbundled media have their own transports, so their roles may differ.
+    # Unbundled media have their own transports (each with its own candidates),
+    # so their roles may differ.
+    own = with_data_candidate(mixed)
     unbundled_offer = BROWSER_OFFER.replace("a=group:BUNDLE 0 1\r\n", "")
-    unbundled = mixed.replace("a=group:BUNDLE 0 1\r\n", "")
-    assert unbundled != mixed and unbundled_offer != BROWSER_OFFER
+    unbundled = own.replace("a=group:BUNDLE 0 1\r\n", "")
+    assert unbundled != own and unbundled_offer != BROWSER_OFFER
     check_answer(unbundled, unbundled_offer)
     # Media outside the answer's bundle may differ from it too.
-    check_answer(mixed.replace("a=group:BUNDLE 0 1", "a=group:BUNDLE 0"), BROWSER_OFFER)
+    check_answer(own.replace("a=group:BUNDLE 0 1", "a=group:BUNDLE 0"), BROWSER_OFFER)
+
+
+def with_data_candidate(answer: str) -> str:
+    """The answer with the server's candidate on its data section too."""
+    head, data = answer.split("m=application", 1)
+    marker = "a=ice-options:trickle\r\n"
+    return (
+        head
+        + "m=application"
+        + data.replace(marker, f"{marker}a=candidate:{SERVER_CANDIDATE}\r\n", 1)
+    )
+
+
+def test_an_answer_gives_candidates_for_every_transport() -> None:
+    no_candidates = BROWSER_ANSWER.replace(f"a=candidate:{SERVER_CANDIDATE}\r\n", "")
+    with pytest.raises(InvalidOfferError, match="ICE candidates"):
+        check_answer(no_candidates, BROWSER_OFFER)
+    # One candidate serves the whole bundle; a section outside it needs its own.
+    check_answer(BROWSER_ANSWER, BROWSER_OFFER)
+    alone = BROWSER_ANSWER.replace("a=group:BUNDLE 0 1", "a=group:BUNDLE 0")
+    with pytest.raises(InvalidOfferError, match="ICE candidates"):
+        check_answer(alone, BROWSER_OFFER)
+    check_answer(with_data_candidate(alone), BROWSER_OFFER)
+    with pytest.raises(InvalidOfferError, match="ICE candidates"):
+        check_answer(ANSWER.replace(f"a=candidate:{SERVER_CANDIDATE}\r\na=mid:1", "a=mid:1"), OFFER)
 
 
 def test_a_real_browser_offer_and_answer_pass() -> None:
@@ -805,6 +850,9 @@ def test_a_browser_answer_that_remaps_a_codec_is_502_and_hung_up(repo: FakeRepos
         BROWSER_ANSWER.replace("a=mid:1", "a=mid:", 1),
         BROWSER_ANSWER.replace("IN IP4 127.0.0.1", "IN IP4 not_a_host!", 1),
         "a=setup:passive".join(BROWSER_ANSWER.rsplit("a=setup:active", 1)),
+        BROWSER_ANSWER.replace(f"a=candidate:{SERVER_CANDIDATE}\r\n", ""),
+        BROWSER_ANSWER.replace(SERVER_CANDIDATE, "1 1 udp 2130706431 192.0.2.10 0 typ host"),
+        BROWSER_ANSWER.replace(SERVER_CANDIDATE, "1 1 tcp 2130706431 192.0.2.10 443 typ host"),
     ],
     ids=[
         "bundles a missing mid",
@@ -819,6 +867,9 @@ def test_a_browser_answer_that_remaps_a_codec_is_502_and_hung_up(repo: FakeRepos
         "empty mid",
         "origin address that isn't an address",
         "bundled media with two DTLS roles",
+        "no ICE candidates",
+        "UDP candidate on port zero",
+        "TCP candidate without a tcptype",
     ],
 )
 def test_a_browser_answer_with_a_broken_structure_is_502_and_hung_up(
@@ -887,6 +938,11 @@ def test_a_browser_answer_with_a_broken_structure_is_502_and_hung_up(
         with_candidates(BROWSER_OFFER, "1 1 udp 2122260223 224.0.0.1 5000 typ host"),
         BROWSER_OFFER.replace("a=setup:actpass", "a=setup:active"),
         BROWSER_OFFER.replace("a=setup:actpass", "a=setup:passive", 1),
+        with_candidates(BROWSER_OFFER, "1 1 udp 2122260223 192.0.2.5 0 typ host"),
+        with_candidates(BROWSER_OFFER, "1 1 tcp 1518280447 192.0.2.5 9 typ host"),
+        with_candidates(BROWSER_OFFER, "1 1 tcp 1518280447 192.0.2.5 9 typ host tcptype sideways"),
+        with_candidates(BROWSER_OFFER, "1 1 tcp 1518280447 192.0.2.5 0 typ host tcptype passive"),
+        with_candidates(BROWSER_OFFER, "1 1 udp 2122260223 192.0.2.5 5000 typ host tcptype active"),
     ],
     ids=[
         "bad second t=",
@@ -927,6 +983,11 @@ def test_a_browser_answer_with_a_broken_structure_is_502_and_hung_up(
         "multicast candidate",
         "offer that chose the active role",
         "audio that chose the passive role",
+        "UDP candidate on port zero",
+        "TCP candidate without a tcptype",
+        "TCP candidate with an unknown tcptype",
+        "passive TCP candidate on port zero",
+        "UDP candidate with a tcptype",
     ],
 )
 def test_a_structurally_broken_browser_offer_is_400_without_calling_openai(
@@ -1300,6 +1361,14 @@ def test_the_prompt_lists_the_questions_in_order_with_follow_ups_and_nudges() ->
     assert "«What if volatility doubles?»; «Is the price convex in S?»" in plan
     assert "Nudge for a stuck candidate: «Think about put-call parity.»" in plan
     assert "Interview track: «Trading»" in prompt
+
+
+def test_the_prompt_keeps_every_bank_follow_up() -> None:
+    many = PRICE.model_copy(
+        update={"follow_ups": ["One?", "  ", "Two?", "Three?", "Four?", "Five?"]}
+    )
+    plan = interviewer_instructions(material(many))
+    assert "Follow-ups you may use: «One?»; «Two?»; «Three?»; «Four?»; «Five?»" in plan
 
 
 def test_the_prompt_never_includes_worked_solutions() -> None:

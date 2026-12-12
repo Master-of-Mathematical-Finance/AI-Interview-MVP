@@ -78,6 +78,49 @@ async def test_two_processes_share_one_cap(engines, interview) -> None:
         await fresh.dispose()
 
 
+async def test_two_processes_share_the_student_cap_across_interviews(engines, interview) -> None:
+    user_id, first = interview
+    sessions = [first]
+    async with engines[0].begin() as conn:
+        for _ in range(3):
+            session_id = uuid.uuid4()
+            await conn.execute(
+                text(
+                    """
+                    insert into public.interview_sessions (id, user_id, track_id)
+                    values (:id, :user_id, (select id from public.tracks order by position limit 1))
+                    """
+                ),
+                {"id": session_id, "user_id": user_id},
+            )
+            sessions.append(session_id)
+
+    async def attempt(engine: AsyncEngine, session_id: uuid.UUID):
+        async with AsyncSession(engine) as db:
+            return await SqlRepository(db).reserve_voice_call(
+                session_id=session_id, user_id=user_id, per_session=3, per_user=5
+            )
+
+    # Four interviews could take 3 calls each (12), but the student may take 5.
+    results = await asyncio.gather(*(attempt(engines[n % 2], sessions[n % 4]) for n in range(16)))
+    granted = [r for r in results if r.call_id is not None]
+    assert len(granted) == 5
+    assert all(r.retry_after for r in results if r.call_id is None)
+    async with engines[1].connect() as conn:
+        count = await conn.scalar(
+            text("select count(*) from public.voice_calls where user_id = :u"), {"u": user_id}
+        )
+    assert count == 5
+
+    # A restart (a fresh engine) still sees the student's calls, on any interview.
+    fresh = create_async_engine(DATABASE_URL or "")
+    try:
+        for session_id in sessions:
+            assert (await attempt(fresh, session_id)).call_id is None
+    finally:
+        await fresh.dispose()
+
+
 async def test_a_released_call_frees_its_slot_for_every_process(engines, interview) -> None:
     user_id, session_id = interview
     taken = [await reserve(engines[0], user_id, session_id) for _ in range(3)]
