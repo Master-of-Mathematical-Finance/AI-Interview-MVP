@@ -109,7 +109,7 @@ def test_other_users_session_is_404(repo: FakeRepository) -> None:
 @pytest.mark.parametrize(
     "body",
     [
-        {"voice": "marin"},
+        {"voice": "nova"},  # a text-to-speech voice the realtime interviewer lacks
         {"voice": ""},
         {"intro": "middle"},
         {"speed": 2},
@@ -177,3 +177,39 @@ def test_spoken_text_reads_brain_teasers_as_plain_words() -> None:
         prompt="<p>Three ants &amp; a <strong>triangle</strong>: is $p &lt; 1/2$?</p>",
     )
     assert spoken_text(q, "none") == "Ants. Three ants & a triangle : is p < 1/2?"
+
+
+@pytest.mark.parametrize(
+    "voice",
+    ["alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse", "marin", "cedar"],
+)
+def test_reads_aloud_in_every_realtime_voice(repo: FakeRepository, voice: str) -> None:
+    sent: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return ok(request)
+
+    client = make_client(repo, handler)
+    session_id = start(client)
+    response = client.post(
+        f"/api/v1/sessions/{session_id}/speech",
+        json={"question_id": trading_question(repo), "voice": voice},
+    )
+    assert response.status_code == 200
+    assert json.loads(sent[0].content)["voice"] == voice
+
+
+def test_the_default_voice_is_marin(repo: FakeRepository) -> None:
+    sent: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return ok(request)
+
+    client = make_client(repo, handler)
+    session_id = start(client)
+    client.post(
+        f"/api/v1/sessions/{session_id}/speech", json={"question_id": trading_question(repo)}
+    )
+    assert json.loads(sent[0].content)["voice"] == "marin"

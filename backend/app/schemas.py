@@ -2,7 +2,7 @@
 
 import uuid
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import (
     AfterValidator,
@@ -243,7 +243,12 @@ class FeedbackDraft(BaseModel):
     next_steps: list[str]
 
 
-Voice = Literal["alloy", "ash", "coral", "echo", "sage", "shimmer", "verse"]
+# OpenAI's built-in realtime voices; text-to-speech supports them all too, so the
+# read-aloud fallback offers the same choice. OpenAI recommends marin and cedar.
+Voice = Literal[
+    "alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse", "marin", "cedar"
+]
+DEFAULT_VOICE: Voice = "marin"
 SpeechIntro = Literal["none", "first", "next", "last"]
 
 
@@ -251,9 +256,28 @@ class SpeechRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     question_id: uuid.UUID
-    voice: Voice = "alloy"
+    voice: Voice = DEFAULT_VOICE
     # What the interviewer says before the question.
     intro: SpeechIntro = "none"
+
+
+class VoiceAgentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    voice: Voice = DEFAULT_VOICE
+
+
+class VoiceAgentGrant(BaseModel):
+    """What the browser needs to run the voice interviewer.
+
+    ``session`` is exactly the Realtime session config the secret was minted with
+    (OpenAI's snake_case shape); the browser applies it unchanged so its first
+    ``session.update`` matches what the server chose.
+    """
+
+    client_secret: str
+    expires_at: int
+    session: dict[str, Any]
 
 
 class Feedback(FeedbackDraft):

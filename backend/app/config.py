@@ -46,6 +46,12 @@ class Settings(BaseSettings):
     scoring_model: str = "gpt-5.5"
     # Reads each question aloud in the turn-based mock interview.
     tts_model: str = "gpt-4o-mini-tts"
+    # The live voice interviewer (OpenAI Realtime voice agent). The browser connects
+    # with a short-lived client secret the backend mints; the key stays here.
+    realtime_model: str = "gpt-realtime-2.1"
+    realtime_transcription_model: str = "gpt-live-transcribe"
+    # For reasoning-capable realtime models; blank turns it off for models without reasoning.
+    realtime_reasoning_effort: Literal["minimal", "low", "medium", "high", "xhigh"] | None = "low"
 
     @field_validator("database_url")
     @classmethod
@@ -56,6 +62,13 @@ class Settings(BaseSettings):
     @classmethod
     def blank_key_is_unset(cls, value: object) -> object:
         # A fresh copy of .env.example has "OPENAI_API_KEY=" with nothing after it.
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("realtime_reasoning_effort", mode="before")
+    @classmethod
+    def blank_effort_is_unset(cls, value: object) -> object:
         if isinstance(value, str) and not value.strip():
             return None
         return value

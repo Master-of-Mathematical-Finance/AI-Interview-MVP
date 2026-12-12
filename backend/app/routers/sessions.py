@@ -13,9 +13,17 @@ from app.schemas import (
     TurnIn,
     TurnsCreate,
     TurnsCreated,
+    VoiceAgentGrant,
+    VoiceAgentRequest,
 )
 from app.scoring import ScoringClientDep, ScoringError, ScoringUnavailableError
 from app.speech import SpeechClientDep, SpeechError, SpeechUnavailableError, spoken_text
+from app.voice_agent import (
+    VoiceAgentClientDep,
+    VoiceAgentError,
+    VoiceAgentUnavailableError,
+    realtime_session,
+)
 
 router = APIRouter(prefix="/api/v1/sessions", tags=["sessions"])
 
@@ -113,6 +121,39 @@ async def speak_question(
     return Response(
         content=audio, media_type="audio/mpeg", headers={"Cache-Control": "private, max-age=3600"}
     )
+
+
+@router.post("/{session_id}/voice-agent")
+async def start_voice_agent(
+    session_id: uuid.UUID,
+    body: VoiceAgentRequest,
+    user: CurrentUserDep,
+    repo: RepositoryDep,
+    agent: VoiceAgentClientDep,
+) -> VoiceAgentGrant:
+    """A short-lived client secret for the live voice interviewer, and the exact
+    session config it was minted with. The OpenAI key never leaves the server."""
+    session = await owned_session(repo, user, session_id)
+    if session.status != "active":
+        raise HTTPException(status.HTTP_409_CONFLICT, detail="Session is no longer active")
+    material = await repo.get_interview_material(session_id=session.id)
+    await repo.release()
+    if not material.questions:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, detail="This interview has no questions"
+        )
+    config = realtime_session(agent.settings, material, body.voice)
+    try:
+        secret, expires_at = await agent.mint(config)
+    except VoiceAgentUnavailableError as exc:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, detail="The voice interviewer is not configured"
+        ) from exc
+    except VoiceAgentError as exc:
+        raise HTTPException(
+            status.HTTP_502_BAD_GATEWAY, detail="Could not start the voice interviewer"
+        ) from exc
+    return VoiceAgentGrant(client_secret=secret, expires_at=expires_at, session=config)
 
 
 @router.post("/{session_id}/complete")
