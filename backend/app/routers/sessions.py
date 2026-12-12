@@ -153,11 +153,11 @@ async def read_capped(request: Request, limit: int) -> bytes:
     """The request body, refusing (413) as soon as it passes `limit` bytes, whether
     or not a Content-Length was sent (a chunked upload is never buffered whole)."""
     declared = (request.headers.get("content-length") or "").strip()
-    # Compared as text first, so a huge header is never converted to a number.
-    if re.fullmatch(r"[0-9]+", declared) and (
-        len(declared.lstrip("0")) > len(str(limit)) or int(declared) > limit
-    ):
-        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, detail="Offer too large")
+    if re.fullmatch(r"[0-9]+", declared):
+        # Compared as text, never converted: equal-length digit strings order as numbers.
+        digits, cap = declared.lstrip("0") or "0", str(limit)
+        if len(digits) > len(cap) or (len(digits) == len(cap) and digits > cap):
+            raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, detail="Offer too large")
     body = bytearray()
     async for chunk in request.stream():
         # Checked before copying: an oversized chunk is never added to the body.

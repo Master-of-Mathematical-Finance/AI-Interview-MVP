@@ -528,6 +528,15 @@ BAD_OFFERS = {
         DATA,
         header="o=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 0\r\n",
     ),
+    "two directions in the audio section": sdp(
+        AUDIO.replace("a=sendrecv", "a=sendrecv\r\na=recvonly"), DATA
+    ),
+    "ICE user fragment set twice": sdp(
+        AUDIO.replace("a=ice-ufrag:abcd", "a=ice-ufrag:abcd\r\na=ice-ufrag:efgh"), DATA
+    ),
+    "DTLS role set twice": sdp(
+        AUDIO.replace("a=setup:actpass", "a=setup:actpass\r\na=setup:active"), DATA
+    ),
     "payload type with two codecs": sdp(
         AUDIO.replace(
             "a=rtpmap:111 opus/48000/2", "a=rtpmap:111 opus/48000/2\r\na=rtpmap:111 PCMU/8000"
@@ -712,8 +721,15 @@ def test_a_browser_answer_that_remaps_a_codec_is_502_and_hung_up(repo: FakeRepos
     [
         BROWSER_ANSWER.replace("a=group:BUNDLE 0 1", "a=group:BUNDLE 0 1 2"),
         BROWSER_ANSWER.replace("c=IN IP4 0.0.0.0", "c=IN IP4 not-an-address", 1),
+        BROWSER_ANSWER.replace("a=sendrecv", "a=sendrecv\r\na=recvonly", 1),
+        BROWSER_ANSWER.replace("a=ice-ufrag:", "a=ice-ufrag:abcd\r\na=ice-ufrag:", 1),
     ],
-    ids=["bundles a missing mid", "connection address that isn't an IP"],
+    ids=[
+        "bundles a missing mid",
+        "connection address that isn't an IP",
+        "two directions",
+        "ICE user fragment set twice",
+    ],
 )
 def test_a_browser_answer_with_a_broken_structure_is_502_and_hung_up(
     repo: FakeRepository, answer: str
@@ -738,8 +754,17 @@ def test_a_browser_answer_with_a_broken_structure_is_502_and_hung_up(
         BROWSER_OFFER.replace("s=-\r\n", "s=-\r\no=- 1 1 IN IP4 127.0.0.1\r\n"),
         BROWSER_OFFER.replace("c=IN IP4 0.0.0.0", "c=IN IP6 0.0.0.0", 1),
         BROWSER_OFFER.replace("a=group:BUNDLE 0 1", "a=group:BUNDLE 0 9"),
+        BROWSER_OFFER.replace("a=setup:actpass", "a=setup:actpass\r\na=setup:active", 1),
+        BROWSER_OFFER.replace("a=sendrecv", "a=sendrecv\r\na=inactive", 1),
     ],
-    ids=["bad second t=", "o= after s=", "IPv4 address declared IP6", "BUNDLE of a missing mid"],
+    ids=[
+        "bad second t=",
+        "o= after s=",
+        "IPv4 address declared IP6",
+        "BUNDLE of a missing mid",
+        "DTLS role set twice",
+        "two directions",
+    ],
 )
 def test_a_structurally_broken_browser_offer_is_400_without_calling_openai(
     repo: FakeRepository, offer: str
@@ -853,12 +878,25 @@ async def test_a_huge_content_length_is_413_without_reading_the_body() -> None:
             await read_capped(request, 32_768)
         assert error.value.status_code == 413
     assert pulled["chunks"] == 0
-    # Leading zeros are still a small number.
+    # A long zero-padded number is compared without converting it.
     request = Request(
-        {"type": "http", "method": "POST", "headers": [(b"content-length", b"0000000000005")]},
+        {
+            "type": "http",
+            "method": "POST",
+            "headers": [(b"content-length", b"0" * 5000 + b"40000")],
+        },
         receive,
     )
-    assert await read_capped(request, 32_768) == b""
+    with pytest.raises(HTTPException) as error:
+        await read_capped(request, 32_768)
+    assert error.value.status_code == 413
+    assert pulled["chunks"] == 0
+    # Leading zeros are still a small number; the limit itself is allowed.
+    for small in (b"0000000000005", b"0" * 5000 + b"5", b"32768"):
+        request = Request(
+            {"type": "http", "method": "POST", "headers": [(b"content-length", small)]}, receive
+        )
+        assert await read_capped(request, 32_768) == b""
 
 
 async def test_a_single_chunk_past_the_limit_is_refused() -> None:
@@ -938,6 +976,44 @@ def test_an_answer_that_cant_be_read_is_502_and_hung_up(
     assert call(client, start(client), OFFER).status_code == 502
     assert sent[-1].url.path.endswith("/realtime/calls/rtc_10/hangup")
     assert len(repo.voice_calls) == 1
+
+
+def test_a_compressed_answer_is_never_inflated_502_and_hung_up(repo: FakeRepository) -> None:
+    sent: list[httpx.Request] = []
+    stream = EndlessAnswer()
+    client = make_client(
+        repo,
+        answering(
+            sent,
+            lambda: httpx.Response(
+                201,
+                stream=stream,
+                headers={"Location": "/v1/realtime/calls/rtc_11", "Content-Encoding": "gzip"},
+            ),
+        ),
+    )
+    assert call(client, start(client), OFFER).status_code == 502
+    assert sent[0].headers["accept-encoding"] == "identity"  # asked for it uncompressed
+    assert sent[-1].url.path.endswith("/realtime/calls/rtc_11/hangup")
+    assert stream.pulled == 0  # not a byte of it read
+    assert len(repo.voice_calls) == 1
+
+
+def test_a_hangup_reads_only_the_status(repo: FakeRepository) -> None:
+    sent: list[httpx.Request] = []
+    hangup_body = EndlessAnswer()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/hangup"):
+            return httpx.Response(200, stream=hangup_body)
+        return httpx.Response(
+            201, text=sdp(AUDIO), headers={"Location": "/v1/realtime/calls/rtc_12"}
+        )  # doesn't fit the offer: hung up
+
+    client = make_client(repo, recording(sent, handler))
+    assert call(client, start(client), OFFER).status_code == 502
+    assert sent[-1].url.path.endswith("/realtime/calls/rtc_12/hangup")
+    assert hangup_body.pulled == 0
 
 
 def test_the_browser_may_send_the_sdk_header_cross_origin(repo: FakeRepository) -> None:

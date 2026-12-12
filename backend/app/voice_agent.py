@@ -274,20 +274,24 @@ def _sdp_sections(sdp: str) -> tuple[list[str], list[list[str]]]:
 
 
 def _attribute(name: str, *scopes: list[str]) -> str | None:
-    """The attribute's value at the first scope that sets it (media level before session)."""
+    """The attribute's value at the first scope that sets it (media level before
+    session). Set twice in one scope, it is ambiguous: refused."""
     for scope in scopes:
-        for line in scope:
-            if line.startswith(f"a={name}:"):
-                return line[len(name) + 3 :].strip()
+        values = [line[len(name) + 3 :].strip() for line in scope if line.startswith(f"a={name}:")]
+        _require(len(values) <= 1, f"a={name} is set twice in one place")
+        if values:
+            return values[0]
     return None
 
 
 def _direction(session: list[str], section: list[str]) -> str:
-    """The section's direction; a media-level attribute wins over the session's."""
+    """The section's direction; a media-level attribute wins over the session's.
+    Two directions in one scope contradict each other: refused."""
     for scope in (section, session):
-        for line in scope:
-            if line.startswith("a=") and line[2:] in _DIRECTIONS:
-                return line[2:]
+        found = [line[2:] for line in scope if line.startswith("a=") and line[2:] in _DIRECTIONS]
+        _require(len(found) <= 1, "A media section has more than one direction")
+        if found:
+            return found[0]
     return "sendrecv"
 
 
@@ -509,7 +513,8 @@ def _surely_refused(status_code: int) -> bool:
 
 async def _read_at_most(response: httpx.Response, limit: int) -> bytes | None:
     """The response body, or None as soon as it passes `limit` bytes (the rest is
-    never read into memory)."""
+    never read into memory). The caller refuses compressed bodies, so these are
+    the bytes as sent: nothing is inflated."""
     body = bytearray()
     async for chunk in response.aiter_bytes():
         if len(body) + len(chunk) > limit:
@@ -552,6 +557,8 @@ class VoiceAgentClient:
         headers = {
             **self._auth(),
             "Accept": "application/sdp",
+            # SDP is small: ask for it uncompressed, so the size cap bounds memory.
+            "Accept-Encoding": "identity",
             "OpenAI-Safety-Identifier": safety_identifier(user_id),
         }
         form = {"sdp": (None, offer_sdp), "session": (None, json.dumps(session))}
@@ -570,7 +577,13 @@ class VoiceAgentClient:
                             call_may_exist=not _surely_refused(response.status_code),
                         )
                     location = response.headers.get("location")
-                    body = await _read_at_most(response, MAX_OFFER_BYTES)
+                    encoding = response.headers.get("content-encoding", "identity").strip().lower()
+                    # Compressed despite asking: never inflated (it could be any size).
+                    body = (
+                        await _read_at_most(response, MAX_OFFER_BYTES)
+                        if encoding in ("", "identity")
+                        else None
+                    )
             except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
                 # Never reached OpenAI: no call.
                 raise VoiceAgentError("Could not reach OpenAI") from exc
@@ -611,15 +624,19 @@ class VoiceAgentClient:
     async def _hang_up(self, client: httpx.AsyncClient, call_id: str) -> None:
         """Best effort: ends a call the browser can't use. Logs (status only) if it can't."""
         try:
-            response = await client.post(f"/realtime/calls/{call_id}/hangup", headers=self._auth())
+            # Only the status matters: the body is never read.
+            async with client.stream(
+                "POST", f"/realtime/calls/{call_id}/hangup", headers=self._auth()
+            ) as response:
+                status_code = response.status_code
         except httpx.HTTPError as exc:
             logger.warning("Could not hang up realtime call %s: %s", call_id, type(exc).__name__)
             return
-        if not response.is_success:
+        if not 200 <= status_code < 300:
             logger.warning(
                 "OpenAI refused to hang up realtime call %s (status %s)",
                 call_id,
-                response.status_code,
+                status_code,
             )
 
 
