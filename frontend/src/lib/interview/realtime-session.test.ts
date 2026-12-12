@@ -72,6 +72,7 @@ function build() {
   const events = {
     history: vi.fn(),
     agentSpeaking: vi.fn(),
+    responseAudioDone: vi.fn(),
     candidateSpeaking: vi.fn(),
     candidateDraft: vi.fn(),
     candidateTurn: vi.fn(),
@@ -158,6 +159,8 @@ describe("realtimeVoiceSession", () => {
     session.listeners.audio_start();
     session.listeners.audio_interrupted();
     expect(events.agentSpeaking).toHaveBeenLastCalledWith(false, true); // cut off, not finished
+    session.listeners.transport_event({ type: "output_audio_buffer.stopped", response_id: "resp_9" });
+    expect(events.responseAudioDone).toHaveBeenLastCalledWith("resp_9");
 
     session.listeners.transport_event({ type: "input_audio_buffer.speech_started" });
     expect(events.candidateSpeaking).toHaveBeenLastCalledWith(true);

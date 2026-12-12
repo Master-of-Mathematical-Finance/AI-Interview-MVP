@@ -116,9 +116,16 @@ export function VoiceCallScreen({
   const ended = useRef(false);
   const connected = useRef(false);
   const speakingRef = useRef(false);
-  // The goodbye: when it began (a log mark), the fallback timer, and whether the
-  // interviewer's audio last stopped by finishing rather than being interrupted.
-  const closing = useRef<{ mark: number; timer: ReturnType<typeof setTimeout>; played: boolean } | null>(null);
+  // The goodbye: when it began (a log mark), the fallback timer, the reply that
+  // says it (the latest response begun since, so not the one that called the
+  // tool), replies the candidate cut off, and whether the goodbye played out.
+  const closing = useRef<{
+    mark: number;
+    timer: ReturnType<typeof setTimeout>;
+    goodbye?: string;
+    cut: Set<string>;
+    played: boolean;
+  } | null>(null);
   const saves = useRef(new Set<Promise<void>>());
   const saveQueue = useRef<Promise<unknown>>(Promise.resolve());
   // Bumped whenever the screen changes question; a tool call from a response that
@@ -203,6 +210,7 @@ export function VoiceCallScreen({
     closing.current = {
       mark: log.mark(),
       timer: setTimeout(() => void finish(), CLOSING_TIMEOUT_MS),
+      cut: new Set(),
       played: false,
     };
     setPhase("closing");
@@ -210,8 +218,9 @@ export function VoiceCallScreen({
 
   const checkClosed = () => {
     const c = closing.current;
-    // The goodbye's words are in, and its audio played to the end. If the
-    // candidate cut it off, wait for the interviewer's next reply (or the timer).
+    // The goodbye reply's audio played to the end and its words are in. An
+    // acknowledgment from the reply that called the tool doesn't count, nor a
+    // goodbye the candidate cut off: then wait for the next reply (or the timer).
     if (c && c.played && !speakingRef.current && log.spokeSince(c.mark)) void finish();
   };
 
@@ -228,12 +237,13 @@ export function VoiceCallScreen({
     const state = callRef.current;
     // Late transcripts land in the log after the move: every question takes the
     // latest words it was answered with, including one whose transcript arrived
-    // only after the candidate left it. The current question stays open: what
-    // was said there carries over as the draft below.
+    // only after the candidate left it, and the current one (so ending right
+    // away still scores it). What was said on the current question also carries
+    // over as the draft below, so it can be edited; a submitted edit replaces it.
     const answers = state.answers.map((a, i) => {
       const text = log.candidateText(i);
       if (a) return { ...a, text: text || a.text };
-      return text && i !== state.current ? { text, typed: false } : a;
+      return text ? { text, typed: false } : a;
     });
     // Everything on screen for the current question carries over: what was
     // transcribed, what was still being transcribed, and what was typed but not sent.
@@ -299,7 +309,8 @@ export function VoiceCallScreen({
       },
       agentSpeaking(speaking, interrupted) {
         speakingRef.current = speaking;
-        if (closing.current) closing.current.played = !speaking && !interrupted;
+        const c = closing.current;
+        if (c?.goodbye && interrupted) c.cut.add(c.goodbye);
         setAgentSpeaking(speaking);
         checkClosed();
       },
@@ -310,7 +321,20 @@ export function VoiceCallScreen({
         log.interim(id, text, callRef.current.current);
         rerender();
       },
-      responseStarted: (id) => responseMoves.current.set(id, moves.current),
+      responseStarted(id) {
+        responseMoves.current.set(id, moves.current);
+        const c = closing.current;
+        if (c) {
+          c.goodbye = id;
+          c.played = false;
+        }
+      },
+      responseAudioDone(id) {
+        const c = closing.current;
+        if (!c || id !== c.goodbye || c.cut.has(id)) return;
+        c.played = true;
+        checkClosed();
+      },
       disconnected() {
         fallback("The voice connection dropped.");
       },
@@ -340,6 +364,7 @@ export function VoiceCallScreen({
       transcriptFailed: (id) => eventsRef.current.transcriptFailed?.(id),
       candidateDraft: (id, t) => eventsRef.current.candidateDraft?.(id, t),
       responseStarted: (id) => eventsRef.current.responseStarted?.(id),
+      responseAudioDone: (id) => eventsRef.current.responseAudioDone?.(id),
       disconnected: () => eventsRef.current.disconnected?.(),
       error: (e) => eventsRef.current.error?.(e),
     };

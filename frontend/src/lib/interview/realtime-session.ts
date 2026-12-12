@@ -59,6 +59,8 @@ export interface VoiceEvents {
   candidateDraft(itemId: string, text: string): void;
   /** The model began a response; tool calls name the response they came from. */
   responseStarted(responseId: string): void;
+  /** A response's audio played to the end in the browser (`output_audio_buffer.stopped`). */
+  responseAudioDone(responseId: string): void;
   disconnected(): void;
   error(error: VoiceError): void;
 }
@@ -219,6 +221,9 @@ function openSession(
     } else if (event.type === "response.created") {
       const responseId = (event as { response?: { id?: string } }).response?.id;
       if (responseId) events.responseStarted?.(responseId);
+    } else if (event.type === "output_audio_buffer.stopped") {
+      const responseId = (event as { response_id?: string }).response_id;
+      if (responseId) events.responseAudioDone?.(responseId);
     } else if (event.type === "conversation.item.input_audio_transcription.failed") {
       if (id) {
         drafts.delete(id);

@@ -1,7 +1,6 @@
 "use client";
 
 import { MathText } from "@/components/math-text";
-import { RichText } from "@/components/rich-text";
 import type { BankQuestion } from "@/lib/bank";
 import { STAR_PARTS, answeredCount, formatClock, plainText, questionStatus, starCoverage, type CallState } from "@/lib/interview/call";
 
@@ -9,10 +8,9 @@ import { STAR_PARTS, answeredCount, formatClock, plainText, questionStatus, star
 
 const STATUS_ARIA = { done: "Answered", skipped: "Skipped", now: "Current question", pending: "Not asked yet" };
 
+/** A question as written: prompts are plain text with maths, brain teasers too. */
 export function QuestionText({ question }: { question: BankQuestion }) {
-  return question.source === "brainteaser" ? (
-    <RichText className="call__question" html={question.prompt} />
-  ) : (
+  return (
     <div className="call__question">
       <MathText text={question.prompt} />
     </div>

@@ -64,6 +64,19 @@ export class FakeVoice {
     this.events.agentSpeaking?.(false);
   }
 
+  /** A response's audio finished playing in the browser. */
+  audioDone(responseId: string) {
+    this.events.responseAudioDone?.(responseId);
+  }
+
+  /** The interviewer gives a whole reply: the response starts, is spoken, and plays to the end. */
+  agentReplies(responseId: string, text: string) {
+    this.responds(responseId);
+    this.agentSays(text);
+    this.agentStops();
+    this.audioDone(responseId);
+  }
+
   /** The candidate talks over the interviewer, cutting its audio off. */
   agentInterrupted() {
     this.events.agentSpeaking?.(false, true);
