@@ -71,6 +71,8 @@ class Repository(Protocol):
 
     async def track_exists(self, track_id: uuid.UUID) -> bool: ...
 
+    async def track_question_ids(self, track_id: uuid.UUID) -> list[uuid.UUID]: ...
+
     async def questions_in_track(
         self, *, track_id: uuid.UUID, question_ids: list[uuid.UUID]
     ) -> bool: ...
@@ -106,6 +108,9 @@ class Repository(Protocol):
 
     async def get_progress(self, *, user_id: uuid.UUID) -> Progress: ...
 
+
+# Questions in a session that chose none: the first ones of its track.
+DEFAULT_INTERVIEW_QUESTIONS = 5
 
 SESSION_COLUMNS = """
     id, track_id, mode::text, status::text, started_at, ended_at,
@@ -317,6 +322,18 @@ class SqlRepository:
         )
         return bool(result.scalar())
 
+    async def track_question_ids(self, track_id: uuid.UUID) -> list[uuid.UUID]:
+        result = await self.db.execute(
+            text(
+                """
+                select question_id from public.track_questions
+                where track_id = :track_id order by position, question_id
+                """
+            ),
+            {"track_id": track_id},
+        )
+        return list(result.scalars())
+
     async def questions_in_track(
         self, *, track_id: uuid.UUID, question_ids: list[uuid.UUID]
     ) -> bool:
@@ -421,7 +438,8 @@ class SqlRepository:
             .one()
         )
         # The interviewer and the scorer must see the same questions, in the same order:
-        # the drill's chosen questions if it has any, otherwise the track's default set.
+        # the session's chosen (or randomly drawn) questions if it has any, otherwise
+        # the track's default set.
         question_rows = await self.db.execute(
             text(
                 f"""
@@ -429,23 +447,27 @@ class SqlRepository:
                   select sq.question_id, sq.position
                   from public.session_questions sq where sq.session_id = :session_id
                 ),
+                default_set as (
+                  select tq.question_id, tq.position from public.track_questions tq
+                  where tq.track_id = :track_id and not exists (select 1 from chosen)
+                  order by tq.position, tq.question_id
+                  limit :default_size
+                ),
                 picked as (
                   select question_id, position from chosen
                   union all
-                  select tq.question_id, tq.position from public.track_questions tq
-                  where tq.track_id = :track_id and not exists (select 1 from chosen)
+                  select question_id, position from default_set
                 )
                 select {QUESTION_COLUMNS}, q.reference_answer, q.rubric
                 from picked p
                 join public.questions q on q.id = p.question_id
                 order by p.position, q.id
-                limit :limit
                 """
             ),
             {
                 "session_id": session_id,
                 "track_id": track_row["id"],
-                "limit": MAX_INTERVIEW_QUESTIONS,
+                "default_size": DEFAULT_INTERVIEW_QUESTIONS,
             },
         )
         return Track.model_validate(track_row), list(question_rows.mappings())
@@ -564,7 +586,16 @@ class SqlRepository:
                             group by qs ->> 'topic'
                           ) per_topic),
                          '{}'::jsonb
-                       ) as topic_scores
+                       ) as topic_scores,
+                       coalesce(
+                         nullif((select count(*) from public.session_questions sq
+                                 where sq.session_id = s.id), 0),
+                         (select least(count(*), :default_size) from public.track_questions tq
+                          where tq.track_id = s.track_id)
+                       )::int as question_count,
+                       (select count(distinct st.question_id) from public.session_turns st
+                        where st.session_id = s.id and st.speaker = 'candidate'
+                          and st.question_id is not null)::int as answered_count
                 from public.interview_sessions s
                 join public.tracks t on t.id = s.track_id
                 join public.feedback f on f.session_id = s.id
@@ -572,7 +603,7 @@ class SqlRepository:
                 order by s.started_at
                 """
             ),
-            {"user_id": user_id},
+            {"user_id": user_id, "default_size": DEFAULT_INTERVIEW_QUESTIONS},
         )
         topics = await self.db.execute(
             text(
@@ -594,9 +625,6 @@ class SqlRepository:
             sessions=[ProgressPoint.model_validate(r) for r in sessions.mappings()],
             topics=[TopicProgress.model_validate(r) for r in topics.mappings()],
         )
-
-
-MAX_INTERVIEW_QUESTIONS = 5
 
 
 def get_repository(db: Annotated[AsyncSession, Depends(get_db)]) -> Repository:

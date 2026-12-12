@@ -3,7 +3,7 @@ import uuid
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.repository import MAX_INTERVIEW_QUESTIONS, SqlRepository
+from app.repository import DEFAULT_INTERVIEW_QUESTIONS, SqlRepository
 from app.schemas import TurnIn
 from tests.integration.conftest import make_user
 
@@ -126,6 +126,10 @@ async def test_scoring_flow_persists_feedback_and_progress(
     assert [(t.topic, t.average_score, t.attempts) for t in progress.topics] == [
         (question.topic, 6.5, 1)
     ]
+    # No question was tagged on the candidate's turn, so none counts as answered.
+    assert [(p.question_count, p.answered_count) for p in progress.sessions] == [
+        (len(material.questions), 0)
+    ]
     assert (await repo.get_progress(user_id=bob)).sessions == []
 
 
@@ -161,7 +165,7 @@ async def test_drill_session_uses_chosen_questions_in_order(
     full = await repo.create_session(user_id=alice, track_id=quant.id, mode="voice")
     assert full.question_ids == []
     default_set = (await repo.get_interview_material(session_id=full.id)).questions
-    assert len(default_set) == min(len(in_track), MAX_INTERVIEW_QUESTIONS)
+    assert len(default_set) == min(len(in_track), DEFAULT_INTERVIEW_QUESTIONS)
 
 
 async def test_tracks_are_topic_tracks_in_order_with_counts(repo: SqlRepository) -> None:
@@ -252,3 +256,53 @@ async def test_profile_marks_and_submissions(db: AsyncSession, repo: SqlReposito
         ),
     )
     assert created.status == "pending"
+
+
+async def test_twenty_question_session_with_rich_feedback(
+    db: AsyncSession, repo: SqlRepository
+) -> None:
+    from app.schemas import FeedbackDraft, QuestionScore, StarNotes, SubScores
+
+    alice = await make_user(db, "alice@mail.utoronto.ca")
+    behavioural = next(t for t in await repo.list_tracks() if t.slug == "behavioral")
+    pool = await repo.track_question_ids(behavioural.id)
+    listed = await repo.list_questions(track_slug="behavioral", topic=None, difficulty=None)
+    assert pool == [q.id for q in listed]
+
+    chosen = pool[-20:]
+    session = await repo.create_session(
+        user_id=alice, track_id=behavioural.id, mode="voice", question_ids=chosen
+    )
+    # All 20 chosen questions, not just the default five.
+    assert [
+        q.id for q in (await repo.get_interview_material(session_id=session.id)).questions
+    ] == chosen
+    assert [
+        q.id for q in (await repo.get_scoring_material(session_id=session.id)).questions
+    ] == chosen
+
+    await repo.add_turns(
+        session_id=session.id,
+        turns=[
+            TurnIn(speaker="interviewer", content="Q1", question_id=chosen[0]),
+            TurnIn(speaker="candidate", content="A1", question_id=chosen[0]),
+            TurnIn(speaker="candidate", content="A2", question_id=chosen[1]),
+        ],
+    )
+    score = QuestionScore(
+        question_id=chosen[0],
+        topic="behavioral",
+        score=6.0,
+        strengths="s",
+        improvements="i",
+        scores=SubScores(content=6, structure=5, delivery=7, concision=6),
+        model_answer="A better answer.",
+        star=StarNotes(situation="ok", task="ok", action="ok", result="missing"),
+    )
+    draft = FeedbackDraft(overall_score=6, summary="s", question_scores=[score], next_steps=[])
+    await repo.save_feedback(session_id=session.id, draft=draft, model="m")
+
+    stored = await repo.get_feedback(session_id=session.id)
+    assert stored.question_scores == [score]
+    point = (await repo.get_progress(user_id=alice)).sessions[0]
+    assert (point.question_count, point.answered_count) == (20, 2)

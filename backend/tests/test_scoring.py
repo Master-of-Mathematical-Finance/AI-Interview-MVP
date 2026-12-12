@@ -10,8 +10,21 @@ from app.auth import current_user
 from app.config import Settings
 from app.main import create_app
 from app.repository import get_repository
-from app.schemas import Question, ScoringMaterial, ScoringQuestion, Track, TurnIn
-from app.scoring import FEEDBACK_SCHEMA, ScoringClient, build_scoring_input, get_scoring_client
+from app.schemas import (
+    Feedback,
+    Question,
+    ScoringMaterial,
+    ScoringQuestion,
+    Track,
+    TurnIn,
+)
+from app.scoring import (
+    FEEDBACK_SCHEMA,
+    SCORING_INSTRUCTIONS,
+    ScoringClient,
+    build_scoring_input,
+    get_scoring_client,
+)
 from tests.fakes import FakeRepository
 from tests.test_sessions_api import ALICE, BOB
 
@@ -295,12 +308,14 @@ async def test_progress_over_time_by_topic(repo: FakeRepository) -> None:
 
 def test_feedback_schema_is_strict() -> None:
     def check(node: dict) -> None:
-        if node.get("type") == "object":
+        kinds = node.get("type")
+        kinds = kinds if isinstance(kinds, list) else [kinds]
+        if "object" in kinds:
             assert node["additionalProperties"] is False
             assert set(node["required"]) == set(node["properties"])
             for child in node["properties"].values():
                 check(child)
-        if node.get("type") == "array":
+        if "array" in kinds:
             check(node["items"])
 
     check(FEEDBACK_SCHEMA)
@@ -316,3 +331,97 @@ def test_scoring_input_leaves_out_difficulty_for_bank_questions() -> None:
     text = build_scoring_input(material, [TurnIn(speaker="candidate", content="An answer")])
     assert "Topic: markets\n" in text
     assert "None/5" not in text
+
+
+RICH_SCORE = {
+    "question_id": str(Q1.id),
+    "topic": "behavioral",
+    "score": 6.5,
+    "strengths": "Clear example.",
+    "improvements": "Say what you changed.",
+    "scores": {"content": 7.0, "structure": 6.0, "delivery": 8.0, "concision": 5.5},
+    "model_answer": "At my internship I owned the risk report...",
+    "star": {
+        "situation": "Internship risk team, clear.",
+        "task": "Implied, not stated.",
+        "action": "Detailed.",
+        "result": "Missing: no outcome given.",
+    },
+}
+
+
+def test_feedback_schema_asks_for_sub_scores_model_answer_and_star() -> None:
+    item = FEEDBACK_SCHEMA["properties"]["question_scores"]["items"]
+    assert set(item["properties"]["scores"]["required"]) == {
+        "content",
+        "structure",
+        "delivery",
+        "concision",
+    }
+    assert item["properties"]["model_answer"] == {"type": "string"}
+    assert item["properties"]["star"]["type"] == ["object", "null"]
+    assert set(item["properties"]["star"]["required"]) == {"situation", "task", "action", "result"}
+    assert '"behavioral"' in SCORING_INSTRUCTIONS
+    for words in ("concision", "model_answer", "Situation, Task, Action and Result"):
+        assert words in SCORING_INSTRUCTIONS
+
+
+async def test_rich_feedback_round_trips(repo: FakeRepository) -> None:
+    upstream = Upstream(responses_api_reply(model_output(question_scores=[RICH_SCORE])))
+    session_id = await session_with_transcript(repo)
+    client = client_for(repo, upstream)
+
+    completed = client.post(f"/api/v1/sessions/{session_id}/complete").json()
+    stored = client.get(f"/api/v1/sessions/{session_id}/feedback").json()
+
+    for body in (completed, stored):
+        assert body["question_scores"][0]["scores"] == RICH_SCORE["scores"]
+        assert body["question_scores"][0]["model_answer"] == RICH_SCORE["model_answer"]
+        assert body["question_scores"][0]["star"] == RICH_SCORE["star"]
+    sent = json.loads(upstream.requests[0].content)
+    assert sent["text"]["format"]["schema"] == FEEDBACK_SCHEMA
+
+
+async def test_non_behavioural_answers_have_no_star(repo: FakeRepository) -> None:
+    score = RICH_SCORE | {"topic": "quant", "star": None}
+    upstream = Upstream(responses_api_reply(model_output(question_scores=[score])))
+    session_id = await session_with_transcript(repo)
+
+    body = client_for(repo, upstream).post(f"/api/v1/sessions/{session_id}/complete").json()
+
+    assert body["question_scores"][0]["star"] is None
+
+
+def test_feedback_stored_before_sub_scores_still_validates() -> None:
+    old = {
+        "session_id": str(uuid.uuid4()),
+        "model": "gpt-5.5",
+        "created_at": "2026-11-01T12:00:00Z",
+        **model_output(),
+    }
+    feedback = Feedback.model_validate(old)
+    score = feedback.question_scores[0]
+    assert (score.scores, score.model_answer, score.star) == (None, None, None)
+
+
+async def test_progress_counts_questions_and_answers(repo: FakeRepository) -> None:
+    q2 = Question(id=uuid.uuid4(), topic="probability", difficulty=2, prompt="Three heads?")
+    repo.questions.append((q2, {"trading"}))
+    upstream = Upstream(responses_api_reply(model_output()))
+    session = await repo.create_session(user_id=ALICE.id, track_id=TRACK.id, mode="voice")
+    await repo.add_turns(
+        session_id=session.id,
+        turns=[
+            TurnIn(speaker="interviewer", content="Two heads in a row?", question_id=Q1.id),
+            TurnIn(speaker="candidate", content="Six.", question_id=Q1.id),
+            TurnIn(speaker="candidate", content="I mean six, really.", question_id=Q1.id),
+            TurnIn(speaker="interviewer", content="Three heads?", question_id=q2.id),
+        ],
+    )
+    client = client_for(repo, upstream)
+    client.post(f"/api/v1/sessions/{session.id}/complete")
+
+    point = client.get("/api/v1/me/progress").json()["sessions"][0]
+
+    assert point["question_count"] == 2
+    assert point["answered_count"] == 1

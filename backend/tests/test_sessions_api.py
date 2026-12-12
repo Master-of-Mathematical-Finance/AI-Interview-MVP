@@ -275,4 +275,112 @@ def test_drill_size_and_duplicates_are_validated(client: TestClient) -> None:
 
     same = str(uuid.uuid4())
     assert create([same, same]) == 422
-    assert create([str(uuid.uuid4()) for _ in range(6)]) == 422
+    assert create([str(uuid.uuid4()) for _ in range(21)]) == 422
+
+
+def test_drill_may_hold_up_to_twenty_questions(client: TestClient, repo: FakeRepository) -> None:
+    extra = [
+        Question(id=uuid.uuid4(), topic="quant", difficulty=None, prompt=f"Q{i}") for i in range(20)
+    ]
+    repo.questions += [(q, {"trading"}) for q in extra]
+    ids = [str(q.id) for q in extra]
+
+    response = client.post(
+        "/api/v1/sessions", json={"track_id": str(TRADING.id), "question_ids": ids}
+    )
+
+    assert response.status_code == 201
+    assert [q["id"] for q in response.json()["questions"]] == ids
+
+
+# Random sets: question_count draws that many questions from the track.
+def add_trading_questions(repo: FakeRepository, n: int) -> set[str]:
+    extra = [
+        Question(id=uuid.uuid4(), topic="quant", difficulty=None, prompt=f"Extra {i}")
+        for i in range(n)
+    ]
+    repo.questions += [(q, {"trading"}) for q in extra]
+    return set(trading_questions(repo))
+
+
+def test_question_count_draws_distinct_questions_from_the_track(
+    client: TestClient, repo: FakeRepository
+) -> None:
+    in_track = add_trading_questions(repo, 10)
+
+    response = client.post(
+        "/api/v1/sessions", json={"track_id": str(TRADING.id), "question_count": 5}
+    )
+
+    assert response.status_code == 201
+    body = response.json()
+    assert len(body["question_ids"]) == 5
+    assert len(set(body["question_ids"])) == 5
+    assert set(body["question_ids"]) <= in_track
+    # The session's questions are stored, so the interviewer and scorer see the same set.
+    assert [q["id"] for q in body["questions"]] == body["question_ids"]
+
+
+def test_question_count_varies_between_sessions(client: TestClient, repo: FakeRepository) -> None:
+    add_trading_questions(repo, 30)
+
+    def draw() -> tuple[str, ...]:
+        return tuple(
+            client.post(
+                "/api/v1/sessions", json={"track_id": str(TRADING.id), "question_count": 5}
+            ).json()["question_ids"]
+        )
+
+    assert len({draw() for _ in range(5)}) > 1
+
+
+def test_question_count_larger_than_the_track_gives_all_of_it(
+    client: TestClient, repo: FakeRepository
+) -> None:
+    body = client.post(
+        "/api/v1/sessions", json={"track_id": str(TRADING.id), "question_count": 20}
+    ).json()
+
+    assert sorted(body["question_ids"]) == sorted(trading_questions(repo))
+
+
+@pytest.mark.parametrize("count", [0, 21, -1])
+def test_question_count_out_of_range_is_422(client: TestClient, count: int) -> None:
+    response = client.post(
+        "/api/v1/sessions", json={"track_id": str(TRADING.id), "question_count": count}
+    )
+    assert response.status_code == 422
+
+
+def test_question_ids_and_count_together_is_422(client: TestClient, repo: FakeRepository) -> None:
+    response = client.post(
+        "/api/v1/sessions",
+        json={
+            "track_id": str(TRADING.id),
+            "question_ids": trading_questions(repo)[:1],
+            "question_count": 3,
+        },
+    )
+    assert response.status_code == 422
+
+
+def test_get_session_lists_its_questions_in_order(client: TestClient, repo: FakeRepository) -> None:
+    chosen = list(reversed(trading_questions(repo)))
+    created = client.post(
+        "/api/v1/sessions", json={"track_id": str(TRADING.id), "question_ids": chosen}
+    ).json()
+
+    body = client.get(f"/api/v1/sessions/{created['id']}").json()
+
+    assert [q["id"] for q in body["questions"]] == chosen
+    first = body["questions"][0]
+    assert {"id", "topic", "prompt", "firm", "role", "round", "title"} <= set(first)
+    assert "reference_answer" not in first
+    assert "rubric" not in first
+
+
+def test_default_session_lists_the_tracks_default_set(client: TestClient) -> None:
+    body = client.post("/api/v1/sessions", json={"track_id": str(TRADING.id)}).json()
+
+    assert body["question_ids"] == []
+    assert [q["prompt"] for q in body["questions"]] == ["Coin flips", "Put-call parity"]

@@ -4,7 +4,14 @@ import uuid
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    model_validator,
+)
 
 SessionMode = Literal["voice", "text"]
 QuestionSource = Literal["interview", "mock", "brainteaser", "practice"]
@@ -119,7 +126,8 @@ class Submission(BaseModel):
     created_at: datetime
 
 
-MAX_DRILL_QUESTIONS = 5
+# A mock interview holds at most this many questions, whether chosen or drawn at random.
+MAX_SESSION_QUESTIONS = 20
 
 
 def _unique(ids: list[uuid.UUID]) -> list[uuid.UUID]:
@@ -131,10 +139,19 @@ def _unique(ids: list[uuid.UUID]) -> list[uuid.UUID]:
 class SessionCreate(BaseModel):
     track_id: uuid.UUID
     mode: SessionMode = "voice"
-    # A focused drill on these questions, in this order. Empty: the track's default set.
+    # A focused drill on these questions, in this order.
     question_ids: Annotated[
-        list[uuid.UUID], Field(max_length=MAX_DRILL_QUESTIONS), AfterValidator(_unique)
+        list[uuid.UUID], Field(max_length=MAX_SESSION_QUESTIONS), AfterValidator(_unique)
     ] = []
+    # Or: draw this many distinct questions from the track at random.
+    # With neither, the session uses the track's default set.
+    question_count: Annotated[int, Field(ge=1, le=MAX_SESSION_QUESTIONS)] | None = None
+
+    @model_validator(mode="after")
+    def _one_way_to_choose(self) -> "SessionCreate":
+        if self.question_ids and self.question_count is not None:
+            raise ValueError("Give question_ids or question_count, not both")
+        return self
 
 
 class Session(BaseModel):
@@ -147,6 +164,8 @@ class Session(BaseModel):
     started_at: datetime
     ended_at: datetime | None
     question_ids: list[uuid.UUID] = []
+    # The questions the interviewer will ask, in order (filled in by the API).
+    questions: list[Question] = []
 
 
 class TurnIn(BaseModel):
@@ -196,12 +215,32 @@ class ScoringMaterial(BaseModel):
 Score = Annotated[float, Field(ge=0, le=10)]
 
 
+class SubScores(BaseModel):
+    content: Score
+    structure: Score
+    delivery: Score
+    concision: Score
+
+
+class StarNotes(BaseModel):
+    """How a behavioural answer covered Situation, Task, Action and Result."""
+
+    situation: str
+    task: str
+    action: str
+    result: str
+
+
 class QuestionScore(BaseModel):
     question_id: uuid.UUID | None
     topic: Annotated[str, Field(min_length=1)]
     score: Score
     strengths: str
     improvements: str
+    # Added with the turn-based interview; feedback stored before then has none of them.
+    scores: SubScores | None = None
+    model_answer: str | None = None
+    star: StarNotes | None = None
 
 
 class FeedbackDraft(BaseModel):
@@ -211,6 +250,19 @@ class FeedbackDraft(BaseModel):
     summary: Annotated[str, Field(min_length=1)]
     question_scores: list[QuestionScore]
     next_steps: list[str]
+
+
+Voice = Literal["alloy", "ash", "coral", "echo", "sage", "shimmer", "verse"]
+SpeechIntro = Literal["none", "first", "next", "last"]
+
+
+class SpeechRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    question_id: uuid.UUID
+    voice: Voice = "alloy"
+    # What the interviewer says before the question.
+    intro: SpeechIntro = "none"
 
 
 class Feedback(FeedbackDraft):
@@ -226,6 +278,9 @@ class ProgressPoint(BaseModel):
     overall_score: float
     # The session's average score per topic, for per-topic trends over time.
     topic_scores: dict[str, float] = {}
+    question_count: int = 0
+    # Questions the student answered (a candidate turn tagged with the question).
+    answered_count: int = 0
 
 
 class TopicProgress(BaseModel):
