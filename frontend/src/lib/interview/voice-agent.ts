@@ -110,6 +110,9 @@ export const appMessages = {
   /** The call reconnected (the page was hidden and shown again) mid-interview. */
   resumed: (index: number, question: BankQuestion, count: number) =>
     `${APP} The call reconnected. Briefly say you're back, then read ${of(index, count)} again, as written: ${spokenQuestion(question)}`,
+  /** The candidate spoke during the wrap-up and has had their answer: close now. */
+  wrapUp: () =>
+    `${APP} The interview is over. Close it now as in step 5, in one or two sentences, and do not ask anything else.`,
   /** The candidate pressed "Ask again". */
   repeat: (index: number, question: BankQuestion, count: number) =>
     `${APP} The candidate asked to hear the question again. Read ${of(index, count)} again, word for word: ${spokenQuestion(question)}`,
@@ -180,6 +183,7 @@ export function askedText(question: BankQuestion): string {
 export class TranscriptLog {
   private lines = new Map<string, Line>();
   private seq = 0;
+  private placed = 0;
   private saved = new Set<string>();
   private failed = new Set<string>();
   private listeners = new Set<() => void>();
@@ -195,13 +199,15 @@ export class TranscriptLog {
   /**
    * The candidate started speaking: files the turn under `current` now, before
    * its history item or transcript exists, and keeps it pending until the
-   * transcript lands (or `drop`).
+   * transcript lands (or `drop`). With `before`, the turn belongs to an earlier
+   * attempt and is ordered just before that line (the next attempt's marker).
    */
-  reserve(itemId: string, current: number) {
+  reserve(itemId: string, current: number, before?: number) {
     if (this.lines.has(itemId)) return;
     this.lines.set(itemId, {
       key: itemId,
-      seq: this.seq++,
+      // Placed before the line at `before` (a `mark()`), after any placed there earlier.
+      seq: before === undefined ? this.seq++ : before - 0.5 + ++this.placed * 1e-6,
       question: current,
       speaker: "candidate",
       text: "",

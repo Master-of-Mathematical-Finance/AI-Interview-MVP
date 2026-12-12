@@ -29,6 +29,13 @@ import type { CallResult } from "./interview-call";
 
 type Phase = "connecting" | "live" | "closing" | "ending";
 
+/**
+ * Speech counts as begun before the latest move only if it clearly was: by more
+ * than this (ms). It covers the VAD's padding before the onset and the error of
+ * the audio-clock estimate; nearer the move, a turn goes with the question on screen.
+ */
+const MOVE_MARGIN_MS = 750;
+
 /** How long to wait for the goodbye before ending anyway. */
 const CLOSING_TIMEOUT_MS = 15_000;
 /** How long the microphone prompt and the connection may take before falling back. */
@@ -123,12 +130,17 @@ export function VoiceCallScreen({
   // The goodbye: when it began (a log mark), the fallback timer, the reply that
   // says it (the latest response begun since, so not the one that called the
   // tool), replies the candidate cut off, and whether the goodbye played out.
+  // If the candidate speaks during the wrap-up, the next reply answers them
+  // (`reply`), not the goodbye: once it has played, the app asks for the
+  // goodbye, and only a reply begun after that counts (`heard` until then).
   const closing = useRef<{
     mark: number;
     timer: ReturnType<typeof setTimeout>;
     goodbye?: string;
     cut: Set<string>;
     played: boolean;
+    heard: boolean;
+    reply?: string;
   } | null>(null);
   const saves = useRef(new Set<Promise<void>>());
   // Questions left with a line still awaiting its transcript after their save:
@@ -149,11 +161,12 @@ export function VoiceCallScreen({
   // reaches it a little later, and a reply it begins before then belongs to the
   // screen as it was.
   const serverMoves = useRef(0);
-  // When each question went on screen (performance.now()), since the call's audio
-  // began (`audioEpoch`): a turn belongs to the question on screen when its
-  // speech began, which the server reports in ms of that audio.
+  // Each visit to a question: when it went on screen (performance.now()) and its
+  // marker's place in the log. A turn belongs to the visit on screen when its
+  // speech began, which the server reports in ms of the call's audio; that audio
+  // began at `audioEpoch` or earlier (an upper bound, tightened by each report).
   const audioEpoch = useRef(0);
-  const shown = useRef<{ at: number; question: number }[]>([]);
+  const shown = useRef<{ at: number; question: number; mark: number }[]>([]);
   // The spoken lines each reply added (by response id), so the goodbye is known by its own words.
   const responseItems = useRef(new Map<string, string[]>());
 
@@ -266,6 +279,7 @@ export function VoiceCallScreen({
       timer: setTimeout(() => void finish(), CLOSING_TIMEOUT_MS),
       cut: new Set(),
       played: false,
+      heard: false,
     };
     setPhase("closing");
   };
@@ -332,14 +346,23 @@ export function VoiceCallScreen({
     serverMoves.current = moves.current;
   };
 
-  /** The question on screen when speech began, `audioStartMs` into the call's audio. */
-  const questionAt = (audioStartMs?: number) => {
-    const now = callRef.current.current;
-    if (audioStartMs === undefined || !audioEpoch.current) return now;
+  /**
+   * Files a turn whose speech began `audioStartMs` into the call's audio under
+   * the visit on screen then. Only speech that clearly began before the latest
+   * move (by `MOVE_MARGIN_MS`) goes to an earlier visit, placed before the next
+   * visit's marker so it stays with that attempt; else the question on screen.
+   */
+  const reserveTurn = (itemId: string, audioStartMs?: number) => {
+    const visits = shown.current;
+    const latest = visits.at(-1);
+    if (audioStartMs === undefined || !latest) return log.reserve(itemId, callRef.current.current);
+    // The speech was reported now, so the audio began no later than now - audioStartMs.
+    audioEpoch.current = Math.min(audioEpoch.current, performance.now() - audioStartMs);
     const t = audioEpoch.current + audioStartMs;
-    let question = shown.current[0]?.question ?? now;
-    for (const s of shown.current) if (s.at <= t) question = s.question;
-    return question;
+    if (t >= latest.at - MOVE_MARGIN_MS) return log.reserve(itemId, callRef.current.current);
+    let k = 0;
+    while (k + 1 < visits.length && visits[k + 1].at <= t) k++;
+    log.reserve(itemId, visits[k].question, visits[k + 1].mark);
   };
 
   /** Moves the screen to a question and records that it was asked. */
@@ -347,9 +370,11 @@ export function VoiceCallScreen({
     const from = callRef.current.current;
     if (next.finished || next.current !== from) moves.current += 1;
     setCallState(next);
-    if (!next.finished && next.current !== from) shown.current.push({ at: performance.now(), question: next.current });
     saveLater(from);
-    if (!next.finished && next.current !== from) log.asked(next.current, questions[next.current]);
+    if (!next.finished && next.current !== from) {
+      shown.current.push({ at: performance.now(), question: next.current, mark: log.mark() });
+      log.asked(next.current, questions[next.current]);
+    }
   };
 
   /** Whether a tool call comes from a response that began before the screen last moved. */
@@ -417,7 +442,16 @@ export function VoiceCallScreen({
       },
       candidateSpeaking: (speaking) => setCandidateSpeaking(speaking),
       // Filed under the question on screen when the speech began.
-      candidateTurn: (id, audioStartMs) => log.reserve(id, questionAt(audioStartMs)),
+      candidateTurn(id, audioStartMs) {
+        reserveTurn(id, audioStartMs);
+        // Said during the wrap-up: the next reply answers it, not the goodbye.
+        const c = closing.current;
+        if (c) {
+          c.heard = true;
+          c.goodbye = undefined;
+          c.played = false;
+        }
+      },
       transcriptFailed: (id) => log.drop(id),
       candidateDraft(id, text) {
         log.interim(id, text, callRef.current.current);
@@ -426,7 +460,8 @@ export function VoiceCallScreen({
       responseStarted(id) {
         responseMoves.current.set(id, serverMoves.current);
         const c = closing.current;
-        if (c) {
+        if (c?.heard) c.reply = id;
+        else if (c) {
           c.goodbye = id;
           c.played = false;
         }
@@ -437,7 +472,15 @@ export function VoiceCallScreen({
       },
       responseAudioDone(id) {
         const c = closing.current;
-        if (!c || id !== c.goodbye || c.cut.has(id)) return;
+        if (c?.heard && id === c.reply) {
+          // The candidate has had their answer: now ask for the goodbye itself.
+          c.reply = undefined;
+          voiceRef.current?.say(appMessages.wrapUp(), () => {
+            if (closing.current === c) c.heard = false;
+          });
+          return;
+        }
+        if (!c || c.heard || id !== c.goodbye || c.cut.has(id)) return;
         c.played = true;
         checkClosed();
       },
@@ -512,7 +555,7 @@ export function VoiceCallScreen({
       const at = callRef.current.current;
       known(); // a new session: it starts from the screen as it is
       audioEpoch.current = performance.now();
-      shown.current = [{ at: audioEpoch.current, question: at }];
+      shown.current = [{ at: audioEpoch.current, question: at, mark: log.mark() }];
       if (started.current) {
         tell(appMessages.resumed(at, questions[at], count));
       } else {

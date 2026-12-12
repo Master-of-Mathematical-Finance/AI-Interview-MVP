@@ -1000,25 +1000,108 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     expect(answersFromTurns(saved, CALL_QUESTIONS)).toEqual({ q1: "Half an answer to one" });
   });
 
-  it("a turn belongs to the question on screen when its speech began, however late the server says so", async () => {
+  /** Sets what performance.now() returns (ms), as the screen reads its clock. */
+  function stubClock(start: number) {
+    let now = start;
+    const spy = vi.spyOn(performance, "now").mockImplementation(() => now);
+    return { at: (t: number) => void (now = t), restore: () => spy.mockRestore() };
+  }
+
+  it("files a turn by when its speech began: before a jump, clearly, or else with the question on screen", async () => {
+    const clock = stubClock(1000); // the call's audio begins when it connects, at 1000
+    try {
+      const { api, voice } = await connected();
+      clock.at(5000);
+      await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2 at 5000
+      voice.holdAppMessages = true; // whatever the server knows
+      const ids: string[] = [];
+      clock.at(5600); // all reported after the jump
+      act(() => {
+        ids.push(voice.candidateStarts(2000)); // began at 3000: well before the jump
+        ids.push(voice.candidateStarts(3700)); // began at 4700: too near to tell, so the screen's
+        ids.push(voice.candidateStarts(4100)); // began at 5100: after the jump
+      });
+      act(() => ["Before.", "Near.", "After."].forEach((text, i) => voice.transcribed(ids[i], text)));
+      act(() => voice.confirmAppMessages());
+      await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+      await waitFor(() => expect(api.complete).toHaveBeenCalled());
+      expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "Before.", q2: "Near. After." });
+    } finally {
+      clock.restore();
+    }
+  });
+
+  it("calibrates the audio clock from the server's reports when the audio began before the call connected", async () => {
+    const clock = stubClock(1000); // connected at 1000, but the audio began at 0
+    try {
+      const { api, voice } = await connected();
+      clock.at(1300);
+      let first = "";
+      act(() => {
+        first = voice.candidateStarts(1200); // began at 1200 of the audio, reported at 1300
+      });
+      act(() => voice.transcribed(first, "Hello."));
+      clock.at(5000);
+      await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2 at 5000
+      clock.at(5400);
+      let late = "";
+      act(() => {
+        late = voice.candidateStarts(3500); // began at 3500, 1.5 s before the jump
+      });
+      act(() => voice.transcribed(late, "Still on one."));
+      await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+      await waitFor(() => expect(api.complete).toHaveBeenCalled());
+      // Read against the connect time alone, it would look like 4500: too near the jump.
+      expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "Hello. Still on one." });
+    } finally {
+      clock.restore();
+    }
+  });
+
+  it("a turn reported only after the candidate came back stays with the earlier attempt", async () => {
+    const clock = stubClock(1000);
+    try {
+      const { api, voice } = await connected();
+      clock.at(3000);
+      await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2
+      clock.at(6000);
+      await userEvent.click(within(rail()).getAllByRole("button")[0]); // back to question 1: a new attempt
+      clock.at(6500);
+      let early = "";
+      act(() => {
+        early = voice.candidateStarts(1000); // began at 2000, during the first visit
+      });
+      act(() => voice.transcribed(early, "First try."));
+      act(() => voice.candidateSays("Second try.")); // no start time: the question on screen
+      await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+      await waitFor(() => expect(api.complete).toHaveBeenCalled());
+      const saved = await api.turns("s1");
+      expect(saved.filter((t) => t.question_id === "q1").map((t) => t.content)).toEqual([
+        CALL_QUESTIONS[0].prompt,
+        "First try.",
+        CALL_QUESTIONS[0].prompt,
+        "Second try.",
+      ]);
+      expect(answersFromTurns(saved, CALL_QUESTIONS)).toEqual({ q1: "Second try." });
+    } finally {
+      clock.restore();
+    }
+  });
+
+  it("a reply to the candidate during the wrap-up isn't the goodbye: the app asks for it after", async () => {
     const { api, voice } = await connected();
-    voice.holdAppMessages = true; // the server hasn't confirmed the jump below
-    await userEvent.click(within(rail()).getAllByRole("button")[1]); // jump to question 2
-    let before = "";
-    let after = "";
-    act(() => {
-      before = voice.candidateStarts(0); // began at the start of the call's audio, before the jump
-      after = voice.candidateStarts(10 * 60_000); // began well after question 2 went on screen
+    act(() => voice.candidateSays("My answer."));
+    await act(async () => {
+      await voice.handlers.endInterview();
     });
-    act(() => voice.transcribed(before, "The end of my answer to one."));
-    act(() => voice.transcribed(after, "Starting on two."));
-    act(() => voice.confirmAppMessages());
-    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    act(() => voice.candidateSays("Wait, how is it scored?")); // during the wrap-up
+    act(() => voice.agentReplies("resp_answer", "You'll see the feedback next."));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByText("Saving your answers…")).not.toBeInTheDocument();
+    expect(lastSaid(voice)).toMatch(/^\[Interview app\] The interview is over\. Close it now/);
+
+    act(() => voice.agentReplies("resp_bye", "Thanks for your time, good luck."));
     await waitFor(() => expect(api.complete).toHaveBeenCalled());
-    expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({
-      q1: "The end of my answer to one.",
-      q2: "Starting on two.",
-    });
   });
 
   it("the goodbye ends the call only once its own words are in, not an earlier reply's", async () => {
