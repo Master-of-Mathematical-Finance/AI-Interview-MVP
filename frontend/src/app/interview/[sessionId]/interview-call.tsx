@@ -566,52 +566,60 @@ export function InterviewCall({
 
   if (phase.kind === "call" && session) {
     return (
-      <CallScreen
-        session={session}
-        label={label}
-        voice={voice}
-        api={api}
-        recognition={recognition}
-        speaker={voiceOut}
-        onFinish={onFinish}
-      />
+      <div className="iv-session">
+        <CallScreen
+          session={session}
+          label={label}
+          voice={voice}
+          api={api}
+          recognition={recognition}
+          speaker={voiceOut}
+          onFinish={onFinish}
+        />
+      </div>
     );
   }
   if (phase.kind === "summary" && session) {
     return (
-      <InterviewSummary
-        feedback={phase.feedback}
-        questions={session.questions}
-        answers={answers}
-        label={label}
-        seconds={seconds}
-        busy={retrying}
-        onRetry={() => void retry()}
-        onNew={() => router.push("/interview")}
-      />
+      <div className="iv-summary">
+        <InterviewSummary
+          feedback={phase.feedback}
+          questions={session.questions}
+          answers={answers}
+          label={label}
+          seconds={seconds}
+          busy={retrying}
+          onRetry={() => void retry()}
+          onNew={() => router.push("/interview")}
+        />
+      </div>
     );
   }
   if (phase.kind === "error") {
     return (
-      <div className="card sum-wait" role="alert">
-        <p>{phase.message}</p>
-        <div className="btns">
-          {phase.canRetry ? (
-            <button type="button" className="btn btn--primary" onClick={() => void score()}>
-              Try again
+      <div className="iv-summary">
+        <div className="card sum-wait" role="alert">
+          <p>{phase.message}</p>
+          <div className="btns">
+            {phase.canRetry ? (
+              <button type="button" className="btn btn--primary" onClick={() => void score()}>
+                Try again
+              </button>
+            ) : null}
+            <button type="button" className="btn btn--ghost" onClick={() => router.push("/interview")}>
+              New interview
             </button>
-          ) : null}
-          <button type="button" className="btn btn--ghost" onClick={() => router.push("/interview")}>
-            New interview
-          </button>
+          </div>
         </div>
       </div>
     );
   }
   return (
-    <div className="card sum-wait">
-      <div className="spinner" />
-      <p className="sweep-shimmer">{phase.kind === "scoring" ? "Scoring your answers…" : "Getting ready…"}</p>
+    <div className="iv-summary">
+      <div className="card sum-wait">
+        <div className="spinner" />
+        <p className="sweep-shimmer">{phase.kind === "scoring" ? "Scoring your answers…" : "Getting ready…"}</p>
+      </div>
     </div>
   );
 }
