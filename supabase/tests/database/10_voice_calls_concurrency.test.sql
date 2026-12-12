@@ -2,7 +2,7 @@
 -- The rows these tests race on have to be committed for the other connections to
 -- see them, so they are made and removed over a separate connection.
 begin;
-select plan(14);
+select plan(15);
 
 create extension if not exists dblink with schema extensions;
 
@@ -158,26 +158,32 @@ select is(
 
 -- A call is pruned while a reservation is under way -----------------------------
 
--- The student has one call that leaves the hour two seconds from now (cap 1),
--- and one long expired, which another transaction (a pruner) holds, so the
--- reservation's cleanup waits on it. Meanwhile the first call expires and the
--- pruner deletes both. The reservation may then take the slot, but only dated
--- after the call it replaces left the hour.
+-- The student has one call long expired, which the pruner's transaction holds,
+-- so the reservation's cleanup waits on it. Only then is a call added that leaves
+-- the hour five seconds later (cap 1). Once it has, the pruner deletes both and
+-- commits. The reservation may then take the slot, but only dated after the call
+-- it replaces left the hour.
+create function pg_temp.wait_until(t timestamptz) returns void language plpgsql as $$
+begin
+  while clock_timestamp() <= t loop
+    perform pg_sleep(0.05);
+  end loop;
+end;
+$$;
 select extensions.dblink_exec('setup', $$
   insert into public.voice_calls (session_id, user_id, started_at) values
-    ('f3000000-0000-0000-0000-000000000001', 'f3f3f3f3-0000-0000-0000-000000000003', clock_timestamp() - interval '1 hour' + interval '2 seconds'),
     ('f3000000-0000-0000-0000-000000000001', 'f3f3f3f3-0000-0000-0000-000000000003', clock_timestamp() - interval '2 hours')
 $$);
-create temporary table expiring on commit drop as
-  select * from extensions.dblink('setup', $$
-    select max(started_at) from public.voice_calls where user_id = 'f3f3f3f3-0000-0000-0000-000000000003'
-  $$) as t(started_at timestamptz);
 select extensions.dblink_exec('other', 'begin');
 select * from extensions.dblink('other', $$
-  select 1 from public.voice_calls
-  where user_id = 'f3f3f3f3-0000-0000-0000-000000000003' and started_at < clock_timestamp() - interval '90 minutes'
-  for update
+  select 1 from public.voice_calls where user_id = 'f3f3f3f3-0000-0000-0000-000000000003' for update
 $$) as t(locked integer);
+create temporary table expiring on commit drop as
+  select * from extensions.dblink('setup', $$
+    insert into public.voice_calls (session_id, user_id, started_at) values
+      ('f3000000-0000-0000-0000-000000000001', 'f3f3f3f3-0000-0000-0000-000000000003', clock_timestamp() - interval '1 hour' + interval '5 seconds')
+    returning started_at
+  $$) as t(started_at timestamptz);
 select extensions.dblink_send_query('reserve', $$
   select call_id from public.reserve_voice_call(
     'f3000000-0000-0000-0000-000000000001', 'f3f3f3f3-0000-0000-0000-000000000003', 1, 10)
@@ -187,18 +193,12 @@ select ok(
     and clock_timestamp() < (select started_at from expiring) + interval '1 hour',
   'the reservation waits in its cleanup while the call is still inside the hour'
 );
--- Wait until that call has left the hour, then prune it.
-create function pg_temp.wait_until(t timestamptz) returns void language plpgsql as $$
-begin
-  while clock_timestamp() <= t loop
-    perform pg_sleep(0.05);
-  end loop;
-end;
-$$;
+-- Wait until that call has left the hour, then prune.
 select pg_temp.wait_until((select started_at from expiring) + interval '1 hour');
-select extensions.dblink_exec('other', $$
-  delete from public.voice_calls where user_id = 'f3f3f3f3-0000-0000-0000-000000000003'
-$$);
+select is(
+  (select n from extensions.dblink('other', 'select public.prune_voice_calls(100)') as t(n integer)),
+  2, 'the pruner deletes the held call and the one that just left the hour'
+);
 select extensions.dblink_exec('other', 'commit');
 select isnt(
   (select call_id from extensions.dblink_get_result('reserve') as t(call_id bigint)),

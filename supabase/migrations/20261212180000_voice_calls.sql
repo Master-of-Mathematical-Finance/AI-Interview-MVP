@@ -170,10 +170,14 @@ $$;
 revoke execute on function public.prune_voice_calls(integer)
   from public, anon, authenticated;
 
--- Prune every 10 minutes, in batches, outside any student's reservation.
+-- Prune every minute, outside any student's reservation. A run deletes at most
+-- 5000 calls, so short that it barely holds a lock, and the job drains up to
+-- 300,000 calls an hour. Below that many calls an hour, the table holds about an
+-- hour and a minute of calls; above it, the backlog grows by the difference, and
+-- the batch or the schedule needs raising.
 create extension if not exists pg_cron;
 select cron.schedule(
   'prune-voice-calls',
-  '*/10 * * * *',
+  '* * * * *',
   $$select public.prune_voice_calls(5000)$$
 );

@@ -1,5 +1,5 @@
 begin;
-select plan(43);
+select plan(45);
 
 -- Shape and access ------------------------------------------------------------
 
@@ -30,8 +30,10 @@ select is(
 
 insert into auth.users (id, email) values
   ('dddddddd-dddd-dddd-dddd-dddddddddddd', 'dana@mail.utoronto.ca'),
-  ('eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', 'eve@mail.utoronto.ca');
+  ('eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', 'eve@mail.utoronto.ca'),
+  ('cccccccc-cccc-cccc-cccc-cccccccccccc', 'cal@mail.utoronto.ca');
 insert into public.interview_sessions (id, user_id, track_id) values
+  ('c0000000-0000-0000-0000-000000000001', 'cccccccc-cccc-cccc-cccc-cccccccccccc', (select id from public.tracks where slug = 'mixed')),
   ('d0000000-0000-0000-0000-000000000001', 'dddddddd-dddd-dddd-dddd-dddddddddddd', (select id from public.tracks where slug = 'mixed')),
   ('d0000000-0000-0000-0000-000000000002', 'dddddddd-dddd-dddd-dddd-dddddddddddd', (select id from public.tracks where slug = 'mixed')),
   ('e0000000-0000-0000-0000-000000000001', 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', (select id from public.tracks where slug = 'mixed'));
@@ -155,6 +157,23 @@ select is(
   true, 'with only the student cap hit, retry_after waits for its oldest call'
 );
 
+-- Over a cap of 2, a new call fits once all but the newest call have left the
+-- hour: the retry waits for the second-newest call, not the oldest.
+insert into public.voice_calls (session_id, user_id, started_at) values
+  ('c0000000-0000-0000-0000-000000000001', 'cccccccc-cccc-cccc-cccc-cccccccccccc', clock_timestamp() - interval '50 minutes'),
+  ('c0000000-0000-0000-0000-000000000001', 'cccccccc-cccc-cccc-cccc-cccccccccccc', clock_timestamp() - interval '30 minutes'),
+  ('c0000000-0000-0000-0000-000000000001', 'cccccccc-cccc-cccc-cccc-cccccccccccc', clock_timestamp() - interval '10 minutes');
+select is(
+  (select retry_after between 1790 and 1800
+   from public.reserve_voice_call('c0000000-0000-0000-0000-000000000001', 'cccccccc-cccc-cccc-cccc-cccccccccccc', 2, 5)),
+  true, 'over the interview cap, retry_after waits for the second-newest of three calls'
+);
+select is(
+  (select retry_after between 1790 and 1800
+   from public.reserve_voice_call('c0000000-0000-0000-0000-000000000001', 'cccccccc-cccc-cccc-cccc-cccccccccccc', 5, 2)),
+  true, 'over the student cap, retry_after waits for the second-newest of three calls'
+);
+
 -- Pruning -----------------------------------------------------------------------
 
 insert into public.voice_calls (session_id, user_id, started_at) values
@@ -189,8 +208,8 @@ select ok(
 );
 select is(
   (select row(schedule, command)::text from cron.job where jobname = 'prune-voice-calls'),
-  row('*/10 * * * *', 'select public.prune_voice_calls(5000)')::text,
-  'a scheduled job prunes expired calls every 10 minutes'
+  row('* * * * *', 'select public.prune_voice_calls(5000)')::text,
+  'a scheduled job prunes expired calls every minute'
 );
 
 -- Cascades ----------------------------------------------------------------------
