@@ -93,7 +93,7 @@ export function ProgressView({ api = defaultApi }: { api?: ApiCall }) {
               {newestFirst.map((session) => (
                 <tr key={session.session_id}>
                   <th scope="row">
-                    <Link href={`/feedback/${encodeURIComponent(session.session_id)}`}>
+                    <Link href={`/interview/${encodeURIComponent(session.session_id)}`}>
                       {formatDate(session.started_at)}
                     </Link>
                   </th>
