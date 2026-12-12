@@ -11,10 +11,10 @@ At most about 5 people use the app at the same time. One backend instance, no qu
 ```
 Browser (Next.js app)
   ├─ Supabase Auth (@supabase/ssr) ── login; session JWT in a cookie
-  ├─ WebRTC audio ⇄ OpenAI Realtime (gpt-realtime-2.1) using a short-lived client secret
+  ├─ Web Speech API ── transcribes answers in the browser (typing where it isn't available)
   └─ REST + JWT ⇄ FastAPI backend
                     ├─ verifies the Supabase JWT against Supabase's public signing keys (PyJWT)
-                    ├─ mints Realtime client secrets (POST /v1/realtime/client_secrets)
+                    ├─ reads questions aloud (OpenAI text-to-speech, gpt-4o-mini-tts)
                     ├─ scores transcripts (OpenAI Responses API, structured output)
                     └─ Supabase Postgres (SQLAlchemy 2 async + asyncpg)
 ```
@@ -30,13 +30,13 @@ Browser (Next.js app)
 | Auth | Supabase Auth, email one-time codes | Owner's choice. Sign-up limited to `@mail.utoronto.ca` and `@utoronto.ca` by default (a before-user-created hook). |
 | Backend auth | FastAPI dependency that verifies the Supabase access token (JWKS, asymmetric keys) | The backend never trusts a user id sent by the browser. |
 | Storage | Supabase Storage, not used in the MVP | Reserved for audio recordings and question images later. |
-| Voice | OpenAI Realtime, speech-to-speech over WebRTC, via `@openai/agents-realtime` (`RealtimeAgent`, `RealtimeSession`) | Lowest latency and natural interruptions. Browser talks to OpenAI directly. |
-| Interviewer control | The backend builds the interviewer instructions from the track and question set and mints the client secret | `OPENAI_API_KEY` never reaches the browser; prompts can't be tampered with client-side. |
-| Transcripts | Frontend posts each finished turn to `POST /api/v1/sessions/{id}/turns`; `POST /api/v1/sessions/{id}/complete` scores the session | Keeps the voice path direct while the backend holds the record. |
+| Voice | Turn-based. The backend speaks each question (`POST /api/v1/sessions/{id}/speech`, OpenAI text-to-speech in the student's chosen voice); the browser transcribes the answer with the Web Speech API, with typing as the fallback | One question at a time, as in a real first round. Answer audio goes only to the browser's own speech service (in Chrome, Google's), never to our backend or OpenAI; only the text is stored and graded. `OPENAI_API_KEY` stays on the server. |
+| Interviewer control | The backend picks the question set (a random draw of the chosen size, or a chosen list) and serves the spoken audio | Students can't change the questions or the interviewer's words client-side. |
+| Transcripts | On Submit, the frontend posts the question and the answer as turns to `POST /api/v1/sessions/{id}/turns`; `POST /api/v1/sessions/{id}/complete` scores the session | The backend holds the record; a failed save keeps the answer on screen to retry. |
 | Scoring | OpenAI Responses API with a JSON schema per rubric, run inside the request | A few seconds per session is acceptable at this scale. |
 | Hosting | Deferred. Likely Vercel (frontend) and Render or Fly (backend) | Not needed until the first deploy. |
 
-Model names come from `@openai/agents-realtime@0.23.2`; check OpenAI's voice agents guide when implementing the voice feature.
+Model names are settings (`SCORING_MODEL`, `TTS_MODEL`); check OpenAI's model docs before changing them.
 
 ## Data model (first migration)
 
@@ -66,7 +66,6 @@ The browser uses Supabase only for sign-in; all app data goes through the backen
 | POST | `/api/v1/sessions` | Start a mock interview on a track: the track's default set, up to 20 chosen `question_ids`, or `question_count` (1–20) questions drawn at random. The response lists the session's `questions` in order. |
 | GET | `/api/v1/sessions/{id}` | One of the student's sessions, with its questions. |
 | POST | `/api/v1/sessions/{id}/speech` | Read one of the session's questions aloud (`audio/mpeg`) in the chosen voice, with an optional interviewer lead-in. |
-| POST | `/api/v1/sessions/{id}/realtime-secret` | Mint a Realtime client secret with server-built instructions (the earlier realtime interview). Also returns those instructions and the voice, because the browser SDK re-sends them when it connects. |
 | POST | `/api/v1/sessions/{id}/turns` | Append transcript turns (questions asked and answers given). |
 | GET | `/api/v1/sessions/{id}/turns` | The transcript, in spoken order. |
 | POST | `/api/v1/sessions/{id}/complete` | End the session and score it: per question a score, sub-scores (content, structure, delivery, concision), a model answer and, for behavioural questions, STAR notes. |
