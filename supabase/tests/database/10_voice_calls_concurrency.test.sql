@@ -2,7 +2,7 @@
 -- The rows these tests race on have to be committed for the other connections to
 -- see them, so they are made and removed over a separate connection.
 begin;
-select plan(13);
+select plan(14);
 
 create extension if not exists dblink with schema extensions;
 
@@ -57,7 +57,8 @@ select extensions.dblink_exec('setup', $$
     ('f1000000-0000-0000-0000-000000000001', 'f1f1f1f1-0000-0000-0000-000000000001', (select id from public.tracks where slug = 'mixed')),
     ('f2000000-0000-0000-0000-000000000001', 'f2f2f2f2-0000-0000-0000-000000000002', (select id from public.tracks where slug = 'mixed')),
     ('f3000000-0000-0000-0000-000000000001', 'f3f3f3f3-0000-0000-0000-000000000003', (select id from public.tracks where slug = 'mixed')),
-    ('f4000000-0000-0000-0000-000000000001', 'f4f4f4f4-0000-0000-0000-000000000004', (select id from public.tracks where slug = 'mixed'));
+    ('f4000000-0000-0000-0000-000000000001', 'f4f4f4f4-0000-0000-0000-000000000004', (select id from public.tracks where slug = 'mixed')),
+    ('f4000000-0000-0000-0000-000000000002', 'f4f4f4f4-0000-0000-0000-000000000004', (select id from public.tracks where slug = 'mixed'));
 $$);
 
 -- A student is deleted while a reservation holds their interview ----------------
@@ -121,28 +122,33 @@ select throws_ok(
 
 -- Two reservations race for a student's last slot ------------------------------
 
+-- Two different interviews of one student, each under its own cap; the student
+-- cap (1) is what they compete for.
 select * from extensions.dblink('reserve', 'begin') as t(status text);
 select isnt(
   (select call_id from extensions.dblink('reserve', $$
      select call_id from public.reserve_voice_call(
-       'f4000000-0000-0000-0000-000000000001', 'f4f4f4f4-0000-0000-0000-000000000004', 1, 10)
+       'f4000000-0000-0000-0000-000000000001', 'f4f4f4f4-0000-0000-0000-000000000004', 5, 1)
    $$) as t(call_id bigint)),
-  null, 'the first reservation takes the last slot'
+  null, 'the first reservation takes the student''s last slot'
 );
 select extensions.dblink_send_query('other', $$
-  select call_id from public.reserve_voice_call(
-    'f4000000-0000-0000-0000-000000000001', 'f4f4f4f4-0000-0000-0000-000000000004', 1, 10)
+  select call_id, retry_after from public.reserve_voice_call(
+    'f4000000-0000-0000-0000-000000000002', 'f4f4f4f4-0000-0000-0000-000000000004', 5, 1)
 $$);
 select ok(
   pg_temp.waits_for_lock((select pid from other_pid)),
-  'a second reservation for the same student waits for the first'
+  'a reservation for another of their interviews waits for the first'
 );
 select extensions.dblink_exec('reserve', 'commit');
-select is(
-  (select call_id from extensions.dblink_get_result('other') as t(call_id bigint)),
-  null, 'then sees its call and is refused'
+create temporary table loser on commit drop as
+  select * from extensions.dblink_get_result('other') as t(call_id bigint, retry_after integer);
+select * from extensions.dblink_get_result('other') as t(call_id bigint, retry_after integer);
+select results_eq(
+  'select call_id is null, retry_after > 0 from loser',
+  $$values (true, true)$$,
+  'then sees the first call and is refused, with one row and a retry time'
 );
-select * from extensions.dblink_get_result('other') as t(call_id bigint);
 select is(
   (select n from extensions.dblink('setup', $$
      select count(*)::int from public.voice_calls where user_id = 'f4f4f4f4-0000-0000-0000-000000000004'
@@ -176,8 +182,20 @@ select extensions.dblink_send_query('reserve', $$
   select call_id from public.reserve_voice_call(
     'f3000000-0000-0000-0000-000000000001', 'f3f3f3f3-0000-0000-0000-000000000003', 1, 10)
 $$);
-select pg_temp.waits_for_lock((select pid from reserve_pid));
-select pg_sleep(2.5);
+select ok(
+  pg_temp.waits_for_lock((select pid from reserve_pid))
+    and clock_timestamp() < (select started_at from expiring) + interval '1 hour',
+  'the reservation waits in its cleanup while the call is still inside the hour'
+);
+-- Wait until that call has left the hour, then prune it.
+create function pg_temp.wait_until(t timestamptz) returns void language plpgsql as $$
+begin
+  while clock_timestamp() <= t loop
+    perform pg_sleep(0.05);
+  end loop;
+end;
+$$;
+select pg_temp.wait_until((select started_at from expiring) + interval '1 hour');
 select extensions.dblink_exec('other', $$
   delete from public.voice_calls where user_id = 'f3f3f3f3-0000-0000-0000-000000000003'
 $$);

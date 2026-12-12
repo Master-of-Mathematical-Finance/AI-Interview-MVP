@@ -209,27 +209,29 @@ select is(
 -- Plain-text prompts ------------------------------------------------------------
 
 -- The voice agent reads prompts and titles as plain text; only brain-teaser
--- solutions are HTML, and they never reach the agent. A tag is `<`, a letter,
--- the rest of the name up to a space, `/` or `>` (as HTML reads it, so custom
--- elements such as <my-card_v2> count), then optionally a space or `/` (HTML
--- separates attributes with either: <img/src=x>) and attributes, then `>`;
--- maths with spaced comparisons is not.
+-- solutions are HTML, and they never reach the agent. The check is a
+-- conservative tag start, independent of how well formed any attributes are:
+-- `<` (or `</`), a letter, the rest of the name as HTML reads it (up to a space,
+-- `/` or `>`), then a space, `/` or `>`. So <my-card_v2 x>, <img/src=x> and
+-- <span data-label=a"b>text all count; spaced comparisons (a < b) don't.
 select is(
-  (select array_agg(sample ~ $re$</?[A-Za-z][^\s/<>]*([\s/]([^<>"']|"[^"]*"|'[^']*')*)?>$re$ order by n)
+  (select array_agg(sample ~ $re$</?[A-Za-z][^\s/<>]*[\s/>]$re$ order by n)
    from (values
      (1, '<p class="intro">'), (2, '<a href="x">'), (3, '<img src=x/>'), (4, '</div>'), (5, '<br/>'),
      (6, '<img alt="x < y" src="x">'), (7, $s$<span title='a > b'>$s$), (8, '<em>'),
      (9, 'P(X < 0) > 1/2'), (10, 'a < b and c > d'), (11, 'E[X] >= 0 <= 1'),
      (12, '<my-card_v2 title="x">'), (13, '<x-y.z data-a=1>'), (14, '<my_el/>'),
-     (15, '<img/src=x>'), (16, '<svg/onload=go()>'), (17, '<a href="x"/>')
+     (15, '<img/src=x>'), (16, '<svg/onload=go()>'), (17, '<a href="x"/>'),
+     (18, '<span data-label=a"b>text'), (19, '<p'), (20, 'x<y')
    ) as s(n, sample)),
-  array[true, true, true, true, true, true, true, true, false, false, false, true, true, true, true, true, true],
-  'the tag pattern catches tags, quoted attributes included, and spares spaced comparisons'
+  array[true, true, true, true, true, true, true, true, false, false, false, true, true, true, true, true, true,
+        true, false, false],
+  'the tag-start pattern catches tags however their attributes are written, and spares comparisons'
 );
 select is(
   (select count(*)::int from public.questions
-   where prompt ~ $re$</?[A-Za-z][^\s/<>]*([\s/]([^<>"']|"[^"]*"|'[^']*')*)?>$re$
-      or title ~ $re$</?[A-Za-z][^\s/<>]*([\s/]([^<>"']|"[^"]*"|'[^']*')*)?>$re$),
+   where prompt ~ $re$</?[A-Za-z][^\s/<>]*[\s/>]$re$
+      or title ~ $re$</?[A-Za-z][^\s/<>]*[\s/>]$re$),
   0, 'question prompts and titles carry no HTML'
 );
 
