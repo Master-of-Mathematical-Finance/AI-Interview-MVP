@@ -9,9 +9,14 @@ alter table public.interview_sessions
 create table public.voice_calls (
   id bigint generated always as identity primary key,
   session_id uuid not null,
-  user_id uuid not null references auth.users (id) on delete cascade,
+  user_id uuid not null,
   started_at timestamptz not null default clock_timestamp(),
   -- A call is charged to the student who owns the interview, never another.
+  -- This is the call's only foreign key: deleting a student deletes their
+  -- interviews, and that deletes their calls. With a second key straight to
+  -- auth.users, recording a call would also wait on the student's row, which
+  -- a deletion of the student holds while it waits on the interview the
+  -- reservation holds: a deadlock.
   foreign key (session_id, user_id)
     references public.interview_sessions (id, user_id) on delete cascade
 );
@@ -26,7 +31,8 @@ revoke all on public.voice_calls from anon, authenticated;
 
 -- Records a call if the interview and the student are both under their caps for
 -- the last hour. Returns the new call's id, or a null id and the seconds until a
--- slot frees up. The interview must belong to the student (22023 otherwise).
+-- slot frees up. The interview must belong to the student (22023 otherwise)
+-- and still be in progress (55000 otherwise).
 --
 -- One advisory lock per student serialises reservations from every API process;
 -- an interview belongs to one student, so it covers the interview's cap too.
@@ -55,6 +61,7 @@ declare
   user_frees_at timestamptz;
   frees_at timestamptz;
   new_id bigint;
+  interview_status text;
 begin
   if coalesce(p_per_session, 0) < 1 or coalesce(p_per_user, 0) < 1 then
     raise exception 'caps must be positive integers' using errcode = '22023';
@@ -70,14 +77,21 @@ begin
 
   perform pg_advisory_xact_lock(hashtextextended('voice_calls:' || p_user_id::text, 0));
 
-  -- Checked after the lock, and the row held (FOR KEY SHARE) until commit, so the
-  -- interview can't be deleted or change hands before the call is recorded.
-  perform 1 from public.interview_sessions s
+  -- Checked after the lock, and the row held (FOR SHARE) until commit, so the
+  -- interview can't be deleted, change hands or finish before the call is
+  -- recorded: whatever ends it waits for this reservation, or this reservation
+  -- waits for it and sees the result. Nothing that changes an interview touches
+  -- voice_calls or this lock, so holding the row here can't deadlock with it.
+  select s.status::text into interview_status from public.interview_sessions s
     where s.id = p_session_id and s.user_id = p_user_id
-    for key share;
+    for share;
   if not found then
     raise exception 'interview % does not belong to user %', p_session_id, p_user_id
       using errcode = '22023';
+  end if;
+  if interview_status <> 'active' then
+    raise exception 'interview % is %, not active', p_session_id, interview_status
+      using errcode = '55000';
   end if;
 
   at_time := clock_timestamp();

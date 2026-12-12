@@ -1,5 +1,5 @@
 begin;
-select plan(38);
+select plan(43);
 
 -- Shape and access ------------------------------------------------------------
 
@@ -23,6 +23,10 @@ select fk_ok(
   'public', 'interview_sessions', array['id', 'user_id'],
   'a call names its interview and that interview''s owner together'
 );
+select is(
+  (select count(*)::int from pg_constraint where conrelid = 'public.voice_calls'::regclass and contype = 'f'),
+  1, 'a call has no key straight to the student, only through the interview'
+);
 
 insert into auth.users (id, email) values
   ('dddddddd-dddd-dddd-dddd-dddddddddddd', 'dana@mail.utoronto.ca'),
@@ -31,12 +35,18 @@ insert into public.interview_sessions (id, user_id, track_id) values
   ('d0000000-0000-0000-0000-000000000001', 'dddddddd-dddd-dddd-dddd-dddddddddddd', (select id from public.tracks where slug = 'mixed')),
   ('d0000000-0000-0000-0000-000000000002', 'dddddddd-dddd-dddd-dddd-dddddddddddd', (select id from public.tracks where slug = 'mixed')),
   ('e0000000-0000-0000-0000-000000000001', 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', (select id from public.tracks where slug = 'mixed'));
+insert into public.interview_sessions (id, user_id, track_id, status) values
+  ('d0000000-0000-0000-0000-000000000003', 'dddddddd-dddd-dddd-dddd-dddddddddddd', (select id from public.tracks where slug = 'mixed'), 'completed');
 
 -- Bad input -------------------------------------------------------------------
 
 select throws_ok(
   $$select * from public.reserve_voice_call('e0000000-0000-0000-0000-000000000001', 'dddddddd-dddd-dddd-dddd-dddddddddddd', 2, 3)$$,
   '22023', null, 'an interview cannot be charged to a student who does not own it'
+);
+select throws_ok(
+  $$select * from public.reserve_voice_call('d0000000-0000-0000-0000-000000000003', 'dddddddd-dddd-dddd-dddd-dddddddddddd', 2, 3)$$,
+  '55000', null, 'a finished interview cannot start a call'
 );
 select is((select count(*)::int from public.voice_calls), 0, 'a mismatched pair records nothing');
 select throws_ok(
@@ -150,17 +160,32 @@ select is(
 insert into public.voice_calls (session_id, user_id, started_at) values
   ('e0000000-0000-0000-0000-000000000001', 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', clock_timestamp() - interval '3 hours'),
   ('e0000000-0000-0000-0000-000000000001', 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', clock_timestamp() - interval '2 hours'),
-  ('e0000000-0000-0000-0000-000000000001', 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', clock_timestamp() - interval '90 minutes');
+  ('e0000000-0000-0000-0000-000000000001', 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', clock_timestamp() - interval '90 minutes'),
+  ('e0000000-0000-0000-0000-000000000001', 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', clock_timestamp() - interval '10 minutes');
+-- Well inside the hour, so none of them can leave it while the test runs.
+create temporary table calls_in_the_hour on commit drop as
+  select id from public.voice_calls where started_at > clock_timestamp() - interval '55 minutes';
+select ok(
+  (select count(*) from calls_in_the_hour) >= 2,
+  'the calls inside the hour include more than one student''s'
+);
 select is(public.prune_voice_calls(2), 2, 'pruning deletes at most a batch of expired calls');
 select is(public.prune_voice_calls(), 1, 'pruning deletes the rest of the expired calls');
 select is(
-  (select count(*)::int from public.voice_calls where started_at > clock_timestamp() - interval '1 hour'),
-  (select count(*)::int from public.voice_calls),
-  'pruning keeps every call inside the hour'
+  (select count(*)::int from calls_in_the_hour c where not exists (select 1 from public.voice_calls v where v.id = c.id)),
+  0, 'pruning keeps every call inside the hour'
+);
+select is(
+  (select count(*)::int from public.voice_calls where started_at <= clock_timestamp() - interval '1 hour'),
+  0, 'no expired call is left'
 );
 select ok(
   not has_function_privilege('authenticated', 'public.prune_voice_calls(integer)', 'execute'),
   'authenticated cannot prune calls'
+);
+select ok(
+  not has_function_privilege('anon', 'public.prune_voice_calls(integer)', 'execute'),
+  'anon cannot prune calls'
 );
 select is(
   (select row(schedule, command)::text from cron.job where jobname = 'prune-voice-calls'),
@@ -184,22 +209,25 @@ select is(
 -- Plain-text prompts ------------------------------------------------------------
 
 -- The voice agent reads prompts and titles as plain text; only brain-teaser
--- solutions are HTML, and they never reach the agent. A tag is `<`, a name and
--- optional attributes; maths with spaced comparisons is not.
+-- solutions are HTML, and they never reach the agent. A tag is `<`, a letter,
+-- the rest of the name up to a space, `/` or `>` (as HTML reads it, so custom
+-- elements such as <my-card_v2> count), and optional attributes; maths with
+-- spaced comparisons is not.
 select is(
-  (select array_agg(sample ~ $re$</?[A-Za-z][A-Za-z0-9-]*(\s+([^<>"']|"[^"]*"|'[^']*')*)?/?>$re$ order by n)
+  (select array_agg(sample ~ $re$</?[A-Za-z][^\s/<>]*(\s+([^<>"']|"[^"]*"|'[^']*')*)?/?>$re$ order by n)
    from (values
      (1, '<p class="intro">'), (2, '<a href="x">'), (3, '<img src=x/>'), (4, '</div>'), (5, '<br/>'),
      (6, '<img alt="x < y" src="x">'), (7, $s$<span title='a > b'>$s$), (8, '<em>'),
-     (9, 'P(X < 0) > 1/2'), (10, 'a < b and c > d'), (11, 'E[X] >= 0 <= 1')
+     (9, 'P(X < 0) > 1/2'), (10, 'a < b and c > d'), (11, 'E[X] >= 0 <= 1'),
+     (12, '<my-card_v2 title="x">'), (13, '<x-y.z data-a=1>'), (14, '<my_el/>')
    ) as s(n, sample)),
-  array[true, true, true, true, true, true, true, true, false, false, false],
+  array[true, true, true, true, true, true, true, true, false, false, false, true, true, true],
   'the tag pattern catches tags, quoted attributes included, and spares spaced comparisons'
 );
 select is(
   (select count(*)::int from public.questions
-   where prompt ~ $re$</?[A-Za-z][A-Za-z0-9-]*(\s+([^<>"']|"[^"]*"|'[^']*')*)?/?>$re$
-      or title ~ $re$</?[A-Za-z][A-Za-z0-9-]*(\s+([^<>"']|"[^"]*"|'[^']*')*)?/?>$re$),
+   where prompt ~ $re$</?[A-Za-z][^\s/<>]*(\s+([^<>"']|"[^"]*"|'[^']*')*)?/?>$re$
+      or title ~ $re$</?[A-Za-z][^\s/<>]*(\s+([^<>"']|"[^"]*"|'[^']*')*)?/?>$re$),
   0, 'question prompts and titles carry no HTML'
 );
 
