@@ -578,6 +578,16 @@ BAD_OFFERS = {
     "DTLS role set twice": sdp(
         AUDIO.replace("a=setup:actpass", "a=setup:actpass\r\na=setup:active"), DATA
     ),
+    "payload type in the RTCP range": sdp(
+        AUDIO.replace("SAVPF 111", "SAVPF 72").replace("rtpmap:111", "rtpmap:72"), DATA
+    ),
+    "Opus at the wrong clock rate": sdp(AUDIO.replace("opus/48000/2", "opus/16000/2"), DATA),
+    "only codecs that carry no speech": sdp(
+        AUDIO.replace("SAVPF 111", "SAVPF 13").replace(
+            "rtpmap:111 opus/48000/2", "rtpmap:13 CN/8000"
+        ),
+        DATA,
+    ),
     "payload type with two codecs": sdp(
         AUDIO.replace(
             "a=rtpmap:111 opus/48000/2", "a=rtpmap:111 opus/48000/2\r\na=rtpmap:111 PCMU/8000"
@@ -967,6 +977,18 @@ def test_a_browser_answer_with_a_broken_structure_is_502_and_hung_up(
         BROWSER_OFFER.replace("a=fmtp:111 minptime=10;useinbandfec=1", "a=fmtp:111 ", 1),
         BROWSER_OFFER.replace("a=fmtp:111 minptime=10;useinbandfec=1", "a=fmtp", 1),
         BROWSER_OFFER.replace("a=fmtp:111 minptime=10", "a=fmtp:99 minptime=10", 1),
+        BROWSER_OFFER.replace("SAVPF 111 ", "SAVPF 72 ")
+        .replace(":111 ", ":72 ")
+        .replace("111/111", "72/72"),
+        BROWSER_OFFER.replace(
+            "m=audio 9 UDP/TLS/RTP/SAVPF 111 63 9 0 8 13 110 126",
+            "m=audio 9 UDP/TLS/RTP/SAVPF 111",
+        )
+        .replace("a=fmtp:63 111/111\r\n", "")
+        .replace("opus/48000/2", "opus/16000/2"),
+        BROWSER_OFFER.replace("opus/48000/2", "opus/48000/1"),
+        BROWSER_OFFER.replace("PCMU/8000", "PCMU/16000"),
+        BROWSER_OFFER.replace("a=rtpmap:0 PCMU/8000", "a=rtpmap:0 PCMA/8000"),
     ],
     ids=[
         "bad second t=",
@@ -1017,6 +1039,11 @@ def test_a_browser_answer_with_a_broken_structure_is_502_and_hung_up(
         "format parameters with a trailing space",
         "bare a=fmtp",
         "format parameters for a format not offered",
+        "Opus on a payload type that clashes with multiplexed RTCP",
+        "Opus-only offer at the wrong clock rate",
+        "Opus in mono",
+        "PCMU at the wrong clock rate",
+        "static payload type mapped to another codec",
     ],
 )
 def test_a_structurally_broken_browser_offer_is_400_without_calling_openai(
@@ -1061,6 +1088,17 @@ def test_a_well_formed_browser_offer_variant_is_accepted(repo: FakeRepository, o
 
     client = make_client(repo, handler)
     assert call(client, start(client), offer).status_code == 201
+
+
+def test_a_browser_offer_with_one_speech_codec_is_accepted() -> None:
+    only = "m=audio 9 UDP/TLS/RTP/SAVPF 111 63 9 0 8 13 110 126"
+    without_red = BROWSER_OFFER.replace("a=fmtp:63 111/111\r\n", "")
+    check_offer(without_red.replace(only, "m=audio 9 UDP/TLS/RTP/SAVPF 111"))  # Opus
+    check_offer(  # PCMU on its static type
+        without_red.replace(only, "m=audio 9 UDP/TLS/RTP/SAVPF 0").replace(
+            "a=fmtp:111 minptime=10;useinbandfec=1\r\n", ""
+        )
+    )
 
 
 def test_a_browser_offer_gets_the_browser_answer(repo: FakeRepository) -> None:

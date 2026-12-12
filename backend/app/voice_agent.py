@@ -243,9 +243,19 @@ _RTPMAP = re.compile(
     r"(?P<type>[0-9]{1,3}) (?P<name>[A-Za-z0-9._-]{1,64})"
     r"/(?P<rate>[1-9][0-9]{0,9})(?:/(?P<channels>[1-9][0-9]{0,2}))?"
 )
-# Payloads that carry no speech: comfort noise, keypad events, and redundancy or
-# repair streams that wrap another payload (RFC 3389, 4733, 2198, 4588, 5109, 8627).
-_NOT_SPEECH = {"cn", "telephone-event", "red", "rtx", "ulpfec", "flexfec", "flexfec-03"}
+# The speech codecs a call can use, each with the only RTP mapping its spec allows:
+# Opus is always opus/48000/2 (RFC 7587 §7), G.711 and G.722 are 8000 Hz mono
+# (RFC 3551 §4.5). Comfort noise, keypad events and redundancy or repair streams
+# (CN, telephone-event, RED, RTX, FEC) may be offered too, but carry no speech.
+_SPEECH_CODECS = {
+    "opus": "opus/48000/2",
+    "pcmu": "pcmu/8000/1",
+    "pcma": "pcma/8000/1",
+    "g722": "g722/8000/1",
+}
+# With RTP and RTCP on one port, payload types 64-95 would read as RTCP packet
+# types, so a multiplexed session can't use them (RFC 5761 §4).
+_RTCP_CLASH = range(64, 96)
 # Characters an SDP line can't hold: controls (tab aside) and Unicode line breaks.
 # Lines end in CRLF, or a bare LF (RFC 8866 §5); a CR anywhere else is refused.
 _FORBIDDEN = re.compile(r"[\x00-\x08\x0b-\x0c\x0e-\x1f\x7f\x85\u2028\u2029]|\r(?!\n)")
@@ -451,9 +461,8 @@ def _distinct(mids: list[str]) -> bool:
 
 
 def _speech(codec: str) -> bool:
-    """Whether a codec (`name/rate/channels`) carries speech."""
-    name = codec.split("/")[0]
-    return not name.startswith("static:") and name not in _NOT_SPEECH
+    """Whether a codec (`name/rate/channels`) is a speech codec with a valid mapping."""
+    return codec in _SPEECH_CODECS.values()
 
 
 def _codecs(section: list[str], formats: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
@@ -465,7 +474,16 @@ def _codecs(section: list[str], formats: tuple[str, ...]) -> tuple[tuple[str, st
         match = _RTPMAP.fullmatch(line[len("a=rtpmap:") :])
         _require(match is not None, "Bad a=rtpmap")
         assert match is not None
-        codec = f"{match['name'].lower()}/{match['rate']}/{match['channels'] or '1'}"
+        name = match["name"].lower()
+        codec = f"{name}/{match['rate']}/{match['channels'] or '1'}"
+        # A speech codec only has one valid mapping (opus/16000/2 is malformed).
+        _require(
+            _SPEECH_CODECS.get(name, codec) == codec,
+            "A speech codec has the wrong clock rate or channels",
+        )
+        # A static payload type can only be mapped to its own codec (RFC 3551).
+        static = _STATIC_CODECS.get(int(match["type"]))
+        _require(static is None or static == codec, "A static payload type has another codec")
         _require(mapped.setdefault(match["type"], codec) == codec, "A payload type has two codecs")
     codecs = []
     for kind in formats:
@@ -491,10 +509,14 @@ def _check_section(session: list[str], section: list[str]) -> MediaSection:
         _require(_direction(session, section) == "sendrecv", "Audio must flow both ways")
         # WebRTC sends RTP and RTCP on one port (RFC 8834); a peer without it can't connect.
         _require("a=rtcp-mux" in section, "Audio must multiplex RTCP (a=rtcp-mux)")
+        _require(
+            not any(int(f) in _RTCP_CLASH for f in formats),
+            "Audio can't use payload types 64-95 with RTCP multiplexing",
+        )
         codecs = _codecs(section, formats)
         _require(
             any(_speech(codec) for _, codec in codecs),
-            "Audio must offer a codec that carries speech",
+            "Audio must offer Opus, G.711 or G.722",
         )
     else:
         codecs = ()
