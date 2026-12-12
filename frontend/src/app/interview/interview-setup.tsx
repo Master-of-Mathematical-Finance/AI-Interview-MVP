@@ -131,6 +131,9 @@ export function InterviewSetup({ api = interviewApi }: { api?: InterviewApi }) {
   const [voice, setVoice] = useState<Voice>("alloy");
   const [starting, setStarting] = useState(false);
   const practising = usePractise(api, tracks, voice);
+  // Next.js keeps this route's state while another page is shown. Clear the
+  // in-flight flag when the view is hidden so Start works when the student returns.
+  useEffect(() => () => setStarting(false), []);
 
   useEffect(() => {
     let live = true;
