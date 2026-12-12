@@ -54,7 +54,6 @@ set search_path = ''
 as $$
 declare
   at_time timestamptz;
-  since timestamptz;
   session_count integer;
   user_count integer;
   session_frees_at timestamptz;
@@ -94,29 +93,36 @@ begin
       using errcode = '55000';
   end if;
 
-  at_time := clock_timestamp();
-  since := at_time - interval '1 hour';
-
   -- This student's calls that left the hour never count again. Only their own
   -- rows, under their own lock, so students never wait on each other here;
-  -- prune_voice_calls() clears everyone else's.
-  delete from public.voice_calls where user_id = p_user_id and started_at <= since;
+  -- prune_voice_calls() clears everyone else's. Cleanup only: the count below
+  -- takes its own time.
+  delete from public.voice_calls
+    where user_id = p_user_id and started_at <= clock_timestamp() - interval '1 hour';
 
+  -- The call's time is read once, inside the counting statement, so after its
+  -- snapshot: any call the snapshot no longer sees (pruned by another
+  -- transaction) had already left the hour by then. The same time bounds the
+  -- window, dates the call and gives the retry time.
   -- With n calls in the hour and a cap of c, a slot frees up when the c-th most
   -- recent call leaves the hour.
-  with recent as (
+  with clock as materialized (
+    select clock_timestamp() as at
+  ), recent as (
     select v.session_id, v.started_at
     from public.voice_calls v
-    where v.user_id = p_user_id and v.started_at > since
+    where v.user_id = p_user_id
+      and v.started_at > (select c.at from clock c) - interval '1 hour'
   )
   select
+    (select c.at from clock c),
     count(*) filter (where r.session_id = p_session_id),
     count(*),
     (select x.started_at from recent x where x.session_id = p_session_id
       order by x.started_at desc offset p_per_session - 1 limit 1),
     (select x.started_at from recent x
       order by x.started_at desc offset p_per_user - 1 limit 1)
-  into session_count, user_count, session_frees_at, user_frees_at
+  into at_time, session_count, user_count, session_frees_at, user_frees_at
   from recent r;
 
   if session_count >= p_per_session or user_count >= p_per_user then
@@ -147,9 +153,11 @@ returns integer
 language sql
 set search_path = ''
 as $$
+  -- statement_timestamp() is fixed for the run, so the cutoff bounds an index
+  -- scan of voice_calls_started_idx instead of being recomputed per row.
   with expired as (
     select v.id from public.voice_calls v
-    where v.started_at <= clock_timestamp() - interval '1 hour'
+    where v.started_at <= statement_timestamp() - interval '1 hour'
     order by v.started_at
     limit greatest(coalesce(p_batch, 0), 0)
     for update skip locked

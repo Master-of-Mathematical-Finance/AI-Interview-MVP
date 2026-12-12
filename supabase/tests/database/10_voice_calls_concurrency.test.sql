@@ -2,7 +2,7 @@
 -- The rows these tests race on have to be committed for the other connections to
 -- see them, so they are made and removed over a separate connection.
 begin;
-select plan(7);
+select plan(13);
 
 create extension if not exists dblink with schema extensions;
 
@@ -42,15 +42,22 @@ select pg_temp.connect('reserve');
 select pg_temp.connect('other');
 create temporary table other_pid on commit drop as
   select pid from extensions.dblink('other', 'select pg_backend_pid()') as t(pid integer);
+create temporary table reserve_pid on commit drop as
+  select pid from extensions.dblink('reserve', 'select pg_backend_pid()') as t(pid integer);
 
 select extensions.dblink_exec('setup', $$
-  delete from auth.users where id in ('f1f1f1f1-0000-0000-0000-000000000001', 'f2f2f2f2-0000-0000-0000-000000000002');
+  delete from auth.users where id in ('f1f1f1f1-0000-0000-0000-000000000001', 'f2f2f2f2-0000-0000-0000-000000000002',
+    'f3f3f3f3-0000-0000-0000-000000000003', 'f4f4f4f4-0000-0000-0000-000000000004');
   insert into auth.users (id, email) values
     ('f1f1f1f1-0000-0000-0000-000000000001', 'fay@mail.utoronto.ca'),
-    ('f2f2f2f2-0000-0000-0000-000000000002', 'gus@mail.utoronto.ca');
+    ('f2f2f2f2-0000-0000-0000-000000000002', 'gus@mail.utoronto.ca'),
+    ('f3f3f3f3-0000-0000-0000-000000000003', 'hal@mail.utoronto.ca'),
+    ('f4f4f4f4-0000-0000-0000-000000000004', 'ivy@mail.utoronto.ca');
   insert into public.interview_sessions (id, user_id, track_id) values
     ('f1000000-0000-0000-0000-000000000001', 'f1f1f1f1-0000-0000-0000-000000000001', (select id from public.tracks where slug = 'mixed')),
-    ('f2000000-0000-0000-0000-000000000001', 'f2f2f2f2-0000-0000-0000-000000000002', (select id from public.tracks where slug = 'mixed'));
+    ('f2000000-0000-0000-0000-000000000001', 'f2f2f2f2-0000-0000-0000-000000000002', (select id from public.tracks where slug = 'mixed')),
+    ('f3000000-0000-0000-0000-000000000001', 'f3f3f3f3-0000-0000-0000-000000000003', (select id from public.tracks where slug = 'mixed')),
+    ('f4000000-0000-0000-0000-000000000001', 'f4f4f4f4-0000-0000-0000-000000000004', (select id from public.tracks where slug = 'mixed'));
 $$);
 
 -- A student is deleted while a reservation holds their interview ----------------
@@ -112,8 +119,84 @@ select throws_ok(
   '55000', null, 'and a reservation after that is refused'
 );
 
+-- Two reservations race for a student's last slot ------------------------------
+
+select * from extensions.dblink('reserve', 'begin') as t(status text);
+select isnt(
+  (select call_id from extensions.dblink('reserve', $$
+     select call_id from public.reserve_voice_call(
+       'f4000000-0000-0000-0000-000000000001', 'f4f4f4f4-0000-0000-0000-000000000004', 1, 10)
+   $$) as t(call_id bigint)),
+  null, 'the first reservation takes the last slot'
+);
+select extensions.dblink_send_query('other', $$
+  select call_id from public.reserve_voice_call(
+    'f4000000-0000-0000-0000-000000000001', 'f4f4f4f4-0000-0000-0000-000000000004', 1, 10)
+$$);
+select ok(
+  pg_temp.waits_for_lock((select pid from other_pid)),
+  'a second reservation for the same student waits for the first'
+);
+select extensions.dblink_exec('reserve', 'commit');
+select is(
+  (select call_id from extensions.dblink_get_result('other') as t(call_id bigint)),
+  null, 'then sees its call and is refused'
+);
+select * from extensions.dblink_get_result('other') as t(call_id bigint);
+select is(
+  (select n from extensions.dblink('setup', $$
+     select count(*)::int from public.voice_calls where user_id = 'f4f4f4f4-0000-0000-0000-000000000004'
+   $$) as t(n integer)),
+  1, 'so the student has exactly one call'
+);
+
+-- A call is pruned while a reservation is under way -----------------------------
+
+-- The student has one call that leaves the hour two seconds from now (cap 1),
+-- and one long expired, which another transaction (a pruner) holds, so the
+-- reservation's cleanup waits on it. Meanwhile the first call expires and the
+-- pruner deletes both. The reservation may then take the slot, but only dated
+-- after the call it replaces left the hour.
 select extensions.dblink_exec('setup', $$
-  delete from auth.users where id in ('f1f1f1f1-0000-0000-0000-000000000001', 'f2f2f2f2-0000-0000-0000-000000000002')
+  insert into public.voice_calls (session_id, user_id, started_at) values
+    ('f3000000-0000-0000-0000-000000000001', 'f3f3f3f3-0000-0000-0000-000000000003', clock_timestamp() - interval '1 hour' + interval '2 seconds'),
+    ('f3000000-0000-0000-0000-000000000001', 'f3f3f3f3-0000-0000-0000-000000000003', clock_timestamp() - interval '2 hours')
+$$);
+create temporary table expiring on commit drop as
+  select * from extensions.dblink('setup', $$
+    select max(started_at) from public.voice_calls where user_id = 'f3f3f3f3-0000-0000-0000-000000000003'
+  $$) as t(started_at timestamptz);
+select extensions.dblink_exec('other', 'begin');
+select * from extensions.dblink('other', $$
+  select 1 from public.voice_calls
+  where user_id = 'f3f3f3f3-0000-0000-0000-000000000003' and started_at < clock_timestamp() - interval '90 minutes'
+  for update
+$$) as t(locked integer);
+select extensions.dblink_send_query('reserve', $$
+  select call_id from public.reserve_voice_call(
+    'f3000000-0000-0000-0000-000000000001', 'f3f3f3f3-0000-0000-0000-000000000003', 1, 10)
+$$);
+select pg_temp.waits_for_lock((select pid from reserve_pid));
+select pg_sleep(2.5);
+select extensions.dblink_exec('other', $$
+  delete from public.voice_calls where user_id = 'f3f3f3f3-0000-0000-0000-000000000003'
+$$);
+select extensions.dblink_exec('other', 'commit');
+select isnt(
+  (select call_id from extensions.dblink_get_result('reserve') as t(call_id bigint)),
+  null, 'the reservation takes the slot the pruned call left'
+);
+select * from extensions.dblink_get_result('reserve') as t(call_id bigint);
+select ok(
+  (select started_at from extensions.dblink('setup', $$
+     select started_at from public.voice_calls where user_id = 'f3f3f3f3-0000-0000-0000-000000000003'
+   $$) as t(started_at timestamptz)) >= (select started_at from expiring) + interval '1 hour',
+  'dated after the pruned call left the hour, so the hour never held two calls'
+);
+
+select extensions.dblink_exec('setup', $$
+  delete from auth.users where id in ('f1f1f1f1-0000-0000-0000-000000000001', 'f2f2f2f2-0000-0000-0000-000000000002',
+    'f3f3f3f3-0000-0000-0000-000000000003', 'f4f4f4f4-0000-0000-0000-000000000004')
 $$);
 select extensions.dblink_disconnect('setup');
 select extensions.dblink_disconnect('reserve');

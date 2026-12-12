@@ -164,9 +164,9 @@ insert into public.voice_calls (session_id, user_id, started_at) values
   ('e0000000-0000-0000-0000-000000000001', 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', clock_timestamp() - interval '10 minutes');
 -- Well inside the hour, so none of them can leave it while the test runs.
 create temporary table calls_in_the_hour on commit drop as
-  select id from public.voice_calls where started_at > clock_timestamp() - interval '55 minutes';
+  select id, user_id from public.voice_calls where started_at > clock_timestamp() - interval '55 minutes';
 select ok(
-  (select count(*) from calls_in_the_hour) >= 2,
+  (select count(distinct user_id) from calls_in_the_hour) >= 2,
   'the calls inside the hour include more than one student''s'
 );
 select is(public.prune_voice_calls(2), 2, 'pruning deletes at most a batch of expired calls');
@@ -211,23 +211,25 @@ select is(
 -- The voice agent reads prompts and titles as plain text; only brain-teaser
 -- solutions are HTML, and they never reach the agent. A tag is `<`, a letter,
 -- the rest of the name up to a space, `/` or `>` (as HTML reads it, so custom
--- elements such as <my-card_v2> count), and optional attributes; maths with
--- spaced comparisons is not.
+-- elements such as <my-card_v2> count), then optionally a space or `/` (HTML
+-- separates attributes with either: <img/src=x>) and attributes, then `>`;
+-- maths with spaced comparisons is not.
 select is(
-  (select array_agg(sample ~ $re$</?[A-Za-z][^\s/<>]*(\s+([^<>"']|"[^"]*"|'[^']*')*)?/?>$re$ order by n)
+  (select array_agg(sample ~ $re$</?[A-Za-z][^\s/<>]*([\s/]([^<>"']|"[^"]*"|'[^']*')*)?>$re$ order by n)
    from (values
      (1, '<p class="intro">'), (2, '<a href="x">'), (3, '<img src=x/>'), (4, '</div>'), (5, '<br/>'),
      (6, '<img alt="x < y" src="x">'), (7, $s$<span title='a > b'>$s$), (8, '<em>'),
      (9, 'P(X < 0) > 1/2'), (10, 'a < b and c > d'), (11, 'E[X] >= 0 <= 1'),
-     (12, '<my-card_v2 title="x">'), (13, '<x-y.z data-a=1>'), (14, '<my_el/>')
+     (12, '<my-card_v2 title="x">'), (13, '<x-y.z data-a=1>'), (14, '<my_el/>'),
+     (15, '<img/src=x>'), (16, '<svg/onload=go()>'), (17, '<a href="x"/>')
    ) as s(n, sample)),
-  array[true, true, true, true, true, true, true, true, false, false, false, true, true, true],
+  array[true, true, true, true, true, true, true, true, false, false, false, true, true, true, true, true, true],
   'the tag pattern catches tags, quoted attributes included, and spares spaced comparisons'
 );
 select is(
   (select count(*)::int from public.questions
-   where prompt ~ $re$</?[A-Za-z][^\s/<>]*(\s+([^<>"']|"[^"]*"|'[^']*')*)?/?>$re$
-      or title ~ $re$</?[A-Za-z][^\s/<>]*(\s+([^<>"']|"[^"]*"|'[^']*')*)?/?>$re$),
+   where prompt ~ $re$</?[A-Za-z][^\s/<>]*([\s/]([^<>"']|"[^"]*"|'[^']*')*)?>$re$
+      or title ~ $re$</?[A-Za-z][^\s/<>]*([\s/]([^<>"']|"[^"]*"|'[^']*')*)?>$re$),
   0, 'question prompts and titles carry no HTML'
 );
 
