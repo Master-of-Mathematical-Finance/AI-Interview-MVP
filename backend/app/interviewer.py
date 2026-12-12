@@ -10,7 +10,7 @@ from app.schemas import InterviewMaterial
 
 def build_instructions(material: InterviewMaterial) -> str:
     questions = "\n".join(
-        f"{i}. [{q.topic}, difficulty {q.difficulty}/5] {q.prompt}"
+        f"{i}. [{q.topic}{f', difficulty {q.difficulty}/5' if q.difficulty else ''}] {q.prompt}"
         for i, q in enumerate(material.questions, start=1)
     )
     track = material.track

@@ -48,14 +48,14 @@ select throws_ok(
   $$insert into public.tracks (slug, name, kind) values ('x', 'X', 'club')$$,
   '23514',
   null,
-  'track kind must be role or firm'
+  'track kind must be role, firm or topic'
 );
 
--- Seeded data present
-select ok((select count(*) from public.tracks) >= 4, 'seed adds role tracks');
+-- The question bank is loaded by migrations (see 06_question_bank.test.sql)
+select ok((select count(*) from public.tracks where kind = 'topic') = 8, 'migrations add the topic tracks');
 select ok(
-  (select bool_and(is_placeholder) from public.questions),
-  'all seeded questions are marked as placeholders'
+  not exists (select 1 from public.questions where is_placeholder),
+  'no placeholder questions are seeded'
 );
 
 select * from finish();

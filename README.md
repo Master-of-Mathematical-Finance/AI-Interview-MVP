@@ -30,7 +30,7 @@ See [`PRODUCT.md`](PRODUCT.md) for who it's for, [`docs/architecture.md`](docs/a
 npx supabase@3.6.0 start
 ```
 
-This applies the migrations and the seed data (4 tracks, 6 placeholder questions). It prints the API URL, the database URL and a **publishable key**; `npx supabase@3.6.0 status` shows them again. Sign-in emails go to Mailpit at http://127.0.0.1:54324.
+This applies the migrations, which load the question bank: the MMF '27 interview questions (297 from 21 firms, plus 172 mock-interview questions) and 25 brain teasers, in 8 topic tracks. It prints the API URL, the database URL and a **publishable key**; `npx supabase@3.6.0 status` shows them again. Sign-in emails go to Mailpit at http://127.0.0.1:54324.
 
 **2. Backend.**
 
@@ -126,4 +126,4 @@ Every change goes through the [workflow skill](.claude/skills/superday-workflow/
 
 ## Content
 
-All seeded questions are placeholders (`is_placeholder = true`): generic practice prompts, not vetted MMF material and not tied to any firm.
+The question bank lives in `supabase/content/`: `question-bank.json` is the MMF '27 Interview Question Bank (real questions MMF students were asked, by firm, role and round, plus the mock-interview list) and `brain-teasers.json` holds the brain teasers. These are real questions; keep them. To change the content, edit the JSON and add a new migration rather than editing an applied one (`supabase/content/build_migration.py` shows how the SQL is generated).

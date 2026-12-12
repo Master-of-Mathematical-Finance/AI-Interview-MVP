@@ -14,8 +14,8 @@ insert into public.interview_sessions (id, user_id, track_id) values
   ('b0000000-0000-0000-0000-000000000001', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', (select id from public.tracks limit 1));
 
 insert into public.session_questions (session_id, question_id, position) values
-  ('a0000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-00000000a001', 0),
-  ('b0000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-00000000a002', 0);
+  ('a0000000-0000-0000-0000-000000000001', (select id from public.questions where slug = 'iq-aon-001'), 0),
+  ('b0000000-0000-0000-0000-000000000001', (select id from public.questions where slug = 'iq-aon-002'), 0);
 
 set local role anon;
 select throws_ok('select count(*) from public.session_questions', '42501', null, 'anon cannot read session questions');
@@ -25,13 +25,13 @@ set local role authenticated;
 set local request.jwt.claims = '{"sub": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "role": "authenticated"}';
 
 select is(
-  (select array_agg(question_id::text) from public.session_questions),
-  array['00000000-0000-0000-0000-00000000a001'],
+  (select array_agg(q.slug) from public.session_questions sq join public.questions q on q.id = sq.question_id),
+  array['iq-aon-001'],
   'Alice sees only her own session''s questions'
 );
 select throws_ok(
   $$insert into public.session_questions (session_id, question_id) values
-    ('a0000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-00000000a003')$$,
+    ('a0000000-0000-0000-0000-000000000001', (select id from public.questions where slug = 'iq-aon-003'))$$,
   '42501', null, 'signed-in users cannot add session questions'
 );
 select throws_ok(
@@ -48,7 +48,7 @@ select is(
 );
 select throws_ok(
   $$insert into public.session_questions (session_id, question_id) values
-    ('b0000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-00000000a002')$$,
+    ('b0000000-0000-0000-0000-000000000001', (select id from public.questions where slug = 'iq-aon-002'))$$,
   '23505', null, 'a question appears once per session'
 );
 

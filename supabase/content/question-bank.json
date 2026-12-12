@@ -1,0 +1,3269 @@
+{
+  "source": "MMF 27' Interview Question Bank",
+  "categories": [
+    {
+      "id": "behavioral",
+      "name": "Behavioural"
+    },
+    {
+      "id": "markets",
+      "name": "Markets"
+    },
+    {
+      "id": "finance",
+      "name": "Finance"
+    },
+    {
+      "id": "investments",
+      "name": "Investments & Portfolio"
+    },
+    {
+      "id": "quant",
+      "name": "Quant"
+    },
+    {
+      "id": "coding",
+      "name": "Coding"
+    }
+  ],
+  "mock": [
+    {
+      "id": "mq-behavioral-001",
+      "category": "behavioral",
+      "text": "Why are you interested in finance/investments/quant?"
+    },
+    {
+      "id": "mq-behavioral-002",
+      "category": "behavioral",
+      "text": "Why are you interested in this role/program?"
+    },
+    {
+      "id": "mq-behavioral-003",
+      "category": "behavioral",
+      "text": "What is one experience on your resume you are most proud of?"
+    },
+    {
+      "id": "mq-behavioral-004",
+      "category": "behavioral",
+      "text": "What differentiates you from other candidates?"
+    },
+    {
+      "id": "mq-behavioral-005",
+      "category": "behavioral",
+      "text": "Tell me about a time when you respectfully challenged a colleague’s opinion or approach. What was the outcome?"
+    },
+    {
+      "id": "mq-behavioral-006",
+      "category": "behavioral",
+      "text": "Have you used any project management tools or methodologies? Please describe the tools and methodologies."
+    },
+    {
+      "id": "mq-behavioral-007",
+      "category": "behavioral",
+      "text": "Are you comfortable communicating with traders?"
+    },
+    {
+      "id": "mq-behavioral-008",
+      "category": "behavioral",
+      "text": "Do you have any experience automating tasks?"
+    },
+    {
+      "id": "mq-behavioral-009",
+      "category": "behavioral",
+      "text": "Describe a time when you have conflict with others at your workplace."
+    },
+    {
+      "id": "mq-behavioral-010",
+      "category": "behavioral",
+      "text": "Tell me about a time your manager gave you constructive feedback. How did you respond, and what did you do to improve?"
+    },
+    {
+      "id": "mq-behavioral-011",
+      "category": "behavioral",
+      "text": "Tell me about a time that you worked with a client."
+    },
+    {
+      "id": "mq-behavioral-012",
+      "category": "behavioral",
+      "text": "Tell me about a time that you managed multiple competing priorities at workplace."
+    },
+    {
+      "id": "mq-behavioral-013",
+      "category": "behavioral",
+      "text": "Explain one of your quant projects to a person without a technical background."
+    },
+    {
+      "id": "mq-markets-014",
+      "category": "markets",
+      "text": "What’s happening in the market?"
+    },
+    {
+      "id": "mq-markets-015",
+      "category": "markets",
+      "text": "What’s the current fed rate?"
+    },
+    {
+      "id": "mq-markets-016",
+      "category": "markets",
+      "text": "What’s the current US and Canadian Inflation?"
+    },
+    {
+      "id": "mq-markets-017",
+      "category": "markets",
+      "text": "What’s the current US and Canadian Treasury yield? Provide me a few numbers."
+    },
+    {
+      "id": "mq-markets-018",
+      "category": "markets",
+      "text": "Suppose interest rates unexpectedly rise by 100 basis points. How would you expect different asset classes to perform?"
+    },
+    {
+      "id": "mq-markets-019",
+      "category": "markets",
+      "text": "Hypothetically, the Bank of Canada unexpectedly cuts rates by 50 bps, but the Canadian 10-year bond yield goes to the roof afterwards. Explain to me why and how this could happen?"
+    },
+    {
+      "id": "mq-markets-020",
+      "category": "markets",
+      "text": "Compared to normal market conditions, what are the biggest risk during pandemic? (hint: consider asset co-movement)"
+    },
+    {
+      "id": "mq-markets-021",
+      "category": "markets",
+      "text": "Why do market makers exist?"
+    },
+    {
+      "id": "mq-markets-022",
+      "category": "markets",
+      "text": "What are futures and why do we use them? How are futures prices related to spot prices?"
+    },
+    {
+      "id": "mq-markets-023",
+      "category": "markets",
+      "text": "What is the relationship between a bond’s price and yield? Why might a 30Y bond be more sensitive than a 2Y bond?"
+    },
+    {
+      "id": "mq-markets-024",
+      "category": "markets",
+      "text": "Are we in inflation or deflation?"
+    },
+    {
+      "id": "mq-markets-025",
+      "category": "markets",
+      "text": "What are the main factors that drive short-term versus long-term government bond yields?"
+    },
+    {
+      "id": "mq-markets-026",
+      "category": "markets",
+      "text": "What is the yield curve? What does a steep, flat, or inverted yield curve typically indicate?"
+    },
+    {
+      "id": "mq-markets-027",
+      "category": "markets",
+      "text": "What is a bull steepener, bear steepener, bull flattener, and bear flattener? What economic environment might produce each?"
+    },
+    {
+      "id": "mq-markets-028",
+      "category": "markets",
+      "text": "What is a credit spread? What causes credit spreads to widen or tighten?"
+    },
+    {
+      "id": "mq-markets-029",
+      "category": "markets",
+      "text": "What happens to financial markets when inflation comes in significantly above or below expectations?"
+    },
+    {
+      "id": "mq-markets-030",
+      "category": "markets",
+      "text": "What is the term premium, and why might long-term yields remain high even when the market expects rate cuts?"
+    },
+    {
+      "id": "mq-markets-031",
+      "category": "markets",
+      "text": "What is a risk-on versus risk-off environment? How would you expect different asset classes to behave in each?"
+    },
+    {
+      "id": "mq-markets-032",
+      "category": "markets",
+      "text": "What does it mean when we say an event is “priced in”? If everyone expects the Fed to cut rates and the Fed does cut, how might markets react?"
+    },
+    {
+      "id": "mq-markets-033",
+      "category": "markets",
+      "text": "Suppose economic data comes in significantly stronger than expected. Walk me through the likely initial reaction in rates, equities, FX, and credit."
+    },
+    {
+      "id": "mq-markets-034",
+      "category": "markets",
+      "text": "What is currently the biggest theme or risk driving financial markets? What is your view, and which asset classes or trades would be most affected?"
+    },
+    {
+      "id": "mq-finance-035",
+      "category": "finance",
+      "text": "Explain what is NPV and IRR."
+    },
+    {
+      "id": "mq-finance-036",
+      "category": "finance",
+      "text": "Explain what is alpha and beta in finance?"
+    },
+    {
+      "id": "mq-finance-037",
+      "category": "finance",
+      "text": "What is sharpe ratio?"
+    },
+    {
+      "id": "mq-finance-038",
+      "category": "finance",
+      "text": "What is information ratio?"
+    },
+    {
+      "id": "mq-finance-039",
+      "category": "finance",
+      "text": "What is tracking error?"
+    },
+    {
+      "id": "mq-finance-040",
+      "category": "finance",
+      "text": "What is maximum drawdown?"
+    },
+    {
+      "id": "mq-finance-041",
+      "category": "finance",
+      "text": "Explain how correlation affects portfolio risk."
+    },
+    {
+      "id": "mq-finance-042",
+      "category": "finance",
+      "text": "Give me three models that value a company."
+    },
+    {
+      "id": "mq-finance-043",
+      "category": "finance",
+      "text": "What are the sources of revenue for bonds?"
+    },
+    {
+      "id": "mq-finance-044",
+      "category": "finance",
+      "text": "Explain the relationship between bond's yield and price."
+    },
+    {
+      "id": "mq-finance-045",
+      "category": "finance",
+      "text": "What is Macaulay duration and modified duration?"
+    },
+    {
+      "id": "mq-finance-046",
+      "category": "finance",
+      "text": "What is convexity?"
+    },
+    {
+      "id": "mq-finance-047",
+      "category": "finance",
+      "text": "What is a callable/puttable bond?"
+    },
+    {
+      "id": "mq-finance-048",
+      "category": "finance",
+      "text": "What is Yield-to-Maturity (YTM)?"
+    },
+    {
+      "id": "mq-finance-049",
+      "category": "finance",
+      "text": "What is DV01?"
+    },
+    {
+      "id": "mq-finance-050",
+      "category": "finance",
+      "text": "Which is more sensitive to interest rate change? A 2-year/10-year zero coupon bond?"
+    },
+    {
+      "id": "mq-finance-051",
+      "category": "finance",
+      "text": "Explain what is VaR and cVaR. What are the pros and cons of these 2 methods?"
+    },
+    {
+      "id": "mq-finance-052",
+      "category": "finance",
+      "text": "Explain three methods of calculating VaR."
+    },
+    {
+      "id": "mq-finance-053",
+      "category": "finance",
+      "text": "Explain how can I hedge counterparty default risk?"
+    },
+    {
+      "id": "mq-finance-054",
+      "category": "finance",
+      "text": "What is market risk, credit risk, liquidity risk, operational risk, FX risk?"
+    },
+    {
+      "id": "mq-finance-055",
+      "category": "finance",
+      "text": "What are the 3 lines of defense in risk management?"
+    },
+    {
+      "id": "mq-finance-056",
+      "category": "finance",
+      "text": "How can oil prices affect equities?"
+    },
+    {
+      "id": "mq-finance-057",
+      "category": "finance",
+      "text": "What typically happens when interest rates rise? Walk me through the impact across different asset classes, including equities, bonds, currencies, and commodities."
+    },
+    {
+      "id": "mq-finance-058",
+      "category": "finance",
+      "text": "If you are designing a stress testing scenario under current market conditions, what factors would you consider?"
+    },
+    {
+      "id": "mq-finance-059",
+      "category": "finance",
+      "text": "Why can diversification fail during a market crisis, and how would this affect VaR and Expected Shortfall?"
+    },
+    {
+      "id": "mq-finance-060",
+      "category": "finance",
+      "text": "Suppose interest rates rise sharply while credit spreads also widen. How would you separate the impact of interest-rate risk from credit-spread risk in a bond portfolio?"
+    },
+    {
+      "id": "mq-finance-061",
+      "category": "finance",
+      "text": "What is a vanilla call option? Why would we buy one?"
+    },
+    {
+      "id": "mq-finance-062",
+      "category": "finance",
+      "text": "What is the difference between European and American option?"
+    },
+    {
+      "id": "mq-finance-063",
+      "category": "finance",
+      "text": "What is the difference among in the money (ITM), at the money (ATM), and out of the money (OTM)?"
+    },
+    {
+      "id": "mq-finance-064",
+      "category": "finance",
+      "text": "What are the 4 main risk factors (Greeks) associated with owning an option? Explain each one."
+    },
+    {
+      "id": "mq-finance-065",
+      "category": "finance",
+      "text": "How does the delta of a vanilla call option change as the option is more in the money? What about when it's more out of the money?"
+    },
+    {
+      "id": "mq-finance-066",
+      "category": "finance",
+      "text": "How do you interpret a stock with a beta greater than 1 or a negative beta?"
+    },
+    {
+      "id": "mq-finance-067",
+      "category": "finance",
+      "text": "How would you price a European option?"
+    },
+    {
+      "id": "mq-finance-068",
+      "category": "finance",
+      "text": "What would you use to hedge against FX and how?"
+    },
+    {
+      "id": "mq-finance-069",
+      "category": "finance",
+      "text": "You own a 10-year bond with a duration of 8; interest rate increases by 50 bps. Approximately, how much do you lose or win (PnL in %)? How can you approximate the change in the price of the bonds more precisely?"
+    },
+    {
+      "id": "mq-finance-070",
+      "category": "finance",
+      "text": "If you’re a bond trader and you have a bond that is $100 with a duration of 8, but there is an interest rate increase of 50 bps. Do you want a bond that has a low convexity or high convexity?"
+    },
+    {
+      "id": "mq-finance-071",
+      "category": "finance",
+      "text": "What is the difference between historical volatility and implied volatility? Why might they differ?"
+    },
+    {
+      "id": "mq-finance-072",
+      "category": "finance",
+      "text": "Explain what is probability of default (PD), loss given default (LGD), exposure at default (EAD)?"
+    },
+    {
+      "id": "mq-finance-073",
+      "category": "finance",
+      "text": "If you have a portfolio with USD benchmark currency. Now you have 10M EUR outstanding position. How do you hedge it?"
+    },
+    {
+      "id": "mq-finance-074",
+      "category": "finance",
+      "text": "Which one is riskier, a fixed-rate bond or a floating-rate bond? How to hedge interest rate risk?"
+    },
+    {
+      "id": "mq-finance-075",
+      "category": "finance",
+      "text": "Why are futures commonly used for hedging? What are the advantages of using futures to hedge a portfolio, compared to options?"
+    },
+    {
+      "id": "mq-finance-076",
+      "category": "finance",
+      "text": "How are futures theoretically priced? What factors determine the fair value of a futures contract?"
+    },
+    {
+      "id": "mq-finance-077",
+      "category": "finance",
+      "text": "What is basis? What can cause the basis between spot and futures prices to deviate from its theoretical level, and what happens to the basis as the contract approaches expiration?"
+    },
+    {
+      "id": "mq-finance-078",
+      "category": "finance",
+      "text": "Suppose the fed failed to put a cap on HY bond, how does that affect the corporate credit spread?"
+    },
+    {
+      "id": "mq-finance-079",
+      "category": "finance",
+      "text": "Could commodity futures trade at a negative price? Why?"
+    },
+    {
+      "id": "mq-finance-080",
+      "category": "finance",
+      "text": "Suppose you own a 5-year fixed-rate bond with a 4% coupon. The relevant spot rates across the yield curve suddenly increase by 1%, while everything else remains unchanged. What happens to the value of the bond, and why? Would a 10-year bond with the same coupon be affected more or less?"
+    },
+    {
+      "id": "mq-finance-081",
+      "category": "finance",
+      "text": "You enter a 5-year interest-rate swap where you pay fixed at 4% and receive floating. At inception, the swap has zero value. One month later, market swap rates rise substantially to 5%. Has your swap gained or lost value? Explain the intuition without doing a full calculation."
+    },
+    {
+      "id": "mq-finance-082",
+      "category": "finance",
+      "text": "Suppose the 1-year interest rate in Canada is 4% and the 1-year U.S. interest rate is 2%. Assume USD/CAD spot is 1.35 CAD per USD. Without necessarily calculating the exact number, should the 1-year USD/CAD forward be above or below 1.35? Why? What would happen if the forward market did not reflect the interest-rate differential?"
+    },
+    {
+      "id": "mq-investments-083",
+      "category": "investments",
+      "text": "Why might two asset classes with the same expected return and the same volatility still have very different value within a portfolio?"
+    },
+    {
+      "id": "mq-investments-084",
+      "category": "investments",
+      "text": "Why do private-market investments typically require a higher expected return than comparable public-market investments?"
+    },
+    {
+      "id": "mq-investments-085",
+      "category": "investments",
+      "text": "Give me examples of criteria and characteristics that you would be looking for when searching for a public external manager."
+    },
+    {
+      "id": "mq-investments-086",
+      "category": "investments",
+      "text": "The CIO asks, “Is this portfolio well diversified?” How would you answer?"
+    },
+    {
+      "id": "mq-investments-087",
+      "category": "investments",
+      "text": "A portfolio is 60% equities and 40% bonds. Does that mean equities contribute 60% of the risk?"
+    },
+    {
+      "id": "mq-investments-088",
+      "category": "investments",
+      "text": "If a newly developed investment strategy performs well during testing, can it be incorporated directly into an existing portfolio? Why or why not? What validation, risk- management, governance, and approval steps should be completed first?"
+    },
+    {
+      "id": "mq-investments-089",
+      "category": "investments",
+      "text": "What is portfolio beta, and what does it tell you about a portfolio’s risk exposure? How would you hedge beta exposure?"
+    },
+    {
+      "id": "mq-investments-090",
+      "category": "investments",
+      "text": "Pitch a stock to me. What are the ratios you would like to show?"
+    },
+    {
+      "id": "mq-investments-091",
+      "category": "investments",
+      "text": "Pitch me an investment strategy. (Can be equity, rates, FX, derivative etc.)"
+    },
+    {
+      "id": "mq-investments-092",
+      "category": "investments",
+      "text": "What is total portfolio approach (TPA)? Explain in simple terms."
+    },
+    {
+      "id": "mq-investments-093",
+      "category": "investments",
+      "text": "Why might a pension fund or large foundation be more willing to accept this illiquidity than an individual investor?"
+    },
+    {
+      "id": "mq-investments-094",
+      "category": "investments",
+      "text": "What is a hedge fund? How is it different from a traditional long-only fund?"
+    },
+    {
+      "id": "mq-investments-095",
+      "category": "investments",
+      "text": "Suppose you find a fund manager was making profit, but start losing money after you invest. What are the possible reasons?"
+    },
+    {
+      "id": "mq-investments-096",
+      "category": "investments",
+      "text": "HOOPP is a “younger” plan, there are more people joining the plan, while OPTrust is an “older” plan, there are more people leaving the plan. Can you tell any difference in their strategies for the two pension funds?"
+    },
+    {
+      "id": "mq-investments-097",
+      "category": "investments",
+      "text": "How would you evaluate the performance of an external investment manager?"
+    },
+    {
+      "id": "mq-investments-098",
+      "category": "investments",
+      "text": "What is an alpha factor? How is it used in quantitative investment strategies and portfolio construction?"
+    },
+    {
+      "id": "mq-investments-099",
+      "category": "investments",
+      "text": "What risks would you be worried about for a low-volatility portfolio?"
+    },
+    {
+      "id": "mq-quant-100",
+      "category": "quant",
+      "text": "What is Monte Carlo and why do we use it?"
+    },
+    {
+      "id": "mq-quant-101",
+      "category": "quant",
+      "text": "What are the downsides of Monte Carlo? Are there alternatives for its use cases?"
+    },
+    {
+      "id": "mq-quant-102",
+      "category": "quant",
+      "text": "What is the convergence rate of Monte Carlo?"
+    },
+    {
+      "id": "mq-quant-103",
+      "category": "quant",
+      "text": "Explain how you would estimate the value of Pi using Monte Carlo."
+    },
+    {
+      "id": "mq-quant-104",
+      "category": "quant",
+      "text": "What is P measure and Q measure? Explain the difference between a P quant and Q quant"
+    },
+    {
+      "id": "mq-quant-105",
+      "category": "quant",
+      "text": "How would you approach working with a limited dataset?"
+    },
+    {
+      "id": "mq-quant-106",
+      "category": "quant",
+      "text": "Explain the concept of mean-variance optimization."
+    },
+    {
+      "id": "mq-quant-107",
+      "category": "quant",
+      "text": "If you find sharpe ratio = 3 on a quant strategy, what would you do?"
+    },
+    {
+      "id": "mq-quant-108",
+      "category": "quant",
+      "text": "What were to happen if your matrix of variables is non-singular."
+    },
+    {
+      "id": "mq-quant-109",
+      "category": "quant",
+      "text": "What is overfitting? How do you detect it in a backtest?"
+    },
+    {
+      "id": "mq-quant-110",
+      "category": "quant",
+      "text": "What are look-ahead bias and survivorship bias?"
+    },
+    {
+      "id": "mq-quant-111",
+      "category": "quant",
+      "text": "What is bias-variance tradeoff."
+    },
+    {
+      "id": "mq-quant-112",
+      "category": "quant",
+      "text": "What is stationarity, and why does it matter for financial time series?"
+    },
+    {
+      "id": "mq-quant-113",
+      "category": "quant",
+      "text": "How do you determine whether a trading signal has been decayed?"
+    },
+    {
+      "id": "mq-quant-114",
+      "category": "quant",
+      "text": "Describe what is put-call parity?"
+    },
+    {
+      "id": "mq-quant-115",
+      "category": "quant",
+      "text": "How is arbitrage actually conducted? Give at least 2 examples."
+    },
+    {
+      "id": "mq-quant-116",
+      "category": "quant",
+      "text": "If no arbitrage exists, then what must be true about any riskless portfolio? What is delta hedging, and how would you construct a delta-neutral portfolio?"
+    },
+    {
+      "id": "mq-quant-117",
+      "category": "quant",
+      "text": "When is an option likely to require more frequent delta-hedging adjustments: in the money, at the money, or out of the money? Why?"
+    },
+    {
+      "id": "mq-quant-118",
+      "category": "quant",
+      "text": "What is Black-Scholes model, and what are the assumptions?"
+    },
+    {
+      "id": "mq-quant-119",
+      "category": "quant",
+      "text": "What is Ito Lemma, and what role does it play in the derivation of the Black-Scholes PDE?"
+    },
+    {
+      "id": "mq-quant-120",
+      "category": "quant",
+      "text": "What are the key differences between a VIX index calculation (model-free implied volatility) and standard Black-Scholes implied volatility?"
+    },
+    {
+      "id": "mq-quant-121",
+      "category": "quant",
+      "text": "How to construct implied volatility surface?"
+    },
+    {
+      "id": "mq-quant-122",
+      "category": "quant",
+      "text": "Suppose you hold an in-the-money American option. Would you exercise it immediately or sell the option in the market? Why?"
+    },
+    {
+      "id": "mq-quant-123",
+      "category": "quant",
+      "text": "For two identical options (same strike, same maturity) on two different underlying assets with the same price, which is worth more? Why?"
+    },
+    {
+      "id": "mq-quant-124",
+      "category": "quant",
+      "text": "A borrower’s financial ratios have not changed much, but its CDS spread has widened significantly. What could explain the difference between the market signal and the fundamental credit model?"
+    },
+    {
+      "id": "mq-quant-125",
+      "category": "quant",
+      "text": "What happens to Gamma as an in-the-money option approaches maturity"
+    },
+    {
+      "id": "mq-quant-126",
+      "category": "quant",
+      "text": "A family has two children. You are told that at least one of them is a girl. What are the odds that the other child is a boy?"
+    },
+    {
+      "id": "mq-quant-127",
+      "category": "quant",
+      "text": "You develop a trading strategy and backtest it over 10 years. The strategy produces an average annual return of 12%, compared with 8% for the benchmark. Would you apply the strategy and what are the concerns?"
+    },
+    {
+      "id": "mq-quant-128",
+      "category": "quant",
+      "text": "A credit model’s AUC remains strong, but realized default rates are consistently higher than predicted. What does this tell you about the model, and how would you fix it?"
+    },
+    {
+      "id": "mq-quant-129",
+      "category": "quant",
+      "text": "Your risk model performs well in normal markets but severely underestimates losses during stress periods. How would you determine whether the problem comes from model assumptions, parameter estimation, or structural regime change?"
+    },
+    {
+      "id": "mq-quant-130",
+      "category": "quant",
+      "text": "What is a mean-reversion strategy? Can you walk me through how you would construct and evaluate one?"
+    },
+    {
+      "id": "mq-quant-131",
+      "category": "quant",
+      "text": "How do an option's delta and gamma behave when the option is in the money (ITM), at the money (ATM), or out of the money (OTM)?"
+    },
+    {
+      "id": "mq-quant-132",
+      "category": "quant",
+      "text": "Suppose you construct a bear put spread by buying a put option with a strike price of $110 for a premium of $12 and selling a put option with a strike price of $100 for a premium of $5. Both options have the same expiration date. What is the maximum profit of this strategy, and under what condition is it achieved?"
+    },
+    {
+      "id": "mq-quant-133",
+      "category": "quant",
+      "text": "In the context of investing a fund, what is beta? What is correlation? What is the relationship between beta and correlation?"
+    },
+    {
+      "id": "mq-quant-134",
+      "category": "quant",
+      "text": "What are the variance reduction method of Monte Carlo simulation?"
+    },
+    {
+      "id": "mq-quant-135",
+      "category": "quant",
+      "text": "What are the assumptions of linear regression model and Gauss-Markov model?"
+    },
+    {
+      "id": "mq-quant-136",
+      "category": "quant",
+      "text": "What are the methods to reduce variables in linear regression?"
+    },
+    {
+      "id": "mq-quant-137",
+      "category": "quant",
+      "text": "What is clustering? What are some common clustering methods, and how could clustering be used in finance?"
+    },
+    {
+      "id": "mq-quant-138",
+      "category": "quant",
+      "text": "What is backtesting, and how would you conduct a reliable backtest? If we developed a volatility-based alpha factor, how would you validate it and integrate it into an existing investment strategy or portfolio?"
+    },
+    {
+      "id": "mq-quant-139",
+      "category": "quant",
+      "text": "What are the advantages of LLM/model-based sentiment analysis compared with traditional dictionary-based sentiment analysis?"
+    },
+    {
+      "id": "mq-quant-140",
+      "category": "quant",
+      "text": "How can artificial intelligence be used to analyze market data and support investment decision-making?"
+    },
+    {
+      "id": "mq-quant-141",
+      "category": "quant",
+      "text": "What is the difference between supervised and unsupervised machine learning? Can you provide a practical example of each?"
+    },
+    {
+      "id": "mq-quant-142",
+      "category": "quant",
+      "text": "What is AI hallucination, and what measures would you take to minimize hallucinations when using AI in a financial or business environment?"
+    },
+    {
+      "id": "mq-quant-143",
+      "category": "quant",
+      "text": "Can you walk me through a traditional neural network model and explain how it is trained?"
+    },
+    {
+      "id": "mq-quant-144",
+      "category": "quant",
+      "text": "What does the “W” in AdamW stand for? How does AdamW differ from Adam, and why might you choose it over other optimizers?"
+    },
+    {
+      "id": "mq-quant-145",
+      "category": "quant",
+      "text": "Explain what is Brownian motion."
+    },
+    {
+      "id": "mq-quant-146",
+      "category": "quant",
+      "text": "Explain what is markov chain."
+    },
+    {
+      "id": "mq-quant-147",
+      "category": "quant",
+      "text": "Suppose you obtain sample correlations from a real, noisy dataset and find that the resulting correlation matrix has a negative eigenvalue. Why is this a problem?"
+    },
+    {
+      "id": "mq-quant-148",
+      "category": "quant",
+      "text": "Why might inverting a matrix be difficult in practice? Are there ways to get around this limitation?"
+    },
+    {
+      "id": "mq-quant-149",
+      "category": "quant",
+      "text": "Suppose you added a new variable to your predictive model and its R-squared went from 20% to 25%. Would you include the new variable in your model? Why or why not?"
+    },
+    {
+      "id": "mq-quant-150",
+      "category": "quant",
+      "text": "I propose a game where I flip a fair coin until either HH or HT occurs. If HH occurs, I pay you $5 and the game ends. If HT occurs, you pay me $1 and the game ends. What's the fair price for you to play this game?"
+    },
+    {
+      "id": "mq-quant-151",
+      "category": "quant",
+      "text": "What is PCA and why would you use it over keeping the original variables? Give an example of PCA for a portfolio manager."
+    },
+    {
+      "id": "mq-quant-152",
+      "category": "quant",
+      "text": "What are factor models and why are they used in practice? What about potential drawbacks?"
+    },
+    {
+      "id": "mq-quant-153",
+      "category": "quant",
+      "text": "What is the standard way to increase the Sharpe ratio of a portfolio? Why does it work?"
+    },
+    {
+      "id": "mq-quant-154",
+      "category": "quant",
+      "text": "If you invest with a market-neutral strategy, does that mean your portfolio is risk-free? Why or why not?"
+    },
+    {
+      "id": "mq-quant-155",
+      "category": "quant",
+      "text": "Suppose you found a signal that was profitable 55% of the time when investing long- term. Should you actually perform trades on it?"
+    },
+    {
+      "id": "mq-quant-156",
+      "category": "quant",
+      "text": "Suppose you flip a fair coin. What’s the expected time of flipping to get your first consecutive 2 head? Write pseudo code and explain the algorithm."
+    },
+    {
+      "id": "mq-coding-157",
+      "category": "coding",
+      "text": "What AI agent did you use before? What’s the pros and cons of codex?"
+    },
+    {
+      "id": "mq-coding-158",
+      "category": "coding",
+      "text": "What is Python object?"
+    },
+    {
+      "id": "mq-coding-159",
+      "category": "coding",
+      "text": "What is Github Pull Request?"
+    },
+    {
+      "id": "mq-coding-160",
+      "category": "coding",
+      "text": "How to deal with a slow-querying code in python?"
+    },
+    {
+      "id": "mq-coding-161",
+      "category": "coding",
+      "text": "What are the most effective ways to optimize a SQL query and improve its execution speed? How would you identify and resolve the cause of poor query performance?"
+    },
+    {
+      "id": "mq-coding-162",
+      "category": "coding",
+      "text": "What is mutable object in python?"
+    },
+    {
+      "id": "mq-coding-163",
+      "category": "coding",
+      "text": "What’s the difference between outer join, inner join, left join? If you use merge function in pandas without setting what kind of join, what is the default?"
+    },
+    {
+      "id": "mq-coding-164",
+      "category": "coding",
+      "text": "In this experience, how you analyze structured dataset. Any packages in python used?"
+    },
+    {
+      "id": "mq-coding-165",
+      "category": "coding",
+      "text": "What is the difference between .loc[] and .iloc[] in Pandas?"
+    },
+    {
+      "id": "mq-coding-166",
+      "category": "coding",
+      "text": "What is decorator in python?"
+    },
+    {
+      "id": "mq-coding-167",
+      "category": "coding",
+      "text": "How do you manage packages in python environment? How to let your co-worker replicate your python develop environment?"
+    },
+    {
+      "id": "mq-coding-168",
+      "category": "coding",
+      "text": "What is virtual function in C++?"
+    },
+    {
+      "id": "mq-coding-169",
+      "category": "coding",
+      "text": "What is vector, unordered map and list container in C++?"
+    },
+    {
+      "id": "mq-coding-170",
+      "category": "coding",
+      "text": "What is template in C++?"
+    },
+    {
+      "id": "mq-coding-171",
+      "category": "coding",
+      "text": "Could you give me an example of modern C++(C++17/C++20)?"
+    },
+    {
+      "id": "mq-coding-172",
+      "category": "coding",
+      "text": "Could you write a C++ function called print() which accepts any number of arguments of arbitrary types like python print() style?"
+    }
+  ],
+  "interviews": [
+    {
+      "id": "iq-aon-001",
+      "category": "behavioral",
+      "firm": "AON",
+      "role": "Intern, Client Consulting",
+      "round": "Round 1",
+      "text": "Do you have any experience with asset modelling, particularly in pricing or modelling mortgages, loans, or collateralized loan obligations (CLOs)?"
+    },
+    {
+      "id": "iq-aon-002",
+      "category": "finance",
+      "firm": "AON",
+      "role": "Intern, Client Consulting",
+      "round": "Round 1",
+      "text": "How would you price a bond using an interest rate curve?"
+    },
+    {
+      "id": "iq-aon-003",
+      "category": "finance",
+      "firm": "AON",
+      "role": "Intern, Client Consulting",
+      "round": "Round 1",
+      "text": "How would you approach differ if the bond had a floating interest rate rather than a fixed coupon rate?"
+    },
+    {
+      "id": "iq-aon-004",
+      "category": "finance",
+      "firm": "AON",
+      "role": "Intern, Client Consulting",
+      "round": "Round 1",
+      "text": "How would you assess the impact of changes in different parts of the yield curve on a bond price using key rate duration?"
+    },
+    {
+      "id": "iq-aon-005",
+      "category": "finance",
+      "firm": "AON",
+      "role": "Intern, Client Consulting",
+      "round": "Round 1",
+      "text": "Suppose you are given a spot rate curve. How would you derive the forward rates and use them to price a floating-rate bond?"
+    },
+    {
+      "id": "iq-aon-006",
+      "category": "finance",
+      "firm": "AON",
+      "role": "Intern, Client Consulting",
+      "round": "Round 1",
+      "text": "Follow-up: How would you calculate the floating interest rate for a future coupon period using the given spot rates?"
+    },
+    {
+      "id": "iq-aon-007",
+      "category": "behavioral",
+      "firm": "AON",
+      "role": "Intern, Client Consulting",
+      "round": "Round 1",
+      "text": "Do you know PathWise?"
+    },
+    {
+      "id": "iq-bmo-capital-markets-008",
+      "category": "behavioral",
+      "firm": "BMO Capital Markets",
+      "role": "Global Markets Analyst",
+      "round": "Round 1",
+      "text": "Resume and Behavioral questions"
+    },
+    {
+      "id": "iq-bmo-capital-markets-009",
+      "category": "finance",
+      "firm": "BMO Capital Markets",
+      "role": "Global Markets Analyst",
+      "round": "Round 1",
+      "text": "What’s the difference between a call and put option?"
+    },
+    {
+      "id": "iq-bmo-capital-markets-010",
+      "category": "quant",
+      "firm": "BMO Capital Markets",
+      "role": "Global Markets Analyst",
+      "round": "Round 1",
+      "text": "What is delta and what does it represent?"
+    },
+    {
+      "id": "iq-bmo-capital-markets-011",
+      "category": "quant",
+      "firm": "BMO Capital Markets",
+      "role": "Global Markets Analyst",
+      "round": "Round 1",
+      "text": "How can delta be interpreted as a measure of risk?"
+    },
+    {
+      "id": "iq-bmo-capital-markets-012",
+      "category": "quant",
+      "firm": "BMO Capital Markets",
+      "role": "Global Markets Analyst",
+      "round": "Round 1",
+      "text": "How would you hedge the delta exposure of an options portfolio?"
+    },
+    {
+      "id": "iq-bmo-capital-markets-013",
+      "category": "quant",
+      "firm": "BMO Capital Markets",
+      "role": "Global Markets Analyst",
+      "round": "Round 1",
+      "text": "How would you construct a delta-neutral portfolio?"
+    },
+    {
+      "id": "iq-bmo-capital-markets-014",
+      "category": "quant",
+      "firm": "BMO Capital Markets",
+      "role": "Global Markets Analyst",
+      "round": "Round 1",
+      "text": "What’s the benefit of a delta-neutral portfolio?"
+    },
+    {
+      "id": "iq-bmo-capital-markets-015",
+      "category": "quant",
+      "firm": "BMO Capital Markets",
+      "role": "Global Markets Analyst",
+      "round": "Round 1",
+      "text": "There is a box with three coins. Two are fair and one has Heads on both sides. You select a coin at random. What is the probability you select a head?"
+    },
+    {
+      "id": "iq-bmo-capital-markets-016",
+      "category": "quant",
+      "firm": "BMO Capital Markets",
+      "role": "Global Markets Analyst",
+      "round": "Round 1",
+      "text": "From the setup of the previous question; if you withdraw a head, what is the probability that you selected the biased coin?"
+    },
+    {
+      "id": "iq-bmo-capital-markets-017",
+      "category": "finance",
+      "firm": "BMO Capital Markets",
+      "role": "Global Markets Analyst",
+      "round": "Round 1",
+      "text": "How do you hedge against a long exposure to a corporation's bonds?"
+    },
+    {
+      "id": "iq-bmo-capital-markets-018",
+      "category": "finance",
+      "firm": "BMO Capital Markets",
+      "role": "Global Markets Analyst",
+      "round": "Round 1",
+      "text": "If you are selling puts, would you prefer a high-volatility or low-volatility environment?"
+    },
+    {
+      "id": "iq-bmo-capital-markets-019",
+      "category": "behavioral",
+      "firm": "BMO Capital Markets",
+      "role": "Global Markets Analyst",
+      "round": "Round 1",
+      "text": "You are responsible for planning an event for clients of the bank. 24 hours before the event, you realize the venue does not have space for all the clients scheduled to attend. How do you handle the situation?"
+    },
+    {
+      "id": "iq-bmo-global-asset-management-020",
+      "category": "behavioral",
+      "firm": "BMO Global Asset Management",
+      "role": "Quantitative Developer - Alpha Research Team",
+      "round": "Round 1",
+      "text": "Have you used any project management tools or methodologies? Please describe the tools and methodologies you have used and how you applied them to manage requirements, tasks, timelines, dependencies, risks, and stakeholders."
+    },
+    {
+      "id": "iq-bmo-global-asset-management-021",
+      "category": "investments",
+      "firm": "BMO Global Asset Management",
+      "role": "Quantitative Developer - Alpha Research Team",
+      "round": "Round 1",
+      "text": "What is an alpha factor? How is it used in quantitative investment strategies and portfolio construction?"
+    },
+    {
+      "id": "iq-bmo-global-asset-management-022",
+      "category": "finance",
+      "firm": "BMO Global Asset Management",
+      "role": "Quantitative Developer - Alpha Research Team",
+      "round": "Round 1",
+      "text": "If a newly developed investment strategy performs well during testing, can it be incorporated directly into an existing portfolio? Why or why not? What validation, risk management, governance, and approval steps should be completed first?"
+    },
+    {
+      "id": "iq-bmo-global-asset-management-023",
+      "category": "quant",
+      "firm": "BMO Global Asset Management",
+      "role": "Quantitative Developer - Alpha Research Team",
+      "round": "Round 1",
+      "text": "What is backtesting, and how would you conduct a reliable backtest? If we developed a volatility-based alpha factor, how would you validate it and integrate it into an existing investment strategy or portfolio?"
+    },
+    {
+      "id": "iq-bmo-global-asset-management-024",
+      "category": "coding",
+      "firm": "BMO Global Asset Management",
+      "role": "Quantitative Developer - Alpha Research Team",
+      "round": "Round 1",
+      "text": "What are the most effective ways to optimize a SQL query and improve its execution speed? How would you identify and resolve the cause of poor query performance?"
+    },
+    {
+      "id": "iq-bmo-global-asset-management-025",
+      "category": "coding",
+      "firm": "BMO Global Asset Management",
+      "role": "Quantitative Developer - Alpha Research Team",
+      "round": "Round 2",
+      "text": "What is the fundamental difference between multithreading and multiprocessing, and how do you decide which to use based on whether a task is I/O-bound or CPU- bound?"
+    },
+    {
+      "id": "iq-bmo-global-asset-management-026",
+      "category": "finance",
+      "firm": "BMO Global Asset Management",
+      "role": "Quantitative Developer - Alpha Research Team",
+      "round": "Round 2",
+      "text": "What is the difference between Net Present Value (NPV) and Internal Rate of Return (IRR), and why might a project with a lower IRR be financially superior to one with a higher IRR?"
+    },
+    {
+      "id": "iq-bmo-global-asset-management-027",
+      "category": "coding",
+      "firm": "BMO Global Asset Management",
+      "role": "Quantitative Developer - Alpha Research Team",
+      "round": "Round 2",
+      "text": "What do Beta and Alpha measure regarding systematic and excess risk in the Capital Asset Pricing Model (CAPM), and how are they calculated via OLS linear regression?"
+    },
+    {
+      "id": "iq-bmo-global-asset-management-028",
+      "category": "quant",
+      "firm": "BMO Global Asset Management",
+      "role": "Quantitative Developer - Alpha Research Team",
+      "round": "Round 2",
+      "text": "How does Markowitz Mean-Variance Optimization construct an efficient portfolio by balancing expected returns against asset covariance and portfolio variance?"
+    },
+    {
+      "id": "iq-bmo-global-asset-management-029",
+      "category": "coding",
+      "firm": "BMO Global Asset Management",
+      "role": "Quantitative Developer - Alpha Research Team",
+      "round": "Round 2",
+      "text": "Pandas (Live Coding): How do you implement a function in Pandas during a live coding task to merge asset returns and positions DataFrames and calculate daily equal-weighted portfolio returns?"
+    },
+    {
+      "id": "iq-bmo-global-asset-management-030",
+      "category": "coding",
+      "firm": "BMO Global Asset Management",
+      "role": "Quantitative Developer - Alpha Research Team",
+      "round": "Round 2",
+      "text": "SQL (Live Coding)"
+    },
+    {
+      "id": "iq-bmo-global-asset-management-031",
+      "category": "markets",
+      "firm": "BMO Global Asset Management",
+      "role": "Quantitative Investment Analyst Intern",
+      "round": "Round 1",
+      "text": "How can artificial intelligence be used to analyze market data and support investment decision-making?"
+    },
+    {
+      "id": "iq-bmo-global-asset-management-032",
+      "category": "quant",
+      "firm": "BMO Global Asset Management",
+      "role": "Quantitative Investment Analyst Intern",
+      "round": "Round 1",
+      "text": "What is the difference between supervised and unsupervised machine learning? Can you provide a practical example of each?"
+    },
+    {
+      "id": "iq-bmo-global-asset-management-033",
+      "category": "quant",
+      "firm": "BMO Global Asset Management",
+      "role": "Quantitative Investment Analyst Intern",
+      "round": "Round 1",
+      "text": "What is AI hallucination, and what measures would you take to minimize hallucinations when using AI in a financial or business environment?"
+    },
+    {
+      "id": "iq-cibc-capital-markets-034",
+      "category": "behavioral",
+      "firm": "CIBC Capital Markets",
+      "role": "Equity Research Associate",
+      "round": "Round 1",
+      "text": "All resume, background, cover letter, transcript related questions."
+    },
+    {
+      "id": "iq-cibc-capital-markets-035",
+      "category": "quant",
+      "firm": "CIBC Capital Markets",
+      "role": "Equity Research Associate",
+      "round": "Round 2",
+      "text": "Return calculations, time series analysis, linear regression, and derivatives."
+    },
+    {
+      "id": "iq-cibc-capital-markets-036",
+      "category": "finance",
+      "firm": "CIBC Capital Markets",
+      "role": "Equity Research Associate",
+      "round": "Round 2",
+      "text": "Investment strategies, including bull spreads, butterfly spreads, and other options strategies."
+    },
+    {
+      "id": "iq-cibc-capital-markets-037",
+      "category": "finance",
+      "firm": "CIBC Capital Markets",
+      "role": "Equity Research Associate",
+      "round": "Round 2",
+      "text": "How to conduct an investment research project and develop a strong research mindset."
+    },
+    {
+      "id": "iq-cibc-capital-markets-038",
+      "category": "finance",
+      "firm": "CIBC Capital Markets",
+      "role": "Equity Research Associate",
+      "round": "Round 2",
+      "text": "Mini research case: How would you invest your money to generate profits and how you know if a company is worth investing in? Explain your investment approach and reasoning. Lots of follow up questions depend on your answers. ."
+    },
+    {
+      "id": "iq-cibc-capital-markets-039",
+      "category": "quant",
+      "firm": "CIBC Capital Markets",
+      "role": "Equity Research Associate",
+      "round": "Round 2",
+      "text": "Market trends and recent movements, including Bitcoin and emerging financial products."
+    },
+    {
+      "id": "iq-cibc-capital-markets-040",
+      "category": "behavioral",
+      "firm": "CIBC Capital Markets",
+      "role": "Equity Research Associate",
+      "round": "Round 3 · 30 minutes",
+      "text": "Head of research will let you know what project they are doing and ask you to share your idea and understanding of it, whether you have related experience; how will you approach that. Also asked about your career path."
+    },
+    {
+      "id": "iq-cibc-capital-markets-041",
+      "category": "finance",
+      "firm": "CIBC Capital Markets",
+      "role": "Global Markets Associate – FICC Electronic Trading",
+      "round": "Round 1 - 2",
+      "text": "What’s the relationship between bond price and interest rates?"
+    },
+    {
+      "id": "iq-cibc-capital-markets-042",
+      "category": "finance",
+      "firm": "CIBC Capital Markets",
+      "role": "Global Markets Associate – FICC Electronic Trading",
+      "round": "Round 1 - 2",
+      "text": "How does bond price change when interest rates increase or decrease?"
+    },
+    {
+      "id": "iq-cibc-capital-markets-043",
+      "category": "finance",
+      "firm": "CIBC Capital Markets",
+      "role": "Global Markets Associate – FICC Electronic Trading",
+      "round": "Round 1 - 2",
+      "text": "What’s the difference between a fixed rate bond and a floating rate bond?"
+    },
+    {
+      "id": "iq-cibc-capital-markets-044",
+      "category": "finance",
+      "firm": "CIBC Capital Markets",
+      "role": "Global Markets Associate – FICC Electronic Trading",
+      "round": "Round 1 - 2",
+      "text": "Which has greater interest rate risk, a fixed-rate bond or a floating-rate bond? Why?"
+    },
+    {
+      "id": "iq-cortland-credit-045",
+      "category": "investments",
+      "firm": "Cortland Credit",
+      "role": "Quantitative Analyst",
+      "round": "Round 1",
+      "text": "How would you value a private loan without a market price?"
+    },
+    {
+      "id": "iq-cortland-credit-046",
+      "category": "coding",
+      "firm": "Cortland Credit",
+      "role": "Quantitative Analyst",
+      "round": "Round 1",
+      "text": "How familiar with OOP? (given a class definition and a main, asked to interpret the code)"
+    },
+    {
+      "id": "iq-cortland-credit-047",
+      "category": "finance",
+      "firm": "Cortland Credit",
+      "role": "Quantitative Analyst",
+      "round": "Round 1",
+      "text": "Familiarity with ML"
+    },
+    {
+      "id": "iq-cortland-credit-048",
+      "category": "behavioral",
+      "firm": "Cortland Credit",
+      "role": "Quantitative Analyst",
+      "round": "Round 1",
+      "text": "Where do you see yourself in 5 years"
+    },
+    {
+      "id": "iq-cortland-credit-049",
+      "category": "quant",
+      "firm": "Cortland Credit",
+      "role": "Quantitative Analyst",
+      "round": "Round 1",
+      "text": "How to use AI"
+    },
+    {
+      "id": "iq-cortland-credit-050",
+      "category": "behavioral",
+      "firm": "Cortland Credit",
+      "role": "Quantitative Analyst",
+      "round": "Round 1",
+      "text": "Tell me about yourself."
+    },
+    {
+      "id": "iq-cortland-credit-051",
+      "category": "finance",
+      "firm": "Cortland Credit",
+      "role": "Quantitative Analyst",
+      "round": "Round 1",
+      "text": "Explain your projects and work experience."
+    },
+    {
+      "id": "iq-deloitte-052",
+      "category": "quant",
+      "firm": "Deloitte",
+      "role": "Financial Engineering Intern",
+      "round": "Round 1",
+      "text": "How would you price an American Put option using Monte Carlo Methods"
+    },
+    {
+      "id": "iq-deloitte-053",
+      "category": "finance",
+      "firm": "Deloitte",
+      "role": "Financial Engineering Intern",
+      "round": "Round 1",
+      "text": "Explain why and when VaR came under scrutiny and what do people use now"
+    },
+    {
+      "id": "iq-deloitte-054",
+      "category": "finance",
+      "firm": "Deloitte",
+      "role": "Financial Engineering Intern",
+      "round": "Round 1",
+      "text": "Defend grades on your transcript"
+    },
+    {
+      "id": "iq-healthcare-of-ontario-pension-plan-hoopp-055",
+      "category": "behavioral",
+      "firm": "Healthcare of Ontario Pension Plan (HOOPP)",
+      "role": "Investment Analyst, Structured & Private Credit",
+      "round": "Round 1",
+      "text": "Do you have any experience working with financial trading products or instruments?"
+    },
+    {
+      "id": "iq-healthcare-of-ontario-pension-plan-hoopp-056",
+      "category": "finance",
+      "firm": "Healthcare of Ontario Pension Plan (HOOPP)",
+      "role": "Investment Analyst, Structured & Private Credit",
+      "round": "Round 1",
+      "text": "Suppose you have a 10-year bond with a current price of $100, an annual coupon rate of 5%, a yield to maturity (YTM) of 5%, and a modified duration of 8 years. If the YTM increases by 100 basis points, how would you estimate the bond's new price?"
+    },
+    {
+      "id": "iq-healthcare-of-ontario-pension-plan-hoopp-057",
+      "category": "finance",
+      "firm": "Healthcare of Ontario Pension Plan (HOOPP)",
+      "role": "Investment Analyst, Structured & Private Credit",
+      "round": "Round 1",
+      "text": "Suppose you have a 5-year fixed-rate bond with a 6% annual coupon rate, paid semi-annually. Under what circumstances would the bond trade at a premium, at par, or at a discount? Explain how each scenario relates to the bond's yield to maturity (YTM)."
+    },
+    {
+      "id": "iq-healthcare-of-ontario-pension-plan-hoopp-058",
+      "category": "finance",
+      "firm": "Healthcare of Ontario Pension Plan (HOOPP)",
+      "role": "Investment Analyst, Structured & Private Credit",
+      "round": "Round 1",
+      "text": "What's the relationship between bond price and yield rate?"
+    },
+    {
+      "id": "iq-healthcare-of-ontario-pension-plan-hoopp-059",
+      "category": "coding",
+      "firm": "Healthcare of Ontario Pension Plan (HOOPP)",
+      "role": "Investment Analyst, Structured & Private Credit",
+      "round": "Round 1",
+      "text": "Given a Python list number = [1, 2, 3, 4, 5, 6, 7, 8], how would you replace the third element with 100?"
+    },
+    {
+      "id": "iq-healthcare-of-ontario-pension-plan-hoopp-060",
+      "category": "finance",
+      "firm": "Healthcare of Ontario Pension Plan (HOOPP)",
+      "role": "Investment Analyst, Structured & Private Credit",
+      "round": "Round 1",
+      "text": "How would you estimate the total number of Uber rides taken in the United States per day?"
+    },
+    {
+      "id": "iq-investment-management-corporation-of-ontario-imco-061",
+      "category": "behavioral",
+      "firm": "Investment Management Corporation of Ontario (IMCO)",
+      "role": "Investment Risk Research Intern",
+      "round": "Round 1",
+      "text": "Describe yourself in 3 words?"
+    },
+    {
+      "id": "iq-investment-management-corporation-of-ontario-imco-062",
+      "category": "behavioral",
+      "firm": "Investment Management Corporation of Ontario (IMCO)",
+      "role": "Investment Risk Research Intern",
+      "round": "Round 1",
+      "text": "Tell me about a time when a team member challenged your results."
+    },
+    {
+      "id": "iq-investment-management-corporation-of-ontario-imco-063",
+      "category": "finance",
+      "firm": "Investment Management Corporation of Ontario (IMCO)",
+      "role": "Investment Risk Research Intern",
+      "round": "Round 1",
+      "text": "How do you use AI?"
+    },
+    {
+      "id": "iq-investment-management-corporation-of-ontario-imco-064",
+      "category": "coding",
+      "firm": "Investment Management Corporation of Ontario (IMCO)",
+      "role": "Investment Risk Research Intern",
+      "round": "Round 1",
+      "text": "Rate your proficiency in Python from 1-10."
+    },
+    {
+      "id": "iq-investment-management-corporation-of-ontario-imco-065",
+      "category": "coding",
+      "firm": "Investment Management Corporation of Ontario (IMCO)",
+      "role": "Investment Risk Research Intern",
+      "round": "Round 1",
+      "text": "Rate your proficiency in SQL from 1-10."
+    },
+    {
+      "id": "iq-investment-management-corporation-of-ontario-imco-066",
+      "category": "finance",
+      "firm": "Investment Management Corporation of Ontario (IMCO)",
+      "role": "Investment Risk Research Intern",
+      "round": "Round 1",
+      "text": "What is a left join?"
+    },
+    {
+      "id": "iq-investment-management-corporation-of-ontario-imco-067",
+      "category": "coding",
+      "firm": "Investment Management Corporation of Ontario (IMCO)",
+      "role": "Investment Risk Research Intern",
+      "round": "Round 1",
+      "text": "What Python packages do you use?"
+    },
+    {
+      "id": "iq-investment-management-corporation-of-ontario-imco-068",
+      "category": "finance",
+      "firm": "Investment Management Corporation of Ontario (IMCO)",
+      "role": "Investment Risk Research Intern",
+      "round": "Round 1",
+      "text": "How would you join 2 data sets?"
+    },
+    {
+      "id": "iq-investment-management-corporation-of-ontario-imco-069",
+      "category": "finance",
+      "firm": "Investment Management Corporation of Ontario (IMCO)",
+      "role": "Investment Risk Research Intern",
+      "round": "Round 1",
+      "text": "What is VaR?"
+    },
+    {
+      "id": "iq-investment-management-corporation-of-ontario-imco-070",
+      "category": "finance",
+      "firm": "Investment Management Corporation of Ontario (IMCO)",
+      "role": "Investment Risk Research Intern",
+      "round": "Round 1",
+      "text": "What risks do you have to consider when you have a foreign asset?"
+    },
+    {
+      "id": "iq-manulife-071",
+      "category": "behavioral",
+      "firm": "Manulife",
+      "role": "Quantitative Analyst",
+      "round": "Round 1 - HR interview",
+      "text": "Tell me about yourself."
+    },
+    {
+      "id": "iq-manulife-072",
+      "category": "behavioral",
+      "firm": "Manulife",
+      "role": "Quantitative Analyst",
+      "round": "Round 1 - HR interview",
+      "text": "Why are you interested in this role?"
+    },
+    {
+      "id": "iq-manulife-073",
+      "category": "finance",
+      "firm": "Manulife",
+      "role": "Quantitative Analyst",
+      "round": "Round 1 - HR interview",
+      "text": "Why Manulife?"
+    },
+    {
+      "id": "iq-manulife-074",
+      "category": "finance",
+      "firm": "Manulife",
+      "role": "Quantitative Analyst",
+      "round": "Round 1 - HR interview",
+      "text": "Other general questions related to work eligibility, availability, and employment requirements."
+    },
+    {
+      "id": "iq-manulife-075",
+      "category": "behavioral",
+      "firm": "Manulife",
+      "role": "Quantitative Analyst",
+      "round": "Round 2 - Hiring manager and director",
+      "text": "Tell me about yourself."
+    },
+    {
+      "id": "iq-manulife-076",
+      "category": "finance",
+      "firm": "Manulife",
+      "role": "Quantitative Analyst",
+      "round": "Round 2 - Hiring manager and director",
+      "text": "In-depth questions about previous work experience, projects, and technical responsibilities."
+    },
+    {
+      "id": "iq-manulife-077",
+      "category": "behavioral",
+      "firm": "Manulife",
+      "role": "Quantitative Analyst",
+      "round": "Round 2 - Hiring manager and director",
+      "text": "Detailed follow-up questions based on specific points on the resume."
+    },
+    {
+      "id": "iq-manulife-078",
+      "category": "behavioral",
+      "firm": "Manulife",
+      "role": "Quantitative Analyst",
+      "round": "Round 2 - Hiring manager and director",
+      "text": "Do you know how to price a bond?"
+    },
+    {
+      "id": "iq-manulife-079",
+      "category": "finance",
+      "firm": "Manulife",
+      "role": "Quantitative Analyst",
+      "round": "Round 2 - Hiring manager and director",
+      "text": "How does a bond price change when interest rates increase or decrease?"
+    },
+    {
+      "id": "iq-manulife-080",
+      "category": "finance",
+      "firm": "Manulife",
+      "role": "Quantitative Analyst",
+      "round": "Round 2 - Hiring manager and director",
+      "text": "Which bond would be more sensitive to interest rate changes: a 5-year bond or a 10-year bond? Why?"
+    },
+    {
+      "id": "iq-manulife-081",
+      "category": "coding",
+      "firm": "Manulife",
+      "role": "Quantitative Analyst",
+      "round": "Round 2 - Hiring manager and director",
+      "text": "Given a Python code snippet, explain what the output would be."
+    },
+    {
+      "id": "iq-manulife-082",
+      "category": "quant",
+      "firm": "Manulife",
+      "role": "Quantitative Analyst",
+      "round": "Round 2 - Hiring manager and director",
+      "text": "Follow-up: What conditions must be satisfied with matrix multiplication to be valid without raising an error?"
+    },
+    {
+      "id": "iq-manulife-083",
+      "category": "coding",
+      "firm": "Manulife",
+      "role": "Quantitative Analyst",
+      "round": "Round 2 - Hiring manager and director",
+      "text": "Follow-up: If you could use any Python tools, libraries, or built-in functions, what would be the simplest way to perform this operation?"
+    },
+    {
+      "id": "iq-manulife-084",
+      "category": "finance",
+      "firm": "Manulife",
+      "role": "Quantitative Analyst",
+      "round": "Round 2 - Hiring manager and director",
+      "text": "Explain a call option and its payoff; calculate the payoff for a given example."
+    },
+    {
+      "id": "iq-manulife-085",
+      "category": "coding",
+      "firm": "Manulife",
+      "role": "Quantitative Analyst",
+      "round": "Round 2 - Hiring manager and director",
+      "text": "Explain what a given code snippet does and what method it uses."
+    },
+    {
+      "id": "iq-national-bank-086",
+      "category": "behavioral",
+      "firm": "National Bank",
+      "role": "Credit Risk Analyst",
+      "round": "Round 1",
+      "text": "Describe your career path."
+    },
+    {
+      "id": "iq-national-bank-087",
+      "category": "finance",
+      "firm": "National Bank",
+      "role": "Credit Risk Analyst",
+      "round": "Round 1",
+      "text": "What are LGD, PD and EAD, and how are they calculated?"
+    },
+    {
+      "id": "iq-national-bank-088",
+      "category": "coding",
+      "firm": "National Bank",
+      "role": "Credit Risk Analyst",
+      "round": "Round 1",
+      "text": "Given a table of credit data, write code using SQL or SAS."
+    },
+    {
+      "id": "iq-national-bank-089",
+      "category": "behavioral",
+      "firm": "National Bank",
+      "role": "Credit Risk Analyst",
+      "round": "Round 1",
+      "text": "Explain the technical knowledge listed on your resume."
+    },
+    {
+      "id": "iq-national-bank-090",
+      "category": "finance",
+      "firm": "National Bank",
+      "role": "Credit Risk Analyst",
+      "round": "Round 1",
+      "text": "Describe a risk-related project you have completed."
+    },
+    {
+      "id": "iq-national-bank-091",
+      "category": "finance",
+      "firm": "National Bank",
+      "role": "Credit Risk Analyst",
+      "round": "Round 1",
+      "text": "A 10 × 10 × 10 cube is made of unit cubes and painted red on its outer surface. How many unit cubes are painted red?"
+    },
+    {
+      "id": "iq-omers-092",
+      "category": "finance",
+      "firm": "OMERS",
+      "role": "Liquidity Risk",
+      "round": "Round 1",
+      "text": "What is LCR?"
+    },
+    {
+      "id": "iq-omers-093",
+      "category": "finance",
+      "firm": "OMERS",
+      "role": "Liquidity Risk",
+      "round": "Round 1",
+      "text": "What is liquidity?"
+    },
+    {
+      "id": "iq-omers-094",
+      "category": "finance",
+      "firm": "OMERS",
+      "role": "Liquidity Risk",
+      "round": "Round 1",
+      "text": "What is leverage?"
+    },
+    {
+      "id": "iq-omers-095",
+      "category": "investments",
+      "firm": "OMERS",
+      "role": "Liquidity Risk",
+      "round": "Round 1",
+      "text": "Recent market news and how does it affect liquidity for pension funds?"
+    },
+    {
+      "id": "iq-omers-096",
+      "category": "finance",
+      "firm": "OMERS",
+      "role": "Liquidity Risk",
+      "round": "Round 1",
+      "text": "How does an increase in rate affect liquidity?"
+    },
+    {
+      "id": "iq-omers-097",
+      "category": "finance",
+      "firm": "OMERS",
+      "role": "Liquidity Risk",
+      "round": "Round 1",
+      "text": "How does margin call affects liquidity?"
+    },
+    {
+      "id": "iq-omers-098",
+      "category": "behavioral",
+      "firm": "OMERS",
+      "role": "Total Plan Investment Risk",
+      "round": "Round 1",
+      "text": "Tell me about yourself"
+    },
+    {
+      "id": "iq-omers-099",
+      "category": "finance",
+      "firm": "OMERS",
+      "role": "Total Plan Investment Risk",
+      "round": "Round 1",
+      "text": "What are the different ways of calculating VaR"
+    },
+    {
+      "id": "iq-omers-100",
+      "category": "behavioral",
+      "firm": "OMERS",
+      "role": "Total Plan Investment Risk",
+      "round": "Round 1",
+      "text": "What is the role of a risk team - to minimize risk? (no, making sure we are taking enough risk)"
+    },
+    {
+      "id": "iq-omers-101",
+      "category": "behavioral",
+      "firm": "OMERS",
+      "role": "Total Portfolio Management",
+      "round": "Round 1",
+      "text": "Resume related questions"
+    },
+    {
+      "id": "iq-omers-102",
+      "category": "finance",
+      "firm": "OMERS",
+      "role": "Total Portfolio Management",
+      "round": "Round 1",
+      "text": "How will you describe a technical concept to a non-technical audience?"
+    },
+    {
+      "id": "iq-omers-103",
+      "category": "finance",
+      "firm": "OMERS",
+      "role": "Total Portfolio Management",
+      "round": "Round 1",
+      "text": "Given two slides, find out potential mistakes made, and after that summarize the contents provided on the slides. (two minutes timed for each slide)"
+    },
+    {
+      "id": "iq-optrust-104",
+      "category": "behavioral",
+      "firm": "OPTrust",
+      "role": "Investment Analyst Intern - OCIO",
+      "round": "Round 1",
+      "text": "Walk me through your experience?"
+    },
+    {
+      "id": "iq-optrust-105",
+      "category": "behavioral",
+      "firm": "OPTrust",
+      "role": "Investment Analyst Intern - OCIO",
+      "round": "Round 1",
+      "text": "Why are you interested in this role?"
+    },
+    {
+      "id": "iq-optrust-106",
+      "category": "behavioral",
+      "firm": "OPTrust",
+      "role": "Investment Analyst Intern - OCIO",
+      "round": "Round 1",
+      "text": "What are some relevant experiences from your previous work and school projects that you think might be useful to this role? What do you think you can bring to the team, what type of skills you can bring to the team?"
+    },
+    {
+      "id": "iq-optrust-107",
+      "category": "finance",
+      "firm": "OPTrust",
+      "role": "Investment Analyst Intern - OCIO",
+      "round": "Round 1",
+      "text": "How would you usually explain/present a complicated subject to a client?"
+    },
+    {
+      "id": "iq-optrust-108",
+      "category": "markets",
+      "firm": "OPTrust",
+      "role": "Investment Analyst Intern - OCIO",
+      "round": "Round 1",
+      "text": "Public equities have performed exceptionally well over the past three years. What is your view on the current market environment? Do you think we are approaching a correction, or do you believe there is still room for equities to perform well from here?"
+    },
+    {
+      "id": "iq-optrust-109",
+      "category": "investments",
+      "firm": "OPTrust",
+      "role": "Investment Analyst Intern - OCIO",
+      "round": "Round 1",
+      "text": "If you were advising OPTrust on its public equity allocation today, how would you position the portfolio given the current market environment, and what would be the key factors behind your recommendation?"
+    },
+    {
+      "id": "iq-optrust-110",
+      "category": "quant",
+      "firm": "OPTrust",
+      "role": "Investment Analyst Intern - OCIO",
+      "round": "Round 1",
+      "text": "AI has been one of the major drivers of equity market performance recently. Do you think the AI theme still has room to run, or do you believe the market has become overly optimistic about its potential?"
+    },
+    {
+      "id": "iq-optrust-111",
+      "category": "quant",
+      "firm": "OPTrust",
+      "role": "Investment Analyst Intern - OCIO",
+      "round": "Round 1",
+      "text": "Do you view the current AI boom as a genuine technological transformation that can support sustained economic and earnings growth, or do you think we are seeing signs of a potential bubble?"
+    },
+    {
+      "id": "iq-optrust-112",
+      "category": "investments",
+      "firm": "OPTrust",
+      "role": "Investment Analyst Intern - OCIO",
+      "round": "Round 1",
+      "text": "How would you compare the current AI-driven market environment with the technology boom and bubble of the late 1990s and early 2000s? What do you think is fundamentally different today?"
+    },
+    {
+      "id": "iq-optrust-113",
+      "category": "investments",
+      "firm": "OPTrust",
+      "role": "Investment Analyst Intern - OCIO",
+      "round": "Round 1",
+      "text": "Inflation has remained above central bank targets for extended periods in recent years. Given that OPTrust’s pension liabilities are fully indexed to inflation, how would you think about increasing the portfolio’s inflation protection?"
+    },
+    {
+      "id": "iq-optrust-114",
+      "category": "investments",
+      "firm": "OPTrust",
+      "role": "Investment Analyst Intern - OCIO",
+      "round": "Round 1",
+      "text": "Which asset classes would you consider for hedging OPTrust’s inflation exposure?"
+    },
+    {
+      "id": "iq-optrust-115",
+      "category": "investments",
+      "firm": "OPTrust",
+      "role": "Investment Analyst Intern - OCIO",
+      "round": "Round 1",
+      "text": "Can you walk me through why the asset classes you mentioned provide protection against inflation? What is the economic mechanism that creates inflation sensitivity?"
+    },
+    {
+      "id": "iq-optrust-116",
+      "category": "coding",
+      "firm": "OPTrust",
+      "role": "Investment Analyst Intern - OCIO",
+      "round": "Round 1",
+      "text": "Inflation protection is not always perfect. What factors could weaken the relationship between an asset class and inflation? For example, why might real estate not always provide the level of inflation protection we would expect? In other words, what are some situations where real estate might not behave as an effective inflation hedge?”"
+    },
+    {
+      "id": "iq-optrust-117",
+      "category": "behavioral",
+      "firm": "OPTrust",
+      "role": "Investment Research Intern - External Strategies",
+      "round": "Round 1",
+      "text": "Behavioral and resume-based questions."
+    },
+    {
+      "id": "iq-optrust-118",
+      "category": "finance",
+      "firm": "OPTrust",
+      "role": "Investment Research Intern - External Strategies",
+      "round": "Round 1",
+      "text": "What is TPA?"
+    },
+    {
+      "id": "iq-optrust-119",
+      "category": "behavioral",
+      "firm": "OPTrust",
+      "role": "Investment Research Intern - External Strategies",
+      "round": "Round 1",
+      "text": "Explain your quantitative project listed in resume in simple terms, as if to your grandmother."
+    },
+    {
+      "id": "iq-optrust-120",
+      "category": "investments",
+      "firm": "OPTrust",
+      "role": "Investment Research Intern - External Strategies",
+      "round": "Round 1",
+      "text": "Suppose a fund manager was making a profit but starts losing money after you invest. What are the possible reasons?"
+    },
+    {
+      "id": "iq-optrust-121",
+      "category": "investments",
+      "firm": "OPTrust",
+      "role": "Investment Research Intern - External Strategies",
+      "round": "Round 1",
+      "text": "What are the factors you need to consider when selecting fund managers? What due diligence do you need to do?"
+    },
+    {
+      "id": "iq-optrust-122",
+      "category": "investments",
+      "firm": "OPTrust",
+      "role": "Investment Research Intern - External Strategies",
+      "round": "Round 1",
+      "text": "OPTrust is an older plan with more people leaving the plan, while some funds are younger with more people joining. How would investment strategies differ?"
+    },
+    {
+      "id": "iq-optrust-123",
+      "category": "behavioral",
+      "firm": "OPTrust",
+      "role": "Investment Research Intern - Systematic Strategies",
+      "round": "Round 1",
+      "text": "Questions about resume and background"
+    },
+    {
+      "id": "iq-optrust-124",
+      "category": "finance",
+      "firm": "OPTrust",
+      "role": "Investment Research Intern - Systematic Strategies",
+      "round": "Round 1",
+      "text": "Why switch to finance?"
+    },
+    {
+      "id": "iq-optrust-125",
+      "category": "behavioral",
+      "firm": "OPTrust",
+      "role": "Investment Research Intern - Systematic Strategies",
+      "round": "Round 1",
+      "text": "What can you bring to the team?"
+    },
+    {
+      "id": "iq-optrust-126",
+      "category": "finance",
+      "firm": "OPTrust",
+      "role": "Investment Research Intern - Systematic Strategies",
+      "round": "Round 1",
+      "text": "Questions about courses took at MMF."
+    },
+    {
+      "id": "iq-optrust-127",
+      "category": "quant",
+      "firm": "OPTrust",
+      "role": "Investment Research Intern - Systematic Strategies",
+      "round": "Round 1",
+      "text": "What is Black Scholes mode? What are the assumptions of BS model?"
+    },
+    {
+      "id": "iq-optrust-128",
+      "category": "quant",
+      "firm": "OPTrust",
+      "role": "Investment Research Intern - Systematic Strategies",
+      "round": "Round 1",
+      "text": "More questions about BS model"
+    },
+    {
+      "id": "iq-optrust-129",
+      "category": "investments",
+      "firm": "OPTrust",
+      "role": "Investment Research Intern - Systematic Strategies",
+      "round": "Round 1",
+      "text": "Asset allocation decision for high inflation case"
+    },
+    {
+      "id": "iq-optrust-130",
+      "category": "finance",
+      "firm": "OPTrust",
+      "role": "Investment Research Intern - Systematic Strategies",
+      "round": "Round 1",
+      "text": "Question about Pairs trade"
+    },
+    {
+      "id": "iq-optrust-131",
+      "category": "finance",
+      "firm": "OPTrust",
+      "role": "Investment Risk Intern",
+      "round": "Round 1",
+      "text": "What is VaR and what does it tell us and does not tell us?"
+    },
+    {
+      "id": "iq-optrust-132",
+      "category": "finance",
+      "firm": "OPTrust",
+      "role": "Investment Risk Intern",
+      "round": "Round 1",
+      "text": "Tell me one way to calculate VaR and its advantages and disadvantages."
+    },
+    {
+      "id": "iq-optrust-133",
+      "category": "finance",
+      "firm": "OPTrust",
+      "role": "Investment Risk Intern",
+      "round": "Round 1",
+      "text": "Is VaR additive or non-additive?"
+    },
+    {
+      "id": "iq-optrust-134",
+      "category": "behavioral",
+      "firm": "OPTrust",
+      "role": "Investment Risk Intern",
+      "round": "Round 1",
+      "text": "Do you know TPA?"
+    },
+    {
+      "id": "iq-optrust-135",
+      "category": "finance",
+      "firm": "OPTrust",
+      "role": "Investment Risk Intern",
+      "round": "Round 1",
+      "text": "Does a plain vanilla bond have positive or negative convexity?"
+    },
+    {
+      "id": "iq-optrust-136",
+      "category": "finance",
+      "firm": "OPTrust",
+      "role": "Investment Risk Intern",
+      "round": "Round 1",
+      "text": "You have an empty 3-litre jug and an empty 5-litre jug. Neither jug has any measurement markings. You have access to an unlimited supply of water and may fill, empty, or pour water between the two jugs. How can you measure exactly 4 litres of water?"
+    },
+    {
+      "id": "iq-optrust-137",
+      "category": "finance",
+      "firm": "OPTrust",
+      "role": "Investment Risk Intern",
+      "round": "Round 1",
+      "text": "Why do bond prices fall when yields rise?"
+    },
+    {
+      "id": "iq-optrust-138",
+      "category": "finance",
+      "firm": "OPTrust",
+      "role": "Investment Risk Intern",
+      "round": "Round 1",
+      "text": "Suppose GameStop's stock price drops from $30 to $20, but the price of its call option increases. Does this make sense? Why or why not?"
+    },
+    {
+      "id": "iq-ontario-teachers-pension-plan-otpp-139",
+      "category": "finance",
+      "firm": "Ontario Teachers' Pension Plan (OTPP)",
+      "role": "Total Fund Management - Global Trading",
+      "round": "Round 1",
+      "text": "Explain why your background and experience would be a good fit for this job."
+    },
+    {
+      "id": "iq-ontario-teachers-pension-plan-otpp-140",
+      "category": "behavioral",
+      "firm": "Ontario Teachers' Pension Plan (OTPP)",
+      "role": "Total Fund Management - Global Trading",
+      "round": "Round 1",
+      "text": "Why do you want to work with Ontario Teachers?"
+    },
+    {
+      "id": "iq-ontario-teachers-pension-plan-otpp-141",
+      "category": "finance",
+      "firm": "Ontario Teachers' Pension Plan (OTPP)",
+      "role": "Total Fund Management - Global Trading",
+      "round": "Round 1",
+      "text": "Why did you leave your job?"
+    },
+    {
+      "id": "iq-ontario-teachers-pension-plan-otpp-142",
+      "category": "markets",
+      "firm": "Ontario Teachers' Pension Plan (OTPP)",
+      "role": "Total Fund Management - Global Trading",
+      "round": "Round 1",
+      "text": "Tell me what is happening in the market. What interests you in markets?"
+    },
+    {
+      "id": "iq-ontario-teachers-pension-plan-otpp-143",
+      "category": "behavioral",
+      "firm": "Ontario Teachers' Pension Plan (OTPP)",
+      "role": "Total Fund Management - Global Trading",
+      "round": "Round 1",
+      "text": "Why this role in particular, why trading and the buy side?"
+    },
+    {
+      "id": "iq-ontario-teachers-pension-plan-otpp-144",
+      "category": "finance",
+      "firm": "Ontario Teachers' Pension Plan (OTPP)",
+      "role": "Total Fund Management - Global Trading",
+      "round": "Round 1",
+      "text": "What would you expect to be doing as an intern here?"
+    },
+    {
+      "id": "iq-ontario-teachers-pension-plan-otpp-145",
+      "category": "behavioral",
+      "firm": "Ontario Teachers' Pension Plan (OTPP)",
+      "role": "Total Fund Management - Global Trading",
+      "round": "Round 1",
+      "text": "How do you handle stress or tight deadlines?"
+    },
+    {
+      "id": "iq-ontario-teachers-pension-plan-otpp-146",
+      "category": "finance",
+      "firm": "Ontario Teachers' Pension Plan (OTPP)",
+      "role": "Quantitative Strategies & Research",
+      "round": "Round 1 - 3",
+      "text": "How do you measure the risk of an individual asset?"
+    },
+    {
+      "id": "iq-ontario-teachers-pension-plan-otpp-147",
+      "category": "finance",
+      "firm": "Ontario Teachers' Pension Plan (OTPP)",
+      "role": "Quantitative Strategies & Research",
+      "round": "Round 1 - 3",
+      "text": "Given multiple assets with different risk exposures, how would you calculate the overall risk of the portfolio? What are the key characteristics of portfolio risk?"
+    },
+    {
+      "id": "iq-ontario-teachers-pension-plan-otpp-148",
+      "category": "finance",
+      "firm": "Ontario Teachers' Pension Plan (OTPP)",
+      "role": "Quantitative Strategies & Research",
+      "round": "Round 1 - 3",
+      "text": "Is portfolio risk simply the weighted average of individual asset risks? Why or why not?"
+    },
+    {
+      "id": "iq-ontario-teachers-pension-plan-otpp-149",
+      "category": "quant",
+      "firm": "Ontario Teachers' Pension Plan (OTPP)",
+      "role": "Quantitative Strategies & Research",
+      "round": "Round 1 - 3",
+      "text": "How does correlation between assets affect overall portfolio risk?"
+    },
+    {
+      "id": "iq-ontario-teachers-pension-plan-otpp-150",
+      "category": "investments",
+      "firm": "Ontario Teachers' Pension Plan (OTPP)",
+      "role": "Quantitative Strategies & Research",
+      "round": "Round 1 - 3",
+      "text": "Why are interest rates important in portfolio management?"
+    },
+    {
+      "id": "iq-ontario-teachers-pension-plan-otpp-151",
+      "category": "finance",
+      "firm": "Ontario Teachers' Pension Plan (OTPP)",
+      "role": "Quantitative Strategies & Research",
+      "round": "Round 1 - 3",
+      "text": "How do changes in interest rates affect portfolio performance and risk?"
+    },
+    {
+      "id": "iq-ontario-teachers-pension-plan-otpp-152",
+      "category": "investments",
+      "firm": "Ontario Teachers' Pension Plan (OTPP)",
+      "role": "Quantitative Strategies & Research",
+      "round": "Round 1 - 3",
+      "text": "How would changes in monetary policy affect portfolio management decisions?"
+    },
+    {
+      "id": "iq-ontario-teachers-pension-plan-otpp-153",
+      "category": "finance",
+      "firm": "Ontario Teachers' Pension Plan (OTPP)",
+      "role": "Quantitative Strategies & Research",
+      "round": "Round 1 - 3",
+      "text": "How would you adjust portfolio risk exposures in response to changes in interest rates?"
+    },
+    {
+      "id": "iq-ontario-teachers-pension-plan-otpp-154",
+      "category": "quant",
+      "firm": "Ontario Teachers' Pension Plan (OTPP)",
+      "role": "Quantitative Strategies & Research",
+      "round": "Round 1 - 3",
+      "text": "Explain how linear regression works. What are the key assumptions?"
+    },
+    {
+      "id": "iq-ontario-teachers-pension-plan-otpp-155",
+      "category": "finance",
+      "firm": "Ontario Teachers' Pension Plan (OTPP)",
+      "role": "Quantitative Strategies & Research",
+      "round": "Round 1 - 3",
+      "text": "What is the AdamW optimizer? What does the “W” in AdamW stand for?"
+    },
+    {
+      "id": "iq-ontario-teachers-pension-plan-otpp-156",
+      "category": "finance",
+      "firm": "Ontario Teachers' Pension Plan (OTPP)",
+      "role": "Quantitative Strategies & Research",
+      "round": "Round 1 - 3",
+      "text": "What is the difference between Adam and AdamW?"
+    },
+    {
+      "id": "iq-ontario-teachers-pension-plan-otpp-157",
+      "category": "quant",
+      "firm": "Ontario Teachers' Pension Plan (OTPP)",
+      "role": "Quantitative Strategies & Research",
+      "round": "Round 1 - 3",
+      "text": "Explain how a decision tree works. Describe the structure and underlying mechanism of a tree-based machine learning model."
+    },
+    {
+      "id": "iq-ontario-teachers-pension-plan-otpp-158",
+      "category": "quant",
+      "firm": "Ontario Teachers' Pension Plan (OTPP)",
+      "role": "Quantitative Strategies & Research",
+      "round": "Round 1 - 3",
+      "text": "How does a multilayer neural network work?"
+    },
+    {
+      "id": "iq-ontario-teachers-pension-plan-otpp-159",
+      "category": "quant",
+      "firm": "Ontario Teachers' Pension Plan (OTPP)",
+      "role": "Quantitative Strategies & Research",
+      "round": "Round 1 - 3",
+      "text": "Walk me through the forward propagation process in a neural network."
+    },
+    {
+      "id": "iq-ontario-teachers-pension-plan-otpp-160",
+      "category": "finance",
+      "firm": "Ontario Teachers' Pension Plan (OTPP)",
+      "role": "Quantitative Strategies & Research",
+      "round": "Round 1 - 3",
+      "text": "Explain how backpropagation works."
+    },
+    {
+      "id": "iq-ontario-teachers-pension-plan-otpp-161",
+      "category": "quant",
+      "firm": "Ontario Teachers' Pension Plan (OTPP)",
+      "role": "Quantitative Strategies & Research",
+      "round": "Round 1 - 3",
+      "text": "Walk me through the entire training process of a neural network, from forward propagation to backpropagation and parameter updates."
+    },
+    {
+      "id": "iq-ontario-teachers-pension-plan-otpp-162",
+      "category": "finance",
+      "firm": "Ontario Teachers' Pension Plan (OTPP)",
+      "role": "Quantitative Strategies & Research",
+      "round": "Round 1 - 3",
+      "text": "What is TabNet? Explain the architecture and underlying mechanism of TabNet."
+    },
+    {
+      "id": "iq-ontario-teachers-pension-plan-otpp-163",
+      "category": "finance",
+      "firm": "Ontario Teachers' Pension Plan (OTPP)",
+      "role": "Quantitative Strategies & Research",
+      "round": "Round 1 - 3",
+      "text": "How does TabNet perform feature selection?"
+    },
+    {
+      "id": "iq-picton-investments-164",
+      "category": "behavioral",
+      "firm": "PICTON Investments",
+      "role": "Multi-Asset Strategy Intern",
+      "round": "Round 1 - 2",
+      "text": "Technical deep dives into resume skills and experience."
+    },
+    {
+      "id": "iq-picton-investments-165",
+      "category": "markets",
+      "firm": "PICTON Investments",
+      "role": "Multi-Asset Strategy Intern",
+      "round": "Round 1 - 2",
+      "text": "What are the types of macroeconomic indicators? Give examples of each."
+    },
+    {
+      "id": "iq-picton-investments-166",
+      "category": "finance",
+      "firm": "PICTON Investments",
+      "role": "Multi-Asset Strategy Intern",
+      "round": "Round 1 - 2",
+      "text": "Give examples of alternative data."
+    },
+    {
+      "id": "iq-picton-investments-167",
+      "category": "behavioral",
+      "firm": "PICTON Investments",
+      "role": "Multi-Asset Strategy Intern",
+      "round": "Round 1 - 2",
+      "text": "What different AI models do you know, and what are LLMs?"
+    },
+    {
+      "id": "iq-picton-investments-168",
+      "category": "behavioral",
+      "firm": "PICTON Investments",
+      "role": "Quantitative Research and Risk Intern",
+      "round": "Round 1 - 3",
+      "text": "Technical deep dives into the skills and experiences listed on your resume."
+    },
+    {
+      "id": "iq-picton-investments-169",
+      "category": "quant",
+      "firm": "PICTON Investments",
+      "role": "Quantitative Research and Risk Intern",
+      "round": "Round 1 - 3",
+      "text": "What are some metrics for LLM evaluation?"
+    },
+    {
+      "id": "iq-picton-investments-170",
+      "category": "quant",
+      "firm": "PICTON Investments",
+      "role": "Quantitative Research and Risk Intern",
+      "round": "Round 1 - 3",
+      "text": "Dice brainteaser: A player wins if rolling a 3 or higher on a standard six-sided die. (Full question not recorded.)"
+    },
+    {
+      "id": "iq-sagard-171",
+      "category": "behavioral",
+      "firm": "Sagard",
+      "role": "Investment Intern",
+      "round": "Round 1",
+      "text": "Why do you want to work here?"
+    },
+    {
+      "id": "iq-sagard-172",
+      "category": "finance",
+      "firm": "Sagard",
+      "role": "Investment Intern",
+      "round": "Round 1",
+      "text": "How would you value a start-up?"
+    },
+    {
+      "id": "iq-sagard-173",
+      "category": "behavioral",
+      "firm": "Sagard",
+      "role": "Investment Intern",
+      "round": "Round 1",
+      "text": "Tell me about one of our portfolio companies."
+    },
+    {
+      "id": "iq-sagard-174",
+      "category": "finance",
+      "firm": "Sagard",
+      "role": "Investment Intern",
+      "round": "Round 1",
+      "text": "How do you calculate unlevered free cash flow?"
+    },
+    {
+      "id": "iq-purpose-investments-175",
+      "category": "finance",
+      "firm": "Purpose Investments",
+      "role": "Quantitative Investing Intern",
+      "round": "Round 1",
+      "text": "How would you price a European option?"
+    },
+    {
+      "id": "iq-purpose-investments-176",
+      "category": "finance",
+      "firm": "Purpose Investments",
+      "role": "Quantitative Investing Intern",
+      "round": "Round 1",
+      "text": "Suppose you hold an in-the-money American option. Would you exercise it immediately or sell the options? Why?"
+    },
+    {
+      "id": "iq-purpose-investments-177",
+      "category": "quant",
+      "firm": "Purpose Investments",
+      "role": "Quantitative Investing Intern",
+      "round": "Round 1",
+      "text": "What are the main option Greeks, and what does each of them measure?"
+    },
+    {
+      "id": "iq-purpose-investments-178",
+      "category": "quant",
+      "firm": "Purpose Investments",
+      "role": "Quantitative Investing Intern",
+      "round": "Round 1",
+      "text": "How do an option's delta and gamma behave when the option is in the money (ITM), at the money (ATM), or out of the money (OTM)?"
+    },
+    {
+      "id": "iq-purpose-investments-179",
+      "category": "quant",
+      "firm": "Purpose Investments",
+      "role": "Quantitative Investing Intern",
+      "round": "Round 1",
+      "text": "What is delta hedging, and how would you construct a delta-neutral portfolio?"
+    },
+    {
+      "id": "iq-purpose-investments-180",
+      "category": "quant",
+      "firm": "Purpose Investments",
+      "role": "Quantitative Investing Intern",
+      "round": "Round 1",
+      "text": "When is an option likely to require more frequent delta-hedging adjustments: in the money, at the money, or out of the money? Why?"
+    },
+    {
+      "id": "iq-purpose-investments-181",
+      "category": "finance",
+      "firm": "Purpose Investments",
+      "role": "Quantitative Investing Intern",
+      "round": "Round 1",
+      "text": "Suppose you construct a bear put spread by buying a put option with a strike price of $110 for a premium of $12 and selling a put option with a strike price of $100 for a premium of $5. Both options have the same expiration date. What is the maximum profit of this strategy, and under what condition is it achieved?"
+    },
+    {
+      "id": "iq-purpose-investments-182",
+      "category": "behavioral",
+      "firm": "Purpose Investments",
+      "role": "Quantitative Investing Intern",
+      "round": "Round 1",
+      "text": "Tell me about yourself and why you are interested in the role."
+    },
+    {
+      "id": "iq-purpose-investments-183",
+      "category": "finance",
+      "firm": "Purpose Investments",
+      "role": "Quantitative Investing Intern",
+      "round": "Round 1",
+      "text": "Buy one put with strike 40 and sell one put with strike 30. When is the trade most profitable?"
+    },
+    {
+      "id": "iq-purpose-investments-184",
+      "category": "quant",
+      "firm": "Purpose Investments",
+      "role": "Quantitative Investing Intern",
+      "round": "Round 1",
+      "text": "If you are a portfolio manager, how would you leverage AI to use available information more efficiently?"
+    },
+    {
+      "id": "iq-purpose-investments-185",
+      "category": "coding",
+      "firm": "Purpose Investments",
+      "role": "Quantitative Investing Intern",
+      "round": "Round 1",
+      "text": "Describe your Python experience."
+    },
+    {
+      "id": "iq-pwc-186",
+      "category": "behavioral",
+      "firm": "PwC",
+      "role": "Credit & AI",
+      "round": "Round 1",
+      "text": "Tell me about a time you used AI"
+    },
+    {
+      "id": "iq-pwc-187",
+      "category": "behavioral",
+      "firm": "PwC",
+      "role": "Credit & AI",
+      "round": "Round 1",
+      "text": "Tell me about a time you overcame an obstacle"
+    },
+    {
+      "id": "iq-pwc-188",
+      "category": "behavioral",
+      "firm": "PwC",
+      "role": "Credit & AI",
+      "round": "Round 1",
+      "text": "Tell me about a time you received critical feedback"
+    },
+    {
+      "id": "iq-pwc-189",
+      "category": "finance",
+      "firm": "PwC",
+      "role": "Credit & AI",
+      "round": "Round 1",
+      "text": "Explain a project you used NLP"
+    },
+    {
+      "id": "iq-pwc-190",
+      "category": "markets",
+      "firm": "PwC",
+      "role": "Credit & AI",
+      "round": "Round 1",
+      "text": "Recent market news?"
+    },
+    {
+      "id": "iq-pwc-191",
+      "category": "quant",
+      "firm": "PwC",
+      "role": "FRM, Valuation",
+      "round": "Round 1",
+      "text": "What is the purpose and main assumptions of the Black-Scholes model, and how do the core Greeks measure an option's sensitivity to different risk factors?"
+    },
+    {
+      "id": "iq-pwc-192",
+      "category": "finance",
+      "firm": "PwC",
+      "role": "FRM, Valuation",
+      "round": "Round 1",
+      "text": "How do you price a bond using discounted cash flows, and how is the discount rate adjusted to incorporate credit risk for corporate issuers?"
+    },
+    {
+      "id": "iq-pwc-193",
+      "category": "finance",
+      "firm": "PwC",
+      "role": "FRM, Valuation",
+      "round": "Round 1",
+      "text": "What is the fundamental difference between real-world (physical) and risk-neutral probabilities, and when should each measure be used?"
+    },
+    {
+      "id": "iq-pwc-194",
+      "category": "quant",
+      "firm": "PwC",
+      "role": "FRM, Valuation",
+      "round": "Round 1",
+      "text": "How does a Monte Carlo simulation work, and what are the essential steps to price a financial derivative using this technique?"
+    },
+    {
+      "id": "iq-pwc-195",
+      "category": "behavioral",
+      "firm": "PwC",
+      "role": "FRM, Valuation",
+      "round": "Round 1",
+      "text": "Where do you see your career heading in the next five years, and how does this trajectory align with your long-term professional goals?"
+    },
+    {
+      "id": "iq-pwc-196",
+      "category": "behavioral",
+      "firm": "PwC",
+      "role": "FRM, Valuation",
+      "round": "Round 1",
+      "text": "What drives your interest in Financial Risk Management, and why are you specifically targeting this quantitative modeling and risk consulting role?"
+    },
+    {
+      "id": "iq-pwc-197",
+      "category": "quant",
+      "firm": "PwC",
+      "role": "FRM, Valuation",
+      "round": "Round 1",
+      "text": "How do you leverage AI tools in your personal life or academic work while maintaining critical thinking and sound judgment?"
+    },
+    {
+      "id": "iq-pwc-198",
+      "category": "quant",
+      "firm": "PwC",
+      "role": "FRM, Valuation",
+      "round": "Round 1",
+      "text": "How will AI shape the future of productivity, quantitative modeling, and the growing importance of human oversight and model governance?"
+    },
+    {
+      "id": "iq-pwc-199",
+      "category": "finance",
+      "firm": "PwC",
+      "role": "FRM, Valuation",
+      "round": "Round 2",
+      "text": "What is VaR?"
+    },
+    {
+      "id": "iq-pwc-200",
+      "category": "quant",
+      "firm": "PwC",
+      "role": "FRM, Valuation",
+      "round": "Round 2",
+      "text": "How would you implement Monte Carlo methods?"
+    },
+    {
+      "id": "iq-pwc-201",
+      "category": "quant",
+      "firm": "PwC",
+      "role": "FRM, Valuation",
+      "round": "Round 2",
+      "text": "Explain the Black-Scholes equation."
+    },
+    {
+      "id": "iq-pwc-202",
+      "category": "quant",
+      "firm": "PwC",
+      "role": "FRM, Valuation",
+      "round": "Round 2",
+      "text": "What are the Greeks?"
+    },
+    {
+      "id": "iq-pwc-203",
+      "category": "coding",
+      "firm": "PwC",
+      "role": "FRM, Valuation",
+      "round": "Round 2",
+      "text": "What is your coding experience and which languages do you use?"
+    },
+    {
+      "id": "iq-pwc-204",
+      "category": "behavioral",
+      "firm": "PwC",
+      "role": "FRM, Valuation",
+      "round": "Round 2",
+      "text": "Where do you see your career in five years?"
+    },
+    {
+      "id": "iq-pwc-205",
+      "category": "finance",
+      "firm": "PwC",
+      "role": "FRM, Valuation",
+      "round": "Round 2",
+      "text": "What would you do if a colleague accidentally disclosed confidential information to an unauthorized person?"
+    },
+    {
+      "id": "iq-pwc-206",
+      "category": "finance",
+      "firm": "PwC",
+      "role": "FRM, Valuation",
+      "round": "Round 2",
+      "text": "What is the difference between American and European options?"
+    },
+    {
+      "id": "iq-pwc-207",
+      "category": "finance",
+      "firm": "PwC",
+      "role": "FRM, Valuation",
+      "round": "Round 2",
+      "text": "How would you price American options?"
+    },
+    {
+      "id": "iq-pwc-208",
+      "category": "finance",
+      "firm": "PwC",
+      "role": "FRM, Valuation",
+      "round": "Round 2",
+      "text": "What are some methods to price European options?"
+    },
+    {
+      "id": "iq-rbc-209",
+      "category": "finance",
+      "firm": "RBC",
+      "role": "Business Analyst",
+      "round": "Round 1",
+      "text": "What is the difference between supervised vs unsupervised learning?"
+    },
+    {
+      "id": "iq-rbc-210",
+      "category": "quant",
+      "firm": "RBC",
+      "role": "Business Analyst",
+      "round": "Round 1",
+      "text": "How to use an AI agent?"
+    },
+    {
+      "id": "iq-rbc-211",
+      "category": "quant",
+      "firm": "RBC",
+      "role": "Business Analyst",
+      "round": "Round 1",
+      "text": "What are skills and MCP mean in the AI agent?"
+    },
+    {
+      "id": "iq-rbc-212",
+      "category": "behavioral",
+      "firm": "RBC",
+      "role": "Business Analyst",
+      "round": "Round 1",
+      "text": "What is your biggest strength and weakness?"
+    },
+    {
+      "id": "iq-rbc-213",
+      "category": "quant",
+      "firm": "RBC",
+      "role": "Credit Modeling & Methodology Analyst",
+      "round": "Round 1",
+      "text": "Tell me a time you develop or validate a model"
+    },
+    {
+      "id": "iq-rbc-214",
+      "category": "coding",
+      "firm": "RBC",
+      "role": "Credit Modeling & Methodology Analyst",
+      "round": "Round 1",
+      "text": "Do you have any Github experience"
+    },
+    {
+      "id": "iq-rbc-215",
+      "category": "coding",
+      "firm": "RBC",
+      "role": "Credit Modeling & Methodology Analyst",
+      "round": "Round 1",
+      "text": "What is a Python object?"
+    },
+    {
+      "id": "iq-rbc-216",
+      "category": "behavioral",
+      "firm": "RBC",
+      "role": "Market and Counterparty Credit Risk - Strategic Delivery",
+      "round": "Round 1",
+      "text": "Resume-based questions and detailed discussion of past experiences."
+    },
+    {
+      "id": "iq-rbc-217",
+      "category": "finance",
+      "firm": "RBC",
+      "role": "MCCR Policy AI Applications Intern",
+      "round": "Round 2",
+      "text": "Were you familiar with credit-related concepts before applying for this position?"
+    },
+    {
+      "id": "iq-rbc-218",
+      "category": "quant",
+      "firm": "RBC",
+      "role": "MCCR Policy AI Applications Intern",
+      "round": "Round 2",
+      "text": "Can you give an example of how AI could improve the credit assessment process?"
+    },
+    {
+      "id": "iq-rbc-219",
+      "category": "quant",
+      "firm": "RBC",
+      "role": "MCCR Policy AI Applications Intern",
+      "round": "Round 2",
+      "text": "What challenges or risks do you think might arise when using AI in credit decision- making?"
+    },
+    {
+      "id": "iq-rbc-220",
+      "category": "behavioral",
+      "firm": "RBC",
+      "role": "Model Risk",
+      "round": "Round 1",
+      "text": "Tell me about yourself"
+    },
+    {
+      "id": "iq-rbc-221",
+      "category": "finance",
+      "firm": "RBC",
+      "role": "Model Risk",
+      "round": "Round 1",
+      "text": "What’s your understanding of this role?"
+    },
+    {
+      "id": "iq-rbc-222",
+      "category": "finance",
+      "firm": "RBC",
+      "role": "Model Risk",
+      "round": "Round 1",
+      "text": "What is VaR?"
+    },
+    {
+      "id": "iq-rbc-223",
+      "category": "behavioral",
+      "firm": "RBC",
+      "role": "Model Risk",
+      "round": "Round 1",
+      "text": "tell me about the time you made a mistake and how you handled it"
+    },
+    {
+      "id": "iq-rbc-224",
+      "category": "finance",
+      "firm": "RBC",
+      "role": "Quant Risk",
+      "round": "Round 1",
+      "text": "How do you price a bond?"
+    },
+    {
+      "id": "iq-rbc-225",
+      "category": "finance",
+      "firm": "RBC",
+      "role": "Quant Risk",
+      "round": "Round 1",
+      "text": "Why might one bond offer a higher yield than another?"
+    },
+    {
+      "id": "iq-rbc-226",
+      "category": "finance",
+      "firm": "RBC",
+      "role": "Quant Risk",
+      "round": "Round 1",
+      "text": "How do you construct a zero-coupon yield curve?"
+    },
+    {
+      "id": "iq-rbc-227",
+      "category": "quant",
+      "firm": "RBC",
+      "role": "Quant Risk",
+      "round": "Round 1",
+      "text": "When modelling interest rates, how do you determine whether the rates produced by the model are accurate?"
+    },
+    {
+      "id": "iq-rbc-228",
+      "category": "quant",
+      "firm": "RBC",
+      "role": "Quant Risk",
+      "round": "Round 1",
+      "text": "What are the assumptions of the Black-Scholes model?"
+    },
+    {
+      "id": "iq-rbc-229",
+      "category": "quant",
+      "firm": "RBC",
+      "role": "Quant Risk",
+      "round": "Round 1",
+      "text": "Explain delta-gamma hedging."
+    },
+    {
+      "id": "iq-rbc-230",
+      "category": "markets",
+      "firm": "RBC",
+      "role": "Quant Risk",
+      "round": "Round 1",
+      "text": "Discuss any recent market news or FX-rate developments."
+    },
+    {
+      "id": "iq-rbc-231",
+      "category": "quant",
+      "firm": "RBC",
+      "role": "Quant Risk",
+      "round": "Round 1",
+      "text": "What is Geometric Brownian Motion (GBM)?"
+    },
+    {
+      "id": "iq-rbc-232",
+      "category": "finance",
+      "firm": "RBC",
+      "role": "Quant Risk",
+      "round": "Round 1",
+      "text": "What are some common methods to calculate VaR?"
+    },
+    {
+      "id": "iq-rbc-233",
+      "category": "finance",
+      "firm": "RBC",
+      "role": "Quant Risk",
+      "round": "Round 1",
+      "text": "How would you handle missing data in a dataset?"
+    },
+    {
+      "id": "iq-rbc-234",
+      "category": "coding",
+      "firm": "RBC",
+      "role": "Quant Risk",
+      "round": "Round 1",
+      "text": "How would you rate your Python skills?"
+    },
+    {
+      "id": "iq-rbc-235",
+      "category": "coding",
+      "firm": "RBC",
+      "role": "Quant Risk",
+      "round": "Round 1",
+      "text": "Given a Python function and its inputs, describe or write its outputs."
+    },
+    {
+      "id": "iq-rbc-236",
+      "category": "quant",
+      "firm": "RBC",
+      "role": "Quant Risk",
+      "round": "Round 1",
+      "text": "What are the Greeks?"
+    },
+    {
+      "id": "iq-rbc-237",
+      "category": "behavioral",
+      "firm": "RBC",
+      "role": "Quant Risk",
+      "round": "Round 1",
+      "text": "Do you know about Monte Carlo simulation?"
+    },
+    {
+      "id": "iq-rbc-238",
+      "category": "behavioral",
+      "firm": "RBC",
+      "role": "Quant Risk",
+      "round": "Round 1",
+      "text": "What kind of feedback did you receive from managers during previous co-op experiences?"
+    },
+    {
+      "id": "iq-rbc-239",
+      "category": "behavioral",
+      "firm": "RBC",
+      "role": "Quant Risk",
+      "round": "Round 1",
+      "text": "What is your biggest weakness?"
+    },
+    {
+      "id": "iq-rbc-240",
+      "category": "finance",
+      "firm": "RBC",
+      "role": "Quant Risk",
+      "round": "Round 1",
+      "text": "How would you handle discovering a mistake in your work on the day the task is due?"
+    },
+    {
+      "id": "iq-rbc-241",
+      "category": "finance",
+      "firm": "RBC",
+      "role": "Quant Risk",
+      "round": "Round 1",
+      "text": "Why might two bonds with identical characteristics, but different issuers trade at different prices?"
+    },
+    {
+      "id": "iq-rbc-242",
+      "category": "markets",
+      "firm": "RBC",
+      "role": "Quant Risk",
+      "round": "Round 1",
+      "text": "How do changes in Federal Reserve interest rate policy affect foreign exchange rates?"
+    },
+    {
+      "id": "iq-rbc-243",
+      "category": "finance",
+      "firm": "RBC",
+      "role": "ECCO Data Intern",
+      "round": "Round 1",
+      "text": "How would you decide which visualization to use?"
+    },
+    {
+      "id": "iq-rbc-244",
+      "category": "finance",
+      "firm": "RBC",
+      "role": "ECCO Data Intern",
+      "round": "Round 1",
+      "text": "How do you investigate unusual patterns during work?"
+    },
+    {
+      "id": "iq-rbc-245",
+      "category": "finance",
+      "firm": "RBC",
+      "role": "ECCO Data Intern",
+      "round": "Round 1",
+      "text": "How do you turn raw data into something that management can actually use?"
+    },
+    {
+      "id": "iq-rbc-246",
+      "category": "finance",
+      "firm": "RBC",
+      "role": "ECCO Data Intern",
+      "round": "Round 1",
+      "text": "If you received a new dataset you’ve never seen before, what steps would you take before analyzing it?"
+    },
+    {
+      "id": "iq-rbc-247",
+      "category": "finance",
+      "firm": "RBC",
+      "role": "ECCO Data Intern",
+      "round": "Round 1",
+      "text": "How do you deal with missing values? Outliers?"
+    },
+    {
+      "id": "iq-rbc-248",
+      "category": "behavioral",
+      "firm": "RBC",
+      "role": "AI & stress testing",
+      "round": "Round 1",
+      "text": "Tell me about yourself."
+    },
+    {
+      "id": "iq-rbc-249",
+      "category": "behavioral",
+      "firm": "RBC",
+      "role": "AI & stress testing",
+      "round": "Round 1",
+      "text": "Resume-based questions."
+    },
+    {
+      "id": "iq-rbc-250",
+      "category": "finance",
+      "firm": "RBC",
+      "role": "AI & stress testing",
+      "round": "Round 1",
+      "text": "How do you use AI?"
+    },
+    {
+      "id": "iq-rbc-251",
+      "category": "behavioral",
+      "firm": "RBC",
+      "role": "ALM Risk Data & Automation Analyst",
+      "round": "Round 1",
+      "text": "Tell me about yourself."
+    },
+    {
+      "id": "iq-rbc-252",
+      "category": "behavioral",
+      "firm": "RBC",
+      "role": "ALM Risk Data & Automation Analyst",
+      "round": "Round 1",
+      "text": "Resume-based questions."
+    },
+    {
+      "id": "iq-rbc-253",
+      "category": "finance",
+      "firm": "RBC",
+      "role": "ALM Risk Data & Automation Analyst",
+      "round": "Round 1",
+      "text": "How do you use AI?"
+    },
+    {
+      "id": "iq-rbc-254",
+      "category": "finance",
+      "firm": "RBC",
+      "role": "ALM Risk Data & Automation Analyst",
+      "round": "Round 1",
+      "text": "How do you clean data?"
+    },
+    {
+      "id": "iq-rbc-255",
+      "category": "finance",
+      "firm": "RBC",
+      "role": "ALM Risk Data & Automation Analyst",
+      "round": "Round 1",
+      "text": "What programming languages do you use?"
+    },
+    {
+      "id": "iq-rbc-256",
+      "category": "coding",
+      "firm": "RBC",
+      "role": "ALM Risk Data & Automation Analyst",
+      "round": "Round 1",
+      "text": "What is left join in SQL?"
+    },
+    {
+      "id": "iq-rbc-257",
+      "category": "coding",
+      "firm": "RBC",
+      "role": "ALM Risk Data & Automation Analyst",
+      "round": "Round 1",
+      "text": "Live coding: two Python questions (one one-liner and one more complex) and one simple SQL question; exact prompts not recorded."
+    },
+    {
+      "id": "iq-rbc-258",
+      "category": "behavioral",
+      "firm": "RBC",
+      "role": "Data Analyst - Personal Banking",
+      "round": "Round 1",
+      "text": "Tell me about yourself."
+    },
+    {
+      "id": "iq-rbc-259",
+      "category": "behavioral",
+      "firm": "RBC",
+      "role": "Data Analyst - Personal Banking",
+      "round": "Round 1",
+      "text": "How do you handle large datasets?"
+    },
+    {
+      "id": "iq-rbc-260",
+      "category": "finance",
+      "firm": "RBC",
+      "role": "Data Analyst - Personal Banking",
+      "round": "Round 1",
+      "text": "How do you clean data?"
+    },
+    {
+      "id": "iq-rbc-261",
+      "category": "behavioral",
+      "firm": "RBC",
+      "role": "Data Analyst - Personal Banking",
+      "round": "Round 1",
+      "text": "Tell me about a time you received feedback."
+    },
+    {
+      "id": "iq-rbc-262",
+      "category": "behavioral",
+      "firm": "RBC",
+      "role": "Data Analyst - Personal Banking",
+      "round": "Round 1",
+      "text": "Tell me about a time you encountered a problem."
+    },
+    {
+      "id": "iq-rbc-263",
+      "category": "finance",
+      "firm": "RBC",
+      "role": "Data Analyst - Personal Banking",
+      "round": "Round 1",
+      "text": "How do you visualize data?"
+    },
+    {
+      "id": "iq-rbc-264",
+      "category": "behavioral",
+      "firm": "RBC",
+      "role": "Data Analyst - Personal Banking",
+      "round": "Round 1",
+      "text": "Tell me about a project you completed."
+    },
+    {
+      "id": "iq-rbc-capital-markets-265",
+      "category": "behavioral",
+      "firm": "RBC Capital Markets",
+      "role": "Local Market Risk Intern",
+      "round": "Round 1",
+      "text": "Behavioral and resume-based questions."
+    },
+    {
+      "id": "iq-rbc-capital-markets-266",
+      "category": "markets",
+      "firm": "RBC Capital Markets",
+      "role": "Local Market Risk Intern",
+      "round": "Round 1",
+      "text": "Tell me what is happening in the market."
+    },
+    {
+      "id": "iq-rbc-capital-markets-267",
+      "category": "markets",
+      "firm": "RBC Capital Markets",
+      "role": "Local Market Risk Intern",
+      "round": "Round 1",
+      "text": "If you are designing a stress testing scenario under current market conditions, what factors would you consider?"
+    },
+    {
+      "id": "iq-rbc-capital-markets-268",
+      "category": "finance",
+      "firm": "RBC Capital Markets",
+      "role": "Local Market Risk Intern",
+      "round": "Round 1",
+      "text": "Compared to normal market conditions, what are the biggest risks during a pandemic? (Consider asset co-movement.)"
+    },
+    {
+      "id": "iq-rbc-capital-markets-269",
+      "category": "finance",
+      "firm": "RBC Capital Markets",
+      "role": "Local Market Risk Intern",
+      "round": "Round 1",
+      "text": "Are you comfortable communicating with traders?"
+    },
+    {
+      "id": "iq-rbc-capital-markets-270",
+      "category": "behavioral",
+      "firm": "RBC Capital Markets",
+      "role": "Local Market Risk Intern",
+      "round": "Round 1",
+      "text": "Do you have any experience automating a task?"
+    },
+    {
+      "id": "iq-rbc-capital-markets-271",
+      "category": "behavioral",
+      "firm": "RBC Capital Markets",
+      "role": "Local Market Risk Intern",
+      "round": "Round 1",
+      "text": "Describe a time when you had a conflict with others at work."
+    },
+    {
+      "id": "iq-rbc-capital-markets-272",
+      "category": "behavioral",
+      "firm": "RBC Capital Markets",
+      "role": "Local Market Risk Intern",
+      "round": "Round 1",
+      "text": "What asset classes do you know?"
+    },
+    {
+      "id": "iq-rbc-capital-markets-273",
+      "category": "markets",
+      "firm": "RBC Capital Markets",
+      "role": "Local Market Risk Intern",
+      "round": "Round 1",
+      "text": "How is recent market affecting equities?"
+    },
+    {
+      "id": "iq-rbc-capital-markets-274",
+      "category": "finance",
+      "firm": "RBC Capital Markets",
+      "role": "Local Market Risk Intern",
+      "round": "Round 1",
+      "text": "What are some risks to price a bond?"
+    },
+    {
+      "id": "iq-rbc-capital-markets-275",
+      "category": "finance",
+      "firm": "RBC Capital Markets",
+      "role": "Local Market Risk Intern",
+      "round": "Round 1",
+      "text": "How would you prompt to AI?"
+    },
+    {
+      "id": "iq-rbc-capital-markets-276",
+      "category": "finance",
+      "firm": "RBC Capital Markets",
+      "role": "Local Market Risk Intern",
+      "round": "Round 1",
+      "text": "How did you design your automation template and what's the purpose of doing it?"
+    },
+    {
+      "id": "iq-rbc-capital-markets-277",
+      "category": "finance",
+      "firm": "RBC Capital Markets",
+      "role": "Local Market Risk Intern",
+      "round": "Round 1",
+      "text": "Which one is riskier, a floating-rate bond or a fixed-rate bond?"
+    },
+    {
+      "id": "iq-rbc-capital-markets-278",
+      "category": "finance",
+      "firm": "RBC Capital Markets",
+      "role": "Local Market Risk Intern",
+      "round": "Round 1",
+      "text": "How to hedge interest rate risk?"
+    },
+    {
+      "id": "iq-rbc-capital-markets-279",
+      "category": "finance",
+      "firm": "RBC Capital Markets",
+      "role": "Local Market Risk Intern",
+      "round": "Round 1",
+      "text": "Differences between predicting commodity prices and stock prices?"
+    },
+    {
+      "id": "iq-rbc-capital-markets-280",
+      "category": "behavioral",
+      "firm": "RBC Capital Markets",
+      "role": "Quantitative Analyst",
+      "round": "Round 1",
+      "text": "Tell me about yourself."
+    },
+    {
+      "id": "iq-rbc-capital-markets-281",
+      "category": "behavioral",
+      "firm": "RBC Capital Markets",
+      "role": "Quantitative Analyst",
+      "round": "Round 1",
+      "text": "Resume-based questions."
+    },
+    {
+      "id": "iq-rbc-capital-markets-282",
+      "category": "finance",
+      "firm": "RBC Capital Markets",
+      "role": "Quantitative Analyst",
+      "round": "Round 1",
+      "text": "How do you explain technical things to a non-technical person?"
+    },
+    {
+      "id": "iq-rbc-capital-markets-283",
+      "category": "finance",
+      "firm": "RBC Capital Markets",
+      "role": "Quantitative Analyst",
+      "round": "Round 1",
+      "text": "What is E(E(X))?"
+    },
+    {
+      "id": "iq-rbc-capital-markets-284",
+      "category": "finance",
+      "firm": "RBC Capital Markets",
+      "role": "Quantitative Analyst",
+      "round": "Round 1",
+      "text": "What do you think about MMF?"
+    },
+    {
+      "id": "iq-rbc-capital-markets-285",
+      "category": "finance",
+      "firm": "RBC Capital Markets",
+      "role": "Quantitative Analyst",
+      "round": "Round 1",
+      "text": "Brainteasers (not recorded)"
+    },
+    {
+      "id": "iq-scotiabank-global-banking-and-markets-286",
+      "category": "coding",
+      "firm": "Scotiabank - Global Banking and Markets",
+      "role": "Global Analytics and Financial Engineering Intern",
+      "round": "Round 1",
+      "text": "How would you efficiently search for an element in a sorted array, and what is the time complexity of that algorithm?"
+    },
+    {
+      "id": "iq-scotiabank-global-banking-and-markets-287",
+      "category": "coding",
+      "firm": "Scotiabank - Global Banking and Markets",
+      "role": "Global Analytics and Financial Engineering Intern",
+      "round": "Round 1",
+      "text": "How can you identify the single missing number when comparing a complete array to an identical one that has had one element removed?"
+    },
+    {
+      "id": "iq-scotiabank-global-banking-and-markets-288",
+      "category": "coding",
+      "firm": "Scotiabank - Global Banking and Markets",
+      "role": "Global Analytics and Financial Engineering Intern",
+      "round": "Round 1",
+      "text": "How can you determine which two numbers were removed from an array using mathematical operations or bitwise XOR?"
+    },
+    {
+      "id": "iq-scotiabank-global-banking-and-markets-289",
+      "category": "quant",
+      "firm": "Scotiabank - Global Banking and Markets",
+      "role": "Global Analytics and Financial Engineering Intern",
+      "round": "Round 1",
+      "text": "How can you estimate the value of pi using a Monte Carlo simulation"
+    },
+    {
+      "id": "iq-scotiabank-global-banking-and-markets-290",
+      "category": "quant",
+      "firm": "Scotiabank - Global Banking and Markets",
+      "role": "Global Analytics and Financial Engineering Intern",
+      "round": "Round 1",
+      "text": "What are the main Black-Scholes Greeks, and how do Delta and Gamma behave across OTM, ATM, and ITM options?"
+    },
+    {
+      "id": "iq-scotiabank-global-banking-and-markets-291",
+      "category": "finance",
+      "firm": "Scotiabank - Global Banking and Markets",
+      "role": "Global Analytics and Financial Engineering Intern",
+      "round": "Round 1",
+      "text": "How would you swap the values of two variables without using a third temporary variable?"
+    },
+    {
+      "id": "iq-scotiabank-global-banking-and-markets-292",
+      "category": "coding",
+      "firm": "Scotiabank - Global Banking and Markets",
+      "role": "Global Analytics and Financial Engineering Intern",
+      "round": "Round 1",
+      "text": "What algorithm would you use to approximate the root of a continuous function that changes sign, depending on whether you know its explicit formula and derivative?"
+    },
+    {
+      "id": "iq-scotiabank-global-banking-and-markets-293",
+      "category": "coding",
+      "firm": "Scotiabank - Global Banking and Markets",
+      "role": "Global Analytics and Financial Engineering Intern",
+      "round": "Round 1",
+      "text": "Explain Big O complexity, including the worst-case complexity of binary search in Python."
+    },
+    {
+      "id": "iq-scotiabank-global-banking-and-markets-294",
+      "category": "finance",
+      "firm": "Scotiabank - Global Banking and Markets",
+      "role": "Global Analytics and Financial Engineering Intern",
+      "round": "Round 1",
+      "text": "Explain step by step how to price an American option using finite differences."
+    },
+    {
+      "id": "iq-td-295",
+      "category": "behavioral",
+      "firm": "TD",
+      "role": "Business Management Analyst",
+      "round": "Round 1",
+      "text": "Tell me about a time when you made a mistake and caught it before anyone else notices. How did you handle the situation?"
+    },
+    {
+      "id": "iq-td-296",
+      "category": "behavioral",
+      "firm": "TD",
+      "role": "Business Management Analyst",
+      "round": "Round 1",
+      "text": "Tell me about a time when you took initiative to do something that wasn't assigned to you."
+    },
+    {
+      "id": "iq-td-297",
+      "category": "behavioral",
+      "firm": "TD",
+      "role": "Business Management Analyst",
+      "round": "Round 1",
+      "text": "Have you used AI tools in your daily life, studies, or work? Can you give an example?"
+    }
+  ]
+}
