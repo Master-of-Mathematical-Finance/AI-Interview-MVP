@@ -11,6 +11,7 @@ from collections.abc import AsyncIterator
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 
 from app.repository import SqlRepository
@@ -85,3 +86,37 @@ async def test_a_released_call_frees_its_slot_for_every_process(engines, intervi
     async with AsyncSession(engines[0]) as db:
         await SqlRepository(db).release_voice_call(call_id=taken[0].call_id or 0)
     assert (await reserve(engines[1], user_id, session_id)).call_id is not None
+
+
+async def test_an_interview_cannot_be_deleted_while_its_call_is_being_recorded(
+    engines, interview
+) -> None:
+    user_id, session_id = interview
+    async with engines[0].connect() as reserving, engines[1].connect() as deleting:
+        # The reservation is under way (its transaction still open)...
+        await reserving.begin()
+        result = await reserving.execute(
+            text("select call_id from public.reserve_voice_call(:s, :u, 3, 10)"),
+            {"s": session_id, "u": user_id},
+        )
+        assert result.scalar() is not None
+        # ...so deleting the interview from another process has to wait for it.
+        await deleting.begin()
+        await deleting.execute(text("set local lock_timeout = '200ms'"))
+        with pytest.raises(DBAPIError, match="lock timeout"):
+            await deleting.execute(
+                text("delete from public.interview_sessions where id = :s"), {"s": session_id}
+            )
+        await deleting.rollback()
+        await reserving.commit()
+
+
+async def test_reserving_outside_read_committed_is_refused(engines, interview) -> None:
+    user_id, session_id = interview
+    async with engines[0].connect() as conn:
+        conn = await conn.execution_options(isolation_level="REPEATABLE READ")
+        with pytest.raises(DBAPIError, match="READ COMMITTED"):
+            await conn.execute(
+                text("select call_id from public.reserve_voice_call(:s, :u, 3, 10)"),
+                {"s": session_id, "u": user_id},
+            )
