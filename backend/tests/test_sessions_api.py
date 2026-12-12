@@ -108,6 +108,14 @@ def test_create_session(client: TestClient, repo: FakeRepository) -> None:
     assert owner == ALICE.id
 
 
+def test_realtime_secrets_are_no_longer_minted(client: TestClient) -> None:
+    session = client.post("/api/v1/sessions", json={"track_id": str(TRADING.id)}).json()
+
+    response = client.post(f"/api/v1/sessions/{session['id']}/realtime-secret")
+
+    assert response.status_code == 404
+
+
 def test_create_session_unknown_track_is_422(client: TestClient) -> None:
     response = client.post("/api/v1/sessions", json={"track_id": str(uuid.uuid4())})
 

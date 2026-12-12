@@ -117,3 +117,7 @@ def test_engine_is_disposed_on_shutdown(monkeypatch: pytest.MonkeyPatch) -> None
         assert disposed == []
 
     assert disposed == [True]
+
+
+def test_no_realtime_settings_remain() -> None:
+    assert not [name for name in Settings.model_fields if "realtime" in name]
