@@ -123,6 +123,10 @@ class FakeRepository:
     async def track_exists(self, track_id: uuid.UUID) -> bool:
         return any(t.id == track_id for t in self.tracks)
 
+    async def track_question_ids(self, track_id: uuid.UUID) -> list[uuid.UUID]:
+        track = next(t for t in self.tracks if t.id == track_id)
+        return [q.id for q, slugs in self.questions if track.slug in slugs]
+
     async def questions_in_track(
         self, *, track_id: uuid.UUID, question_ids: list[uuid.UUID]
     ) -> bool:
@@ -166,7 +170,7 @@ class FakeRepository:
             by_id = {q.id: q for q, _ in self.questions}
             questions = [by_id[qid] for qid in session.question_ids]
         else:
-            questions = [q for q, slugs in self.questions if track.slug in slugs]
+            questions = [q for q, slugs in self.questions if track.slug in slugs][:5]
         return InterviewMaterial(track=track, questions=questions)
 
     async def set_session_status(self, *, session_id: uuid.UUID, status: SessionStatus) -> Session:
@@ -224,6 +228,16 @@ class FakeRepository:
                     started_at=session.started_at,
                     overall_score=feedback.overall_score,
                     topic_scores={t: round(sum(v) / len(v), 2) for t, v in per_topic.items()},
+                    question_count=len(
+                        (await self.get_interview_material(session_id=session_id)).questions
+                    ),
+                    answered_count=len(
+                        {
+                            t.question_id
+                            for t in self.turns[session_id]
+                            if t.speaker == "candidate" and t.question_id is not None
+                        }
+                    ),
                 )
             )
             for qs in feedback.question_scores:

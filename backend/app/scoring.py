@@ -19,29 +19,57 @@ logger = logging.getLogger(__name__)
 
 _SCORE = {"type": "number", "minimum": 0, "maximum": 10}
 
+_TEXT = {"type": "string"}
+
+SUB_SCORES_SCHEMA: dict = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["content", "structure", "delivery", "concision"],
+    "properties": {name: _SCORE for name in ("content", "structure", "delivery", "concision")},
+}
+
+STAR_SCHEMA: dict = {
+    "type": ["object", "null"],
+    "additionalProperties": False,
+    "required": ["situation", "task", "action", "result"],
+    "properties": {name: _TEXT for name in ("situation", "task", "action", "result")},
+}
+
 FEEDBACK_SCHEMA: dict = {
     "type": "object",
     "additionalProperties": False,
     "required": ["overall_score", "summary", "question_scores", "next_steps"],
     "properties": {
         "overall_score": _SCORE,
-        "summary": {"type": "string"},
+        "summary": _TEXT,
         "question_scores": {
             "type": "array",
             "items": {
                 "type": "object",
                 "additionalProperties": False,
-                "required": ["question_id", "topic", "score", "strengths", "improvements"],
+                "required": [
+                    "question_id",
+                    "topic",
+                    "score",
+                    "strengths",
+                    "improvements",
+                    "scores",
+                    "model_answer",
+                    "star",
+                ],
                 "properties": {
                     "question_id": {"type": ["string", "null"]},
-                    "topic": {"type": "string"},
+                    "topic": _TEXT,
                     "score": _SCORE,
-                    "strengths": {"type": "string"},
-                    "improvements": {"type": "string"},
+                    "strengths": _TEXT,
+                    "improvements": _TEXT,
+                    "scores": SUB_SCORES_SCHEMA,
+                    "model_answer": _TEXT,
+                    "star": STAR_SCHEMA,
                 },
             },
         },
-        "next_steps": {"type": "array", "items": {"type": "string"}},
+        "next_steps": {"type": "array", "items": _TEXT},
     },
 }
 
@@ -52,7 +80,17 @@ rubric criteria as the standard. Scores run from 0 to 10, where 7 means "would p
 question at a typical quant interview". Score each question that was asked; use the given \
 question id, or null for questions that are not in the list. Be specific and concrete: \
 strengths and improvements should cite what the candidate said. next_steps are 2 to 4 \
-actionable study or practice items."""
+actionable study or practice items.
+For each question also give:
+- scores: content (correct and complete), structure (a clear, logical order), delivery \
+(confident and easy to follow when spoken) and concision (no padding or rambling), each 0 to 10. \
+score is your overall judgement for the question, not a strict average.
+- model_answer: a strong answer the candidate could have given out loud, in 3 to 6 sentences, \
+using the reference answer where there is one.
+- star: for behavioural questions (topic "behavioral"), one short note each on how the answer \
+covered the Situation, Task, Action and Result, saying plainly when a part was missing; \
+null for every other question.
+A question the candidate did not answer scores 0 on everything, with a model answer."""
 
 
 class ScoringUnavailableError(Exception):

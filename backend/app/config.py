@@ -47,6 +47,8 @@ class Settings(BaseSettings):
     realtime_voice: str = "marin"
     realtime_secret_ttl_seconds: int = 600
     scoring_model: str = "gpt-5.5"
+    # Reads each question aloud in the turn-based mock interview.
+    tts_model: str = "gpt-4o-mini-tts"
 
     @field_validator("database_url")
     @classmethod
