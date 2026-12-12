@@ -10,7 +10,8 @@ Settings come from the environment:
   REPO, PR_NUMBER, PR_TITLE, PR_BODY, BASE_SHA, HEAD_SHA  the pull request
   REVIEW_AUTHOR       login that posts reviews (default github-actions[bot]); its
                       earlier comment for the same head commit is updated, not repeated
-  DRY_RUN=1           print the comment instead of posting it
+  DRY_RUN=1           print the comment instead of posting it (and set no status)
+  PUBLISH_STATUS=0    post the comment but set no commit status (manual runs)
 
 The result is also published as a `gpt-review` commit status on the head
 commit: pending while the review runs, then success or failure.
@@ -273,7 +274,8 @@ def review(env: os._Environ | dict) -> tuple[int, str, str]:
 
 def main() -> int:
     env = os.environ
-    publish = env.get("DRY_RUN") != "1"
+    # PUBLISH_STATUS=0 is for manual runs outside Actions that can't write statuses.
+    publish = env.get("DRY_RUN") != "1" and env.get("PUBLISH_STATUS", "1") != "0"
     repo, head = env.get("REPO", ""), env.get("HEAD_SHA", "")
     if publish:
         # Pending until this run finishes, so an older result never looks current.

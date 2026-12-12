@@ -271,6 +271,11 @@ class Main(unittest.TestCase):
         self.assertEqual(self.code, 1)
         self.assertEqual([s["state"] for s in found], ["pending", "failure"])
 
+    def test_publish_status_off_posts_the_comment_without_a_status(self):
+        calls = self.run_posting([], env_extra={"PUBLISH_STATUS": "0"})
+        self.assertEqual(self.statuses(calls), [])
+        self.assertIn(("gh", "api", "repos/o/r/issues/5/comments"), [c[:3] for c in calls])
+
     def test_dry_run_publishes_nothing(self):
         out = io.StringIO()
         with (
