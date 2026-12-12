@@ -5,6 +5,7 @@ import uuid
 
 import httpx
 import pytest
+from fastapi import HTTPException, Request
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
@@ -12,6 +13,7 @@ from app.auth import current_user
 from app.config import Settings
 from app.main import create_app
 from app.repository import get_repository
+from app.routers.sessions import read_capped
 from app.schemas import InterviewMaterial, Question, ScoringQuestion
 from app.voice_agent import (
     FINANCE_TERMS,
@@ -30,18 +32,28 @@ from tests.fakes import FakeRepository
 from tests.test_sessions_api import ALICE, BOB, RISK, TRADING
 
 API_KEY = "sk-test-voice-agent-key"
-# What a browser's offer and OpenAI's answer look like: one audio stream and the
-# data channel the Agents SDK uses for events.
-OFFER = (
-    "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
-    "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=sendrecv\r\n"
-    "m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n"
+# What a browser's offer and OpenAI's answer look like: one two-way audio stream
+# over DTLS-SRTP and the data channel the Agents SDK uses for events.
+CREDS = "a=ice-ufrag:abcd\r\na=ice-pwd:0123456789abcdefghijkl\r\na=fingerprint:sha-256 AB:CD\r\n"
+AUDIO = (
+    "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\n"
+    + CREDS
+    + "a=mid:0\r\na=sendrecv\r\na=rtpmap:111 opus/48000/2\r\n"
 )
-ANSWER = (
-    "v=0\r\no=- 3 4 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\n"
-    "m=audio 3478 UDP/TLS/RTP/SAVPF 111\r\na=sendrecv\r\n"
-    "m=application 3478 UDP/DTLS/SCTP webrtc-datachannel\r\n"
+DATA = (
+    "m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\n"
+    + CREDS
+    + "a=mid:1\r\na=sctp-port:5000\r\n"
 )
+VIDEO = "m=video 9 UDP/TLS/RTP/SAVPF 96\r\n" + CREDS + "a=sendrecv\r\n"
+
+
+def sdp(*sections: str, header: str = "o=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n") -> str:
+    return "v=0\r\n" + header + "".join(sections)
+
+
+OFFER = sdp(AUDIO, DATA)
+ANSWER = sdp(AUDIO.replace("m=audio 9", "m=audio 3478"), DATA.replace(" 9 ", " 3478 "))
 
 PRICE = Question(
     id=uuid.uuid4(),
@@ -295,7 +307,9 @@ def test_without_an_openai_key_is_503(repo: FakeRepository, endpoint) -> None:
         # A success without a usable answer is a failure too.
         lambda r: httpx.Response(201, text=""),
         lambda r: httpx.Response(201, json={"unexpected": True}),
-        lambda r: httpx.Response(201, text="v=0\r\ns=-\r\nm=video 9 RTP/AVP 96\r\n"),
+        lambda r: httpx.Response(201, text=ANSWER[: len(ANSWER) // 3]),  # truncated
+        lambda r: httpx.Response(201, text=ANSWER.replace("m=audio 3478", "m=audio 0")),
+        lambda r: httpx.Response(201, text=sdp(VIDEO)),
     ],
 )
 def test_an_openai_failure_is_502_without_leaking_the_key(repo: FakeRepository, handler) -> None:
@@ -303,6 +317,27 @@ def test_an_openai_failure_is_502_without_leaking_the_key(repo: FakeRepository, 
     response = call(client, start(client))
     assert response.status_code == 502
     assert API_KEY not in response.text
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [ANSWER[: len(ANSWER) // 3], ANSWER.replace("m=audio 3478", "m=audio 0")],
+)
+def test_an_unusable_answer_hangs_up_the_call(repo: FakeRepository, answer: str) -> None:
+    sent: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/hangup"):
+            return httpx.Response(200)
+        return httpx.Response(201, text=answer, headers={"Location": "/v1/realtime/calls/rtc_9"})
+
+    client = make_client(repo, recording(sent, handler))
+    assert call(client, start(client)).status_code == 502
+    assert [r.url.path.split("/v1")[-1] for r in sent] == [
+        "/realtime/calls",
+        "/realtime/calls/rtc_9/hangup",
+    ]
+    assert sent[1].headers["authorization"] == f"Bearer {API_KEY}"
 
 
 def test_an_unreachable_openai_is_502(repo: FakeRepository) -> None:
@@ -313,44 +348,119 @@ def test_an_unreachable_openai_is_502(repo: FakeRepository) -> None:
     assert call(client, start(client)).status_code == 502
 
 
-# Only an audio call's offer is forwarded.
+# Only a complete description of one voice call is forwarded.
 
 
-VIDEO = "m=video 9 UDP/TLS/RTP/SAVPF 96\r\n"
+def without(text: str, line: str) -> str:
+    assert line in text
+    return text.replace(line, "")
 
 
-@pytest.mark.parametrize(
-    "offer",
-    [
-        "",
-        "hello",
-        "v=0\r\ns=-\r\n",  # no media at all
-        OFFER + VIDEO,
-        OFFER + "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n",  # two audio streams
-        OFFER.replace("m=audio 9", "m=audio 0"),  # audio turned off
-        OFFER + "m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n",  # two data channels
-        "v=0\r\n" + "a=x\r\n" * 10_000 + "m=audio 9 RTP/AVP 0\r\n",  # far too big
-    ],
-)
-def test_offers_that_are_not_one_audio_call_are_refused(offer: str) -> None:
+BAD_OFFERS = {
+    "empty": "",
+    "not sdp": "hello",
+    "no media": sdp(),
+    "no origin line (truncated)": sdp(AUDIO, DATA, header="s=-\r\nt=0 0\r\n"),
+    "video": sdp(AUDIO, DATA, VIDEO),
+    "two audio streams": sdp(AUDIO, AUDIO, DATA),
+    "two data channels": sdp(AUDIO, DATA, DATA),
+    "audio port 0": sdp(AUDIO.replace("m=audio 9", "m=audio 0"), DATA),
+    "audio port not a number": sdp(AUDIO.replace("m=audio 9", "m=audio x"), DATA),
+    "audio without formats": sdp(AUDIO.replace(" 111\r\nc=", "\r\nc="), DATA),
+    "plain RTP audio": sdp(AUDIO.replace("UDP/TLS/RTP/SAVPF", "RTP/AVP"), DATA),
+    "inactive audio": sdp(AUDIO.replace("a=sendrecv", "a=inactive"), DATA),
+    "one-way audio": sdp(AUDIO.replace("a=sendrecv", "a=recvonly"), DATA),
+    "inactive session, no media direction": sdp(
+        without(AUDIO, "a=sendrecv\r\n"),
+        DATA,
+        header="o=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=inactive\r\n",
+    ),
+    "not a data channel": sdp(AUDIO, DATA.replace("webrtc-datachannel", "foo")),
+    "data channel over RTP": sdp(AUDIO, DATA.replace("UDP/DTLS/SCTP", "UDP/TLS/RTP/SAVPF")),
+    "data channel port 0": sdp(AUDIO, DATA.replace("m=application 9", "m=application 0")),
+    "no ICE password": sdp(without(AUDIO, "a=ice-pwd:0123456789abcdefghijkl\r\n"), DATA),
+    "no DTLS fingerprint": sdp(AUDIO, without(DATA, "a=fingerprint:sha-256 AB:CD\r\n")),
+    "far too big": sdp(AUDIO + "a=x\r\n" * 10_000, DATA),
+}
+
+
+@pytest.mark.parametrize("offer", BAD_OFFERS.values(), ids=BAD_OFFERS.keys())
+def test_offers_that_are_not_one_voice_call_are_refused(offer: str) -> None:
     with pytest.raises(InvalidOfferError):
         check_offer(offer)
 
 
-def test_an_audio_only_offer_is_accepted() -> None:
+def test_a_voice_call_offer_is_accepted() -> None:
     check_offer(OFFER)
-    check_offer(OFFER.split("m=application")[0])
+    check_offer(sdp(AUDIO))  # without the data channel
+    check_offer(OFFER.replace("\r\n", "\n"))  # bare newlines
+    # The direction can come from the session level.
+    check_offer(
+        sdp(
+            without(AUDIO, "a=sendrecv\r\n"),
+            DATA,
+            header="o=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=sendrecv\r\n",
+        )
+    )
 
 
-def test_a_bad_offer_is_400_without_calling_openai(repo: FakeRepository) -> None:
+@pytest.mark.parametrize(
+    "name",
+    ["video", "two data channels", "inactive audio", "plain RTP audio", "no DTLS fingerprint"],
+)
+def test_a_bad_offer_is_400_without_calling_openai(repo: FakeRepository, name: str) -> None:
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
+    assert call(client, start(client), BAD_OFFERS[name]).status_code == 400
+    assert sent == []
+
+
+def test_an_offer_that_is_not_text_or_sdp_is_refused(repo: FakeRepository) -> None:
     sent: list[httpx.Request] = []
     client = make_client(repo, recording(sent))
     session_id = start(client)
-    assert call(client, session_id, OFFER + VIDEO).status_code == 400
     assert call(client, session_id, b"v=0\xff\xfe").status_code == 400
     assert call(client, session_id, content_type="application/json").status_code == 415
-    assert call(client, session_id, "v=0\r\n" + "a=x\r\n" * 10_000).status_code == 413
     assert sent == []
+
+
+def test_an_oversized_offer_is_413(repo: FakeRepository) -> None:
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
+    assert call(client, start(client), "v=0\r\n" + "a=x\r\n" * 10_000).status_code == 413
+    assert sent == []
+
+
+def test_a_chunked_offer_without_a_length_is_413(repo: FakeRepository) -> None:
+    sent: list[httpx.Request] = []
+
+    def chunks():
+        yield b"v=0\r\n"
+        for _ in range(40):
+            yield b"a=x" * 1000 + b"\r\n"
+
+    client = make_client(repo, recording(sent))
+    response = client.post(
+        f"/api/v1/sessions/{start(client)}/voice-call",
+        content=chunks(),  # chunked: no Content-Length
+        headers={"Content-Type": "application/sdp"},
+    )
+    assert response.status_code == 413
+    assert sent == []
+
+
+async def test_reading_stops_as_soon_as_the_body_passes_the_limit() -> None:
+    pulled = {"chunks": 0}
+
+    async def receive():
+        pulled["chunks"] += 1  # an endless upload, pulled one chunk at a time
+        return {"type": "http.request", "body": b"x" * 1000, "more_body": True}
+
+    request = Request({"type": "http", "method": "POST", "headers": []}, receive)
+    with pytest.raises(HTTPException) as error:
+        await read_capped(request, 32_768)
+    assert error.value.status_code == 413
+    assert pulled["chunks"] == 33  # stopped at the first chunk past 32 KiB
 
 
 def test_the_browser_may_send_the_sdk_header_cross_origin(repo: FakeRepository) -> None:
@@ -615,17 +725,53 @@ def test_the_student_cap_spans_their_interviews(repo: FakeRepository) -> None:
     assert len(sent) == 2
 
 
-def test_a_failed_call_does_not_count(repo: FakeRepository) -> None:
-    calls = {"n": 0}
+def test_a_call_that_surely_failed_does_not_count(repo: FakeRepository) -> None:
+    outcomes = iter(["refused", "unreachable", "ok"])
 
-    def flaky(request: httpx.Request) -> httpx.Response:
-        calls["n"] += 1
-        return httpx.Response(500) if calls["n"] == 1 else ok(request)
+    def handler(request: httpx.Request) -> httpx.Response:
+        outcome = next(outcomes)
+        if outcome == "unreachable":
+            raise httpx.ConnectError("down", request=request)
+        return httpx.Response(500) if outcome == "refused" else ok(request)
 
-    client = make_client(repo, flaky, realtime_calls_per_session_hour=1)
+    client = make_client(repo, handler, realtime_calls_per_session_hour=1)
+    session_id = start(client)
+    assert call(client, session_id).status_code == 502  # OpenAI said no: no call
+    assert call(client, session_id).status_code == 502  # never reached OpenAI: no call
+    assert call(client, session_id).status_code == 201  # the slot is still free
+
+
+@pytest.mark.parametrize(
+    "handler",
+    [
+        lambda r: (_ for _ in ()).throw(httpx.ReadTimeout("slow", request=r)),
+        lambda r: httpx.Response(201, text="v=0\r\n"),
+    ],
+    ids=["no answer after sending", "unusable answer"],
+)
+def test_a_call_that_may_have_started_still_counts(repo: FakeRepository, handler) -> None:
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent, handler), realtime_calls_per_session_hour=1)
     session_id = start(client)
     assert call(client, session_id).status_code == 502
-    assert call(client, session_id).status_code == 201
+    assert call(client, session_id).status_code == 429
+    assert len(sent) == 1
+
+
+def test_a_cross_origin_429_tells_the_app_when_to_retry(repo: FakeRepository) -> None:
+    client = make_client(repo, ok, realtime_calls_per_session_hour=1)
+    origin = Settings(environment="test").frontend_origin
+    session_id = start(client)
+    call(client, session_id)
+    response = client.post(
+        f"/api/v1/sessions/{session_id}/voice-call",
+        content=OFFER.encode(),
+        headers={"Content-Type": "application/sdp", "Origin": origin},
+    )
+    assert response.status_code == 429
+    assert response.headers["access-control-allow-origin"] == origin
+    assert "retry-after" in response.headers["access-control-expose-headers"].lower()
+    assert int(response.headers["retry-after"]) > 0
 
 
 def test_the_limits_must_be_positive() -> None:

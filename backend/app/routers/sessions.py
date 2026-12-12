@@ -147,6 +147,20 @@ async def voice_material(repo: Repository, user: CurrentUser, session_id: uuid.U
 NOT_CONFIGURED = "The voice interviewer is not configured"
 
 
+async def read_capped(request: Request, limit: int) -> bytes:
+    """The request body, refusing (413) as soon as it passes `limit` bytes, whether
+    or not a Content-Length was sent (a chunked upload is never buffered whole)."""
+    declared = request.headers.get("content-length")
+    if declared and declared.isdigit() and int(declared) > limit:
+        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, detail="Offer too large")
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > limit:
+            raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, detail="Offer too large")
+    return bytes(body)
+
+
 @router.post("/{session_id}/voice-agent")
 async def voice_agent_setup(
     session_id: uuid.UUID,
@@ -189,12 +203,7 @@ async def start_voice_call(
             status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
             detail="Send the WebRTC offer as application/sdp",
         )
-    declared = request.headers.get("content-length")
-    if declared and declared.isdigit() and int(declared) > MAX_OFFER_BYTES:
-        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, detail="Offer too large")
-    raw = await request.body()
-    if len(raw) > MAX_OFFER_BYTES:
-        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, detail="Offer too large")
+    raw = await read_capped(request, MAX_OFFER_BYTES)
     session, material = await voice_material(repo, user, session_id)
     try:
         offer = raw.decode()
@@ -218,8 +227,10 @@ async def start_voice_call(
     config = realtime_session(agent.settings, material, voice)
     try:
         answer = await agent.start_call(offer, config, user.id)
-    except (VoiceAgentError, VoiceAgentUnavailableError) as exc:
-        limiter.give_back(user.id, session.id, stamp)
+    except VoiceAgentError as exc:
+        # Give the slot back only when no call can have started.
+        if not exc.call_may_exist:
+            limiter.give_back(user.id, session.id, stamp)
         raise HTTPException(
             status.HTTP_502_BAD_GATEWAY, detail="Could not start the voice interviewer"
         ) from exc

@@ -25,6 +25,7 @@ import time
 from collections import deque
 from pathlib import Path
 from typing import Annotated, Any
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import Depends, Request
@@ -34,7 +35,7 @@ from app.schemas import InterviewMaterial, Question, Voice
 
 logger = logging.getLogger(__name__)
 
-# A WebRTC offer is a few kB; anything far larger is not one.
+# A WebRTC offer or answer is a few kB; anything far larger is not one.
 MAX_OFFER_BYTES = 32_768
 
 # Transcription models that take a keyword list and a list of languages; older
@@ -88,6 +89,11 @@ class VoiceAgentUnavailableError(Exception):
 
 class VoiceAgentError(Exception):
     """Starting the Realtime call failed."""
+
+    def __init__(self, message: str, *, call_may_exist: bool = False):
+        super().__init__(message)
+        # True when a billed call might have started anyway (so it still counts).
+        self.call_may_exist = call_may_exist
 
 
 # Bank text is plain (maths in LaTeX, so `<` and `>` are real symbols). A few
@@ -206,18 +212,76 @@ class InvalidOfferError(Exception):
     """The browser's WebRTC offer is not one this server will forward."""
 
 
-def check_offer(sdp: str) -> None:
-    """Accepts only what the voice call needs: one live audio stream, plus at most
-    one data channel for the SDK's events. No video or other media."""
+_DIRECTIONS = ("sendrecv", "sendonly", "recvonly", "inactive")
+_CALL_ID = re.compile(r"^/v1/realtime/calls/(rtc_[A-Za-z0-9_-]+)$")
+
+
+def _sdp_sections(sdp: str) -> tuple[list[str], list[list[str]]]:
+    """The session-level lines and each media section's lines (its `m=` line first)."""
+    session: list[str] = []
+    media: list[list[str]] = []
+    for line in (line.strip() for line in sdp.splitlines()):
+        if not line:
+            continue
+        if line.startswith("m="):
+            media.append([line])
+        elif media:
+            media[-1].append(line)
+        else:
+            session.append(line)
+    return session, media
+
+
+def _has(name: str, *scopes: list[str]) -> bool:
+    return any(line.startswith(f"a={name}:") for scope in scopes for line in scope)
+
+
+def _direction(session: list[str], section: list[str]) -> str:
+    """The section's direction; a media-level attribute wins over the session's."""
+    for scope in (section, session):
+        for line in scope:
+            if line[2:] in _DIRECTIONS and line.startswith("a="):
+                return line[2:]
+    return "sendrecv"
+
+
+def check_sdp(sdp: str) -> None:
+    """Checks an offer or an answer is a complete WebRTC description of one voice
+    call: required session fields; exactly one live, two-way audio stream over
+    DTLS-SRTP; at most one data-channel transport (SCTP over DTLS; SDP can't
+    limit how many logical channels open on it); no other media; and the ICE
+    credentials and DTLS fingerprint every section needs to connect."""
     if len(sdp.encode()) > MAX_OFFER_BYTES or not sdp.startswith("v=0"):
-        raise InvalidOfferError("Not a WebRTC offer")
-    media = [line.split() for line in sdp.splitlines() if line.startswith("m=")]
-    kinds = [m[0][2:] for m in media if m]
-    live_audio = [m for m in media if m[0] == "m=audio" and len(m) > 1 and m[1] != "0"]
-    if len(live_audio) != 1 or kinds.count("audio") != 1:
-        raise InvalidOfferError("The offer must carry exactly one audio stream")
-    if kinds.count("application") > 1 or set(kinds) - {"audio", "application"}:
-        raise InvalidOfferError("The offer may only carry audio and one data channel")
+        raise InvalidOfferError("Not a WebRTC session description")
+    session, media = _sdp_sections(sdp)
+    for field in ("o=", "s=", "t="):
+        if not any(line.startswith(field) for line in session):
+            raise InvalidOfferError(f"Missing {field[0]}= line")
+    kinds = [section[0].split()[0][2:] for section in media]
+    if kinds.count("audio") != 1 or kinds.count("application") > 1:
+        raise InvalidOfferError("Expected one audio stream and at most one data channel")
+    if set(kinds) - {"audio", "application"}:
+        raise InvalidOfferError("Only audio and a data channel are allowed")
+    for section in media:
+        parts = section[0].split()
+        if len(parts) < 4 or not parts[1].isdigit() or int(parts[1]) == 0:
+            raise InvalidOfferError("A media section has no usable port")
+        kind, proto, formats = parts[0][2:], parts[2], parts[3:]
+        if kind == "audio":
+            if proto != "UDP/TLS/RTP/SAVPF" or not all(f.isdigit() for f in formats):
+                raise InvalidOfferError("Audio must be RTP over DTLS-SRTP")
+            if _direction(session, section) != "sendrecv":
+                raise InvalidOfferError("Audio must flow both ways")
+        elif proto != "UDP/DTLS/SCTP" or formats != ["webrtc-datachannel"]:
+            raise InvalidOfferError("The data channel must be SCTP over DTLS")
+        for name in ("ice-ufrag", "ice-pwd", "fingerprint"):
+            if not _has(name, session, section):
+                raise InvalidOfferError(f"Missing a={name}")
+
+
+def check_offer(sdp: str) -> None:
+    """The browser's offer must describe one voice call (`check_sdp`)."""
+    check_sdp(sdp)
 
 
 def safety_identifier(user_id: Any) -> str:
@@ -234,34 +298,70 @@ class VoiceAgentClient:
         if self.settings.openai_api_key is None:
             raise VoiceAgentUnavailableError("OPENAI_API_KEY is not set")
 
-    async def start_call(self, offer_sdp: str, session: dict, user_id: Any) -> str:
-        """Opens a Realtime call for the browser's WebRTC offer with this session
-        config (OpenAI's unified interface) and returns OpenAI's SDP answer."""
+    def _client(self) -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            base_url=self.settings.openai_base_url,
+            transport=self.transport,
+            timeout=15,
+            follow_redirects=False,
+        )
+
+    def _auth(self) -> dict[str, str]:
         self.require_key()
         assert self.settings.openai_api_key is not None
+        return {"Authorization": f"Bearer {self.settings.openai_api_key.get_secret_value()}"}
+
+    async def start_call(self, offer_sdp: str, session: dict, user_id: Any) -> str:
+        """Opens a Realtime call for the browser's WebRTC offer with this session
+        config (OpenAI's unified interface) and returns OpenAI's SDP answer.
+
+        On failure, `VoiceAgentError.call_may_exist` says whether a call might
+        have started anyway (the request reached OpenAI but the outcome is
+        unknown, or the answer was unusable). A known call is hung up.
+        """
         headers = {
-            "Authorization": f"Bearer {self.settings.openai_api_key.get_secret_value()}",
+            **self._auth(),
             "Accept": "application/sdp",
             "OpenAI-Safety-Identifier": safety_identifier(user_id),
         }
         form = {"sdp": (None, offer_sdp), "session": (None, json.dumps(session))}
-        try:
-            async with httpx.AsyncClient(
-                base_url=self.settings.openai_base_url,
-                transport=self.transport,
-                timeout=15,
-                follow_redirects=False,
-            ) as client:
+        async with self._client() as client:
+            try:
                 response = await client.post("/realtime/calls", files=form, headers=headers)
-        except httpx.HTTPError as exc:
-            raise VoiceAgentError("Could not reach OpenAI") from exc
-        if response.status_code not in (200, 201):
-            logger.warning("OpenAI realtime call failed with status %s", response.status_code)
-            raise VoiceAgentError(f"OpenAI returned {response.status_code}")
-        answer = response.text
-        if not answer.startswith("v=0") or "\nm=audio " not in answer:
-            raise VoiceAgentError("OpenAI returned an unexpected answer")
-        return answer
+            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
+                # Never reached OpenAI: no call.
+                raise VoiceAgentError("Could not reach OpenAI") from exc
+            except httpx.HTTPError as exc:
+                # Sent, but no answer came back: a call may have started.
+                raise VoiceAgentError("No answer from OpenAI", call_may_exist=True) from exc
+            if not 200 <= response.status_code < 300:
+                # OpenAI refused (or redirected) the request: no call.
+                logger.warning("OpenAI realtime call failed with status %s", response.status_code)
+                raise VoiceAgentError(f"OpenAI returned {response.status_code}")
+            try:
+                check_sdp(response.text)
+            except InvalidOfferError as exc:
+                call_id = self._call_id(response.headers.get("location"))
+                if call_id:
+                    await self._hang_up(client, call_id)
+                raise VoiceAgentError(
+                    "OpenAI returned an unusable answer", call_may_exist=True
+                ) from exc
+            return response.text
+
+    @staticmethod
+    def _call_id(location: str | None) -> str | None:
+        if not location:
+            return None
+        match = _CALL_ID.match(urlsplit(location).path)
+        return match.group(1) if match else None
+
+    async def _hang_up(self, client: httpx.AsyncClient, call_id: str) -> None:
+        """Best effort: ends a call the browser can't use."""
+        try:
+            await client.post(f"/realtime/calls/{call_id}/hangup", headers=self._auth())
+        except httpx.HTTPError:
+            logger.warning("Could not hang up an unusable realtime call")
 
 
 def get_voice_agent_client(request: Request) -> VoiceAgentClient:

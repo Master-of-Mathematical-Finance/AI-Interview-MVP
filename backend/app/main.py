@@ -36,6 +36,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_methods=["*"],
         # The Agents SDK tags its WebRTC offer (POST /sessions/{id}/voice-call).
         allow_headers=["Authorization", "Content-Type", "X-OpenAI-Agents-SDK"],
+        # So the app can read how long to wait after a 429.
+        expose_headers=["Retry-After"],
     )
 
     @app.get("/health", tags=["meta"])
