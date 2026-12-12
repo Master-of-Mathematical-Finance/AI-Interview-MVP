@@ -40,12 +40,9 @@ class Settings(BaseSettings):
     # Comma-separated in the environment: ALLOWED_EMAIL_DOMAINS=mail.utoronto.ca,utoronto.ca
     allowed_email_domains: Annotated[list[str], NoDecode] = ["mail.utoronto.ca", "utoronto.ca"]
 
-    # OpenAI: the API key stays on the server; browsers get short-lived client secrets.
+    # OpenAI: the API key stays on the server and is never sent to browsers.
     openai_api_key: SecretStr | None = None
     openai_base_url: str = "https://api.openai.com/v1"
-    realtime_model: str = "gpt-realtime-2.1"
-    realtime_voice: str = "marin"
-    realtime_secret_ttl_seconds: int = 600
     scoring_model: str = "gpt-5.5"
     # Reads each question aloud in the turn-based mock interview.
     tts_model: str = "gpt-4o-mini-tts"

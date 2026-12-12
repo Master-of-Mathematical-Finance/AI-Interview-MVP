@@ -4,12 +4,9 @@ import uuid
 from fastapi import APIRouter, HTTPException, Response, status
 
 from app.auth import CurrentUser, CurrentUserDep
-from app.interviewer import build_instructions
-from app.realtime import RealtimeClientDep, RealtimeUnavailableError, RealtimeUpstreamError
 from app.repository import Repository, RepositoryDep
 from app.schemas import (
     Feedback,
-    RealtimeSecret,
     Session,
     SessionCreate,
     SpeechRequest,
@@ -115,40 +112,6 @@ async def speak_question(
         ) from exc
     return Response(
         content=audio, media_type="audio/mpeg", headers={"Cache-Control": "private, max-age=3600"}
-    )
-
-
-@router.post("/{session_id}/realtime-secret", status_code=status.HTTP_201_CREATED)
-async def create_realtime_secret(
-    session_id: uuid.UUID,
-    user: CurrentUserDep,
-    repo: RepositoryDep,
-    realtime: RealtimeClientDep,
-) -> RealtimeSecret:
-    session = await owned_session(repo, user, session_id)
-    if session.status != "active":
-        raise HTTPException(status.HTTP_409_CONFLICT, detail="Session is no longer active")
-
-    material = await repo.get_interview_material(session_id=session.id)
-    await repo.release()
-    instructions = build_instructions(material)
-    try:
-        secret, expires_at, model = await realtime.create_client_secret(instructions)
-    except RealtimeUnavailableError as exc:
-        raise HTTPException(
-            status.HTTP_503_SERVICE_UNAVAILABLE, detail="Voice interviews are not configured"
-        ) from exc
-    except RealtimeUpstreamError as exc:
-        raise HTTPException(
-            status.HTTP_502_BAD_GATEWAY, detail="Could not start the voice interviewer"
-        ) from exc
-
-    return RealtimeSecret(
-        client_secret=secret,
-        expires_at=expires_at,
-        model=model,
-        instructions=instructions,
-        voice=realtime.settings.realtime_voice,
     )
 
 

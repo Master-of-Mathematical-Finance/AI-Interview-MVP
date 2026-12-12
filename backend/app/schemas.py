@@ -191,17 +191,6 @@ class InterviewMaterial(BaseModel):
     questions: list[Question]
 
 
-class RealtimeSecret(BaseModel):
-    client_secret: str
-    expires_at: int
-    model: str
-    # The browser Realtime SDK re-sends instructions and voice in session.update,
-    # so it needs the same values the secret was minted with. They hold no
-    # reference answers or rubrics (InterviewMaterial carries neither).
-    instructions: str
-    voice: str
-
-
 class ScoringQuestion(Question):
     """A question with the private material used for scoring (never sent to browsers)."""
 
