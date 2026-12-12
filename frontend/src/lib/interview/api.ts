@@ -5,8 +5,53 @@ import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 
 /** Shapes from the mock interview API (`/api/v1/sessions`, `/api/v1/me/progress`). */
 
-export const VOICES = ["alloy", "ash", "coral", "echo", "sage", "shimmer", "verse"] as const;
+/** OpenAI's built-in realtime voices (the read-aloud fallback takes the same list). */
+export const VOICES = ["marin", "cedar", "alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse"] as const;
 export type Voice = (typeof VOICES)[number];
+/** OpenAI recommends marin and cedar for the best quality. */
+export const DEFAULT_VOICE: Voice = "marin";
+export const RECOMMENDED_VOICES: readonly Voice[] = ["marin", "cedar"];
+
+/**
+ * A short-lived client secret for the live voice interviewer, and the Realtime
+ * session config (OpenAI's snake_case shape) it was minted with.
+ */
+export interface VoiceAgentGrant {
+  client_secret: string;
+  expires_at: number;
+  session: RealtimeSessionPayload;
+}
+
+export interface RealtimeSessionPayload {
+  type: "realtime";
+  model: string;
+  instructions: string;
+  output_modalities?: ("audio" | "text")[];
+  audio?: {
+    input?: {
+      transcription?: {
+        model?: string;
+        prompt?: string;
+        language?: string;
+        languages?: string[];
+        keywords?: string[];
+      } | null;
+      noise_reduction?: { type: string } | null;
+      turn_detection?: {
+        type?: string;
+        eagerness?: "auto" | "low" | "medium" | "high";
+        create_response?: boolean;
+        interrupt_response?: boolean;
+        silence_duration_ms?: number;
+        prefix_padding_ms?: number;
+        threshold?: number;
+        idle_timeout_ms?: number;
+      } | null;
+    };
+    output?: { voice?: string; speed?: number };
+  };
+  reasoning?: { effort?: "minimal" | "low" | "medium" | "high" | "xhigh" };
+}
 
 /** What the interviewer says before reading a question. */
 export type SpeechIntro = "none" | "first" | "next" | "last";
@@ -97,6 +142,7 @@ export interface InterviewApi {
   saveTurns(sessionId: string, turns: TurnIn[]): Promise<void>;
   turns(sessionId: string): Promise<TurnIn[]>;
   speech(sessionId: string, questionId: string, voice: Voice, intro: SpeechIntro): Promise<Blob>;
+  voiceAgent(sessionId: string, voice: Voice): Promise<VoiceAgentGrant>;
   complete(sessionId: string): Promise<Feedback>;
   feedback(sessionId: string): Promise<Feedback>;
 }
@@ -145,6 +191,11 @@ export const interviewApi: InterviewApi = {
       voice,
       intro,
     }),
+  voiceAgent: (sessionId, voice) =>
+    authedApiFetch<VoiceAgentGrant>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/voice-agent`,
+      post({ voice }),
+    ),
   complete: (sessionId) =>
     authedApiFetch<Feedback>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/complete`, post({})),
   feedback: (sessionId) =>

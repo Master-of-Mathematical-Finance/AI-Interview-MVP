@@ -1,7 +1,7 @@
 import { vi } from "vitest";
 
 import type { BankTrack } from "@/lib/bank";
-import type { Feedback, InterviewApi, InterviewSession, TurnIn } from "@/lib/interview/api";
+import type { Feedback, InterviewApi, InterviewSession, TurnIn, VoiceAgentGrant } from "@/lib/interview/api";
 import type { Speaker } from "@/lib/interview/speaker";
 
 import { INTERVIEW, question } from "./fake-bank";
@@ -70,6 +70,32 @@ export const FEEDBACK: Feedback = {
   created_at: "2026-12-12T10:20:00Z",
 };
 
+/** What the backend's `/voice-agent` returns (see backend/app/voice_agent.py). */
+export const GRANT: VoiceAgentGrant = {
+  client_secret: "ek_test",
+  expires_at: 1_900_000_000,
+  session: {
+    type: "realtime",
+    model: "gpt-realtime-2.1",
+    instructions: "# Role & Objective\n- You are the interviewer.",
+    output_modalities: ["audio"],
+    audio: {
+      input: {
+        transcription: {
+          model: "gpt-live-transcribe",
+          prompt: "A mock job interview for quantitative finance roles.",
+          keywords: ["Black-Scholes"],
+          languages: ["en"],
+        },
+        noise_reduction: { type: "near_field" },
+        turn_detection: { type: "semantic_vad", eagerness: "low", create_response: true, interrupt_response: true },
+      },
+      output: { voice: "marin" },
+    },
+    reasoning: { effort: "low" },
+  },
+};
+
 export function fakeInterviewApi(overrides: Partial<InterviewApi> = {}) {
   const turns: TurnIn[] = [];
   const api = {
@@ -83,6 +109,7 @@ export function fakeInterviewApi(overrides: Partial<InterviewApi> = {}) {
     }),
     turns: vi.fn(async () => turns),
     speech: vi.fn(async () => new Blob(["mp3"], { type: "audio/mpeg" })),
+    voiceAgent: vi.fn(async () => GRANT),
     complete: vi.fn(async () => FEEDBACK),
     feedback: vi.fn(async () => FEEDBACK),
     ...overrides,

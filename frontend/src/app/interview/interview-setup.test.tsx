@@ -87,6 +87,29 @@ describe("InterviewSetup", () => {
     await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s-new?voice=coral"));
   });
 
+  it("offers all 10 realtime voices, with Marin as the recommended default", async () => {
+    const api = await renderSetup();
+    const picker = screen.getByRole("combobox", { name: "Interviewer voice" });
+    expect(picker).toHaveTextContent("Marin (recommended)");
+    await userEvent.click(picker);
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual([
+      "Marin (recommended)",
+      "Cedar (recommended)",
+      "Alloy",
+      "Ash",
+      "Ballad",
+      "Coral",
+      "Echo",
+      "Sage",
+      "Shimmer",
+      "Verse",
+    ]);
+    await userEvent.click(screen.getByRole("option", { name: "Cedar (recommended)" }));
+    await userEvent.click(screen.getByRole("button", { name: /Start interview/ }));
+    await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s-new?voice=cedar"));
+    expect(api.createSession).toHaveBeenCalled();
+  });
+
   it("caps the count at the topic's size and at 20", async () => {
     await renderSetup();
     await userEvent.clear(count());
@@ -130,7 +153,7 @@ describe("InterviewSetup", () => {
       </ToastProvider>,
     );
     expect(screen.getByText("Starting your interview…")).toBeInTheDocument();
-    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/interview/s-new?voice=alloy"));
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/interview/s-new?voice=marin"));
     expect(api.createSession).toHaveBeenCalledWith({ trackId: "track-quant", questionIds: ["q2"] });
   });
 

@@ -1,0 +1,299 @@
+/**
+ * The live voice interviewer's logic, apart from the SDK and React:
+ * - the session config the browser applies (exactly what the server minted),
+ * - the messages the app sends the agent and the tool results it returns,
+ * - a log that ties each spoken line to the question it belongs to.
+ *
+ * The interviewer's system prompt lives on the server
+ * (`backend/app/prompts/voice_interviewer.md`). It names the tools below and the
+ * `[Interview app]` messages, so keep the two in step.
+ */
+
+import type { RealtimeSessionConfig } from "@openai/agents/realtime";
+
+import type { BankQuestion } from "../bank";
+import type { RealtimeSessionPayload, TurnIn } from "./api";
+import { plainText } from "./call";
+
+// ---------------------------------------------------------------------------
+// Session config
+
+/**
+ * The SDK session config for the payload the server minted the secret with.
+ * The SDK fills any field left out with its own default (another voice, another
+ * transcriber), so every field the server set is carried over.
+ */
+export function sessionConfig(payload: RealtimeSessionPayload) {
+  const input = payload.audio?.input;
+  const turn = input?.turn_detection;
+  return {
+    model: payload.model,
+    instructions: payload.instructions,
+    outputModalities: payload.output_modalities ?? ["audio"],
+    audio: {
+      input: {
+        ...(input?.transcription !== undefined ? { transcription: input.transcription } : {}),
+        ...(input?.noise_reduction !== undefined ? { noiseReduction: input.noise_reduction } : {}),
+        ...(turn !== undefined
+          ? {
+              turnDetection:
+                turn === null
+                  ? null
+                  : {
+                      type: turn.type,
+                      eagerness: turn.eagerness,
+                      createResponse: turn.create_response,
+                      interruptResponse: turn.interrupt_response,
+                      silenceDurationMs: turn.silence_duration_ms,
+                      prefixPaddingMs: turn.prefix_padding_ms,
+                      threshold: turn.threshold,
+                      idleTimeoutMs: turn.idle_timeout_ms,
+                    },
+            }
+          : {}),
+      },
+      output: { voice: payload.audio?.output?.voice, speed: payload.audio?.output?.speed },
+    },
+    ...(payload.reasoning ? { reasoning: payload.reasoning } : {}),
+  } satisfies Partial<RealtimeSessionConfig>;
+}
+
+// ---------------------------------------------------------------------------
+// What the app tells the agent
+
+export const TOOL_NAMES = { next: "next_question", end: "end_interview" } as const;
+
+export const NEXT_QUESTION_TOOL = {
+  name: TOOL_NAMES.next,
+  description:
+    "Move to the next interview question. Call it when the candidate has finished answering the " +
+    "current question, including any follow-ups (reason: answered), or asks to skip it (reason: " +
+    "skipped). Returns the next question to read word for word, or says the interview is over.",
+};
+
+export const END_INTERVIEW_TOOL = {
+  name: TOOL_NAMES.end,
+  description:
+    "End the interview early. Use only after the candidate has confirmed they want to stop. " +
+    "Do not use it after the last question.",
+};
+
+export type MoveReason = "answered" | "skipped";
+
+/** Question text as the agent reads it: HTML stripped, LaTeX kept, in «» quotes. */
+export function spokenQuestion(question: BankQuestion): string {
+  const raw = question.title && question.source === "brainteaser" ? `${question.title}. ${question.prompt}` : question.prompt;
+  const text = raw
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/«/g, '"')
+    .replace(/»/g, '"')
+    .replace(/\s+/g, " ")
+    .trim();
+  return `«${text}»`;
+}
+
+const APP = "[Interview app]";
+const of = (index: number, count: number) => `question ${index + 1} of ${count}`;
+
+export const appMessages = {
+  /** Sent once the call is connected; the agent greets and asks question 1. */
+  ready: (question: BankQuestion, count: number) =>
+    `${APP} The candidate is connected and ready. Greet them in one short sentence, then read ${of(0, count)} as written: ${spokenQuestion(question)}`,
+  /** The candidate pressed Skip. */
+  skipped: (from: number, to: number, question: BankQuestion, count: number) =>
+    `${APP} The candidate skipped question ${from + 1} using the on-screen button. Don't comment on it. Read ${of(to, count)} now, as written: ${spokenQuestion(question)}`,
+  /** The candidate skipped the last open question: the interview is over. */
+  skippedLast: (from: number) =>
+    `${APP} The candidate skipped question ${from + 1}, the last one. The interview is over: close it now as in step 5, and do not ask anything else.`,
+  /** The candidate picked a question in the list. */
+  jumped: (to: number, question: BankQuestion, count: number, answered: boolean) =>
+    `${APP} The candidate picked ${of(to, count)} on screen${answered ? " to answer it again" : ""}. Read it now, as written: ${spokenQuestion(question)}`,
+  /** The call reconnected (the page was hidden and shown again) mid-interview. */
+  resumed: (index: number, question: BankQuestion, count: number) =>
+    `${APP} The call reconnected. Briefly say you're back, then read ${of(index, count)} again, as written: ${spokenQuestion(question)}`,
+  /** The candidate pressed "Ask again". */
+  repeat: (index: number, question: BankQuestion, count: number) =>
+    `${APP} The candidate asked to hear the question again. Read ${of(index, count)} again, word for word: ${spokenQuestion(question)}`,
+};
+
+/** What `next_question` returns to the agent. */
+export const toolResults = {
+  next: (index: number, question: BankQuestion, count: number) =>
+    `Now on ${of(index, count)}${index === count - 1 ? " (the last one)" : ""}. Read it as written: ${spokenQuestion(question)}`,
+  over: () =>
+    "That was the last question. The interview is over: close it now as in step 5 (thank the candidate, say their feedback is being prepared) and do not ask anything else.",
+  ended: () =>
+    "The interview has ended at the candidate's request. Close it now as in step 5 and do not ask anything else.",
+};
+
+// ---------------------------------------------------------------------------
+// Who said what, for which question
+
+/** The parts of the SDK's history items this app reads. */
+export interface HistoryItem {
+  itemId: string;
+  type: string;
+  role?: "system" | "user" | "assistant";
+  status?: "in_progress" | "completed" | "incomplete";
+  content?: { type: string; text?: string; transcript?: string | null }[];
+}
+
+interface Line {
+  key: string;
+  seq: number;
+  question: number;
+  speaker: "interviewer" | "candidate";
+  text: string;
+  pending: boolean;
+}
+
+function readItem(item: HistoryItem): { speaker: Line["speaker"]; text: string; pending: boolean } | null {
+  if (item.type !== "message" || (item.role !== "user" && item.role !== "assistant")) return null;
+  const parts = item.content ?? [];
+  const text = parts
+    .map((c) => (c.type === "input_audio" || c.type === "output_audio" ? (c.transcript ?? "") : (c.text ?? "")))
+    .join(" ")
+    .trim();
+  if (item.role === "user") {
+    // A spoken turn is pending until its (asynchronous) transcript arrives.
+    const waiting = parts.some((c) => c.type === "input_audio" && (c.transcript === null || c.transcript === undefined));
+    return { speaker: "candidate", text, pending: waiting };
+  }
+  return { speaker: "interviewer", text, pending: item.status === "in_progress" };
+}
+
+/**
+ * Ties every spoken line to the question on screen when the line *began*.
+ * Transcripts arrive late (the interviewer may already have moved on when the
+ * candidate's last sentence is transcribed), so a line keeps the question it
+ * was first seen under, and is saved once it is complete.
+ */
+export class TranscriptLog {
+  private lines = new Map<string, Line>();
+  private seq = 0;
+  private saved = new Set<string>();
+  private listeners = new Set<() => void>();
+
+  /** Records the official question text when a question is put on screen. */
+  asked(index: number, question: BankQuestion) {
+    const key = `asked:${index}:${this.seq}`;
+    const text = plainText(question.title ? `${question.title}. ${question.prompt}` : question.prompt);
+    this.lines.set(key, { key, seq: this.seq++, question: index, speaker: "interviewer", text, pending: false });
+    this.notify();
+  }
+
+  /** Reads the SDK's latest history; new lines belong to `current`. */
+  observe(history: HistoryItem[], current: number) {
+    for (const item of history) {
+      const read = readItem(item);
+      if (!read) continue;
+      const known = this.lines.get(item.itemId);
+      this.lines.set(item.itemId, {
+        key: item.itemId,
+        seq: known?.seq ?? this.seq++,
+        question: known?.question ?? current,
+        ...read,
+      });
+    }
+    this.notify();
+  }
+
+  /** The candidate's words for one question since it was last asked, oldest first. */
+  candidateText(index: number): string {
+    let parts: string[] = [];
+    for (const line of this.ordered()) {
+      if (line.question !== index) continue;
+      if (line.key.startsWith("asked:")) parts = [];
+      else if (line.speaker === "candidate" && line.text) parts.push(line.text);
+    }
+    return parts.join(" ");
+  }
+
+  /** A marker for `spokeSince`. */
+  mark(): number {
+    return this.seq;
+  }
+
+  /** Whether the interviewer has finished a line that began after `mark`. */
+  spokeSince(mark: number): boolean {
+    return this.ordered().some(
+      (l) => l.seq >= mark && l.speaker === "interviewer" && !l.key.startsWith("asked:") && !l.pending && l.text,
+    );
+  }
+
+  hasPending(index: number): boolean {
+    return this.ordered().some((l) => l.question === index && l.pending);
+  }
+
+  /** Waits until a question's lines are complete, or the timeout passes. */
+  settled(index: number, timeoutMs = 4000): Promise<void> {
+    if (!this.hasPending(index)) return Promise.resolve();
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        this.listeners.delete(check);
+        resolve();
+      };
+      const check = () => {
+        if (!this.hasPending(index)) done();
+      };
+      const timer = setTimeout(done, timeoutMs);
+      this.listeners.add(check);
+    });
+  }
+
+  /**
+   * The complete lines not yet saved, as turns, and marks them saved. Pass
+   * `question` to take one question's lines; omit it to take everything left.
+   * If the save fails, hand the keys back to `unsave`.
+   */
+  takeUnsaved(questions: BankQuestion[], question?: number): { turns: TurnIn[]; keys: string[] } {
+    const turns: TurnIn[] = [];
+    const keys: string[] = [];
+    for (const line of this.ordered()) {
+      if (question !== undefined && line.question !== question) continue;
+      if (line.pending || !line.text || this.saved.has(line.key)) continue;
+      this.saved.add(line.key);
+      keys.push(line.key);
+      turns.push({ speaker: line.speaker, content: line.text, question_id: questions[line.question]?.id ?? null });
+    }
+    return { turns, keys };
+  }
+
+  unsave(keys: string[]) {
+    for (const key of keys) this.saved.delete(key);
+  }
+
+  private ordered(): Line[] {
+    return [...this.lines.values()].sort((a, b) => a.seq - b.seq);
+  }
+
+  private notify() {
+    for (const listener of [...this.listeners]) listener();
+  }
+}
+
+/**
+ * Each question's answer from a saved transcript: the candidate's turns since
+ * the question was last asked (asking it again starts a fresh answer).
+ */
+export function answersFromTurns(turns: TurnIn[], questions: BankQuestion[]): Record<string, string> {
+  const asked = new Map(
+    questions.map((q) => [q.id, plainText(q.title ? `${q.title}. ${q.prompt}` : q.prompt)] as const),
+  );
+  const answers: Record<string, string[]> = {};
+  for (const t of turns) {
+    if (!t.question_id) continue;
+    if (t.speaker === "interviewer" && asked.get(t.question_id) === t.content) answers[t.question_id] = [];
+    else if (t.speaker === "candidate") (answers[t.question_id] ??= []).push(t.content);
+  }
+  return Object.fromEntries(
+    Object.entries(answers)
+      .filter(([, parts]) => parts.length)
+      .map(([id, parts]) => [id, parts.join(" ")]),
+  );
+}

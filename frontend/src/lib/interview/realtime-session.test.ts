@@ -1,0 +1,174 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { GRANT } from "@/test/fake-interview";
+
+type Listener = (...args: unknown[]) => void;
+
+/** The SDK, recorded: what the wrapper builds and sends. */
+const sdk = vi.hoisted(() => ({
+  agents: [] as { name: string; instructions: string; voice: string; tools: { name: string; parameters: unknown; execute: (a: unknown) => Promise<string> }[] }[],
+  sessions: [] as {
+    agent: unknown;
+    options: { model: string; config: unknown; tracingDisabled: boolean };
+    listeners: Record<string, Listener>;
+    transportListeners: Record<string, Listener>;
+    sent: unknown[];
+    connect: ReturnType<typeof vi.fn>;
+    sendMessage: ReturnType<typeof vi.fn>;
+    interrupt: ReturnType<typeof vi.fn>;
+    mute: ReturnType<typeof vi.fn>;
+    close: ReturnType<typeof vi.fn>;
+    requested: number;
+  }[],
+}));
+
+vi.mock("@openai/agents/realtime", () => {
+  class RealtimeAgent {
+    constructor(opts: (typeof sdk.agents)[number]) {
+      sdk.agents.push(opts);
+      Object.assign(this, opts);
+    }
+  }
+  class RealtimeSession {
+    listeners: Record<string, Listener> = {};
+    transportListeners: Record<string, Listener> = {};
+    sent: unknown[] = [];
+    requested = 0;
+    connect = vi.fn(async () => {});
+    sendMessage = vi.fn();
+    interrupt = vi.fn();
+    mute = vi.fn();
+    close = vi.fn();
+    transport = {
+      sendEvent: (e: unknown) => this.sent.push(e),
+      requestResponse: () => this.requested++,
+      on: (name: string, fn: Listener) => (this.transportListeners[name] = fn),
+    };
+    constructor(
+      public agent: unknown,
+      public options: { model: string; config: unknown; tracingDisabled: boolean },
+    ) {
+      sdk.sessions.push(this);
+    }
+    on(name: string, fn: Listener) {
+      this.listeners[name] = fn;
+    }
+  }
+  const tool = (def: unknown) => def;
+  return { RealtimeAgent, RealtimeSession, tool };
+});
+
+import { realtimeVoiceSession, voiceCallSupported } from "./realtime-session";
+import { sessionConfig } from "./voice-agent";
+
+function build() {
+  const handlers = { nextQuestion: vi.fn(async () => "next"), endInterview: vi.fn(async () => "ended") };
+  const events = {
+    history: vi.fn(),
+    agentSpeaking: vi.fn(),
+    candidateSpeaking: vi.fn(),
+    candidateDraft: vi.fn(),
+    disconnected: vi.fn(),
+    error: vi.fn(),
+  };
+  const voice = realtimeVoiceSession(GRANT, handlers, events);
+  return { voice, handlers, events, agent: sdk.agents.at(-1)!, session: sdk.sessions.at(-1)! };
+}
+
+describe("realtimeVoiceSession", () => {
+  beforeEach(() => {
+    sdk.agents.length = 0;
+    sdk.sessions.length = 0;
+  });
+
+  it("builds the agent from the server's prompt and voice, with the two interview tools", async () => {
+    const { agent, handlers } = build();
+    expect(agent.instructions).toBe(GRANT.session.instructions);
+    expect(agent.voice).toBe("marin");
+    expect(agent.tools.map((t) => t.name)).toEqual(["next_question", "end_interview"]);
+
+    const [next, end] = agent.tools;
+    const schema = next.parameters as { safeParse: (v: unknown) => { success: boolean } };
+    expect(schema.safeParse({ reason: "answered" }).success).toBe(true);
+    expect(schema.safeParse({ reason: "skipped" }).success).toBe(true);
+    expect(schema.safeParse({ reason: "bored" }).success).toBe(false);
+
+    await expect(next.execute({ reason: "skipped" })).resolves.toBe("next");
+    expect(handlers.nextQuestion).toHaveBeenCalledWith("skipped");
+    await expect(end.execute({})).resolves.toBe("ended");
+  });
+
+  it("opens the session with the minted model and config, tracing off, using the client secret", async () => {
+    const { voice, session } = build();
+    expect(session.options).toEqual({ model: "gpt-realtime-2.1", config: sessionConfig(GRANT.session), tracingDisabled: true });
+    await voice.connect();
+    expect(session.connect).toHaveBeenCalledWith({ apiKey: "ek_test" });
+  });
+
+  it("sends app messages as system items, then asks for a response", () => {
+    const { voice, session } = build();
+    voice.say("[Interview app] hello");
+    expect(session.sent).toEqual([
+      { type: "conversation.item.create", item: { type: "message", role: "system", content: [{ type: "input_text", text: "[Interview app] hello" }] } },
+    ]);
+    expect(session.requested).toBe(1);
+  });
+
+  it("passes typed answers, interrupts, mute and close through", () => {
+    const { voice, session } = build();
+    voice.sendText("3.5");
+    voice.interrupt();
+    voice.mute(true);
+    voice.close();
+    expect(session.sendMessage).toHaveBeenCalledWith("3.5");
+    expect(session.interrupt).toHaveBeenCalled();
+    expect(session.mute).toHaveBeenCalledWith(true);
+    expect(session.close).toHaveBeenCalled();
+  });
+
+  it("reports speaking, drafts, history and errors", () => {
+    const { session, events } = build();
+    session.listeners.audio_start();
+    expect(events.agentSpeaking).toHaveBeenLastCalledWith(true);
+    session.listeners.audio_interrupted();
+    expect(events.agentSpeaking).toHaveBeenLastCalledWith(false);
+
+    session.listeners.transport_event({ type: "input_audio_buffer.speech_started" });
+    expect(events.candidateSpeaking).toHaveBeenLastCalledWith(true);
+    session.listeners.transport_event({ type: "conversation.item.input_audio_transcription.delta", item_id: "u1", delta: "Three " });
+    session.listeners.transport_event({ type: "conversation.item.input_audio_transcription.delta", item_id: "u1", delta: "point five" });
+    expect(events.candidateDraft).toHaveBeenLastCalledWith("Three point five");
+
+    const history = [{ itemId: "u1", type: "message", role: "user", status: "completed", content: [{ type: "input_audio", transcript: "Three point five." }] }];
+    session.listeners.history_updated(history);
+    expect(events.history).toHaveBeenLastCalledWith(history);
+    expect(events.candidateDraft).toHaveBeenLastCalledWith(""); // the draft gives way to the transcript
+
+    session.listeners.error({ type: "error", error: new Error("boom") });
+    expect(events.error).toHaveBeenCalledWith("boom");
+  });
+
+  it("reports a dropped connection, but not one it closed itself", async () => {
+    const { voice, session, events } = build();
+    await voice.connect();
+    session.transportListeners.connection_change("disconnected");
+    expect(events.disconnected).toHaveBeenCalledTimes(1);
+    voice.close();
+    session.transportListeners.connection_change("disconnected");
+    expect(events.disconnected).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("voiceCallSupported", () => {
+  it("needs WebRTC and microphone capture", () => {
+    expect(voiceCallSupported()).toBe(false); // jsdom has neither
+    vi.stubGlobal("RTCPeerConnection", function RTCPeerConnection() {});
+    Object.defineProperty(navigator, "mediaDevices", { value: { getUserMedia: async () => ({}) }, configurable: true });
+    try {
+      expect(voiceCallSupported()).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+      Object.defineProperty(navigator, "mediaDevices", { value: undefined, configurable: true });
+    }
+  });
+});

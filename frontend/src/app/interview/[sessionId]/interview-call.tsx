@@ -6,10 +6,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { InterviewSummary } from "@/components/interview/interview-summary";
 import { Orb, type OrbMode } from "@/components/interview/orb";
 import { MathText } from "@/components/math-text";
-import { RichText } from "@/components/rich-text";
 import { Icon } from "@/components/ui/icons";
 import { useToast } from "@/components/ui/toast";
-import { topicName, type BankQuestion } from "@/lib/bank";
+import { topicName } from "@/lib/bank";
 import {
   interviewApi,
   type Feedback,
@@ -20,17 +19,12 @@ import {
 } from "@/lib/interview/api";
 import {
   INTRO_TEXT,
-  STAR_PARTS,
-  answeredCount,
-  formatClock,
   goToQuestion,
   hasMath,
   introFor,
   markFillers,
   plainText,
-  questionStatus,
   skipQuestion,
-  starCoverage,
   startCall,
   submitAnswer,
   type CallState,
@@ -39,44 +33,12 @@ import { browserSpeaker, type Speaker } from "@/lib/interview/speaker";
 import { browserRecognition, useDictation, type RecognitionConstructor } from "@/lib/interview/use-dictation";
 
 import { callHref } from "../interview-setup";
+import { QuestionRail, QuestionText, StarBoard } from "./call-parts";
+import { VoiceCallScreen } from "./voice-call";
+import { realtimeVoiceSession, voiceCallSupported, type VoiceSessionFactory } from "@/lib/interview/realtime-session";
+import { answersFromTurns } from "@/lib/interview/voice-agent";
 
 type Mode = "asking" | "ready" | "listening" | "paused" | "typing";
-
-const STATUS_ARIA = { done: "Answered", skipped: "Skipped", now: "Current question", pending: "Not asked yet" };
-
-function QuestionText({ question }: { question: BankQuestion }) {
-  return question.source === "brainteaser" ? (
-    <RichText className="call__question" html={question.prompt} />
-  ) : (
-    <div className="call__question">
-      <MathText text={question.prompt} />
-    </div>
-  );
-}
-
-function StarBoard({ text }: { text: string }) {
-  const hit = starCoverage(text);
-  return (
-    <div className="star">
-      <div className="star__head">
-        <span>Answer with STAR</span>
-        <span>about 90 seconds</span>
-      </div>
-      <ol className="star__grid">
-        {STAR_PARTS.map((p) => (
-          <li key={p.key} className={`star__part${hit[p.key] ? " is-hit" : ""}`} data-k={p.key}>
-            <div className="star__top">
-              <b>{p.letter}</b>
-              <span>{p.name}</span>
-              <em>~{p.seconds}s</em>
-            </div>
-            <p>{p.hint}</p>
-          </li>
-        ))}
-      </ol>
-    </div>
-  );
-}
 
 function statusMessage(mode: Mode, answered: boolean): React.ReactNode {
   switch (mode) {
@@ -122,6 +84,8 @@ export function CallScreen({
   recognition,
   speaker,
   onFinish,
+  initial,
+  startedAt: callStart,
 }: {
   session: InterviewSession;
   label: string;
@@ -130,10 +94,14 @@ export function CallScreen({
   recognition: RecognitionConstructor | null;
   speaker: Speaker;
   onFinish: (result: CallResult) => void;
+  /** Where to pick up, when the live voice call dropped mid-interview. */
+  initial?: CallState;
+  /** When the interview began (ms), so the clock carries on after a switch. */
+  startedAt?: number;
 }) {
   const toast = useToast();
   const questions = session.questions;
-  const [call, setCall] = useState<CallState>(() => startCall(questions.length));
+  const [call, setCall] = useState<CallState>(() => initial ?? startCall(questions.length));
   const [mode, setMode] = useState<Mode>(recognition ? "ready" : "typing");
   const [typed, setTyped] = useState(!recognition);
   const [typedText, setTypedText] = useState("");
@@ -166,7 +134,7 @@ export function CallScreen({
 
   useEffect(() => {
     const reads = token;
-    startedAt.current = Date.now();
+    startedAt.current = callStart ?? Date.now();
     document.body.classList.add("in-call");
     const tick = setInterval(() => setElapsed((Date.now() - startedAt.current) / 1000), 500);
     return () => {
@@ -175,7 +143,7 @@ export function CallScreen({
       reads.current++;
       speaker.stop();
     };
-  }, [speaker]);
+  }, [speaker, callStart]);
 
   const yourTurn = useCallback(() => {
     if (typedRef.current) setMode("typing");
@@ -208,9 +176,11 @@ export function CallScreen({
     [api, questions, session.id, speaker, voice, yourTurn],
   );
 
-  // The interviewer opens with the first question.
+  // The interviewer opens with the first question (or the one the voice call stopped at).
+  const firstRead = useRef(initial?.current ?? 0);
   useEffect(() => {
-    const t = setTimeout(() => void readAloud(0, introFor(0, questions.length)), 0);
+    const index = firstRead.current;
+    const t = setTimeout(() => void readAloud(index, index ? "none" : introFor(0, questions.length)), 0);
     return () => clearTimeout(t);
   }, [readAloud, questions.length]);
 
@@ -289,60 +259,14 @@ export function CallScreen({
 
   return (
     <section className="call" ref={callRef} data-state={orbMode} aria-label="Mock interview">
-      <aside className="call__rail">
-        <div className="call__railhead">
-          <span>Questions</span>
-          <span className="call__count">
-            {answeredCount(call)}/{questions.length}
-          </span>
-        </div>
-        <ol className="qlist" aria-label="Questions">
-          {questions.map((q, i) => {
-            const status = questionStatus(call, i);
-            const answer = call.answers[i]?.text.replace(/\s+/g, " ") ?? "";
-            const snippet = answer.length > 110 ? `${answer.slice(0, 110)}…` : answer;
-            const now = i === call.current;
-            return (
-              <li
-                key={q.id}
-                className={`qlist__item is-${status}${status === "done" && now ? " is-now" : ""}`}
-                role="button"
-                tabIndex={0}
-                aria-current={now}
-                title={now ? "Current question" : "Go to this question"}
-                onClick={() => !now && void advance(goToQuestion(call, i))}
-                onKeyDown={(e) => {
-                  if (e.key !== "Enter" && e.key !== " ") return;
-                  e.preventDefault();
-                  if (!now) void advance(goToQuestion(call, i));
-                }}
-              >
-                <div className="qlist__top">
-                  <span className="qlist__n">{String(i + 1).padStart(2, "0")}</span>
-                  <span className="qlist__box" role="img" aria-label={STATUS_ARIA[status]}>
-                    <svg viewBox="0 0 14 14" aria-hidden="true">
-                      <rect x="1" y="1" width="12" height="12" rx="3.5" />
-                      {status === "done" ? (
-                        <path className="qlist__draw" d="M3.5 7.5 6 10l4.5-5.5" pathLength={1} />
-                      ) : null}
-                    </svg>
-                  </span>
-                </div>
-                <p className="qlist__q">{plainText(q.title ?? q.prompt)}</p>
-                {snippet ? <p className="qlist__a">{snippet}</p> : null}
-                {status === "skipped" ? <p className="qlist__a">Skipped</p> : null}
-              </li>
-            );
-          })}
-        </ol>
-        <div className="call__railfoot">
-          <span className="call__meta">
-            <span className="call__rec" />
-            <span>{formatClock(elapsed)}</span>
-          </span>
-          <span className="call__meta">{label}</span>
-        </div>
-      </aside>
+      <QuestionRail
+        questions={questions}
+        call={call}
+        elapsed={elapsed}
+        label={label}
+        answerText={(i) => call.answers[i]?.text ?? ""}
+        onPick={(i) => void advance(goToQuestion(call, i))}
+      />
 
       <div className="call__stage">
         <div className="call__top">
@@ -474,13 +398,6 @@ type Phase =
   | { kind: "summary"; feedback: Feedback }
   | { kind: "error"; message: string; canRetry: boolean };
 
-/** Latest answer per question from a saved transcript. */
-function answersFromTurns(turns: { speaker: string; content: string; question_id: string | null }[]) {
-  const answers: Record<string, string> = {};
-  for (const t of turns) if (t.speaker === "candidate" && t.question_id) answers[t.question_id] = t.content;
-  return answers;
-}
-
 /** `/interview/[sessionId]`: the call while the interview is active, then its summary. */
 export function InterviewCall({
   sessionId,
@@ -488,12 +405,15 @@ export function InterviewCall({
   api = interviewApi,
   recognition = browserRecognition(),
   speaker,
+  voiceSession,
 }: {
   sessionId: string;
   voice: Voice;
   api?: InterviewApi;
   recognition?: RecognitionConstructor | null;
   speaker?: Speaker;
+  /** The live voice agent; `null` uses the read-aloud call. Defaults to OpenAI's, where the browser supports it. */
+  voiceSession?: VoiceSessionFactory | null;
 }) {
   const router = useRouter();
   const toast = useToast();
@@ -504,6 +424,12 @@ export function InterviewCall({
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [seconds, setSeconds] = useState<number | null>(null);
   const [retrying, setRetrying] = useState(false);
+  /** Set when the read-aloud call takes over from the voice agent. */
+  const [classic, setClassic] = useState<{ initial?: CallState; startedAt?: number } | null>(null);
+  const agent = useMemo(
+    () => (voiceSession !== undefined ? voiceSession : voiceCallSupported() ? realtimeVoiceSession : null),
+    [voiceSession],
+  );
 
   const score = useCallback(async () => {
     setPhase({ kind: "scoring" });
@@ -530,7 +456,7 @@ export function InterviewCall({
         setPhase({ kind: "call" });
         return;
       }
-      setAnswers(answersFromTurns(await api.turns(sessionId)));
+      setAnswers(answersFromTurns(await api.turns(sessionId), s.questions));
       if (!live) return;
       if (s.status === "scored") setPhase({ kind: "summary", feedback: await api.feedback(sessionId) });
       else await score();
@@ -564,10 +490,30 @@ export function InterviewCall({
     }
   };
 
+  if (phase.kind === "call" && session && agent && !classic) {
+    return (
+      <div className="iv-session">
+        <VoiceCallScreen
+          session={session}
+          label={label}
+          voice={voice}
+          api={api}
+          connect={agent}
+          onFinish={onFinish}
+          onFallback={(state, startedAt, reason) => {
+            toast(`${reason} Switched to read-aloud mode.`, "error");
+            setClassic({ initial: state, startedAt });
+          }}
+        />
+      </div>
+    );
+  }
   if (phase.kind === "call" && session) {
     return (
       <div className="iv-session">
         <CallScreen
+          initial={classic?.initial}
+          startedAt={classic?.startedAt}
           session={session}
           label={label}
           voice={voice}

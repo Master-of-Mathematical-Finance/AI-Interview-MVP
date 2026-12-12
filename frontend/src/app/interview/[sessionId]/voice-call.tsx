@@ -1,0 +1,428 @@
+"use client";
+
+import { useEffect, useMemo, useReducer, useRef, useState } from "react";
+
+import { Orb, type OrbMode } from "@/components/interview/orb";
+import { Icon } from "@/components/ui/icons";
+import { useToast } from "@/components/ui/toast";
+import { topicName } from "@/lib/bank";
+import type { InterviewApi, InterviewSession, Voice } from "@/lib/interview/api";
+import {
+  goToQuestion,
+  markFillers,
+  skipQuestion,
+  startCall,
+  submitAnswer,
+  type CallState,
+} from "@/lib/interview/call";
+import type { VoiceEvents, VoiceHandlers, VoiceSession, VoiceSessionFactory } from "@/lib/interview/realtime-session";
+import { TranscriptLog, appMessages, toolResults, type MoveReason } from "@/lib/interview/voice-agent";
+
+import { QuestionRail, QuestionText, StarBoard } from "./call-parts";
+import type { CallResult } from "./interview-call";
+
+type Phase = "connecting" | "live" | "closing";
+
+/** How long to wait for the goodbye before ending anyway. */
+const CLOSING_TIMEOUT_MS = 15_000;
+
+function statusMessage(phase: Phase, s: { muted: boolean; agent: boolean; candidate: boolean }): React.ReactNode {
+  if (phase === "connecting") return "Connecting to your interviewer… allow the microphone if asked.";
+  if (phase === "closing") return "Wrapping up…";
+  if (s.muted) return "You're muted. Unmute to answer.";
+  if (s.candidate)
+    return (
+      <>
+        <span className="rec" /> Listening…
+      </>
+    );
+  if (s.agent)
+    return (
+      <>
+        <Icon name="volume" /> Interviewer speaking. Talk any time to interrupt.
+      </>
+    );
+  return "Your turn. Answer out loud, or type your answer.";
+}
+
+/**
+ * The live call with the OpenAI voice agent: the interviewer speaks, listens,
+ * asks follow-ups and moves through the questions itself (`next_question`).
+ * The screen follows it, files what was said under each question and saves it.
+ */
+export function VoiceCallScreen({
+  session,
+  label,
+  voice,
+  api,
+  connect,
+  onFinish,
+  onFallback,
+}: {
+  session: InterviewSession;
+  label: string;
+  voice: Voice;
+  api: InterviewApi;
+  connect: VoiceSessionFactory;
+  onFinish: (result: CallResult) => void;
+  /** The voice call couldn't start or dropped: carry on in the read-aloud call. */
+  onFallback: (state: CallState, startedAt: number, reason: string) => void;
+}) {
+  const toast = useToast();
+  const questions = session.questions;
+  const count = questions.length;
+  const log = useMemo(() => new TranscriptLog(), []);
+  const [, rerender] = useReducer((n: number) => n + 1, 0);
+
+  const [phase, setPhase] = useState<Phase>("connecting");
+  const [call, setCall] = useState<CallState>(() => startCall(count));
+  const [agentSpeaking, setAgentSpeaking] = useState(false);
+  const [candidateSpeaking, setCandidateSpeaking] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [muted, setMuted] = useState(false);
+  const [typing, setTyping] = useState(false);
+  const [typedText, setTypedText] = useState("");
+  const [elapsed, setElapsed] = useState(0);
+
+  const stageRef = useRef<HTMLElement>(null);
+  const callRef = useRef(call);
+  const voiceRef = useRef<VoiceSession | null>(null);
+  const startedAt = useRef(0);
+  const started = useRef(false);
+  const ended = useRef(false);
+  const speakingRef = useRef(false);
+  const closing = useRef<{ mark: number; timer: ReturnType<typeof setTimeout> } | null>(null);
+  const saves = useRef(new Set<Promise<void>>());
+
+  const setCallState = (next: CallState) => {
+    callRef.current = next;
+    setCall(next);
+  };
+
+  const save = async (question?: number) => {
+    if (question !== undefined) await log.settled(question);
+    const { turns, keys } = log.takeUnsaved(questions, question);
+    if (!turns.length) return;
+    try {
+      await api.saveTurns(session.id, turns);
+    } catch {
+      log.unsave(keys); // tried again when the interview ends
+    }
+  };
+
+  /** Saves a question's lines once its last transcript lands. */
+  const saveLater = (question: number) => {
+    const p = save(question).finally(() => saves.current.delete(p));
+    saves.current.add(p);
+  };
+
+  const finish = async () => {
+    if (ended.current) return;
+    ended.current = true;
+    if (closing.current) clearTimeout(closing.current.timer);
+    voiceRef.current?.close();
+    await Promise.all(saves.current);
+    await Promise.all(questions.map((_, i) => log.settled(i, 2000)));
+    await save();
+    const { turns } = log.takeUnsaved(questions);
+    if (turns.length) toast("Some of your answers couldn't be saved.", "error");
+    const answers: Record<string, string> = {};
+    questions.forEach((q, i) => {
+      const text = log.candidateText(i);
+      if (text) answers[q.id] = text;
+    });
+    onFinish({ answers, seconds: (Date.now() - startedAt.current) / 1000 });
+  };
+
+  /** The interview is over: let the interviewer say goodbye, then end. */
+  const startClosing = () => {
+    if (closing.current) return;
+    closing.current = { mark: log.mark(), timer: setTimeout(() => void finish(), CLOSING_TIMEOUT_MS) };
+    setPhase("closing");
+  };
+
+  const checkClosed = () => {
+    const c = closing.current;
+    if (c && !speakingRef.current && log.spokeSince(c.mark)) void finish();
+  };
+
+  const fallback = (reason: string) => {
+    if (ended.current) return;
+    ended.current = true;
+    if (closing.current) clearTimeout(closing.current.timer);
+    voiceRef.current?.close();
+    void save();
+    onFallback(callRef.current, startedAt.current, reason);
+  };
+
+  /** Moves the screen to a question and records that it was asked. */
+  const show = (next: CallState) => {
+    const from = callRef.current.current;
+    setCallState(next);
+    saveLater(from);
+    if (!next.finished && next.current !== from) log.asked(next.current, questions[next.current]);
+  };
+
+  // The tools the agent calls, and what it hears back.
+  const handlers: VoiceHandlers = {
+    async nextQuestion(reason: MoveReason) {
+      if (closing.current) return toolResults.over();
+      const state = callRef.current;
+      const from = state.current;
+      const next =
+        reason === "answered"
+          ? submitAnswer(state, { text: log.candidateText(from), typed: false })
+          : skipQuestion(state);
+      show(next);
+      if (next.finished) {
+        startClosing();
+        return toolResults.over();
+      }
+      return toolResults.next(next.current, questions[next.current], count);
+    },
+    async endInterview() {
+      saveLater(callRef.current.current);
+      startClosing();
+      return toolResults.ended();
+    },
+  };
+  const handlersRef = useRef(handlers);
+  const eventsRef = useRef<Partial<VoiceEvents>>({});
+  const fallbackRef = useRef(fallback);
+  useEffect(() => {
+    handlersRef.current = handlers;
+    fallbackRef.current = fallback;
+    eventsRef.current = {
+      history(items) {
+        log.observe(items, callRef.current.current);
+        rerender();
+        checkClosed();
+      },
+      agentSpeaking(speaking) {
+        speakingRef.current = speaking;
+        setAgentSpeaking(speaking);
+        checkClosed();
+      },
+      candidateSpeaking: (speaking) => setCandidateSpeaking(speaking),
+      candidateDraft: (text) => setDraft(text),
+      disconnected() {
+        fallback("The voice connection dropped.");
+      },
+    };
+  });
+
+  // Connect once (and again if the page is shown again after being hidden).
+  useEffect(() => {
+    let cancelled = false;
+    ended.current = false;
+    if (!startedAt.current) startedAt.current = Date.now();
+    document.body.classList.add("in-call");
+    const tick = setInterval(() => setElapsed((Date.now() - startedAt.current) / 1000), 500);
+    // Stable wrappers: the SDK keeps these, the latest render's logic runs.
+    const stableHandlers: VoiceHandlers = {
+      nextQuestion: (reason) => handlersRef.current.nextQuestion(reason),
+      endInterview: () => handlersRef.current.endInterview(),
+    };
+    const stableEvents: Partial<VoiceEvents> = {
+      history: (items) => eventsRef.current.history?.(items),
+      agentSpeaking: (s) => eventsRef.current.agentSpeaking?.(s),
+      candidateSpeaking: (s) => eventsRef.current.candidateSpeaking?.(s),
+      candidateDraft: (t) => eventsRef.current.candidateDraft?.(t),
+      disconnected: () => eventsRef.current.disconnected?.(),
+    };
+    (async () => {
+      const grant = await api.voiceAgent(session.id, voice);
+      if (cancelled) return;
+      const voiceSession = connect(grant, stableHandlers, stableEvents);
+      voiceRef.current = voiceSession;
+      await voiceSession.connect();
+      if (cancelled) {
+        voiceSession.close();
+        return;
+      }
+      setPhase("live");
+      const at = callRef.current.current;
+      if (started.current) {
+        voiceSession.say(appMessages.resumed(at, questions[at], count));
+      } else {
+        started.current = true;
+        log.asked(0, questions[0]);
+        voiceSession.say(appMessages.ready(questions[0], count));
+      }
+    })().catch(() => {
+      if (!cancelled) fallbackRef.current("The voice interviewer couldn't start.");
+    });
+    return () => {
+      cancelled = true;
+      clearInterval(tick);
+      document.body.classList.remove("in-call");
+      voiceRef.current?.close();
+      voiceRef.current = null;
+    };
+  }, [api, connect, count, log, questions, session.id, voice]);
+
+  const live = phase === "live";
+  const voiceSession = voiceRef.current;
+
+  const skip = () => {
+    if (!voiceSession || !live) return;
+    voiceSession.interrupt();
+    const from = callRef.current.current;
+    const next = skipQuestion(callRef.current);
+    show(next);
+    if (next.finished) {
+      startClosing();
+      voiceSession.say(appMessages.skippedLast(from));
+    } else {
+      voiceSession.say(appMessages.skipped(from, next.current, questions[next.current], count));
+    }
+  };
+
+  const pick = (index: number) => {
+    if (!voiceSession || !live) return;
+    voiceSession.interrupt();
+    const answered = Boolean(callRef.current.answers[index]);
+    show(goToQuestion(callRef.current, index));
+    voiceSession.say(appMessages.jumped(index, questions[index], count, answered));
+  };
+
+  const askAgain = () => {
+    if (!voiceSession || !live) return;
+    voiceSession.interrupt();
+    const at = callRef.current.current;
+    voiceSession.say(appMessages.repeat(at, questions[at], count));
+  };
+
+  const toggleMute = () => {
+    if (!voiceSession) return;
+    voiceSession.mute(!muted);
+    setMuted(!muted);
+  };
+
+  const sendTyped = () => {
+    const text = typedText.trim();
+    if (!voiceSession || !live || !text) return;
+    voiceSession.sendText(text);
+    setTypedText("");
+  };
+
+  const endNow = () => {
+    voiceSession?.interrupt();
+    void finish();
+  };
+
+  const question = questions[call.current];
+  const answer = log.candidateText(call.current);
+  const caption = [answer, candidateSpeaking || draft ? draft : ""].filter(Boolean);
+  const orbMode: OrbMode =
+    phase === "connecting" ? "thinking" : agentSpeaking ? "speaking" : candidateSpeaking ? "listening" : "idle";
+  const meta = [topicName(question.topic), question.firm, question.round].filter(Boolean);
+
+  return (
+    <section className="call" ref={stageRef} data-state={orbMode} data-voice="agent" aria-label="Mock interview">
+      <QuestionRail
+        questions={questions}
+        call={call}
+        elapsed={elapsed}
+        label={label}
+        answerText={(i) => log.candidateText(i)}
+        onPick={pick}
+      />
+
+      <div className="call__stage">
+        <div className="call__top">
+          <p className="call__eyebrow">
+            <span id="ivProgress">
+              Question {call.current + 1} of {count}
+            </span>
+            <span>{meta.map((m) => ` · ${m}`).join("")}</span>
+          </p>
+          <div className="call__ai">
+            <Orb mode={orbMode} onLevel={(l) => stageRef.current?.style.setProperty("--you", l.toFixed(3))} />
+            <span className="call__ainame">AI interviewer</span>
+          </div>
+        </div>
+
+        <div className="call__screen">
+          <QuestionText key={question.id} question={question} />
+          {question.topic === "behavioral" ? <StarBoard text={answer} /> : null}
+        </div>
+
+        <div className="call__bottom">
+          <div className="call__captions">
+            {caption.length ? (
+              <div className="call__caption" aria-label="Your answer so far">
+                {markFillers(answer).map((part, i) => (part.filler ? <mark key={i}>{part.text}</mark> : part.text))}
+                {draft ? <span className="interim"> {draft}</span> : null}
+              </div>
+            ) : null}
+            {typing ? (
+              <div className="call__typedrow">
+                <textarea
+                  className="call__typed"
+                  rows={3}
+                  aria-label="Type your answer"
+                  placeholder="Type your answer and send it to the interviewer. Write maths in LaTeX, e.g. $E[X] = \mu$."
+                  value={typedText}
+                  disabled={!live}
+                  onChange={(e) => setTypedText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) sendTyped();
+                  }}
+                />
+              </div>
+            ) : null}
+          </div>
+          <div className="call__status" aria-live="polite">
+            <span className="sweep" key={`${phase}${call.current}${muted}`}>
+              {statusMessage(phase, { muted, agent: agentSpeaking, candidate: candidateSpeaking })}
+            </span>
+          </div>
+          <div className="call__controls">
+            <button
+              type="button"
+              className={`call__mic${muted ? "" : " is-recording"}`}
+              title={muted ? "Unmute to answer" : "Mute your microphone"}
+              aria-pressed={muted}
+              disabled={!live}
+              onClick={toggleMute}
+            >
+              <svg className="i i--mic" aria-hidden="true">
+                <use href="#i-mic-off" />
+              </svg>
+              <svg className="i i--stop" aria-hidden="true">
+                <use href="#i-mic" />
+              </svg>
+              <span>{muted ? "Unmute" : "Mute"}</span>
+            </button>
+            {typing ? (
+              <button
+                type="button"
+                className="btn btn--primary call__submit"
+                disabled={!live || !typedText.trim()}
+                onClick={sendTyped}
+              >
+                Send answer <Icon name="arrow-right" />
+              </button>
+            ) : (
+              <button type="button" className="btn btn--ghost btn--sm call__skip" disabled={!live} onClick={() => setTyping(true)}>
+                <Icon name="keyboard" /> Type instead
+              </button>
+            )}
+            <span className="call__spacer" />
+            <button type="button" className="btn btn--ghost btn--sm call__skip" disabled={!live} onClick={askAgain}>
+              <Icon name="volume" /> Ask again
+            </button>
+            <button type="button" className="btn btn--ghost btn--sm call__skip" disabled={!live} onClick={skip}>
+              <Icon name="skip" /> Skip
+            </button>
+            <button type="button" className="call__end" disabled={phase === "connecting"} onClick={endNow}>
+              <Icon name="logout" />
+              End interview
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
