@@ -275,7 +275,7 @@ class MediaSection:
     setup: str  # the DTLS role: actpass, active or passive
     # Each audio payload type's codec, as `name/rate/channels` in lower case.
     codecs: tuple[tuple[str, str], ...] = ()
-    candidates: int = 0  # the section's ICE candidates
+    candidates: int = 0  # the section's ICE candidates for RTP (component 1)
 
 
 def _sdp_lines(sdp: str) -> list[str]:
@@ -537,7 +537,11 @@ def _check_section(session: list[str], section: list[str]) -> MediaSection:
     )
     mid = _attribute("mid", section, valid=lambda v: _TOKEN.fullmatch(v) is not None)
     assert setup is not None
-    candidates = len(_attributes("candidate", section)) + len(_attributes("candidate", session))
+    candidates = sum(
+        1
+        for c in _attributes("candidate", section) + _attributes("candidate", session)
+        if c.split()[1] == "1"
+    )
     return MediaSection(kind, int(port), formats, mid, setup, codecs, candidates)
 
 
@@ -561,7 +565,10 @@ def check_sdp(sdp: str) -> list[MediaSection]:
         _check_order(section, _MEDIA_ORDER, _MEDIA_ONCE, "media section")
     origins = [line for line in session if line.startswith("o=")]
     _require(len(origins) == 1 and _valid_origin(origins[0]), "Bad o= line")
-    _require(any(line.startswith("s=") for line in session), "Missing s= line")
+    # A session name is required; with none to give, it is a single space (RFC 8866 §5.3).
+    _require(
+        any(line.startswith("s=") and len(line) > 2 for line in session), "Missing or empty s= line"
+    )
     timings = [line for line in session if line.startswith("t=")]
     _require(
         bool(timings) and all(_TIMING.fullmatch(line) for line in timings), "Missing or bad t= line"
@@ -620,9 +627,12 @@ def check_answer(answer: str, offer: str) -> None:
     _require(
         len({s.setup for s in bundled}) <= 1, "The answer gives bundled media different DTLS roles"
     )
-    transports = ([bundled] if bundled else []) + [[s] for s in answered if s not in bundled]
+    # A bundle's transport is its tag section's, the group's first mid (RFC 9143):
+    # its candidates are the ones the browser uses for the whole group.
+    tags = [s for s in answered if answered_bundle and s.mid == answered_bundle[0]]
+    transports = tags + [s for s in answered if s not in bundled]
     _require(
-        all(sum(s.candidates for s in transport) > 0 for transport in transports),
+        all(s.candidates > 0 for s in transports),
         "The answer gives no ICE candidates for a transport",
     )
     for mine, theirs in zip(offered, answered, strict=True):

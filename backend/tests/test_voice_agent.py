@@ -11,7 +11,7 @@ from fastapi import HTTPException, Request
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
-from app.auth import current_user
+from app.auth import current_user, get_signing_key_resolver
 from app.config import Settings
 from app.main import create_app
 from app.repository import get_repository
@@ -29,6 +29,7 @@ from app.voice_agent import (
     transcription_config,
 )
 from tests.fakes import FakeRepository
+from tests.test_auth import SUPABASE_URL, bearer, make_token, other_key, signing_key
 from tests.test_sessions_api import ALICE, BOB, RISK, TRADING
 
 API_KEY = "sk-test-voice-agent-key"
@@ -759,6 +760,16 @@ def test_an_answer_gives_candidates_for_every_transport() -> None:
     check_answer(with_data_candidate(alone), BROWSER_OFFER)
     with pytest.raises(InvalidOfferError, match="ICE candidates"):
         check_answer(ANSWER.replace(f"a=candidate:{SERVER_CANDIDATE}\r\na=mid:1", "a=mid:1"), OFFER)
+    # The bundle's candidates must be on its tag section (the first mid), the
+    # transport the browser uses.
+    with pytest.raises(InvalidOfferError, match="ICE candidates"):
+        check_answer(with_data_candidate(no_candidates), BROWSER_OFFER)
+    # And one must be for RTP itself (component 1).
+    rtcp_only = BROWSER_ANSWER.replace(
+        SERVER_CANDIDATE, "1 2 udp 2130706430 192.0.2.10 3479 typ host"
+    )
+    with pytest.raises(InvalidOfferError, match="ICE candidates"):
+        check_answer(rtcp_only, BROWSER_OFFER)
 
 
 def test_a_real_browser_offer_and_answer_pass() -> None:
@@ -853,6 +864,8 @@ def test_a_browser_answer_that_remaps_a_codec_is_502_and_hung_up(repo: FakeRepos
         BROWSER_ANSWER.replace(f"a=candidate:{SERVER_CANDIDATE}\r\n", ""),
         BROWSER_ANSWER.replace(SERVER_CANDIDATE, "1 1 udp 2130706431 192.0.2.10 0 typ host"),
         BROWSER_ANSWER.replace(SERVER_CANDIDATE, "1 1 tcp 2130706431 192.0.2.10 443 typ host"),
+        with_data_candidate(BROWSER_ANSWER.replace(f"a=candidate:{SERVER_CANDIDATE}\r\n", "")),
+        BROWSER_ANSWER.replace("s=-\r\n", "s=\r\n", 1),
     ],
     ids=[
         "bundles a missing mid",
@@ -870,6 +883,8 @@ def test_a_browser_answer_that_remaps_a_codec_is_502_and_hung_up(repo: FakeRepos
         "no ICE candidates",
         "UDP candidate on port zero",
         "TCP candidate without a tcptype",
+        "candidate only off the bundle's tag section",
+        "empty session name",
     ],
 )
 def test_a_browser_answer_with_a_broken_structure_is_502_and_hung_up(
@@ -943,6 +958,7 @@ def test_a_browser_answer_with_a_broken_structure_is_502_and_hung_up(
         with_candidates(BROWSER_OFFER, "1 1 tcp 1518280447 192.0.2.5 9 typ host tcptype sideways"),
         with_candidates(BROWSER_OFFER, "1 1 tcp 1518280447 192.0.2.5 0 typ host tcptype passive"),
         with_candidates(BROWSER_OFFER, "1 1 udp 2122260223 192.0.2.5 5000 typ host tcptype active"),
+        BROWSER_OFFER.replace("s=-\r\n", "s=\r\n", 1),
     ],
     ids=[
         "bad second t=",
@@ -988,6 +1004,7 @@ def test_a_browser_answer_with_a_broken_structure_is_502_and_hung_up(
         "TCP candidate with an unknown tcptype",
         "passive TCP candidate on port zero",
         "UDP candidate with a tcptype",
+        "empty session name",
     ],
 )
 def test_a_structurally_broken_browser_offer_is_400_without_calling_openai(
@@ -1014,12 +1031,14 @@ def test_a_structurally_broken_browser_offer_is_400_without_calling_openai(
         ),
         with_candidates(BROWSER_OFFER, *GOOD_CANDIDATES),
         BROWSER_OFFER.replace("IN IP4 127.0.0.1", "IN IP4 host.example.com", 1),
+        BROWSER_OFFER.replace("s=-\r\n", "s= \r\n", 1),
     ],
     ids=[
         "lines ended by LF",
         "valid session attributes overridden in every section",
         "well-formed candidates",
         "origin given as a host name",
+        "session name given as a single space",
     ],
 )
 def test_a_well_formed_browser_offer_variant_is_accepted(repo: FakeRepository, offer: str) -> None:
@@ -1577,3 +1596,50 @@ def test_a_cross_origin_429_tells_the_app_when_to_retry(repo: FakeRepository) ->
 def test_the_limits_must_be_positive() -> None:
     with pytest.raises(ValueError):
         Settings(environment="test", realtime_calls_per_session_hour=0)
+
+
+# Real authentication: no test user is injected here.
+@pytest.fixture
+def unauthenticated(repo: FakeRepository) -> tuple[TestClient, list[httpx.Request]]:
+    sent: list[httpx.Request] = []
+    settings = Settings(
+        environment="test",
+        supabase_url=SUPABASE_URL,
+        allowed_email_domains=["mail.utoronto.ca"],
+        openai_api_key=SecretStr(API_KEY),
+    )
+    app = create_app(settings)
+    app.dependency_overrides[get_signing_key_resolver] = lambda: lambda _t: signing_key.public_key()
+    app.dependency_overrides[get_repository] = lambda: repo
+    app.dependency_overrides[get_voice_agent_client] = lambda: VoiceAgentClient(
+        settings, transport=httpx.MockTransport(recording(sent))
+    )
+    return TestClient(app), sent
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {},
+        {"Authorization": "Bearer not-a-token"},
+        "other key",
+    ],
+    ids=["no token", "malformed token", "token signed by another key"],
+)
+def test_the_voice_endpoints_refuse_requests_without_a_valid_sign_in(
+    repo: FakeRepository, unauthenticated, headers
+) -> None:
+    client, sent = unauthenticated
+    if headers == "other key":
+        headers = bearer(make_token(key=other_key))
+    session_id = uuid.uuid4()
+    agent = client.post(f"/api/v1/sessions/{session_id}/voice-agent", json={}, headers=headers)
+    voice_call = client.post(
+        f"/api/v1/sessions/{session_id}/voice-call",
+        content=OFFER.encode(),
+        headers={**headers, "Content-Type": "application/sdp"},
+    )
+    assert agent.status_code == 401
+    assert voice_call.status_code == 401
+    assert sent == []
+    assert repo.voice_calls == {}
