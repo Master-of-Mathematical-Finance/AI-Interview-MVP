@@ -1,0 +1,162 @@
+"""Review a pull request with a GPT model and post the result as a PR comment.
+
+Runs in .github/workflows/ai-review.yml. It talks to any OpenAI-compatible API
+(`/chat/completions`) and uses only the standard library plus the `gh` CLI.
+
+Settings come from the environment:
+  AI_REVIEW_API_KEY   secret key for the API (a repository secret, never committed)
+  AI_REVIEW_BASE_URL  e.g. https://api.example.com/v1
+  AI_REVIEW_MODEL     the model to review with
+  REPO, PR_NUMBER, PR_TITLE, PR_BODY, BASE_SHA, HEAD_SHA  the pull request
+  DRY_RUN=1           print the comment instead of posting it
+
+Exit code 1 when the key is missing, the API fails, the reviewer gives no
+verdict, or the verdict is "Blocking issues".
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+MARKER = "<!-- ai-review -->"
+MAX_DIFF_CHARS = 150_000
+VERDICTS = ("Blocking issues", "Changes requested", "Looks good")
+FAILING_VERDICTS = {"Blocking issues"}
+RULES_FILE = Path(__file__).with_name("review-prompt.md")
+
+_LINKED = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)", re.IGNORECASE)
+
+
+def linked_issue_numbers(body: str | None) -> list[int]:
+    """Issue numbers the PR body closes (`Closes #12`, `fixes #3`, ...), sorted, no repeats."""
+    return sorted({int(n) for n in _LINKED.findall(body or "")})
+
+
+def truncate_diff(diff: str, limit: int = MAX_DIFF_CHARS) -> str:
+    if len(diff) <= limit:
+        return diff
+    return (
+        diff[:limit]
+        + f"\n\n[Diff truncated: showing the first {limit:,} of {len(diff):,} characters."
+        " Say in the review that the rest was not seen.]"
+    )
+
+
+def verdict_of(review: str) -> str | None:
+    """The first verdict the review names, or None."""
+    found = [(m.start(), v) for v in VERDICTS for m in [re.search(re.escape(v), review, re.I)] if m]
+    return min(found)[1] if found else None
+
+
+def comment_body(review: str, head_sha: str, model: str) -> str:
+    lines = review.strip().splitlines()
+    # Drop a marker or heading the model added itself; we write our own.
+    while lines and (lines[0].strip() in ("", MARKER) or lines[0].lstrip().startswith("#")):
+        lines.pop(0)
+    text = "\n".join(lines).strip()
+    return f"{MARKER}\n## GPT review ({head_sha[:7]})\n\n{text}\n\n---\n_Reviewed by `{model}`._\n"
+
+
+def build_messages(
+    rules: str, title: str, body: str, base: str, head: str, issues: list[str], diff: str
+) -> list[dict[str, str]]:
+    parts = [
+        f"## Pull request: {title}",
+        f"Base commit: {base}\nHead commit: {head}",
+        "### PR description\n" + (body.strip() or "(empty)"),
+        *issues,
+        "### Diff (`git diff base...head`)\n```diff\n" + truncate_diff(diff) + "\n```",
+    ]
+    return [{"role": "system", "content": rules}, {"role": "user", "content": "\n\n".join(parts)}]
+
+
+def chat(base_url: str, api_key: str, model: str, messages: list[dict[str, str]]) -> str:
+    request = urllib.request.Request(
+        base_url.rstrip("/") + "/chat/completions",
+        data=json.dumps({"model": model, "messages": messages}).encode(),
+        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+        method="POST",
+    )
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(request, timeout=600) as response:
+                data = json.load(response)
+            return data["choices"][0]["message"]["content"]
+        except urllib.error.HTTPError as error:
+            if error.code < 500 and error.code != 429 or attempt == 2:
+                raise RuntimeError(f"Review API returned HTTP {error.code}") from error
+        except (urllib.error.URLError, TimeoutError) as error:
+            if attempt == 2:
+                raise RuntimeError(f"Review API unreachable: {error}") from error
+        time.sleep(10 * (attempt + 1))
+    raise RuntimeError("unreachable")
+
+
+def run(*args: str) -> str:
+    return subprocess.run(args, check=True, capture_output=True, text=True).stdout
+
+
+def issue_text(repo: str, number: int) -> str:
+    try:
+        raw = run("gh", "api", f"repos/{repo}/issues/{number}")
+    except subprocess.CalledProcessError:
+        return f"### Linked issue #{number}\n(could not be read)"
+    issue = json.loads(raw)
+    return f"### Linked issue #{number}: {issue.get('title', '')}\n{issue.get('body') or ''}"
+
+
+def main() -> int:
+    env = os.environ
+    key = env.get("AI_REVIEW_API_KEY", "").strip()
+    if not key:
+        print(
+            "::error::Add the AI_REVIEW_API_KEY repository secret"
+            " (Settings > Secrets and variables > Actions) to enable the GPT review."
+        )
+        return 1
+    model, base_url = env["AI_REVIEW_MODEL"], env["AI_REVIEW_BASE_URL"]
+    repo, number = env["REPO"], env["PR_NUMBER"]
+    base, head = env["BASE_SHA"], env["HEAD_SHA"]
+    body = env.get("PR_BODY", "")
+
+    diff = run("git", "diff", f"{base}...{head}")
+    issues = [issue_text(repo, n) for n in linked_issue_numbers(body)]
+    messages = build_messages(
+        RULES_FILE.read_text(), env.get("PR_TITLE", ""), body, base, head, issues, diff
+    )
+    try:
+        review = chat(base_url, key, model, messages)
+    except RuntimeError as error:
+        print(f"::error::{error}")
+        return 1
+
+    comment = comment_body(review, head, model)
+    if env.get("DRY_RUN") == "1":
+        print(comment)
+    else:
+        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
+            f.write(comment)
+        run("gh", "api", f"repos/{repo}/issues/{number}/comments", "-F", f"body=@{f.name}")
+
+    verdict = verdict_of(review)
+    print(f"Verdict: {verdict or 'none'}")
+    if verdict is None:
+        print("::error::The reviewer gave no verdict; re-run the review.")
+        return 1
+    if verdict in FAILING_VERDICTS:
+        print(f"::error::GPT review: {verdict}. Fix the blocking findings and push again.")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

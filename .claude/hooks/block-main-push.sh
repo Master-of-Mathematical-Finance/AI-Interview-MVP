@@ -28,8 +28,11 @@ if printf '%s' "$cmd" | grep -Eq 'git([[:space:]]+-C[[:space:]]+[^[:space:]]+)?[
   if printf '%s' "$cmd" | grep -Eq 'push[^;&|]*([[:space:]]|:|refs/heads/)(main|master)([[:space:]]|$|[;&|])'; then
     block "pushing to main is not allowed."
   fi
-  # Bare "git push" while on main.
-  if [ "$branch" = "main" ] || [ "$branch" = "master" ]; then
+  # Bare "git push" while on main. Deleting another branch after its PR merged
+  # ("git push origin --delete claude/x") is allowed; deleting main is caught above.
+  if printf '%s' "$cmd" | grep -Eq 'push[^;&|]*[[:space:]](--delete|-d)[[:space:]]'; then
+    :
+  elif [ "$branch" = "main" ] || [ "$branch" = "master" ]; then
     block "the current branch is $branch; pushing it is not allowed."
   fi
 fi

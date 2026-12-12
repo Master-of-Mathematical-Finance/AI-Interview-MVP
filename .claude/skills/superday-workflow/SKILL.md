@@ -1,11 +1,11 @@
 ---
 name: superday-workflow
-description: The required development workflow for the Superday (AI-Interview-MVP) repo. Use before starting any feature, fix, refactor, migration, or config change in this repository, and whenever opening issues, branching, committing, pushing, opening pull requests, or responding to PR review. Covers issue-first planning, separate frontend/backend issues and PRs, branch naming, regular pushes, unit tests per acceptance criterion, CI, and the Claude Sonnet review that every PR must pass before a human merges it.
+description: The required development workflow for the Superday (AI-Interview-MVP) repo. Use before starting any feature, fix, refactor, migration, or config change in this repository, and whenever opening issues, branching, committing, pushing, opening pull requests, or responding to PR review. Covers issue-first planning, separate frontend/backend issues and PRs, branch naming, regular pushes, unit tests per acceptance criterion, CI, the GPT review that every PR must pass before it is merged, and deleting the branch after every merge.
 ---
 
 # Superday development workflow
 
-Every change in this repo goes **issue → branch → tested commits → PR → CI + Sonnet review → merge**. Nothing lands on `main` any other way.
+Every change in this repo goes **issue → branch → tested commits → PR → CI + GPT review → merge → delete branch**. Nothing lands on `main` any other way.
 
 Repo: `master-of-mathematical-finance/ai-interview-mvp`. In cloud sessions only `gh api` (REST) works; `gh pr` and `gh issue` are refused. Shorthand below: `R=repos/master-of-mathematical-finance/ai-interview-mvp`.
 
@@ -13,8 +13,10 @@ Repo: `master-of-mathematical-finance/ai-interview-mvp`. In cloud sessions only 
 
 - **Never commit on, or push to, `main`.** The `.claude/hooks/block-main-push.sh` hook enforces this because GitHub branch protection is not available on this plan. Do not work around the hook.
 - **Frontend and backend are always separate.** A single issue or PR touches either `frontend/**` or `backend/**`, never both. Database migrations (`supabase/**`) and tooling (`.github/**`, `.claude/**`, `docs/**`) are `infra`. If a feature needs both sides, open two issues and two PRs, and land the backend first (the API contract is the dependency).
-- **Don't let PRs pile up.** Keep at most 3 open PRs. Merge each one as soon as CI is green and its Sonnet review is addressed, before starting more work on top of it. Avoid long stacks: after a merge, branch the next issue from a fresh `main`. (The owner asked for this on 2026-12-11: "doing some merge pls. dont leave too many prs.")
-- **Merging:** the owner has asked Claude to merge PRs that meet the bar above. Merge through the API with a merge commit (`gh api -X PUT $R/pulls/<n>/merge -f merge_method=merge`), never by pushing to `main`. Never approve your own PR, and never merge with failing CI or unaddressed review findings. The one exception is a review job that fails only because `ANTHROPIC_API_KEY` is missing; say so to the owner.
+- **Don't let PRs pile up.** Keep at most 3 open PRs. Merge each one as soon as CI is green and its GPT review is addressed, before starting more work on top of it. Avoid long stacks: after a merge, branch the next issue from a fresh `main`. (The owner asked for this on 2026-12-11: "doing some merge pls. dont leave too many prs.")
+- **Every PR is reviewed by a GPT model.** (Owner's rule, 2026-12-12.) No PR is merged until the `review` check has posted a `<!-- ai-review -->` "GPT review" comment for the PR's **latest head commit** and every finding in it is addressed (fixed, or answered with the reason it doesn't apply). A push starts a new review; wait for it. If the review job fails because `AI_REVIEW_API_KEY` is missing or the API is down, don't merge: tell the owner and wait.
+- **Merging:** the owner has asked Claude to merge PRs that meet the bar above. Merge through the API with a merge commit (`gh api -X PUT $R/pulls/<n>/merge -f merge_method=merge`), never by pushing to `main`. Never approve your own PR, and never merge with failing CI or unaddressed review findings.
+- **Every merge deletes its branch.** (Owner's rule, 2026-12-12.) Right after a merge, delete the PR's branch: `git push origin --delete <branch>` (the main-push hook allows this for any branch but `main`). Confirm it is gone with `git ls-remote --heads origin <branch>`. If the deletion is refused, tell the owner which branch is left. The repository setting **Settings → General → Automatically delete head branches** does the same automatically.
 - **No PR without tests.** Each acceptance criterion maps to at least one unit test.
 
 ## 1. Issue first
@@ -69,12 +71,14 @@ gh api $R/issues/<pr#>/labels -f 'labels[]=backend'
 
 The body follows `.github/pull_request_template.md`: `Closes #<issue>`, what changed, a table mapping each acceptance criterion to its test, and the test output. Then subscribe to the PR's activity so CI results and review comments arrive in the session.
 
-## 6. Review by a different model
+## 6. GPT review (a different model)
 
-- `.github/workflows/ai-review.yml` runs Claude Sonnet (`claude-sonnet-5-5`, a different model from the one writing code) on every PR update via `anthropics/claude-code-action`, and it posts its review as a PR comment marked `<!-- ai-review -->`. The prompt is `.github/review/review-prompt.md`. To change the reviewer model, edit `REVIEW_MODEL` in that workflow. CI runs in `.github/workflows/ci.yml`.
+- `.github/workflows/ai-review.yml` reviews every PR update with a GPT model (`gpt-6.2-sol`, a different model from the one writing code) through an OpenAI-compatible API (`https://api.aicode007.com/v1`). `.github/review/gpt_review.py` sends the review rules (`.github/review/review-prompt.md`), the PR, its linked issues and the diff, then posts one comment that starts with `<!-- ai-review -->` and `## GPT review (<sha7>)`. To change the model or endpoint, edit `AI_REVIEW_MODEL` / `AI_REVIEW_BASE_URL` in that workflow.
+- The key is the `AI_REVIEW_API_KEY` repository secret. Never write it in a file, commit, issue, PR or comment.
+- The check fails on a **Blocking issues** verdict, when there is no verdict, or when the key or API is missing. **Changes requested** passes the check, but its findings must still be addressed before merging. CI runs in `.github/workflows/ci.yml`.
 - When the review or CI arrives, use the `pr-address-feedback` skill: for each review finding, either fix it (new commit, push) or reply with the reason it doesn't apply. Never skip, disable, or delete a test to get CI green.
 - When CI is green and every finding is addressed, merge the PR (see Hard rules) and tell the user.
 
 ## 7. After merge
 
-Delete the merged branch, unless it is the base of another open PR: retarget that PR to `main` first (`gh api -X PATCH $R/pulls/<n> -f base=main`). Start the next issue from a fresh `origin/main`.
+Delete the merged branch every time: `git push origin --delete <branch>`, then check that `git ls-remote --heads origin <branch>` prints nothing. If the branch is the base of another open PR, retarget that PR to `main` first (`gh api -X PATCH $R/pulls/<n> -f base=main`), then delete it. Start the next issue from a fresh `origin/main`.

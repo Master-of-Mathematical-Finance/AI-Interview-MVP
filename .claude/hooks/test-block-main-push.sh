@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Tests for block-main-push.sh. Run from the repo root: bash .claude/hooks/test-block-main-push.sh
+set -u
+hook="$(cd "$(dirname "$0")" && pwd)/block-main-push.sh"
+tmp=$(mktemp -d)
+git -C "$tmp" init -q -b main
+fail=0
+check() { # expected-exit branch command
+  git -C "$tmp" checkout -q -B "$2" 2>/dev/null
+  printf '{"tool_input":{"command":"%s"},"cwd":"%s"}' "$3" "$tmp" | bash "$hook" >/dev/null 2>&1
+  local got=$?
+  if [ "$got" = "$1" ]; then echo "ok   [$2] $3"; else echo "FAIL [$2] $3 (exit $got, want $1)"; fail=1; fi
+}
+check 2 main "git push"
+check 2 main "git push origin HEAD:main"
+check 2 main "git commit -m x"
+check 2 main "git push origin --delete main"
+check 2 main "git push origin -d main"
+check 0 main "git push origin --delete claude/fe-77-run-fixes"
+check 0 main "git status"
+check 0 claude/x "git push -u origin claude/x"
+check 0 claude/x "git commit -m x"
+check 2 claude/x "git push origin main"
+rm -rf "$tmp"
+exit $fail
