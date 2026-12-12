@@ -442,6 +442,38 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "My answer." });
   });
 
+  it("after a drop whose saves failed, an edited answer waits for them, so a reload keeps the edit", async () => {
+    let online = false;
+    const api = fakeInterviewApi();
+    const save = api.saveTurns;
+    api.saveTurns = vi.fn(async (id: string, turns: TurnIn[]) => {
+      if (!online) throw new Error("offline");
+      return save(id, turns);
+    });
+    const { voice } = await connected({ api });
+    act(() => voice.candidateSays("Old spoken answer."));
+    act(() => voice.events.disconnected?.());
+    const box = await screen.findByRole("textbox", { name: "Your answer" });
+    await userEvent.clear(box);
+    await userEvent.type(box, "Edited answer.");
+    await userEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
+    expect(await screen.findByText(/Couldn't save that answer/)).toBeInTheDocument();
+    expect(save).not.toHaveBeenCalled(); // the edit didn't go ahead of the voice call's lines
+
+    online = true;
+    await userEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
+    await userEvent.click(await screen.findByRole("button", { name: /End interview/ }));
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+    const saved = await api.turns("s1");
+    expect(saved.filter((t) => t.question_id === "q1").map((t) => t.content)).toEqual([
+      CALL_QUESTIONS[0].prompt,
+      "Old spoken answer.",
+      CALL_QUESTIONS[0].prompt,
+      "Edited answer.",
+    ]);
+    expect(answersFromTurns(saved, CALL_QUESTIONS)).toEqual({ q1: "Edited answer." });
+  });
+
   it("after a drop, an edited answer is saved only once the voice call's saves are in", async () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
@@ -968,27 +1000,56 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     expect(answersFromTurns(saved, CALL_QUESTIONS)).toEqual({ q1: "Half an answer to one" });
   });
 
-  it("speech the server heard before it learned of a jump stays with the question left", async () => {
+  it("a turn belongs to the question on screen when its speech began, however late the server says so", async () => {
     const { api, voice } = await connected();
-    voice.holdAppMessages = true;
-    await userEvent.click(within(rail()).getAllByRole("button")[1]); // jump to question 2: not yet confirmed
-    let id = "";
-    act(() => {
-      id = voice.candidateStarts(); // the server detected this speech before the jump reached it
-    });
-    act(() => voice.confirmAppMessages());
-    act(() => voice.transcribed(id, "The end of my answer to one."));
+    voice.holdAppMessages = true; // the server hasn't confirmed the jump below
+    await userEvent.click(within(rail()).getAllByRole("button")[1]); // jump to question 2
+    let before = "";
     let after = "";
     act(() => {
-      after = voice.candidateStarts(); // after the server has the jump
+      before = voice.candidateStarts(0); // began at the start of the call's audio, before the jump
+      after = voice.candidateStarts(10 * 60_000); // began well after question 2 went on screen
     });
+    act(() => voice.transcribed(before, "The end of my answer to one."));
     act(() => voice.transcribed(after, "Starting on two."));
+    act(() => voice.confirmAppMessages());
     await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
     await waitFor(() => expect(api.complete).toHaveBeenCalled());
     expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({
       q1: "The end of my answer to one.",
       q2: "Starting on two.",
     });
+  });
+
+  it("the goodbye ends the call only once its own words are in, not an earlier reply's", async () => {
+    const { api, voice } = await connected();
+    act(() => voice.candidateSays("My answer."));
+    act(() => voice.responds("resp_ack"));
+    await act(async () => {
+      await voice.handlers.endInterview({ responseId: "resp_ack" });
+    });
+    // The tool-calling reply's acknowledgment lands after closing began.
+    act(() => voice.agentSays("Sure, let's wrap up.", "resp_ack"));
+    act(() => voice.agentStops());
+    // The goodbye plays to the end before its transcript arrives.
+    let line = "";
+    act(() => {
+      voice.responds("resp_bye");
+      line = voice.agentLineStarts("resp_bye");
+    });
+    act(() => {
+      voice.agentStops();
+      voice.audioDone("resp_bye");
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    // Still waiting for the goodbye's words, not ending on the acknowledgment's
+    // (ending would only wait a short drain for them).
+    expect(screen.queryByText("Saving your answers…")).not.toBeInTheDocument();
+    expect(voice.session.mute).not.toHaveBeenCalled();
+
+    act(() => voice.agentLineDone(line, "Thanks for your time, good luck."));
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+    expect((await api.turns("s1")).map((t) => t.content)).toContain("Thanks for your time, good luck.");
   });
 
   it("a reply the server began before it learned of a jump can't move the screen", async () => {

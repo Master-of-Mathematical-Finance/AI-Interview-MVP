@@ -145,10 +145,17 @@ export function VoiceCallScreen({
   // stale (`responseMoves` notes each response's).
   const moves = useRef(0);
   const responseMoves = useRef(new Map<string, number>());
-  // Where the screen was (move count and question) as far as the server knows:
-  // an app message about a move reaches it a little later, and speech it
-  // detects or replies it begins before then belong to the screen as it was.
-  const serverView = useRef({ moves: 0, question: 0 });
+  // The move count as far as the server knows: an app message about a move
+  // reaches it a little later, and a reply it begins before then belongs to the
+  // screen as it was.
+  const serverMoves = useRef(0);
+  // When each question went on screen (performance.now()), since the call's audio
+  // began (`audioEpoch`): a turn belongs to the question on screen when its
+  // speech began, which the server reports in ms of that audio.
+  const audioEpoch = useRef(0);
+  const shown = useRef<{ at: number; question: number }[]>([]);
+  // The spoken lines each reply added (by response id), so the goodbye is known by its own words.
+  const responseItems = useRef(new Map<string, string[]>());
 
   const setCallState = (next: CallState) => {
     callRef.current = next;
@@ -268,7 +275,10 @@ export function VoiceCallScreen({
     // The goodbye reply's audio played to the end and its words are in. An
     // acknowledgment from the reply that called the tool doesn't count, nor a
     // goodbye the candidate cut off: then wait for the next reply (or the timer).
-    if (c && c.played && !speakingRef.current && log.spokeSince(c.mark)) void finish();
+    if (!c || !c.played || speakingRef.current) return;
+    // The goodbye's own lines, when the session names them; else any line since closing began.
+    const items = c.goodbye ? responseItems.current.get(c.goodbye) : undefined;
+    if (items?.length ? log.linesIn(items) : log.spokeSince(c.mark)) void finish();
   };
 
   /** The voice call couldn't start or dropped: hand over to the read-aloud call. */
@@ -311,15 +321,25 @@ export function VoiceCallScreen({
 
   /** Tells the agent something; once the server has it, it knows the screen as it is now. */
   const tell = (message: string) => {
-    const view = { moves: moves.current, question: callRef.current.current };
+    const at = moves.current;
     voiceRef.current?.say(message, () => {
-      if (view.moves >= serverView.current.moves) serverView.current = view;
+      serverMoves.current = Math.max(serverMoves.current, at);
     });
   };
 
   /** A move the agent made itself (a tool call): the server knows of it already. */
   const known = () => {
-    serverView.current = { moves: moves.current, question: callRef.current.current };
+    serverMoves.current = moves.current;
+  };
+
+  /** The question on screen when speech began, `audioStartMs` into the call's audio. */
+  const questionAt = (audioStartMs?: number) => {
+    const now = callRef.current.current;
+    if (audioStartMs === undefined || !audioEpoch.current) return now;
+    const t = audioEpoch.current + audioStartMs;
+    let question = shown.current[0]?.question ?? now;
+    for (const s of shown.current) if (s.at <= t) question = s.question;
+    return question;
   };
 
   /** Moves the screen to a question and records that it was asked. */
@@ -327,6 +347,7 @@ export function VoiceCallScreen({
     const from = callRef.current.current;
     if (next.finished || next.current !== from) moves.current += 1;
     setCallState(next);
+    if (!next.finished && next.current !== from) shown.current.push({ at: performance.now(), question: next.current });
     saveLater(from);
     if (!next.finished && next.current !== from) log.asked(next.current, questions[next.current]);
   };
@@ -395,20 +416,24 @@ export function VoiceCallScreen({
         checkClosed();
       },
       candidateSpeaking: (speaking) => setCandidateSpeaking(speaking),
-      // Filed under the question the server saw when it heard the speech start.
-      candidateTurn: (id) => log.reserve(id, serverView.current.question),
+      // Filed under the question on screen when the speech began.
+      candidateTurn: (id, audioStartMs) => log.reserve(id, questionAt(audioStartMs)),
       transcriptFailed: (id) => log.drop(id),
       candidateDraft(id, text) {
-        log.interim(id, text, serverView.current.question);
+        log.interim(id, text, callRef.current.current);
         rerender();
       },
       responseStarted(id) {
-        responseMoves.current.set(id, serverView.current.moves);
+        responseMoves.current.set(id, serverMoves.current);
         const c = closing.current;
         if (c) {
           c.goodbye = id;
           c.played = false;
         }
+      },
+      responseItem(responseId, itemId) {
+        const items = responseItems.current.get(responseId) ?? [];
+        responseItems.current.set(responseId, [...items, itemId]);
       },
       responseAudioDone(id) {
         const c = closing.current;
@@ -457,11 +482,12 @@ export function VoiceCallScreen({
       history: (items) => eventsRef.current.history?.(items),
       agentSpeaking: (s, interrupted) => eventsRef.current.agentSpeaking?.(s, interrupted),
       candidateSpeaking: (s) => eventsRef.current.candidateSpeaking?.(s),
-      candidateTurn: (id) => eventsRef.current.candidateTurn?.(id),
+      candidateTurn: (id, ms) => eventsRef.current.candidateTurn?.(id, ms),
       transcriptFailed: (id) => eventsRef.current.transcriptFailed?.(id),
       candidateDraft: (id, t) => eventsRef.current.candidateDraft?.(id, t),
       responseStarted: (id) => eventsRef.current.responseStarted?.(id),
       responseAudioDone: (id) => eventsRef.current.responseAudioDone?.(id),
+      responseItem: (r, i) => eventsRef.current.responseItem?.(r, i),
       disconnected: () => eventsRef.current.disconnected?.(),
       error: (e) => eventsRef.current.error?.(e),
     };
@@ -485,6 +511,8 @@ export function VoiceCallScreen({
       setPhase("live");
       const at = callRef.current.current;
       known(); // a new session: it starts from the screen as it is
+      audioEpoch.current = performance.now();
+      shown.current = [{ at: audioEpoch.current, question: at }];
       if (started.current) {
         tell(appMessages.resumed(at, questions[at], count));
       } else {

@@ -301,6 +301,12 @@ export class TranscriptLog {
     );
   }
 
+  /** Whether these lines (by item id) have all come in complete, with some words. Lines not seen yet aren't in. */
+  linesIn(itemIds: string[]): boolean {
+    const lines = itemIds.map((id) => this.lines.get(id));
+    return lines.length > 0 && lines.every((l) => l && !l.pending) && lines.some((l) => l?.text);
+  }
+
   /** Whether a question's lines (or, without `index`, any line) still await a transcript. */
   hasPending(index?: number): boolean {
     return this.ordered().some((l) => (index === undefined || l.question === index) && l.pending);

@@ -73,6 +73,7 @@ function build() {
     history: vi.fn(),
     agentSpeaking: vi.fn(),
     responseAudioDone: vi.fn(),
+    responseItem: vi.fn(),
     candidateSpeaking: vi.fn(),
     candidateDraft: vi.fn(),
     candidateTurn: vi.fn(),
@@ -241,8 +242,18 @@ describe("realtimeVoiceSession", () => {
   it("reports each candidate turn when speech starts, with its item id", () => {
     const { session, events } = build();
     session.listeners.transport_event({ type: "input_audio_buffer.speech_started", item_id: "u7", audio_start_ms: 10 });
-    expect(events.candidateTurn).toHaveBeenCalledWith("u7");
+    expect(events.candidateTurn).toHaveBeenCalledWith("u7", 10);
+    session.listeners.transport_event({ type: "input_audio_buffer.speech_started", item_id: "u8" });
+    expect(events.candidateTurn).toHaveBeenLastCalledWith("u8", undefined);
     expect(events.candidateSpeaking).toHaveBeenLastCalledWith(true);
+  });
+
+  it("reports the spoken lines each response adds, not its tool calls", () => {
+    const { session, events } = build();
+    session.listeners.transport_event({ type: "response.output_item.added", response_id: "resp_1", item: { id: "a1", type: "message" } });
+    session.listeners.transport_event({ type: "response.output_item.added", response_id: "resp_1", item: { id: "f1", type: "function_call" } });
+    expect(events.responseItem).toHaveBeenCalledTimes(1);
+    expect(events.responseItem).toHaveBeenCalledWith("resp_1", "a1");
   });
 
   it("reports a failed transcription and drops its draft", () => {

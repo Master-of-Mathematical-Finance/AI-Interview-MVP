@@ -52,13 +52,15 @@ export interface VoiceEvents {
    * history item and transcript, so the turn can be filed under the question
    * on screen when they started talking.
    */
-  candidateTurn(itemId: string): void;
+  candidateTurn(itemId: string, audioStartMs?: number): void;
   /** A turn's transcript will never arrive (transcription failed). */
   transcriptFailed(itemId: string): void;
   /** A turn's words so far, as they are transcribed, before the line completes. */
   candidateDraft(itemId: string, text: string): void;
   /** The model began a response; tool calls name the response they came from. */
   responseStarted(responseId: string): void;
+  /** A response added a message (a spoken line) to the conversation. */
+  responseItem(responseId: string, itemId: string): void;
   /** A response's audio played to the end in the browser (`output_audio_buffer.stopped`). */
   responseAudioDone(responseId: string): void;
   disconnected(): void;
@@ -227,7 +229,9 @@ function openSession(
       if (itemId) unconfirmed.get(itemId)?.();
     } else if (event.type === "input_audio_buffer.speech_started") {
       speaking = true;
-      if (id) events.candidateTurn?.(id);
+      // When the speech began, in ms of the call's audio (the server's `audio_start_ms`).
+      const startMs = (event as { audio_start_ms?: number }).audio_start_ms;
+      if (id) events.candidateTurn?.(id, typeof startMs === "number" ? startMs : undefined);
       events.candidateSpeaking?.(true);
     } else if (event.type === "input_audio_buffer.speech_stopped") {
       speaking = false;
@@ -235,6 +239,9 @@ function openSession(
     } else if (event.type === "response.created") {
       const responseId = (event as { response?: { id?: string } }).response?.id;
       if (responseId) events.responseStarted?.(responseId);
+    } else if (event.type === "response.output_item.added") {
+      const { response_id: responseId, item } = event as { response_id?: string; item?: { id?: string; type?: string } };
+      if (responseId && item?.id && item.type === "message") events.responseItem?.(responseId, item.id);
     } else if (event.type === "output_audio_buffer.stopped") {
       const responseId = (event as { response_id?: string }).response_id;
       if (responseId) events.responseAudioDone?.(responseId);

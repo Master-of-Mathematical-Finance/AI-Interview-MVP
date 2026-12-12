@@ -127,6 +127,16 @@ export function CallScreen({
   // The voice call's answers couldn't all be saved: scoring waits for "Try again".
   const [unsaved, setUnsaved] = useState(false);
   const retry = useRef<(() => void) | null>(null);
+  // Whether everything said in the voice call is saved. Nothing saved here may go
+  // ahead of it (a reload reads the transcript in order), nor may scoring.
+  const voiceSaved = useRef(!pending);
+  const voiceSavesIn = async (): Promise<boolean> => {
+    if (voiceSaved.current) return true;
+    let ok = pending ? await pending : true;
+    if (!ok && retrySave) ok = await retrySave();
+    voiceSaved.current = ok;
+    return ok;
+  };
 
   const switchToTyping = useCallback(() => {
     typedRef.current = true;
@@ -205,13 +215,11 @@ export function CallScreen({
     speaker.stop();
     await dictationRef.current.stop();
     // Scoring reads the saved transcript: everything must be in first.
-    let saved = !pending || (await pending);
-    while (!saved) {
+    while (!(await voiceSavesIn())) {
       setUnsaved(true);
       await new Promise<void>((resolve) => (retry.current = resolve));
       retry.current = null;
       setUnsaved(false);
-      saved = retrySave ? await retrySave() : true;
     }
     const answers: Record<string, string> = {};
     state.answers.forEach((a, i) => {
@@ -243,7 +251,7 @@ export function CallScreen({
     try {
       // After a drop, the voice call's saves go first: an older turn arriving
       // after this one would put the old answer back on a reload.
-      if (pending) await pending;
+      if (!(await voiceSavesIn())) throw new Error("The voice call's answers aren't saved yet.");
       await api.saveTurns(session.id, [
         {
           speaker: "interviewer",

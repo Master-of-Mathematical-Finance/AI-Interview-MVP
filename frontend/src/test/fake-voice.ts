@@ -69,9 +69,24 @@ export class FakeVoice {
   }
 
   /** The interviewer says a line (its transcript arrives complete). */
-  agentSays(text: string) {
+  agentSays(text: string, responseId?: string) {
     this.events.agentSpeaking?.(true);
-    this.push({ itemId: this.id(), type: "message", role: "assistant", status: "completed", content: [{ type: "output_audio", transcript: text }] });
+    const itemId = this.id();
+    if (responseId) this.events.responseItem?.(responseId, itemId);
+    this.push({ itemId, type: "message", role: "assistant", status: "completed", content: [{ type: "output_audio", transcript: text }] });
+  }
+
+  /** A response's spoken line begins; its transcript comes later (`agentLineDone`). */
+  agentLineStarts(responseId: string): string {
+    this.events.agentSpeaking?.(true);
+    const itemId = this.id();
+    this.events.responseItem?.(responseId, itemId);
+    this.push({ itemId, type: "message", role: "assistant", status: "in_progress", content: [{ type: "output_audio", transcript: null }] });
+    return itemId;
+  }
+
+  agentLineDone(itemId: string, text: string) {
+    this.update(itemId, (i) => ({ ...i, status: "completed", content: [{ type: "output_audio", transcript: text }] }));
   }
 
   agentStops() {
@@ -86,7 +101,7 @@ export class FakeVoice {
   /** The interviewer gives a whole reply: the response starts, is spoken, and plays to the end. */
   agentReplies(responseId: string, text: string) {
     this.responds(responseId);
-    this.agentSays(text);
+    this.agentSays(text, responseId);
     this.agentStops();
     this.audioDone(responseId);
   }
@@ -101,9 +116,9 @@ export class FakeVoice {
    * event (with the turn's item id) arrives now; the history item comes when
    * the turn is committed (`candidateStops`), the transcript later still.
    */
-  candidateStarts(): string {
+  candidateStarts(audioStartMs?: number): string {
     const id = this.id();
-    this.events.candidateTurn?.(id);
+    this.events.candidateTurn?.(id, audioStartMs);
     this.events.candidateSpeaking?.(true);
     return id;
   }
