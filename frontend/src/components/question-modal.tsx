@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 
 import { DifficultyPill } from "@/components/bank-ui";
+import { MathText } from "@/components/math-text";
 import { RichText } from "@/components/rich-text";
 import { Icon } from "@/components/ui/icons";
 import { Modal } from "@/components/ui/modal";
@@ -75,6 +76,26 @@ function Meta({ q }: { q: BankQuestion }) {
   );
 }
 
+/** "Likely follow-ups": what an interviewer tends to ask next. */
+export function FollowUps({ items }: { items: string[] }) {
+  if (!items.length) return null;
+  return (
+    <div>
+      <div className="qd__section-title">Likely follow-ups</div>
+      <ul className="followups">
+        {items.map((item, i) => (
+          <li key={i}>
+            {/* One flex item, so maths doesn't get the list's gap around it. */}
+            <span>
+              <MathText text={item} />
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 export function QuestionModal({
   question: q,
   pool,
@@ -137,6 +158,7 @@ export function QuestionModal({
           ) : (
             <p className="muted small">No model answer yet. Try practising it out loud.</p>
           )}
+          <FollowUps items={q.follow_ups ?? []} />
           {related.length ? (
             <div>
               <div className="qd__section-title">Related questions</div>

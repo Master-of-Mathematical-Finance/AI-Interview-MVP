@@ -1,0 +1,150 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+
+import { ToastProvider } from "@/components/ui/toast";
+import { ApiError } from "@/lib/api";
+import type { ContributeApi } from "@/lib/account-api";
+
+import { ContributeForm, cohortsFor, toSubmission } from "./contribute-form";
+
+function fakeContributeApi(overrides: Partial<ContributeApi> = {}) {
+  return {
+    firms: vi.fn(async () => ["RBC", "TD Securities"]),
+    submit: vi.fn(async () => ({ id: "sub1", status: "pending" as const, created_at: "" })),
+    ...overrides,
+  } satisfies ContributeApi;
+}
+
+const renderForm = (api = fakeContributeApi()) => {
+  render(
+    <ToastProvider>
+      <ContributeForm api={api} />
+    </ToastProvider>,
+  );
+  return api;
+};
+
+const field = (name: string) => screen.getByLabelText(new RegExp(`^${name}`));
+const year = new Date().getFullYear();
+
+async function fillRequired() {
+  await userEvent.type(field("Short title"), "Two heads");
+  await userEvent.type(field("The question"), "Expected flips until $HH$?");
+  await userEvent.type(field("Firm"), "RBC");
+}
+
+describe("ContributeForm", () => {
+  it("flags missing required fields instead of submitting", async () => {
+    const api = renderForm();
+    await userEvent.click(screen.getByRole("button", { name: /Submit for review/ }));
+
+    expect(await screen.findByText("Fill in the required fields first")).toBeInTheDocument();
+    expect(screen.getAllByText("Required")).toHaveLength(3);
+    expect(field("Short title")).toHaveAttribute("aria-invalid", "true");
+    expect(field("Short title")).toHaveFocus();
+    expect(api.submit).not.toHaveBeenCalled();
+
+    await userEvent.type(field("Short title"), "x");
+    expect(screen.getAllByText("Required")).toHaveLength(2);
+  });
+
+  it("starts with this year and the newest cohort", () => {
+    renderForm();
+    expect(field("Year asked")).toHaveValue(year);
+    expect(screen.getByRole("combobox", { name: "Your cohort" })).toHaveTextContent(cohortsFor(year)[0]);
+  });
+
+  it("suggests firms from the question bank", async () => {
+    renderForm();
+    await waitFor(() => expect(document.querySelectorAll("#firmList option")).toHaveLength(2));
+    expect(field("Firm")).toHaveAttribute("list", "firmList");
+  });
+
+  it("previews the question in the modal", async () => {
+    renderForm();
+    await fillRequired();
+    await userEvent.type(field("Follow-up questions"), "What about HT?");
+    await userEvent.click(screen.getByRole("button", { name: /Preview/ }));
+
+    const dialog = await screen.findByRole("dialog", { name: "Two heads" });
+    expect(within(dialog).getByText("Behavioural")).toBeInTheDocument();
+    expect(within(dialog).getByText("RBC")).toBeInTheDocument();
+    expect(within(dialog).getByText("Likely follow-ups")).toBeInTheDocument();
+    expect(within(dialog).getByText("What about HT?")).toBeInTheDocument();
+  });
+
+  it("submits to the API, thanks the student and clears the form", async () => {
+    const api = renderForm();
+    await fillRequired();
+    await userEvent.click(screen.getByRole("combobox", { name: "Topic" }));
+    await userEvent.click(screen.getByRole("option", { name: "Quant" }));
+    await userEvent.click(screen.getByRole("combobox", { name: "Difficulty" }));
+    await userEvent.click(screen.getByRole("option", { name: "Hard" }));
+    await userEvent.type(field("Follow-up questions"), "What about HT?{Enter}{Enter}And THH?");
+    await userEvent.click(screen.getByRole("checkbox"));
+    await userEvent.click(screen.getByRole("button", { name: /Submit for review/ }));
+
+    await waitFor(() => expect(api.submit).toHaveBeenCalledTimes(1));
+    expect(api.submit).toHaveBeenCalledWith({
+      title: "Two heads",
+      prompt: "Expected flips until $HH$?",
+      topic: "quant",
+      firm: "RBC",
+      role: null,
+      round: null,
+      difficulty: "hard",
+      solution: null,
+      follow_ups: ["What about HT?", "And THH?"],
+      year_asked: year,
+      cohort: cohortsFor(year)[0],
+      anonymous: false,
+    });
+    expect(await screen.findByText("Thanks! Your submission is in the review queue.")).toBeInTheDocument();
+    expect(field("Short title")).toHaveValue("");
+  });
+
+  it("keeps the form when submitting fails", async () => {
+    renderForm(fakeContributeApi({ submit: vi.fn(async () => Promise.reject(new ApiError(500, "down"))) }));
+    await fillRequired();
+    await userEvent.click(screen.getByRole("button", { name: /Submit for review/ }));
+    expect(await screen.findByText(/Submission failed/)).toBeInTheDocument();
+    expect(field("Short title")).toHaveValue("Two heads");
+  });
+
+  it("maps the form to the API's shape", () => {
+    const input = toSubmission(
+      {
+        title: " T ",
+        prompt: " P ",
+        topic: "coding",
+        firm: " TD ",
+        role: "",
+        round: "Superday",
+        difficulty: "",
+        solution: " ",
+        followUps: "\n a \n\n b ",
+        year: "2024",
+        cohort: "MMF ’26",
+        anonymous: true,
+      },
+      2026,
+    );
+    expect(input).toMatchObject({
+      title: "T",
+      prompt: "P",
+      firm: "TD",
+      role: null,
+      round: "Superday",
+      difficulty: null,
+      solution: null,
+      follow_ups: ["a", "b"],
+      year_asked: 2024,
+    });
+    expect(cohortsFor(2026)).toEqual(["MMF ’27", "MMF ’26", "MMF ’25", "MMF ’24"]);
+    // An untouched year is this year; a cleared one is left out.
+    const base = { title: "T", prompt: "P", topic: "quant", firm: "F", role: "", round: "", difficulty: "", solution: "", followUps: "", cohort: "", anonymous: true };
+    expect(toSubmission({ ...base, year: null }, 2026).year_asked).toBe(2026);
+    expect(toSubmission({ ...base, year: "" }, 2026).year_asked).toBeNull();
+  });
+});

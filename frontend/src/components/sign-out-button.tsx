@@ -3,38 +3,36 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 
+import { Icon } from "@/components/ui/icons";
+import { useToast } from "@/components/ui/toast";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 
+/** Ends this browser's session and goes back to the home page. */
 export function SignOutButton() {
   const router = useRouter();
+  const toast = useToast();
   const [pending, setPending] = useState(false);
-  const [failed, setFailed] = useState(false);
 
   return (
-    <>
-      <button
-        type="button"
-        className="button button--on-ink"
-        disabled={pending}
-        onClick={async () => {
-          setPending(true);
-          setFailed(false);
-          // "local" ends this browser's session only, not the student's other devices.
-          const { error } = await getSupabaseBrowserClient().auth.signOut({ scope: "local" });
-          if (error) {
-            setPending(false);
-            setFailed(true);
-            return;
-          }
-          router.replace("/sign-in");
-          router.refresh();
-        }}
-      >
-        {pending ? "Signing out…" : "Sign out"}
-      </button>
-      <span role="status" className="app-header__user">
-        {failed ? "Couldn't sign out. Try again." : ""}
-      </span>
-    </>
+    <button
+      type="button"
+      className="btn btn--ghost"
+      disabled={pending}
+      onClick={async () => {
+        setPending(true);
+        // "local" ends this browser's session only, not the student's other devices.
+        const { error } = await getSupabaseBrowserClient().auth.signOut({ scope: "local" });
+        if (error) {
+          setPending(false);
+          toast("Couldn't sign out. Try again.", "error");
+          return;
+        }
+        toast("Signed out");
+        router.replace("/");
+        router.refresh();
+      }}
+    >
+      <Icon name="logout" /> {pending ? "Signing out…" : "Sign out"}
+    </button>
   );
 }
