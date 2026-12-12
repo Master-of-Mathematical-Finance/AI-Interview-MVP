@@ -46,15 +46,15 @@ class Settings(BaseSettings):
     scoring_model: str = "gpt-5.5"
     # Reads each question aloud in the turn-based mock interview.
     tts_model: str = "gpt-4o-mini-tts"
-    # The live voice interviewer (OpenAI Realtime voice agent). The browser connects
-    # with a short-lived client secret the backend mints; the key stays here.
+    # The live voice interviewer (OpenAI Realtime voice agent). The browser sends its
+    # WebRTC offer here and this server opens the call; the key stays here.
     realtime_model: str = "gpt-realtime-2.1"
     realtime_transcription_model: str = "gpt-live-transcribe"
     # For reasoning-capable realtime models; blank turns it off for models without reasoning.
     realtime_reasoning_effort: Literal["minimal", "low", "medium", "high", "xhigh"] | None = "low"
-    # Each client secret can start an hour-long, billed call: cap them per hour.
-    realtime_grants_per_session_hour: int = Field(6, ge=1)
-    realtime_grants_per_user_hour: int = Field(20, ge=1)
+    # Each call can run, billed, for up to an hour: cap how many start per hour.
+    realtime_calls_per_session_hour: int = Field(6, ge=1)
+    realtime_calls_per_user_hour: int = Field(20, ge=1)
 
     @field_validator("database_url")
     @classmethod

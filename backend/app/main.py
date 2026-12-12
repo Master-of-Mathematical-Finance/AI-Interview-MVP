@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from app.config import Settings, get_settings
 from app.db import create_engine
 from app.routers import catalog, me, sessions, submissions
-from app.voice_agent import GrantLimiter
+from app.voice_agent import CallLimiter
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -24,9 +24,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="Superday API", version="0.1.0", lifespan=lifespan)
     app.state.settings = settings
     app.state.sessionmaker = async_sessionmaker(engine, expire_on_commit=False)
-    app.state.voice_grants = GrantLimiter(
-        per_session=settings.realtime_grants_per_session_hour,
-        per_user=settings.realtime_grants_per_user_hour,
+    app.state.voice_calls = CallLimiter(
+        per_session=settings.realtime_calls_per_session_hour,
+        per_user=settings.realtime_calls_per_user_hour,
     )
 
     app.add_middleware(
@@ -34,7 +34,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_origins=[settings.frontend_origin],
         allow_credentials=True,
         allow_methods=["*"],
-        allow_headers=["Authorization", "Content-Type"],
+        # The Agents SDK tags its WebRTC offer (POST /sessions/{id}/voice-call).
+        allow_headers=["Authorization", "Content-Type", "X-OpenAI-Agents-SDK"],
     )
 
     @app.get("/health", tags=["meta"])

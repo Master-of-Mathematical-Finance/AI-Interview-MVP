@@ -267,16 +267,15 @@ class VoiceAgentRequest(BaseModel):
     voice: Voice = DEFAULT_VOICE
 
 
-class VoiceAgentGrant(BaseModel):
+class VoiceAgentSetup(BaseModel):
     """What the browser needs to run the voice interviewer.
 
-    ``session`` is exactly the Realtime session config the secret was minted with
-    (OpenAI's snake_case shape); the browser applies it unchanged so its first
-    ``session.update`` matches what the server chose.
+    ``session`` is exactly the Realtime session config this server opens the call
+    with (OpenAI's snake_case shape); the browser applies it unchanged so its
+    ``session.update`` matches. There is no credential: the browser sends its
+    WebRTC offer to ``POST /sessions/{id}/voice-call``, which opens the call.
     """
 
-    client_secret: str
-    expires_at: int
     session: dict[str, Any]
 
 

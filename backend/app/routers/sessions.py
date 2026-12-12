@@ -1,11 +1,12 @@
 import random
 import uuid
 
-from fastapi import APIRouter, HTTPException, Response, status
+from fastapi import APIRouter, HTTPException, Request, Response, status
 
 from app.auth import CurrentUser, CurrentUserDep
 from app.repository import Repository, RepositoryDep
 from app.schemas import (
+    DEFAULT_VOICE,
     Feedback,
     Session,
     SessionCreate,
@@ -13,17 +14,21 @@ from app.schemas import (
     TurnIn,
     TurnsCreate,
     TurnsCreated,
-    VoiceAgentGrant,
+    Voice,
     VoiceAgentRequest,
+    VoiceAgentSetup,
 )
 from app.scoring import ScoringClientDep, ScoringError, ScoringUnavailableError
 from app.speech import SpeechClientDep, SpeechError, SpeechUnavailableError, spoken_text
 from app.voice_agent import (
-    GrantLimiterDep,
-    TooManyGrantsError,
+    MAX_OFFER_BYTES,
+    CallLimiterDep,
+    InvalidOfferError,
+    TooManyCallsError,
     VoiceAgentClientDep,
     VoiceAgentError,
     VoiceAgentUnavailableError,
+    check_offer,
     realtime_session,
 )
 
@@ -125,17 +130,8 @@ async def speak_question(
     )
 
 
-@router.post("/{session_id}/voice-agent")
-async def start_voice_agent(
-    session_id: uuid.UUID,
-    body: VoiceAgentRequest,
-    user: CurrentUserDep,
-    repo: RepositoryDep,
-    agent: VoiceAgentClientDep,
-    limiter: GrantLimiterDep,
-) -> VoiceAgentGrant:
-    """A short-lived client secret for the live voice interviewer, and the exact
-    session config it was minted with. The OpenAI key never leaves the server."""
+async def voice_material(repo: Repository, user: CurrentUser, session_id: uuid.UUID):
+    """The student's own active session and its questions, for the voice interviewer."""
     session = await owned_session(repo, user, session_id)
     if session.status != "active":
         raise HTTPException(status.HTTP_409_CONFLICT, detail="Session is no longer active")
@@ -145,28 +141,91 @@ async def start_voice_agent(
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT, detail="This interview has no questions"
         )
-    config = realtime_session(agent.settings, material, body.voice)
+    return session, material
+
+
+NOT_CONFIGURED = "The voice interviewer is not configured"
+
+
+@router.post("/{session_id}/voice-agent")
+async def voice_agent_setup(
+    session_id: uuid.UUID,
+    body: VoiceAgentRequest,
+    user: CurrentUserDep,
+    repo: RepositoryDep,
+    agent: VoiceAgentClientDep,
+) -> VoiceAgentSetup:
+    """The Realtime session config for the live voice interviewer, which the
+    browser applies once connected. No call starts here, and no credential is
+    returned: the call starts at ``POST /voice-call``."""
+    _, material = await voice_material(repo, user, session_id)
+    try:
+        agent.require_key()
+    except VoiceAgentUnavailableError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=NOT_CONFIGURED) from exc
+    return VoiceAgentSetup(session=realtime_session(agent.settings, material, body.voice))
+
+
+@router.post(
+    "/{session_id}/voice-call",
+    status_code=status.HTTP_201_CREATED,
+    response_class=Response,
+    responses={201: {"content": {"application/sdp": {}}, "description": "OpenAI's SDP answer"}},
+)
+async def start_voice_call(
+    session_id: uuid.UUID,
+    request: Request,
+    user: CurrentUserDep,
+    repo: RepositoryDep,
+    agent: VoiceAgentClientDep,
+    limiter: CallLimiterDep,
+    voice: Voice = DEFAULT_VOICE,
+) -> Response:
+    """Starts the live voice call: takes the browser's WebRTC offer (``application/sdp``),
+    opens the Realtime call with the server's key and this interview's config, and
+    returns OpenAI's SDP answer. Each call is counted against the hourly caps."""
+    if request.headers.get("content-type", "").split(";")[0].strip() != "application/sdp":
+        raise HTTPException(
+            status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail="Send the WebRTC offer as application/sdp",
+        )
+    declared = request.headers.get("content-length")
+    if declared and declared.isdigit() and int(declared) > MAX_OFFER_BYTES:
+        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, detail="Offer too large")
+    raw = await request.body()
+    if len(raw) > MAX_OFFER_BYTES:
+        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, detail="Offer too large")
+    session, material = await voice_material(repo, user, session_id)
+    try:
+        offer = raw.decode()
+        check_offer(offer)
+    except (UnicodeDecodeError, InvalidOfferError) as exc:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST, detail="Not a usable WebRTC offer"
+        ) from exc
+    try:
+        agent.require_key()
+    except VoiceAgentUnavailableError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=NOT_CONFIGURED) from exc
     try:
         stamp = limiter.take(user.id, session.id)
-    except TooManyGrantsError as exc:
+    except TooManyCallsError as exc:
         raise HTTPException(
             status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many voice calls started. Try again later.",
             headers={"Retry-After": str(exc.retry_after)},
         ) from exc
+    config = realtime_session(agent.settings, material, voice)
     try:
-        secret, expires_at = await agent.mint(config)
-    except VoiceAgentUnavailableError as exc:
-        limiter.give_back(user.id, session.id, stamp)
-        raise HTTPException(
-            status.HTTP_503_SERVICE_UNAVAILABLE, detail="The voice interviewer is not configured"
-        ) from exc
-    except VoiceAgentError as exc:
+        answer = await agent.start_call(offer, config, user.id)
+    except (VoiceAgentError, VoiceAgentUnavailableError) as exc:
         limiter.give_back(user.id, session.id, stamp)
         raise HTTPException(
             status.HTTP_502_BAD_GATEWAY, detail="Could not start the voice interviewer"
         ) from exc
-    return VoiceAgentGrant(client_secret=secret, expires_at=expires_at, session=config)
+    return Response(
+        content=answer, status_code=status.HTTP_201_CREATED, media_type="application/sdp"
+    )
 
 
 @router.post("/{session_id}/complete")

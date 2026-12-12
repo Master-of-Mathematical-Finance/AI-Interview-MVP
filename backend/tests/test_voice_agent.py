@@ -1,3 +1,5 @@
+import email
+import hashlib
 import json
 import uuid
 
@@ -13,9 +15,11 @@ from app.repository import get_repository
 from app.schemas import InterviewMaterial, Question, ScoringQuestion
 from app.voice_agent import (
     FINANCE_TERMS,
-    GrantLimiter,
-    TooManyGrantsError,
+    CallLimiter,
+    InvalidOfferError,
+    TooManyCallsError,
     VoiceAgentClient,
+    check_offer,
     get_voice_agent_client,
     interviewer_instructions,
     plain_text,
@@ -26,7 +30,18 @@ from tests.fakes import FakeRepository
 from tests.test_sessions_api import ALICE, BOB, RISK, TRADING
 
 API_KEY = "sk-test-voice-agent-key"
-SECRET = {"value": "ek_test_secret", "expires_at": 1_900_000_000, "session": {"type": "realtime"}}
+# What a browser's offer and OpenAI's answer look like: one audio stream and the
+# data channel the Agents SDK uses for events.
+OFFER = (
+    "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
+    "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=sendrecv\r\n"
+    "m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n"
+)
+ANSWER = (
+    "v=0\r\no=- 3 4 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\n"
+    "m=audio 3478 UDP/TLS/RTP/SAVPF 111\r\na=sendrecv\r\n"
+    "m=application 3478 UDP/DTLS/SCTP webrtc-datachannel\r\n"
+)
 
 PRICE = Question(
     id=uuid.uuid4(),
@@ -81,39 +96,69 @@ def make_client(
 
 
 def ok(request: httpx.Request) -> httpx.Response:
-    return httpx.Response(200, json=SECRET)
+    return httpx.Response(
+        201,
+        text=ANSWER,
+        headers={"Content-Type": "application/sdp", "Location": "/v1/realtime/calls/rtc_1"},
+    )
 
 
 def start(client: TestClient) -> str:
     return client.post("/api/v1/sessions", json={"track_id": str(TRADING.id)}).json()["id"]
 
 
-def recording(sent: list[httpx.Request]):
-    def handler(request: httpx.Request) -> httpx.Response:
+def recording(sent: list[httpx.Request], handler=ok):
+    def record(request: httpx.Request) -> httpx.Response:
         sent.append(request)
-        return ok(request)
+        return handler(request)
 
-    return handler
+    return record
 
 
-def test_mints_a_client_secret_with_the_interview_session(repo: FakeRepository) -> None:
+def setup(client: TestClient, session_id: str, body: dict | None = None):
+    return client.post(f"/api/v1/sessions/{session_id}/voice-agent", json=body or {})
+
+
+def call(
+    client: TestClient,
+    session_id: str,
+    offer: str | bytes = OFFER,
+    *,
+    voice: str | None = None,
+    content_type: str = "application/sdp",
+):
+    url = f"/api/v1/sessions/{session_id}/voice-call"
+    return client.post(
+        url,
+        params={"voice": voice} if voice else None,
+        content=offer.encode() if isinstance(offer, str) else offer,
+        headers={"Content-Type": content_type},
+    )
+
+
+def form(request: httpx.Request) -> dict[str, str]:
+    """The fields of a multipart/form-data request."""
+    raw = b"Content-Type: " + request.headers["content-type"].encode() + b"\r\n\r\n"
+    message = email.message_from_bytes(raw + request.content)
+    return {
+        part.get_param("name", header="content-disposition"): part.get_payload(decode=True).decode()
+        for part in message.get_payload()
+    }
+
+
+# The config the browser applies.
+
+
+def test_setup_returns_the_session_config_and_no_credential(repo: FakeRepository) -> None:
     sent: list[httpx.Request] = []
     client = make_client(repo, recording(sent))
     session_id = start(client)
 
-    response = client.post(f"/api/v1/sessions/{session_id}/voice-agent", json={"voice": "cedar"})
+    response = setup(client, session_id, {"voice": "cedar"})
 
     assert response.status_code == 200
-    body = response.json()
-    assert body["client_secret"] == "ek_test_secret"
-    assert body["expires_at"] == 1_900_000_000
-
-    request = sent[0]
-    assert request.url.path.endswith("/realtime/client_secrets")
-    assert request.headers["authorization"] == f"Bearer {API_KEY}"
-    payload = json.loads(request.content)
-    assert payload["expires_after"] == {"anchor": "created_at", "seconds": 120}
-    session = payload["session"]
+    assert set(response.json()) == {"session"}  # no client secret of any kind
+    session = response.json()["session"]
     assert session["type"] == "realtime"
     assert session["model"] == "gpt-realtime-2.1"
     assert session["output_modalities"] == ["audio"]
@@ -129,18 +174,47 @@ def test_mints_a_client_secret_with_the_interview_session(repo: FakeRepository) 
     assert audio_in["transcription"]["model"] == "gpt-live-transcribe"
     assert session["reasoning"] == {"effort": "low"}
     assert "# Role & Objective" in session["instructions"]
-
-    # The browser gets exactly the config the secret was minted with, and never the key.
-    assert body["session"] == session
+    assert sent == []  # nothing is asked of OpenAI until a call starts
     assert API_KEY not in response.text
+
+
+# The call itself starts on the server.
+
+
+def test_a_call_starts_on_the_server_with_the_same_config(repo: FakeRepository) -> None:
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
+    session_id = start(client)
+    config = setup(client, session_id, {"voice": "cedar"}).json()["session"]
+
+    response = call(client, session_id, voice="cedar")
+
+    assert response.status_code == 201
+    assert response.headers["content-type"].startswith("application/sdp")
+    assert response.text == ANSWER
+    assert "location" not in response.headers  # the call id stays on the server
+    assert API_KEY not in response.text
+
+    [request] = sent
+    assert request.method == "POST"
+    assert request.url.path.endswith("/realtime/calls")
+    assert request.headers["authorization"] == f"Bearer {API_KEY}"
+    assert request.headers["content-type"].startswith("multipart/form-data")
+    safety = request.headers["openai-safety-identifier"]
+    assert safety == hashlib.sha256(f"superday:{ALICE.id}".encode()).hexdigest()
+    assert str(ALICE.id) not in safety
+    fields = form(request)
+    assert fields["sdp"] == OFFER
+    assert json.loads(fields["session"]) == config  # the browser applies the same config
 
 
 def test_the_default_voice_is_marin(repo: FakeRepository) -> None:
     sent: list[httpx.Request] = []
     client = make_client(repo, recording(sent))
     session_id = start(client)
-    client.post(f"/api/v1/sessions/{session_id}/voice-agent", json={})
-    assert json.loads(sent[0].content)["session"]["audio"]["output"]["voice"] == "marin"
+    assert setup(client, session_id).json()["session"]["audio"]["output"]["voice"] == "marin"
+    call(client, session_id)
+    assert json.loads(form(sent[0])["session"])["audio"]["output"]["voice"] == "marin"
 
 
 @pytest.mark.parametrize(
@@ -148,64 +222,68 @@ def test_the_default_voice_is_marin(repo: FakeRepository) -> None:
     ["alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse", "marin", "cedar"],
 )
 def test_every_realtime_voice_is_accepted(repo: FakeRepository, voice: str) -> None:
-    client = make_client(repo, ok)
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
     session_id = start(client)
-    response = client.post(f"/api/v1/sessions/{session_id}/voice-agent", json={"voice": voice})
+    response = setup(client, session_id, {"voice": voice})
     assert response.status_code == 200
     assert response.json()["session"]["audio"]["output"]["voice"] == voice
+    assert call(client, session_id, voice=voice).status_code == 201
+    assert json.loads(form(sent[0])["session"])["audio"]["output"]["voice"] == voice
 
 
 @pytest.mark.parametrize("body", [{"voice": "nova"}, {"voice": ""}, {"model": "gpt-4o"}])
 def test_unknown_voice_or_extra_fields_are_422(repo: FakeRepository, body: dict) -> None:
     client = make_client(repo, ok)
-    session_id = start(client)
-    response = client.post(f"/api/v1/sessions/{session_id}/voice-agent", json=body)
-    assert response.status_code == 422
+    assert setup(client, start(client), body).status_code == 422
+
+
+def test_an_unknown_voice_for_a_call_is_422(repo: FakeRepository) -> None:
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
+    assert call(client, start(client), voice="nova").status_code == 422
+    assert sent == []
 
 
 def test_settings_choose_the_models_and_can_turn_reasoning_off(repo: FakeRepository) -> None:
-    sent: list[httpx.Request] = []
     client = make_client(
         repo,
-        recording(sent),
+        ok,
         realtime_model="gpt-realtime-mini",
         realtime_transcription_model="gpt-4o-transcribe",
         realtime_reasoning_effort="",
     )
-    session_id = start(client)
-    client.post(f"/api/v1/sessions/{session_id}/voice-agent", json={})
-    session = json.loads(sent[0].content)["session"]
+    session = setup(client, start(client)).json()["session"]
     assert session["model"] == "gpt-realtime-mini"
     assert session["audio"]["input"]["transcription"]["model"] == "gpt-4o-transcribe"
     assert "reasoning" not in session
 
 
-def test_another_users_session_is_404(repo: FakeRepository) -> None:
+@pytest.mark.parametrize("endpoint", [setup, call])
+def test_another_users_session_is_404(repo: FakeRepository, endpoint) -> None:
+    sent: list[httpx.Request] = []
     session_id = start(make_client(repo, ok))
-    response = make_client(repo, ok, user=BOB).post(
-        f"/api/v1/sessions/{session_id}/voice-agent", json={}
-    )
+    response = endpoint(make_client(repo, recording(sent), user=BOB), session_id)
     assert response.status_code == 404
+    assert sent == []
 
 
-def test_a_finished_session_is_409(repo: FakeRepository) -> None:
+@pytest.mark.parametrize("endpoint", [setup, call])
+def test_a_finished_session_is_409(repo: FakeRepository, endpoint) -> None:
     sent: list[httpx.Request] = []
     client = make_client(repo, recording(sent))
     session_id = start(client)
     owner, session = repo.sessions[uuid.UUID(session_id)]
     repo.sessions[session.id] = (owner, session.model_copy(update={"status": "completed"}))
 
-    response = client.post(f"/api/v1/sessions/{session_id}/voice-agent", json={})
-
-    assert response.status_code == 409
-    assert sent == []  # no secret is minted for a finished interview
+    assert endpoint(client, session_id).status_code == 409
+    assert sent == []  # no call starts for a finished interview
 
 
-def test_without_an_openai_key_is_503(repo: FakeRepository) -> None:
+@pytest.mark.parametrize("endpoint", [setup, call])
+def test_without_an_openai_key_is_503(repo: FakeRepository, endpoint) -> None:
     client = make_client(repo, ok, key=None)
-    session_id = start(client)
-    response = client.post(f"/api/v1/sessions/{session_id}/voice-agent", json={})
-    assert response.status_code == 503
+    assert endpoint(client, start(client)).status_code == 503
 
 
 @pytest.mark.parametrize(
@@ -213,26 +291,16 @@ def test_without_an_openai_key_is_503(repo: FakeRepository) -> None:
     [
         lambda r: httpx.Response(401, json={"error": {"message": f"bad key {API_KEY}"}}),
         lambda r: httpx.Response(500, text="upstream"),
-        lambda r: httpx.Response(200, json={"unexpected": True}),
-        lambda r: httpx.Response(200, text="not json"),
-        lambda r: httpx.Response(200, json=["not", "an", "object"]),
-        # A 200 with unusable values is a failure, not a grant.
-        lambda r: httpx.Response(200, json={**SECRET, "value": None}),
-        lambda r: httpx.Response(200, json={**SECRET, "value": ""}),
-        lambda r: httpx.Response(200, json={**SECRET, "value": "   "}),
-        lambda r: httpx.Response(200, json={**SECRET, "value": 12345}),
-        lambda r: httpx.Response(200, json={**SECRET, "expires_at": True}),
-        lambda r: httpx.Response(200, json={**SECRET, "expires_at": "1900000000"}),
-        lambda r: httpx.Response(200, json={**SECRET, "expires_at": 1.9e9}),
-        lambda r: httpx.Response(200, json={**SECRET, "expires_at": 0}),
-        lambda r: httpx.Response(200, json={**SECRET, "expires_at": -5}),
-        lambda r: httpx.Response(200, json={**SECRET, "expires_at": None}),
+        lambda r: httpx.Response(302, headers={"Location": "https://example.com/"}),
+        # A success without a usable answer is a failure too.
+        lambda r: httpx.Response(201, text=""),
+        lambda r: httpx.Response(201, json={"unexpected": True}),
+        lambda r: httpx.Response(201, text="v=0\r\ns=-\r\nm=video 9 RTP/AVP 96\r\n"),
     ],
 )
 def test_an_openai_failure_is_502_without_leaking_the_key(repo: FakeRepository, handler) -> None:
     client = make_client(repo, handler)
-    session_id = start(client)
-    response = client.post(f"/api/v1/sessions/{session_id}/voice-agent", json={})
+    response = call(client, start(client))
     assert response.status_code == 502
     assert API_KEY not in response.text
 
@@ -242,9 +310,62 @@ def test_an_unreachable_openai_is_502(repo: FakeRepository) -> None:
         raise httpx.ConnectError("down", request=request)
 
     client = make_client(repo, handler)
+    assert call(client, start(client)).status_code == 502
+
+
+# Only an audio call's offer is forwarded.
+
+
+VIDEO = "m=video 9 UDP/TLS/RTP/SAVPF 96\r\n"
+
+
+@pytest.mark.parametrize(
+    "offer",
+    [
+        "",
+        "hello",
+        "v=0\r\ns=-\r\n",  # no media at all
+        OFFER + VIDEO,
+        OFFER + "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n",  # two audio streams
+        OFFER.replace("m=audio 9", "m=audio 0"),  # audio turned off
+        OFFER + "m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n",  # two data channels
+        "v=0\r\n" + "a=x\r\n" * 10_000 + "m=audio 9 RTP/AVP 0\r\n",  # far too big
+    ],
+)
+def test_offers_that_are_not_one_audio_call_are_refused(offer: str) -> None:
+    with pytest.raises(InvalidOfferError):
+        check_offer(offer)
+
+
+def test_an_audio_only_offer_is_accepted() -> None:
+    check_offer(OFFER)
+    check_offer(OFFER.split("m=application")[0])
+
+
+def test_a_bad_offer_is_400_without_calling_openai(repo: FakeRepository) -> None:
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
     session_id = start(client)
-    response = client.post(f"/api/v1/sessions/{session_id}/voice-agent", json={})
-    assert response.status_code == 502
+    assert call(client, session_id, OFFER + VIDEO).status_code == 400
+    assert call(client, session_id, b"v=0\xff\xfe").status_code == 400
+    assert call(client, session_id, content_type="application/json").status_code == 415
+    assert call(client, session_id, "v=0\r\n" + "a=x\r\n" * 10_000).status_code == 413
+    assert sent == []
+
+
+def test_the_browser_may_send_the_sdk_header_cross_origin(repo: FakeRepository) -> None:
+    client = make_client(repo, ok)
+    origin = Settings(environment="test").frontend_origin
+    response = client.options(
+        "/api/v1/sessions/x/voice-call",
+        headers={
+            "Origin": origin,
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "authorization,content-type,x-openai-agents-sdk",
+        },
+    )
+    assert response.status_code == 200
+    assert "x-openai-agents-sdk" in response.headers["access-control-allow-headers"].lower()
 
 
 # The transcription settings suit the model.
@@ -389,6 +510,11 @@ def test_html_text_is_converted_to_plain_text() -> None:
     )
 
 
+def test_a_compact_inequality_inside_tagged_text_is_kept() -> None:
+    assert quoted("<p>Compare a<b and b>c.</p>") == "«Compare a<b and b>c.»"
+    assert quoted("<p>Is x<y<z?</p><ul><li>a&gt;0</li></ul>") == "«Is x<y<z? a>0»"
+
+
 def test_a_brain_teaser_with_html_and_an_inequality_reads_cleanly() -> None:
     html = "<p>Show that $x &lt; y$ when <em>x</em> < y.</p>"
     teaser = TEASER.model_copy(update={"prompt": html})
@@ -422,15 +548,15 @@ class Clock:
         return self.now
 
 
-def test_the_limiter_caps_grants_per_session_and_per_user() -> None:
+def test_the_limiter_caps_calls_per_session_and_per_user() -> None:
     clock = Clock()
-    limiter = GrantLimiter(per_session=2, per_user=3, window_seconds=3600, clock=clock)
+    limiter = CallLimiter(per_session=2, per_user=3, window_seconds=3600, clock=clock)
     limiter.take("alice", "s1")
     limiter.take("alice", "s1")
-    with pytest.raises(TooManyGrantsError):
+    with pytest.raises(TooManyCallsError):
         limiter.take("alice", "s1")
     limiter.take("alice", "s2")
-    with pytest.raises(TooManyGrantsError) as error:
+    with pytest.raises(TooManyCallsError) as error:
         limiter.take("alice", "s3")  # the student's cap, even on a new interview
     assert error.value.retry_after == 3601
     limiter.take("bob", "s4")  # other students are unaffected
@@ -439,52 +565,69 @@ def test_the_limiter_caps_grants_per_session_and_per_user() -> None:
     limiter.take("alice", "s1")
 
 
-def test_the_limiter_gives_back_a_grant_that_was_never_minted() -> None:
-    limiter = GrantLimiter(per_session=1, per_user=5, clock=Clock())
+def test_the_limiter_gives_back_a_call_that_never_started() -> None:
+    limiter = CallLimiter(per_session=1, per_user=5, clock=Clock())
     stamp = limiter.take("alice", "s1")
     limiter.give_back("alice", "s1", stamp)
+    assert limiter.keys() == 0  # nothing left behind
     limiter.take("alice", "s1")
 
 
-def test_too_many_calls_is_429_without_asking_openai(repo: FakeRepository) -> None:
-    sent: list[httpx.Request] = []
-    client = make_client(repo, recording(sent), realtime_grants_per_session_hour=2)
-    session_id = start(client)
-    url = f"/api/v1/sessions/{session_id}/voice-agent"
-    assert client.post(url, json={}).status_code == 200
-    assert client.post(url, json={}).status_code == 200  # a reconnect
+def test_a_refused_call_records_nothing() -> None:
+    limiter = CallLimiter(per_session=5, per_user=1, clock=Clock())
+    limiter.take("alice", "s1")
+    for n in range(50):
+        with pytest.raises(TooManyCallsError):
+            limiter.take("alice", f"new-{n}")
+    assert limiter.keys() == 2  # alice and s1 only
 
-    response = client.post(url, json={})
+
+def test_idle_keys_are_reclaimed() -> None:
+    clock = Clock()
+    limiter = CallLimiter(per_session=5, per_user=50, window_seconds=60, clock=clock)
+    for n in range(20):
+        limiter.take(f"user-{n}", f"s-{n}")
+    assert limiter.keys() == 40
+
+    clock.now += 61  # every call has left the window; none of these keys comes back
+    limiter.take("someone-else", "s-new")
+    assert limiter.keys() == 2
+
+
+def test_too_many_calls_is_429_without_calling_openai(repo: FakeRepository) -> None:
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent), realtime_calls_per_session_hour=2)
+    session_id = start(client)
+    assert call(client, session_id).status_code == 201
+    assert call(client, session_id).status_code == 201  # a reconnect
+
+    response = call(client, session_id)
     assert response.status_code == 429
     assert int(response.headers["retry-after"]) > 0
     assert len(sent) == 2
+    assert setup(client, session_id).status_code == 200  # reading the config starts nothing
 
 
 def test_the_student_cap_spans_their_interviews(repo: FakeRepository) -> None:
     sent: list[httpx.Request] = []
-    client = make_client(repo, recording(sent), realtime_grants_per_user_hour=2)
-
-    def call_in_a_new_interview() -> int:
-        return client.post(f"/api/v1/sessions/{start(client)}/voice-agent", json={}).status_code
-
-    assert [call_in_a_new_interview() for _ in range(3)] == [200, 200, 429]
+    client = make_client(repo, recording(sent), realtime_calls_per_user_hour=2)
+    assert [call(client, start(client)).status_code for _ in range(3)] == [201, 201, 429]
     assert len(sent) == 2
 
 
-def test_a_failed_mint_does_not_use_up_a_call(repo: FakeRepository) -> None:
+def test_a_failed_call_does_not_count(repo: FakeRepository) -> None:
     calls = {"n": 0}
 
     def flaky(request: httpx.Request) -> httpx.Response:
         calls["n"] += 1
         return httpx.Response(500) if calls["n"] == 1 else ok(request)
 
-    client = make_client(repo, flaky, realtime_grants_per_session_hour=1)
+    client = make_client(repo, flaky, realtime_calls_per_session_hour=1)
     session_id = start(client)
-    url = f"/api/v1/sessions/{session_id}/voice-agent"
-    assert client.post(url, json={}).status_code == 502
-    assert client.post(url, json={}).status_code == 200
+    assert call(client, session_id).status_code == 502
+    assert call(client, session_id).status_code == 201
 
 
 def test_the_limits_must_be_positive() -> None:
     with pytest.raises(ValueError):
-        Settings(environment="test", realtime_grants_per_session_hour=0)
+        Settings(environment="test", realtime_calls_per_session_hour=0)

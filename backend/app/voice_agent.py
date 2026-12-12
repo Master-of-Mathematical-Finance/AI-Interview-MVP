@@ -1,9 +1,11 @@
 """The live voice interviewer: an OpenAI Realtime voice agent.
 
-The browser runs the Agents SDK's ``RealtimeSession`` over WebRTC. It never sees the
-OpenAI key: it asks this server for a short-lived client secret, minted with the
-session config below (``POST /v1/realtime/client_secrets``), and applies that same
-config when it connects.
+The browser runs the Agents SDK's ``RealtimeSession`` over WebRTC, but it never
+holds an OpenAI credential, not even a short-lived one. It sends its WebRTC offer
+to this server, which opens the call with the server's key and the session config
+below (OpenAI's unified interface, ``POST /v1/realtime/calls``) and returns
+OpenAI's answer. So every call starts here, where it is authorised and counted
+(`CallLimiter`). The browser gets the same config to apply when it connects.
 
 The interviewer's system prompt (``prompts/voice_interviewer.md``) follows OpenAI's realtime
 prompting guide: short labelled sections, bullet rules, sample phrases with a
@@ -13,12 +15,14 @@ tools it names, ``next_question`` and ``end_interview``, are defined in the brow
 start with ``[Interview app]``.
 """
 
+import hashlib
+import html
+import json
 import logging
 import re
 import threading
 import time
 from collections import deque
-from html.parser import HTMLParser
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -30,11 +34,8 @@ from app.schemas import InterviewMaterial, Question, Voice
 
 logger = logging.getLogger(__name__)
 
-# The secret only has to last until the browser connects: the microphone prompt and
-# the WebRTC handshake (the browser gives up after a minute). Once connected, the
-# call can run for the Realtime API's 60-minute session limit, so how many secrets
-# a student can mint is capped too (`GrantLimiter`).
-SECRET_TTL_SECONDS = 120
+# A WebRTC offer is a few kB; anything far larger is not one.
+MAX_OFFER_BYTES = 32_768
 
 # Transcription models that take a keyword list and a list of languages; older
 # ones take a single language.
@@ -86,38 +87,22 @@ class VoiceAgentUnavailableError(Exception):
 
 
 class VoiceAgentError(Exception):
-    """Minting the client secret failed."""
+    """Starting the Realtime call failed."""
 
 
 # Bank text is plain (maths in LaTeX, so `<` and `>` are real symbols). A few
 # submissions and imported teasers use this small set of bare tags (no attributes,
-# so `a<b and b>c` is not mistaken for one); only text that carries one is read as HTML.
+# so `a<b and b>c` is not mistaken for one). Only those tags are removed, and only
+# text that carries one has its entities (`&lt;`, `&amp;`) decoded; every other
+# angle bracket is kept as written.
 HTML_TAG = re.compile(r"</?(?:p|br|b|strong|i|em|u|ul|ol|li|sup|sub|code)\s*/?>", re.I)
 
 
-class _TextOnly(HTMLParser):
-    def __init__(self) -> None:
-        super().__init__(convert_charrefs=True)
-        self.parts: list[str] = []
-
-    def handle_data(self, data: str) -> None:
-        self.parts.append(data)
-
-    def handle_starttag(self, tag: str, attrs: list) -> None:
-        self.parts.append(" ")
-
-    def handle_endtag(self, tag: str) -> None:
-        self.parts.append(" ")
-
-
 def plain_text(text: str) -> str:
-    """The text a person reads: HTML converted only when the text is HTML."""
+    """The text a person reads: the known tags removed when the text uses them."""
     if not HTML_TAG.search(text):
         return text
-    parser = _TextOnly()
-    parser.feed(text)
-    parser.close()
-    return "".join(parser.parts)
+    return html.unescape(HTML_TAG.sub(" ", text))
 
 
 def quoted(text: str, limit: int = MAX_QUESTION_CHARS) -> str:
@@ -217,51 +202,76 @@ def realtime_session(settings: Settings, material: InterviewMaterial, voice: Voi
     return session
 
 
+class InvalidOfferError(Exception):
+    """The browser's WebRTC offer is not one this server will forward."""
+
+
+def check_offer(sdp: str) -> None:
+    """Accepts only what the voice call needs: one live audio stream, plus at most
+    one data channel for the SDK's events. No video or other media."""
+    if len(sdp.encode()) > MAX_OFFER_BYTES or not sdp.startswith("v=0"):
+        raise InvalidOfferError("Not a WebRTC offer")
+    media = [line.split() for line in sdp.splitlines() if line.startswith("m=")]
+    kinds = [m[0][2:] for m in media if m]
+    live_audio = [m for m in media if m[0] == "m=audio" and len(m) > 1 and m[1] != "0"]
+    if len(live_audio) != 1 or kinds.count("audio") != 1:
+        raise InvalidOfferError("The offer must carry exactly one audio stream")
+    if kinds.count("application") > 1 or set(kinds) - {"audio", "application"}:
+        raise InvalidOfferError("The offer may only carry audio and one data channel")
+
+
+def safety_identifier(user_id: Any) -> str:
+    """A stable, non-reversible id for the student, so OpenAI can flag abuse per user."""
+    return hashlib.sha256(f"superday:{user_id}".encode()).hexdigest()
+
+
 class VoiceAgentClient:
     def __init__(self, settings: Settings, transport: httpx.AsyncBaseTransport | None = None):
         self.settings = settings
         self.transport = transport
 
-    async def mint(self, session: dict) -> tuple[str, int]:
-        """Returns a client secret (``ek_…``) for this session config and its expiry."""
+    def require_key(self) -> None:
         if self.settings.openai_api_key is None:
             raise VoiceAgentUnavailableError("OPENAI_API_KEY is not set")
-        payload = {
-            "expires_after": {"anchor": "created_at", "seconds": SECRET_TTL_SECONDS},
-            "session": session,
+
+    async def start_call(self, offer_sdp: str, session: dict, user_id: Any) -> str:
+        """Opens a Realtime call for the browser's WebRTC offer with this session
+        config (OpenAI's unified interface) and returns OpenAI's SDP answer."""
+        self.require_key()
+        assert self.settings.openai_api_key is not None
+        headers = {
+            "Authorization": f"Bearer {self.settings.openai_api_key.get_secret_value()}",
+            "Accept": "application/sdp",
+            "OpenAI-Safety-Identifier": safety_identifier(user_id),
         }
-        headers = {"Authorization": f"Bearer {self.settings.openai_api_key.get_secret_value()}"}
+        form = {"sdp": (None, offer_sdp), "session": (None, json.dumps(session))}
         try:
             async with httpx.AsyncClient(
-                base_url=self.settings.openai_base_url, transport=self.transport, timeout=30
+                base_url=self.settings.openai_base_url,
+                transport=self.transport,
+                timeout=15,
+                follow_redirects=False,
             ) as client:
-                response = await client.post(
-                    "/realtime/client_secrets", json=payload, headers=headers
-                )
+                response = await client.post("/realtime/calls", files=form, headers=headers)
         except httpx.HTTPError as exc:
             raise VoiceAgentError("Could not reach OpenAI") from exc
-        if response.status_code != 200:
-            logger.warning("OpenAI client secret call failed with status %s", response.status_code)
+        if response.status_code not in (200, 201):
+            logger.warning("OpenAI realtime call failed with status %s", response.status_code)
             raise VoiceAgentError(f"OpenAI returned {response.status_code}")
-        try:
-            body = response.json()
-        except ValueError as exc:
-            raise VoiceAgentError("OpenAI returned an unexpected client secret") from exc
-        value = body.get("value") if isinstance(body, dict) else None
-        expires_at = body.get("expires_at") if isinstance(body, dict) else None
-        # bool is an int in Python, so it is ruled out by name.
-        if (
-            not isinstance(value, str)
-            or not value.strip()
-            or not isinstance(expires_at, int)
-            or isinstance(expires_at, bool)
-            or expires_at <= 0
-        ):
-            raise VoiceAgentError("OpenAI returned an unexpected client secret")
-        return value, expires_at
+        answer = response.text
+        if not answer.startswith("v=0") or "\nm=audio " not in answer:
+            raise VoiceAgentError("OpenAI returned an unexpected answer")
+        return answer
 
 
-class TooManyGrantsError(Exception):
+def get_voice_agent_client(request: Request) -> VoiceAgentClient:
+    return VoiceAgentClient(request.app.state.settings)
+
+
+VoiceAgentClientDep = Annotated[VoiceAgentClient, Depends(get_voice_agent_client)]
+
+
+class TooManyCallsError(Exception):
     """The student has started too many voice calls recently."""
 
     def __init__(self, retry_after: int):
@@ -269,15 +279,16 @@ class TooManyGrantsError(Exception):
         self.retry_after = retry_after
 
 
-class GrantLimiter:
-    """Caps how many client secrets are minted per interview and per student.
+class CallLimiter:
+    """Caps how many voice calls start per interview and per student.
 
-    Each secret can start a call that runs (and is billed) for up to an hour, so
-    an interview gets a few secrets an hour (the first call, plus reconnects after
-    a drop or a reload) and a student a few interviews' worth. A sliding window
-    in this process; check and record happen under one lock, so concurrent
-    requests can't both take the last slot. With several server processes each
-    keeps its own count.
+    Every call starts through this server (the browser has no credential of its
+    own), and each can run, billed, for up to an hour. So an interview gets a few
+    calls an hour (the first, plus reconnects after a drop or a reload) and a
+    student a few interviews' worth. A sliding window in this process: check and
+    record happen under one lock, so concurrent requests can't both take the last
+    slot; with several server processes each keeps its own count. Idle keys are
+    removed, so memory stays bounded by the calls of the last window.
     """
 
     def __init__(
@@ -294,46 +305,63 @@ class GrantLimiter:
         self._lock = threading.Lock()
         self._sessions: dict[Any, deque[float]] = {}
         self._users: dict[Any, deque[float]] = {}
+        self._swept = clock()
 
     def _recent(self, book: dict[Any, deque[float]], key: Any, now: float) -> deque[float]:
-        times = book.setdefault(key, deque())
+        """The key's calls inside the window, without adding an entry for a new key."""
+        times = book.get(key)
+        if times is None:
+            return deque()
         while times and times[0] <= now - self.window:
             times.popleft()
+        if not times:
+            del book[key]
         return times
 
+    def _sweep(self, now: float) -> None:
+        """Drops keys whose calls have all left the window (at most once a window)."""
+        if now - self._swept < self.window:
+            return
+        self._swept = now
+        for book in (self._sessions, self._users):
+            idle = [k for k, times in book.items() if not times or times[-1] <= now - self.window]
+            for key in idle:
+                del book[key]
+
     def take(self, user_id: Any, session_id: Any) -> float:
-        """Records one grant, or raises `TooManyGrantsError`. Returns its stamp for `give_back`."""
+        """Records one call, or raises `TooManyCallsError`. Returns its stamp for `give_back`."""
         with self._lock:
             now = self.clock()
+            self._sweep(now)
             by_session = self._recent(self._sessions, session_id, now)
             by_user = self._recent(self._users, user_id, now)
             limits = ((by_session, self.per_session), (by_user, self.per_user))
             full = [times for times, cap in limits if len(times) >= cap]
             if full:
-                oldest = max(t[0] for t in full)
-                raise TooManyGrantsError(max(1, int(oldest + self.window - now) + 1))
-            by_session.append(now)
-            by_user.append(now)
+                oldest = max(times[0] for times in full)
+                raise TooManyCallsError(max(1, int(oldest + self.window - now) + 1))
+            self._sessions.setdefault(session_id, by_session).append(now)
+            self._users.setdefault(user_id, by_user).append(now)
             return now
 
     def give_back(self, user_id: Any, session_id: Any, stamp: float) -> None:
-        """Undoes `take` when no secret was minted after all (OpenAI failed)."""
+        """Undoes `take` when the call never started (OpenAI failed)."""
         with self._lock:
             for book, key in ((self._sessions, session_id), (self._users, user_id)):
                 times = book.get(key)
                 if times and stamp in times:
                     times.remove(stamp)
+                if times is not None and not times:
+                    del book[key]
+
+    def keys(self) -> int:
+        """How many interviews and students are being tracked (for tests and metrics)."""
+        with self._lock:
+            return len(self._sessions) + len(self._users)
 
 
-def get_grant_limiter(request: Request) -> GrantLimiter:
-    return request.app.state.voice_grants
+def get_call_limiter(request: Request) -> CallLimiter:
+    return request.app.state.voice_calls
 
 
-GrantLimiterDep = Annotated[GrantLimiter, Depends(get_grant_limiter)]
-
-
-def get_voice_agent_client(request: Request) -> VoiceAgentClient:
-    return VoiceAgentClient(request.app.state.settings)
-
-
-VoiceAgentClientDep = Annotated[VoiceAgentClient, Depends(get_voice_agent_client)]
+CallLimiterDep = Annotated[CallLimiter, Depends(get_call_limiter)]
