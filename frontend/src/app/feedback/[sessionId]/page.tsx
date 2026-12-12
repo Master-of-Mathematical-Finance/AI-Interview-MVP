@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
 
-import { AppHeader } from "@/components/app-header";
+import { LegacyPage } from "@/components/legacy-page";
 
 import { FeedbackView } from "./feedback-view";
 
@@ -14,14 +14,11 @@ async function View({ params }: { params: Promise<{ sessionId: string }> }) {
 
 export default function FeedbackPage({ params }: PageProps<"/feedback/[sessionId]">) {
   return (
-    <>
-      <AppHeader signedIn />
-      <main className="page page--interview">
-        <h1>Interview feedback</h1>
-        <Suspense fallback={<p className="status">Loading feedback…</p>}>
-          <View params={params} />
-        </Suspense>
-      </main>
-    </>
+    <LegacyPage className="page page--interview">
+      <h1>Interview feedback</h1>
+      <Suspense fallback={<p className="status">Loading feedback…</p>}>
+        <View params={params} />
+      </Suspense>
+    </LegacyPage>
   );
 }

@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { SignInForm } from "./sign-in-form";
+import { SignInForm, switchHref } from "./sign-in-form";
 
 const replace = vi.fn();
 const refresh = vi.fn();
@@ -47,7 +47,7 @@ describe("SignInForm", () => {
 
     expect(auth.signInWithOtp).toHaveBeenCalledWith({
       email: "alice@mail.utoronto.ca",
-      options: { shouldCreateUser: true },
+      options: { shouldCreateUser: false },
     });
     expect(screen.getByText(/alice@mail.utoronto.ca/)).toBeInTheDocument();
 
@@ -59,7 +59,7 @@ describe("SignInForm", () => {
       token: "123456",
       type: "email",
     });
-    expect(replace).toHaveBeenCalledWith("/practice");
+    expect(replace).toHaveBeenCalledWith("/");
   });
 
   it("returns to the page the student came from, but never to another site", async () => {
@@ -77,7 +77,7 @@ describe("SignInForm", () => {
     await enterEmail("alice@mail.utoronto.ca");
     await userEvent.type(screen.getByLabelText("Sign-in code"), "123456");
     await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
-    expect(replace).toHaveBeenLastCalledWith("/practice");
+    expect(replace).toHaveBeenLastCalledWith("/");
   });
 
   it("shows the error when the code is wrong and lets the student retry", async () => {
@@ -115,5 +115,66 @@ describe("SignInForm", () => {
     await userEvent.click(screen.getByRole("button", { name: "Use a different email" }));
 
     expect(screen.getByLabelText("UofT email")).toHaveValue("bob@utoronto.ca");
+  });
+
+  it("welcomes back in sign-in mode and links to create an account", () => {
+    render(<SignInForm auth={fakeAuth()} />);
+
+    expect(screen.getByRole("heading", { level: 1, name: "Welcome back." })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Create an account" })).toHaveAttribute(
+      "href",
+      "/sign-in?mode=create",
+    );
+    expect(screen.queryByLabelText("Name")).not.toBeInTheDocument();
+  });
+
+  it("tells a student with no account to create one", async () => {
+    const auth = fakeAuth();
+    auth.signInWithOtp.mockResolvedValueOnce({
+      data: {},
+      error: { message: "Signups not allowed for otp", code: "otp_disabled" },
+    });
+    render(<SignInForm auth={auth} />);
+
+    await enterEmail("new@mail.utoronto.ca");
+
+    expect(screen.getByRole("alert")).toHaveTextContent(/could not find an account/);
+  });
+
+  it("creates an account with the student's name and cohort", async () => {
+    const auth = fakeAuth();
+    render(<SignInForm mode="signup" auth={auth} />);
+
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Create your account." }),
+    ).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText("Name"), "  Alice Chen ");
+    await userEvent.type(screen.getByLabelText("UofT email"), "Alice@mail.utoronto.ca");
+    await userEvent.click(screen.getByRole("combobox", { name: "Cohort" }));
+    await userEvent.click(screen.getByRole("option", { name: "MMF ’26" }));
+    await userEvent.click(screen.getByRole("button", { name: "Create account" }));
+
+    expect(auth.signInWithOtp).toHaveBeenCalledWith({
+      email: "alice@mail.utoronto.ca",
+      options: { shouldCreateUser: true, data: { display_name: "Alice Chen", cohort: "MMF ’26" } },
+    });
+    expect(screen.getByLabelText("Sign-in code")).toBeInTheDocument();
+  });
+
+  it("asks for a name before creating an account", async () => {
+    const auth = fakeAuth();
+    render(<SignInForm mode="signup" auth={auth} />);
+
+    await userEvent.type(screen.getByLabelText("UofT email"), "alice@mail.utoronto.ca");
+    await userEvent.click(screen.getByRole("button", { name: "Create account" }));
+
+    expect(screen.getByRole("alert")).toHaveTextContent("Enter your name.");
+    expect(auth.signInWithOtp).not.toHaveBeenCalled();
+  });
+
+  it("keeps the next page when switching modes", () => {
+    expect(switchHref("signup", "/questions")).toBe("/sign-in?mode=create&next=%2Fquestions");
+    expect(switchHref("signin", "/questions")).toBe("/sign-in?next=%2Fquestions");
+    expect(switchHref("signin")).toBe("/sign-in");
   });
 });

@@ -1,27 +1,36 @@
+/* eslint-disable @next/next/no-img-element -- remote photo sized by the prototype's CSS */
 import type { Metadata } from "next";
-
-import { AppHeader } from "@/components/app-header";
-import { TopicLegend } from "@/components/topic-legend";
+import { Suspense } from "react";
 
 import { SignInForm } from "./sign-in-form";
 
 export const metadata: Metadata = { title: "Sign in · Superday" };
 
-export default function SignInPage() {
+const PHOTO =
+  "https://images.unsplash.com/photo-1759092563766-ebb1ef8259df?auto=format&fit=crop&q=80&w=1000";
+
+type SearchParams = Promise<Record<string, string | string[] | undefined>>;
+
+async function Form({ searchParams }: { searchParams: SearchParams }) {
+  const { mode, next } = await searchParams;
+  const authMode = mode === "create" ? "signup" : "signin";
+  // key resets the form when switching between sign in and create account.
   return (
-    <>
-      <AppHeader />
-      <main className="page page--narrow">
-        <section className="panel" aria-labelledby="sign-in-title">
-          <h1 id="sign-in-title">Sign in</h1>
-          <p className="lede">
-            Practise quant interviews out loud and see exactly what to fix. For students in the
-            UofT Master of Mathematical Finance program.
-          </p>
-          <SignInForm />
-        </section>
-        <TopicLegend />
-      </main>
-    </>
+    <SignInForm key={authMode} mode={authMode} next={typeof next === "string" ? next : undefined} />
+  );
+}
+
+export default function SignInPage({ searchParams }: { searchParams: SearchParams }) {
+  return (
+    <section className="view" data-view="login">
+      <div className="container auth">
+        <div className="auth__photo" aria-hidden="true">
+          <img src={PHOTO} alt="" />
+        </div>
+        <Suspense fallback={<div className="auth__form-wrap" />}>
+          <Form searchParams={searchParams} />
+        </Suspense>
+      </div>
+    </section>
   );
 }

@@ -19,8 +19,8 @@ describe("routeDecision", () => {
     });
   });
 
-  it("sends signed-in visitors of sign-in to practice", () => {
-    expect(routeDecision("/sign-in", true)).toEqual({ type: "redirect", to: "/practice" });
+  it("sends signed-in visitors of sign-in to the home page", () => {
+    expect(routeDecision("/sign-in", true)).toEqual({ type: "redirect", to: "/" });
   });
 
   it("lets signed-in users through to app pages", () => {
@@ -33,8 +33,8 @@ describe("safeNextPath", async () => {
 
   it("only allows same-site paths", () => {
     expect(safeNextPath("/practice")).toBe("/practice");
-    expect(safeNextPath("//evil.example")).toBe("/practice");
-    expect(safeNextPath("https://evil.example")).toBe("/practice");
-    expect(safeNextPath(null)).toBe("/practice");
+    expect(safeNextPath("//evil.example")).toBe("/");
+    expect(safeNextPath("https://evil.example")).toBe("/");
+    expect(safeNextPath(null)).toBe("/");
   });
 });
