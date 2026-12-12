@@ -67,6 +67,17 @@ FIXTURES = Path(__file__).parent / "fixtures"
 BROWSER_OFFER = (FIXTURES / "chromium_offer.sdp").read_text().replace("\n", "\r\n")
 BROWSER_ANSWER = (FIXTURES / "chromium_answer.sdp").read_text().replace("\n", "\r\n")
 
+
+def with_session_lines(sdp: str, *lines: str) -> str:
+    """The description with session-level attributes added before its first media."""
+    assert "a=msid-semantic: WMS\r\n" in sdp
+    return sdp.replace(
+        "a=msid-semantic: WMS\r\n",
+        "a=msid-semantic: WMS\r\n" + "".join(f"{line}\r\n" for line in lines),
+        1,
+    )
+
+
 PRICE = Question(
     id=uuid.uuid4(),
     topic="quant",
@@ -744,12 +755,23 @@ def test_a_browser_answer_that_remaps_a_codec_is_502_and_hung_up(repo: FakeRepos
         BROWSER_ANSWER.replace("c=IN IP4 0.0.0.0", "c=IN IP4 not-an-address", 1),
         BROWSER_ANSWER.replace("a=sendrecv", "a=sendrecv\r\na=recvonly", 1),
         BROWSER_ANSWER.replace("a=ice-ufrag:", "a=ice-ufrag:abcd\r\na=ice-ufrag:", 1),
+        BROWSER_ANSWER.replace("s=-\r\n", "s=-\r", 1),
+        BROWSER_ANSWER.replace("a=setup:active", " a=setup:active", 1),
+        with_session_lines(BROWSER_ANSWER, "a=setup:active", "a=setup:passive"),
+        BROWSER_ANSWER.replace(
+            "m=audio 9 UDP/TLS/RTP/SAVPF 111 63 9 0 8 13 110 126",
+            "m=audio 9 UDP/TLS/RTP/SAVPF 110",
+        ),
     ],
     ids=[
         "bundles a missing mid",
         "connection address that isn't an IP",
         "two directions",
         "ICE user fragment set twice",
+        "line ended by a bare CR",
+        "whitespace before a field",
+        "session DTLS role set twice, overridden in every section",
+        "selects only an offered keypad-event payload",
     ],
 )
 def test_a_browser_answer_with_a_broken_structure_is_502_and_hung_up(
@@ -777,6 +799,28 @@ def test_a_browser_answer_with_a_broken_structure_is_502_and_hung_up(
         BROWSER_OFFER.replace("a=group:BUNDLE 0 1", "a=group:BUNDLE 0 9"),
         BROWSER_OFFER.replace("a=setup:actpass", "a=setup:actpass\r\na=setup:active", 1),
         BROWSER_OFFER.replace("a=sendrecv", "a=sendrecv\r\na=inactive", 1),
+        BROWSER_OFFER.replace("s=-\r\n", "s=-\r", 1),
+        BROWSER_OFFER.replace("s=-\r\n", "s=-\u2028", 1),
+        BROWSER_OFFER.replace("s=-\r\n", "s=-\x0b", 1),
+        BROWSER_OFFER.replace("s=-\r\n", "s=-\x1e", 1),
+        BROWSER_OFFER.replace("a=setup:actpass", " a=setup:actpass", 1),
+        BROWSER_OFFER.replace("a=setup:actpass", "a=setup:actpass ", 1),
+        BROWSER_OFFER.replace("t=0 0", "t=0 0\x00", 1),
+        with_session_lines(BROWSER_OFFER, "a=ice-ufrag:abcd", "a=ice-ufrag:efgh"),
+        with_session_lines(BROWSER_OFFER, "a=ice-pwd:short"),
+        with_session_lines(BROWSER_OFFER, "a=setup:active", "a=setup:passive"),
+        with_session_lines(BROWSER_OFFER, "a=sendonly", "a=recvonly"),
+        with_session_lines(BROWSER_OFFER, "a=fingerprint:sha-256 00:11"),
+        BROWSER_OFFER.replace(
+            "m=audio 9 UDP/TLS/RTP/SAVPF 111 63 9 0 8 13 110 126",
+            "m=audio 9 UDP/TLS/RTP/SAVPF 110 126",
+        ),
+        BROWSER_OFFER.replace(
+            "m=audio 9 UDP/TLS/RTP/SAVPF 111 63 9 0 8 13 110 126",
+            "m=audio 9 UDP/TLS/RTP/SAVPF 63 13",
+        ),
+        BROWSER_OFFER.replace("opus/48000/2", "opus/0/2"),
+        BROWSER_OFFER.replace("opus/48000/2", "opus/48000/0"),
     ],
     ids=[
         "bad second t=",
@@ -785,6 +829,22 @@ def test_a_browser_answer_with_a_broken_structure_is_502_and_hung_up(
         "BUNDLE of a missing mid",
         "DTLS role set twice",
         "two directions",
+        "line ended by a bare CR",
+        "Unicode line separator",
+        "vertical tab",
+        "record separator",
+        "whitespace before a field",
+        "whitespace after a value",
+        "NUL byte",
+        "session ICE fragment set twice, overridden in every section",
+        "bad session ICE password, overridden in every section",
+        "session DTLS role set twice, overridden in every section",
+        "two session directions, overridden in every section",
+        "bad session fingerprint, overridden in every section",
+        "keypad events only",
+        "redundancy and comfort noise only",
+        "clock rate of zero",
+        "zero channels",
     ],
 )
 def test_a_structurally_broken_browser_offer_is_400_without_calling_openai(
@@ -796,6 +856,30 @@ def test_a_structurally_broken_browser_offer_is_400_without_calling_openai(
     assert call(client, start(client), offer).status_code == 400
     assert sent == []
     assert repo.voice_calls == {}  # no reservation used
+
+
+@pytest.mark.parametrize(
+    "offer",
+    [
+        BROWSER_OFFER.replace("\r\n", "\n"),
+        with_session_lines(
+            BROWSER_OFFER,
+            "a=ice-ufrag:abcd",
+            "a=ice-pwd:abcdefghijklmnopqrstuvwx",
+            "a=setup:passive",
+            "a=recvonly",
+        ),
+    ],
+    ids=["lines ended by LF", "valid session attributes overridden in every section"],
+)
+def test_a_well_formed_browser_offer_variant_is_accepted(repo: FakeRepository, offer: str) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            201, text=BROWSER_ANSWER, headers={"Location": "/v1/realtime/calls/rtc_6"}
+        )
+
+    client = make_client(repo, handler)
+    assert call(client, start(client), offer).status_code == 201
 
 
 def test_a_browser_offer_gets_the_browser_answer(repo: FakeRepository) -> None:
@@ -1088,7 +1172,7 @@ SECTIONS = [
     "## Language",
     "## Variety",
     "# Reading Maths",
-    "# Unclear Audio",
+    "# Silence and Unclear Audio",
     "# Tools",
     "## next_question(reason) — PROACTIVE",
     "## end_interview() — CONFIRMATION FIRST",
@@ -1146,6 +1230,16 @@ def test_the_prompt_reads_maths_aloud_and_handles_pauses_and_noise() -> None:
     assert "\\frac{1}{2}" in prompt
     assert "A pause is NOT the end of an answer" in prompt
     assert "unintelligible" in prompt
+
+
+def test_the_prompt_waits_through_silence_and_asks_to_repeat_only_unclear_speech() -> None:
+    prompt = interviewer_instructions(material(PRICE))
+    section = prompt.split("# Silence and Unclear Audio")[1].split("\n# ")[0]
+    assert "silence is NEVER a reason to speak" in section
+    # Silence and noise are never named as reasons to ask for a repeat.
+    repeat = next(line for line in section.splitlines() if "repeat" in line)
+    assert repeat.startswith("- Ask the candidate to repeat ONLY when they tried to say something")
+    assert "silent" not in repeat and "noise" not in repeat
 
 
 def test_the_prompt_keeps_the_interviewer_neutral_and_in_english() -> None:

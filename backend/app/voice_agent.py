@@ -21,6 +21,7 @@ import ipaddress
 import json
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any
@@ -224,8 +225,14 @@ _MEDIA_ORDER = "micbka"
 _MEDIA_ONCE = set("mick")
 _RTPMAP = re.compile(
     r"(?P<type>[0-9]{1,3}) (?P<name>[A-Za-z0-9._-]{1,64})"
-    r"/(?P<rate>[0-9]{1,10})(?:/(?P<channels>[0-9]{1,3}))?"
+    r"/(?P<rate>[1-9][0-9]{0,9})(?:/(?P<channels>[1-9][0-9]{0,2}))?"
 )
+# Payloads that carry no speech: comfort noise, keypad events, and redundancy or
+# repair streams that wrap another payload (RFC 3389, 4733, 2198, 4588, 5109, 8627).
+_NOT_SPEECH = {"cn", "telephone-event", "red", "rtx", "ulpfec", "flexfec", "flexfec-03"}
+# Characters an SDP line can't hold: controls (tab aside) and Unicode line breaks.
+# Lines end in CRLF, or a bare LF (RFC 8866 §5); a CR anywhere else is refused.
+_FORBIDDEN = re.compile(r"[\x00-\x08\x0b-\x0c\x0e-\x1f\x7f\x85\u2028\u2029]|\r(?!\n)")
 # RTP payload types below 35 are static or reserved: a description may use one
 # without an a=rtpmap (RFC 3551). Every other type means only what its a=rtpmap says.
 _STATIC_TYPES = 35
@@ -257,13 +264,23 @@ class MediaSection:
     codecs: tuple[tuple[str, str], ...] = ()
 
 
+def _sdp_lines(sdp: str) -> list[str]:
+    """The description's lines, exactly as they are forwarded: split only at CRLF
+    or LF, nothing stripped. Other line breaks and control characters are refused,
+    so the lines checked are the lines the browser or OpenAI will parse."""
+    _require(_FORBIDDEN.search(sdp) is None, "A description has a control character")
+    lines = re.split(r"\r?\n", sdp)
+    if lines[-1] == "":
+        lines.pop()  # the last line's terminator
+    _require(all(lines), "A description has a blank line")
+    return lines
+
+
 def _sdp_sections(sdp: str) -> tuple[list[str], list[list[str]]]:
     """The session-level lines and each media section's lines (its `m=` line first)."""
     session: list[str] = []
     media: list[list[str]] = []
-    for line in (line.strip() for line in sdp.splitlines()):
-        if not line:
-            continue
+    for line in _sdp_lines(sdp):
         if line.startswith("m="):
             media.append([line])
         elif media:
@@ -273,31 +290,36 @@ def _sdp_sections(sdp: str) -> tuple[list[str], list[list[str]]]:
     return session, media
 
 
-def _attribute(name: str, *scopes: list[str]) -> str | None:
+def _attribute(
+    name: str, *scopes: list[str], valid: Callable[[str], bool] = lambda _: True
+) -> str | None:
     """The attribute's value at the first scope that sets it (media level before
-    session). Set twice in one scope, it is ambiguous: refused."""
+    session). Every scope is checked on its own first, even one whose value is
+    overridden: set twice in one scope, the attribute is ambiguous, and a value
+    that isn't `valid` is malformed. Both are refused."""
+    found: list[str] = []
     for scope in scopes:
         values = _attributes(name, scope)
         _require(len(values) <= 1, f"a={name} is set twice in one place")
-        if values:
-            return values[0]
-    return None
+        _require(all(valid(value) for value in values), f"Bad a={name}")
+        found += values
+    return found[0] if found else None
 
 
 def _attributes(name: str, scope: list[str]) -> list[str]:
-    """Every value the scope gives the attribute."""
-    return [line[len(name) + 3 :].strip() for line in scope if line.startswith(f"a={name}:")]
+    """Every value the scope gives the attribute, as written."""
+    return [line[len(name) + 3 :] for line in scope if line.startswith(f"a={name}:")]
 
 
 def _direction(session: list[str], section: list[str]) -> str:
     """The section's direction; a media-level attribute wins over the session's.
-    Two directions in one scope contradict each other: refused."""
+    Two directions in one scope contradict each other, in either scope: refused."""
+    found: list[str] = []
     for scope in (section, session):
-        found = [line[2:] for line in scope if line.startswith("a=") and line[2:] in _DIRECTIONS]
-        _require(len(found) <= 1, "A media section has more than one direction")
-        if found:
-            return found[0]
-    return "sendrecv"
+        directions = [line[2:] for line in scope if line[2:] in _DIRECTIONS and line[:2] == "a="]
+        _require(len(directions) <= 1, "A media section has more than one direction")
+        found += directions
+    return found[0] if found else "sendrecv"
 
 
 def _require(ok: bool, message: str) -> None:
@@ -359,13 +381,19 @@ def _distinct(mids: list[str]) -> bool:
     return bool(mids) and len(set(mids)) == len(mids)
 
 
+def _speech(codec: str) -> bool:
+    """Whether a codec (`name/rate/channels`) carries speech."""
+    name = codec.split("/")[0]
+    return not name.startswith("static:") and name not in _NOT_SPEECH
+
+
 def _codecs(section: list[str], formats: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
     """Each audio payload type's codec. A type without an a=rtpmap must be static."""
     mapped: dict[str, str] = {}
     for line in section:
         if not line.startswith("a=rtpmap:"):
             continue
-        match = _RTPMAP.fullmatch(line[len("a=rtpmap:") :].strip())
+        match = _RTPMAP.fullmatch(line[len("a=rtpmap:") :])
         _require(match is not None, "Bad a=rtpmap")
         assert match is not None
         codec = f"{match['name'].lower()}/{match['rate']}/{match['channels'] or '1'}"
@@ -395,13 +423,17 @@ def _check_section(session: list[str], section: list[str]) -> MediaSection:
         # WebRTC sends RTP and RTCP on one port (RFC 8834); a peer without it can't connect.
         _require("a=rtcp-mux" in section, "Audio must multiplex RTCP (a=rtcp-mux)")
         codecs = _codecs(section, formats)
+        _require(
+            any(_speech(codec) for _, codec in codecs),
+            "Audio must offer a codec that carries speech",
+        )
     else:
         codecs = ()
         _require(
             proto == "UDP/DTLS/SCTP" and formats == ("webrtc-datachannel",),
             "The data channel must be SCTP over DTLS",
         )
-        sctp_port = _attribute("sctp-port", section)
+        sctp_port = _attribute("sctp-port", section, valid=lambda v: _matches(_PORT, v))
         _require(
             _matches(_PORT, sctp_port) and 0 < int(sctp_port or 0) <= 65535,
             "The data channel has no SCTP port",
@@ -414,17 +446,21 @@ def _check_section(session: list[str], section: list[str]) -> MediaSection:
         bool(connections) and all(_valid_connection(line) for line in connections),
         "A media section has no usable c= line",
     )
-    _require(_matches(_ICE_UFRAG, _attribute("ice-ufrag", section, session)), "Bad a=ice-ufrag")
-    _require(_matches(_ICE_PWD, _attribute("ice-pwd", section, session)), "Bad a=ice-pwd")
-    # A description may list several fingerprints (one per hash, RFC 8122): all
-    # at the first scope that has any must be valid.
-    fingerprints = _attributes("fingerprint", section) or _attributes("fingerprint", session)
+    ufrag = _attribute("ice-ufrag", section, session, valid=lambda v: _matches(_ICE_UFRAG, v))
+    _require(ufrag is not None, "Bad a=ice-ufrag")
+    pwd = _attribute("ice-pwd", section, session, valid=lambda v: _matches(_ICE_PWD, v))
+    _require(pwd is not None, "Bad a=ice-pwd")
+    # A description may list several fingerprints (one per hash, RFC 8122). Those
+    # at the first scope that has any apply; every one, in either scope, must be valid.
+    media_prints = _attributes("fingerprint", section)
+    session_prints = _attributes("fingerprint", session)
     _require(
-        bool(fingerprints) and all(_valid_fingerprint(f) for f in fingerprints),
+        bool(media_prints or session_prints)
+        and all(_valid_fingerprint(f) for f in media_prints + session_prints),
         "Bad a=fingerprint",
     )
-    setup = _attribute("setup", section, session)
-    _require(setup in _SETUP_ROLES, "Missing or bad a=setup (the DTLS role)")
+    setup = _attribute("setup", section, session, valid=lambda v: v in _SETUP_ROLES)
+    _require(setup is not None, "Missing or bad a=setup (the DTLS role)")
     assert setup is not None
     return MediaSection(kind, int(port), formats, _attribute("mid", section), setup, codecs)
 
@@ -442,8 +478,7 @@ def check_sdp(sdp: str) -> list[MediaSection]:
     role. Raises `InvalidOfferError` for anything else, malformed numbers
     included."""
     _require(len(sdp.encode()) <= MAX_OFFER_BYTES, "The description is too big")
-    _require(sdp.splitlines()[:1] == ["v=0"], "Not a WebRTC session description")
-    _require(all(line.strip() for line in sdp.splitlines()), "A description has a blank line")
+    _require(_sdp_lines(sdp)[:1] == ["v=0"], "Not a WebRTC session description")
     session, media = _sdp_sections(sdp)
     _check_order(session, _SESSION_ORDER, _SESSION_ONCE, "session")
     for section in media:
