@@ -79,10 +79,19 @@ jobs:
       - name: Install the Codex CLI
         run: npm install --global --no-fund --no-audit @openai/codex@0.177.4
 
+      # The PR under review is untrusted input to an agent that can run tools. It runs
+      # as this separate user, which can't read the runner's home (the checkout's saved
+      # token included) or this job's process environment (the API key, GH_TOKEN).
+      - name: Create an unprivileged user for the reviewer
+        run: |
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin codex-reviewer
+          chmod 700 "$HOME"
+
       - name: GPT review
         id: review
         env:
           AI_REVIEW_API_KEY: ${{ secrets.AI_REVIEW_API_KEY }}
+          CODEX_RUN_AS: codex-reviewer
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BODY: ${{ github.event.pull_request.body }}

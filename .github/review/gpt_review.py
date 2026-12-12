@@ -5,11 +5,20 @@ official Codex CLI (`codex exec`), pointed at the review API as a custom model
 provider: the API account accepts only Codex official clients. Otherwise it uses
 only the standard library plus the `gh` CLI.
 
+The PR's text and diff are untrusted input to an agent that can run tools, so
+the agent is never given anything worth stealing: Codex gets a throwaway token
+for a local forwarder (`KeyProxy`) that swaps in the real key, it runs as a
+separate unprivileged user (`CODEX_RUN_AS`) with a clean environment, so it
+can't read this process's environment, and the reply is scrubbed of the key and
+the GitHub token before it is printed or posted.
+
 Settings come from the environment:
   AI_REVIEW_API_KEY   secret key for the API (a repository secret, never committed)
   AI_REVIEW_BASE_URL  e.g. https://api.example.com/v1
   AI_REVIEW_MODEL     the model to review with
   CODEX_BIN           the Codex CLI to run (default `codex` on the PATH)
+  CODEX_RUN_AS        the unprivileged user to run Codex as (via `sudo -n -u`);
+                      unset runs it as this user (local runs only)
   REPO, PR_NUMBER, PR_TITLE, PR_BODY, BASE_SHA, HEAD_SHA  the pull request
   REVIEW_AUTHOR       login that posts reviews (default github-actions[bot]); its
                       earlier comment for the same head commit is updated, not repeated
@@ -26,13 +35,19 @@ verdict, or the verdict is "Blocking issues".
 from __future__ import annotations
 
 import hashlib
+import http.server
 import json
 import os
 import re
+import secrets
+import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 MARKER = "<!-- ai-review -->"
@@ -43,8 +58,13 @@ RULES_FILE = Path(__file__).with_name("review-prompt.md")
 # How long one Codex run may take, and how many runs to try.
 CODEX_TIMEOUT_S = 900
 CODEX_ATTEMPTS = 3
-# The environment variable Codex reads the key from (named in its config, never written to it).
-KEY_VARIABLE = "AI_REVIEW_API_KEY"
+# The environment variable Codex reads its (throwaway) token for the local forwarder from.
+TOKEN_VARIABLE = "REVIEW_PROXY_TOKEN"
+# Headers that belong to one connection, not to the request being forwarded.
+_HOP_HEADERS = {
+    "connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te",
+    "trailer", "transfer-encoding", "upgrade", "host", "content-length", "authorization",
+}
 
 _LINKED = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)", re.IGNORECASE)
 
@@ -171,12 +191,103 @@ def build_messages(
     return [{"role": "system", "content": rules}, {"role": "user", "content": "\n\n".join(parts)}]
 
 
-def codex_config(base_url: str, model: str) -> str:
-    """Codex's config: the review API as its only model provider, read-only, no
-    approvals. The key stays in the environment (`env_key`), never in the file.
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects, so the API key is never re-sent to another host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(newurl, code, f"refusing redirect to {newurl}", headers, fp)
+
+
+_opener = urllib.request.build_opener(_NoRedirect)
+
+
+class KeyProxy:
+    """A forwarder on 127.0.0.1 between Codex and the review API.
+
+    Codex authenticates to it with a random per-run token; the forwarder checks
+    that token, replaces it with the real key and relays the request to the API
+    under `/v1`, then streams the answer back. Codex's own headers go through
+    unchanged, so the API still sees the official client. The real key never
+    enters Codex's process, environment or files."""
+
+    def __init__(self, base_url: str, api_key: str):
+        if not base_url.startswith("https://"):
+            raise RuntimeError("AI_REVIEW_BASE_URL must be an https:// URL")
+        self.upstream = base_url.rstrip("/")
+        self.api_key = api_key
+        self.token = secrets.token_hex(24)
+        self._server: http.server.ThreadingHTTPServer | None = None
+
+    @property
+    def url(self) -> str:
+        assert self._server is not None
+        return f"http://127.0.0.1:{self._server.server_address[1]}/v1"
+
+    def __enter__(self) -> "KeyProxy":
+        proxy = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            # HTTP/1.0: each answer ends when the connection closes, so a stream
+            # is relayed as it arrives.
+            protocol_version = "HTTP/1.0"
+
+            def do_POST(self):
+                self._forward()
+
+            do_GET = do_POST
+
+            def log_message(self, *args):
+                pass
+
+            def _forward(self):
+                if self.headers.get("Authorization") != f"Bearer {proxy.token}":
+                    self.send_error(403)
+                    return
+                if not (self.path == "/v1" or self.path.startswith("/v1/")):
+                    self.send_error(404)
+                    return
+                length = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(length) if length else None
+                headers = {k: v for k, v in self.headers.items() if k.lower() not in _HOP_HEADERS}
+                headers["Authorization"] = f"Bearer {proxy.api_key}"
+                request = urllib.request.Request(
+                    proxy.upstream + self.path[len("/v1") :], data=body, headers=headers,
+                    method=self.command,
+                )
+                try:
+                    upstream = _opener.open(request, timeout=CODEX_TIMEOUT_S)
+                except urllib.error.HTTPError as error:
+                    upstream = error
+                except (urllib.error.URLError, TimeoutError, OSError):
+                    self.send_error(502)
+                    return
+                with upstream:
+                    self.send_response(upstream.status if hasattr(upstream, "status") else upstream.code)
+                    for name, value in upstream.headers.items():
+                        if name.lower() not in _HOP_HEADERS:
+                            self.send_header(name, value)
+                    self.end_headers()
+                    source = upstream.fp if isinstance(upstream, urllib.error.HTTPError) else upstream
+                    read = getattr(source, "read1", None) or source.read
+                    while chunk := read(65536):
+                        self.wfile.write(chunk)
+                        self.wfile.flush()
+
+        self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._server.daemon_threads = True
+        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        if self._server is not None:
+            self._server.shutdown()
+            self._server.server_close()
+
+
+def codex_config(proxy_url: str, model: str) -> str:
+    """Codex's config: the local forwarder as its only model provider, read-only,
+    no approvals. It names the token's variable; no secret is written to it.
     Strings are JSON-quoted, which TOML reads as basic strings."""
-    if not base_url.startswith("https://"):
-        raise RuntimeError("AI_REVIEW_BASE_URL must be an https:// URL")
     return "\n".join(
         [
             f"model = {json.dumps(model)}",
@@ -186,8 +297,8 @@ def codex_config(base_url: str, model: str) -> str:
             "",
             "[model_providers.review_api]",
             'name = "review API"',
-            f"base_url = {json.dumps(base_url.rstrip('/'))}",
-            f"env_key = {json.dumps(KEY_VARIABLE)}",
+            f"base_url = {json.dumps(proxy_url)}",
+            f"env_key = {json.dumps(TOKEN_VARIABLE)}",
             'wire_api = "responses"',
             "",
         ]
@@ -210,8 +321,32 @@ def codex_prompt(messages: list[dict[str, str]]) -> str:
     return "\n\n---\n\n".join(parts)
 
 
-def _redact(text: str, secret: str) -> str:
-    return text.replace(secret, "***") if secret else text
+def _redact(text: str, *hidden: str) -> str:
+    for secret in hidden:
+        if secret:
+            text = text.replace(secret, "***")
+    return text
+
+
+def _secrets(api_key: str) -> tuple[str, ...]:
+    """Everything a reply must never carry: the API key and any GitHub token."""
+    names = ("GH_TOKEN", "GITHUB_TOKEN")
+    return (api_key, *(os.environ.get(name, "") for name in names))
+
+
+def codex_command(binary: str, home: str, work: str, reply: Path, env: dict[str, str]) -> list[str]:
+    """`codex exec` on the prompt from stdin, read-only, from an empty directory.
+    With CODEX_RUN_AS it runs as that user through `sudo -n` with only `env`."""
+    command = [
+        binary, "exec", "--ephemeral", "--skip-git-repo-check",
+        "--sandbox", "read-only", "--cd", work,
+        "--output-last-message", str(reply), "-",
+    ]
+    run_as = os.environ.get("CODEX_RUN_AS", "")
+    if run_as:
+        assignments = [f"{name}={value}" for name, value in env.items()]
+        command = ["sudo", "-n", "-u", run_as, "--", "env", "-i", *assignments, *command]
+    return command
 
 
 def chat(base_url: str, api_key: str, model: str, messages: list[dict[str, str]]) -> str:
@@ -221,44 +356,53 @@ def chat(base_url: str, api_key: str, model: str, messages: list[dict[str, str]]
     empty working directory, so the reviewer sees nothing but the prompt. The
     prompt goes in on stdin (`-`) and the final message comes back through
     `--output-last-message`. A failed run is retried; its error output is shown
-    with the key masked."""
+    with secrets masked."""
     prompt = codex_prompt(messages)
-    config = codex_config(base_url, model)
     binary = os.environ.get("CODEX_BIN", "codex")
+    run_as = os.environ.get("CODEX_RUN_AS", "")
+    hidden = _secrets(api_key)
     error = "no output"
-    for attempt in range(CODEX_ATTEMPTS):
-        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as work:
-            Path(home, "config.toml").write_text(config)
-            reply = Path(home, "reply.md")
-            env = {
-                "PATH": os.environ.get("PATH", ""),
-                "HOME": home,
-                "CODEX_HOME": home,
-                KEY_VARIABLE: api_key,
-            }
-            command = [
-                binary, "exec", "--ephemeral", "--skip-git-repo-check",
-                "--sandbox", "read-only", "--cd", work,
-                "--output-last-message", str(reply), "-",
-            ]
+    with KeyProxy(base_url, api_key) as proxy:
+        config = codex_config(proxy.url, model)
+        for attempt in range(CODEX_ATTEMPTS):
+            home, work = tempfile.mkdtemp(prefix="codex-home-"), tempfile.mkdtemp(prefix="codex-work-")
             try:
-                done = subprocess.run(
-                    command, input=prompt, env=env, capture_output=True, text=True,
-                    timeout=CODEX_TIMEOUT_S,
-                )
-            except subprocess.TimeoutExpired:
-                error = f"timed out after {CODEX_TIMEOUT_S} s"
-            except OSError as exc:
-                raise RuntimeError(f"Codex CLI could not start: {exc.strerror}") from None
-            else:
-                text = reply.read_text().strip() if reply.exists() else ""
-                if done.returncode == 0 and text:
-                    return text
-                lines = (done.stderr or done.stdout or "").strip().splitlines()
-                error = f"exit {done.returncode}: {lines[-1] if lines else 'no output'}"
-        if attempt < CODEX_ATTEMPTS - 1:
-            time.sleep(10 * (attempt + 1))
-    raise RuntimeError(_redact(f"Codex review failed ({error})", api_key))
+                if run_as:  # the reviewer user writes its state and reply here
+                    os.chmod(home, 0o777)
+                    os.chmod(work, 0o755)
+                Path(home, "config.toml").write_text(config)
+                reply = Path(home, "reply.md")
+                env = {
+                    "PATH": os.environ.get("PATH", ""),
+                    "HOME": home,
+                    "CODEX_HOME": home,
+                    "NO_PROXY": "127.0.0.1,localhost",
+                    TOKEN_VARIABLE: proxy.token,
+                }
+                command = codex_command(binary, home, work, reply, env)
+                try:
+                    done = subprocess.run(
+                        command, input=prompt, env=env, capture_output=True, text=True,
+                        timeout=CODEX_TIMEOUT_S,
+                    )
+                except subprocess.TimeoutExpired:
+                    error = f"timed out after {CODEX_TIMEOUT_S} s"
+                except OSError as exc:
+                    raise RuntimeError(f"Codex CLI could not start: {exc.strerror}") from None
+                else:
+                    text = reply.read_text().strip() if reply.exists() else ""
+                    if done.returncode == 0 and text:
+                        return _redact(text, *hidden)
+                    lines = (done.stderr or done.stdout or "").strip().splitlines()
+                    error = f"exit {done.returncode}: {lines[-1] if lines else 'no output'}"
+            finally:
+                for path in (home, work):
+                    shutil.rmtree(path, ignore_errors=True)
+                    if run_as and os.path.exists(path):  # files the reviewer user made
+                        subprocess.run(["sudo", "-n", "rm", "-rf", "--", path], check=False)
+            if attempt < CODEX_ATTEMPTS - 1:
+                time.sleep(10 * (attempt + 1))
+    raise RuntimeError(_redact(f"Codex review failed ({error})", *hidden))
 
 
 def run(*args: str) -> str:

@@ -1,5 +1,7 @@
 """Unit tests for gpt_review.py. Run: python -m unittest discover -s .github/review"""
 
+import email.message
+import http.client
 import io
 import json
 import os
@@ -7,6 +9,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+import urllib.error
 from contextlib import redirect_stdout
 from unittest import mock
 
@@ -169,22 +172,29 @@ def finished(returncode=0, reply="Looks good", stderr=""):
 
     def fake(command, **kwargs):
         calls.append((command, kwargs))
-        out = Path(command[command.index("--output-last-message") + 1])
-        if reply:
-            out.write_text(reply)
+        if "--output-last-message" in command:
+            out = Path(command[command.index("--output-last-message") + 1])
+            if reply:
+                out.write_text(reply)
         return subprocess.CompletedProcess(command, returncode, "", stderr)
 
     return fake, calls
 
 
 MESSAGES = [{"role": "system", "content": "RULES"}, {"role": "user", "content": "DIFF"}]
+KEY = "sk-real-key-123"
 
 
 class Chat(unittest.TestCase):
+    def setUp(self):
+        patcher = mock.patch.dict(os.environ, {"PATH": "/bin"}, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_runs_codex_exec_read_only_with_the_prompt_on_stdin(self):
         fake, calls = finished(reply="Looks good\n\nFine.")
-        with mock.patch("subprocess.run", fake), mock.patch.dict(os.environ, {"PATH": "/bin"}, clear=True):
-            self.assertEqual(g.chat("https://api.example/v1/", "k", "m", MESSAGES), "Looks good\n\nFine.")
+        with mock.patch("subprocess.run", fake):
+            self.assertEqual(g.chat("https://api.example/v1/", KEY, "m", MESSAGES), "Looks good\n\nFine.")
         (command, kwargs), = calls
         self.assertEqual(command[:2], ["codex", "exec"])
         self.assertIn("--ephemeral", command)
@@ -193,74 +203,183 @@ class Chat(unittest.TestCase):
         self.assertIn("RULES", kwargs["input"])
         self.assertIn("DIFF", kwargs["input"])
         self.assertLess(kwargs["input"].index("RULES"), kwargs["input"].index("DIFF"))
-        self.assertEqual(kwargs["env"]["AI_REVIEW_API_KEY"], "k")
         self.assertEqual(kwargs["env"]["CODEX_HOME"], kwargs["env"]["HOME"])
-        self.assertEqual(set(kwargs["env"]), {"PATH", "HOME", "CODEX_HOME", "AI_REVIEW_API_KEY"})
 
-    def test_the_config_names_the_provider_model_and_key_variable_but_not_the_key(self):
+    def test_codex_never_gets_the_real_key(self):
         seen = {}
 
         def fake(command, **kwargs):
+            seen["env"] = dict(kwargs["env"])
             seen["config"] = Path(kwargs["env"]["CODEX_HOME"], "config.toml").read_text()
+            seen["command"] = list(command)
             Path(command[command.index("--output-last-message") + 1]).write_text("Looks good")
             return subprocess.CompletedProcess(command, 0, "", "")
 
         with mock.patch("subprocess.run", fake):
-            g.chat("https://api.example/v1/", "sk-secret", "gpt-x", MESSAGES)
-        config = seen["config"]
+            g.chat("https://api.example/v1/", KEY, "gpt-x", MESSAGES)
+        env, config = seen["env"], seen["config"]
+        self.assertEqual(set(env), {"PATH", "HOME", "CODEX_HOME", "NO_PROXY", "REVIEW_PROXY_TOKEN"})
+        self.assertNotEqual(env["REVIEW_PROXY_TOKEN"], KEY)
+        for text in (*env.values(), config, *seen["command"]):
+            self.assertNotIn(KEY, text)
         self.assertIn('model = "gpt-x"', config)
-        self.assertIn('base_url = "https://api.example/v1"', config)
-        self.assertIn('env_key = "AI_REVIEW_API_KEY"', config)
+        self.assertRegex(config, r'base_url = "http://127\.0\.0\.1:\d+/v1"')
+        self.assertIn('env_key = "REVIEW_PROXY_TOKEN"', config)
         self.assertIn('wire_api = "responses"', config)
         self.assertIn('sandbox_mode = "read-only"', config)
-        self.assertNotIn("sk-secret", config)
 
-    def test_the_codex_home_is_removed_afterwards(self):
-        fake, calls = finished()
+    def test_codex_runs_from_an_empty_directory_apart_from_its_home(self):
+        seen = {}
+
+        def fake(command, **kwargs):
+            work = command[command.index("--cd") + 1]
+            seen["work"], seen["listing"] = work, os.listdir(work)
+            seen["home"] = kwargs["env"]["CODEX_HOME"]
+            Path(command[command.index("--output-last-message") + 1]).write_text("Looks good")
+            return subprocess.CompletedProcess(command, 0, "", "")
+
         with mock.patch("subprocess.run", fake):
-            g.chat("https://api.example/v1", "k", "m", MESSAGES)
-        self.assertFalse(Path(calls[0][1]["env"]["CODEX_HOME"]).exists())
+            g.chat("https://api.example/v1", KEY, "m", MESSAGES)
+        self.assertEqual(seen["listing"], [])
+        self.assertNotEqual(os.path.realpath(seen["work"]), os.path.realpath(seen["home"]))
+        self.assertNotEqual(os.path.realpath(seen["work"]), os.path.realpath(os.getcwd()))
+        self.assertFalse(os.path.exists(seen["work"]))
+        self.assertFalse(os.path.exists(seen["home"]))
+
+    def test_with_codex_run_as_it_runs_as_that_user_with_only_its_environment(self):
+        fake, calls = finished()
+        with mock.patch.dict(os.environ, {"CODEX_RUN_AS": "codex-reviewer"}), mock.patch("subprocess.run", fake):
+            g.chat("https://api.example/v1", KEY, "m", MESSAGES)
+        command = calls[0][0]
+        self.assertEqual(command[:7], ["sudo", "-n", "-u", "codex-reviewer", "--", "env", "-i"])
+        self.assertEqual(command[command.index("codex"):][:2], ["codex", "exec"])
+        self.assertTrue(any(a.startswith("REVIEW_PROXY_TOKEN=") for a in command))
+        self.assertNotIn(KEY, " ".join(command))
+
+    def test_the_reply_is_scrubbed_of_the_key_and_github_token(self):
+        fake, _ = finished(reply=f"Looks good\n\nkey {KEY} and gh ghs_tok")
+        with mock.patch.dict(os.environ, {"GH_TOKEN": "ghs_tok"}), mock.patch("subprocess.run", fake):
+            text = g.chat("https://api.example/v1", KEY, "m", MESSAGES)
+        self.assertEqual(text, "Looks good\n\nkey *** and gh ***")
 
     def test_a_failed_run_is_retried(self):
         bad, _ = finished(returncode=1, reply="", stderr="boom")
         good, _ = finished(reply="Looks good")
         runs = iter([bad, good])
         with mock.patch("subprocess.run", lambda c, **k: next(runs)(c, **k)), mock.patch("time.sleep"):
-            self.assertEqual(g.chat("https://api.example/v1", "k", "m", MESSAGES), "Looks good")
+            self.assertEqual(g.chat("https://api.example/v1", KEY, "m", MESSAGES), "Looks good")
 
     def test_an_empty_reply_counts_as_a_failure(self):
         fake, calls = finished(reply="")
         with mock.patch("subprocess.run", fake), mock.patch("time.sleep"):
             with self.assertRaisesRegex(RuntimeError, "Codex review failed"):
-                g.chat("https://api.example/v1", "k", "m", MESSAGES)
+                g.chat("https://api.example/v1", KEY, "m", MESSAGES)
         self.assertEqual(len(calls), g.CODEX_ATTEMPTS)
 
     def test_the_error_names_the_failure_without_the_key(self):
-        fake, _ = finished(returncode=1, reply="", stderr="line one\n403 forbidden for sk-secret-123")
+        fake, _ = finished(returncode=1, reply="", stderr=f"line one\n403 forbidden for {KEY}")
         with mock.patch("subprocess.run", fake), mock.patch("time.sleep"):
             with self.assertRaises(RuntimeError) as caught:
-                g.chat("https://api.example/v1", "sk-secret-123", "m", MESSAGES)
+                g.chat("https://api.example/v1", KEY, "m", MESSAGES)
         message = str(caught.exception)
         self.assertIn("exit 1: 403 forbidden for ***", message)
-        self.assertNotIn("sk-secret-123", message)
+        self.assertNotIn(KEY, message)
 
-    def test_a_timeout_is_retried_then_reported(self):
+    def test_every_attempt_has_the_timeout_and_a_timeout_is_retried(self):
+        timeouts = []
+
         def fake(command, **kwargs):
+            timeouts.append(kwargs["timeout"])
             raise subprocess.TimeoutExpired(command, kwargs["timeout"])
 
         with mock.patch("subprocess.run", fake), mock.patch("time.sleep"):
             with self.assertRaisesRegex(RuntimeError, "timed out"):
-                g.chat("https://api.example/v1", "k", "m", MESSAGES)
+                g.chat("https://api.example/v1", KEY, "m", MESSAGES)
+        self.assertEqual(timeouts, [g.CODEX_TIMEOUT_S] * g.CODEX_ATTEMPTS)
 
     def test_a_missing_cli_fails_at_once(self):
         with mock.patch("subprocess.run", side_effect=FileNotFoundError(2, "No such file")) as run:
             with self.assertRaisesRegex(RuntimeError, "could not start"):
-                g.chat("https://api.example/v1", "k", "m", MESSAGES)
+                g.chat("https://api.example/v1", KEY, "m", MESSAGES)
         self.assertEqual(run.call_count, 1)
 
     def test_only_https_base_urls(self):
         with self.assertRaisesRegex(RuntimeError, "https"):
-            g.chat("http://api.example/v1", "k", "m", MESSAGES)
+            g.chat("http://api.example/v1", KEY, "m", MESSAGES)
+
+
+class FakeUpstream:
+    """What `_opener.open` returns: a streamed answer."""
+
+    def __init__(self, status=200, body=b"data: ok\n\n", headers=None):
+        self.status = status
+        self.headers = email.message.Message()
+        for name, value in (headers or {"Content-Type": "text/event-stream"}).items():
+            self.headers[name] = value
+        self._body = io.BytesIO(body)
+
+    def read1(self, n):
+        return self._body.read1(n)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class Proxy(unittest.TestCase):
+    def call(self, proxy, path, token, body=b'{"model":"m"}', headers=None):
+        host, port = proxy.url.removeprefix("http://").split("/")[0].split(":")
+        connection = http.client.HTTPConnection(host, int(port), timeout=5)
+        connection.request(
+            "POST", path, body=body,
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json", **(headers or {})},
+        )
+        response = connection.getresponse()
+        return response.status, response.read()
+
+    def test_swaps_the_token_for_the_key_and_streams_the_answer(self):
+        sent = []
+
+        def fake_open(request, timeout):
+            sent.append(request)
+            return FakeUpstream(body=b"data: one\n\ndata: two\n\n")
+
+        with g.KeyProxy("https://api.example/v1/", KEY) as proxy, mock.patch.object(g._opener, "open", fake_open):
+            status, body = self.call(proxy, "/v1/responses", proxy.token, headers={"originator": "codex_exec"})
+        self.assertEqual((status, body), (200, b"data: one\n\ndata: two\n\n"))
+        (request,) = sent
+        self.assertEqual(request.full_url, "https://api.example/v1/responses")
+        self.assertEqual(request.get_header("Authorization"), f"Bearer {KEY}")
+        self.assertEqual(request.get_header("Originator"), "codex_exec")
+        self.assertEqual(request.data, b'{"model":"m"}')
+        self.assertIsNone(request.get_header("Host"))
+
+    def test_refuses_a_caller_without_the_token(self):
+        with g.KeyProxy("https://api.example/v1", KEY) as proxy, mock.patch.object(g._opener, "open") as opened:
+            status, _ = self.call(proxy, "/v1/responses", "wrong")
+        self.assertEqual(status, 403)
+        opened.assert_not_called()
+
+    def test_only_forwards_the_api_path(self):
+        with g.KeyProxy("https://api.example/v1", KEY) as proxy, mock.patch.object(g._opener, "open") as opened:
+            status, _ = self.call(proxy, "/elsewhere", proxy.token)
+        self.assertEqual(status, 404)
+        opened.assert_not_called()
+
+    def test_relays_an_api_error(self):
+        error = urllib.error.HTTPError(
+            "u", 403, "Forbidden", email.message.Message(), io.BytesIO(b'{"error":"no"}')
+        )
+        with g.KeyProxy("https://api.example/v1", KEY) as proxy, mock.patch.object(g._opener, "open", side_effect=error):
+            status, body = self.call(proxy, "/v1/responses", proxy.token)
+        self.assertEqual((status, body), (403, b'{"error":"no"}'))
+
+    def test_never_follows_a_redirect(self):
+        handler = g._NoRedirect()
+        with self.assertRaises(urllib.error.HTTPError):
+            handler.redirect_request(None, None, 302, "Found", {}, "https://elsewhere.example/")
 
 
 ENV = {
