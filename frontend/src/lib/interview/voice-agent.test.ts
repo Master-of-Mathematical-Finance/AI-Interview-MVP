@@ -221,3 +221,83 @@ describe("answersFromTurns", () => {
     expect(answers).toEqual({ a: "Three point five. Symmetry." });
   });
 });
+
+describe("TranscriptLog: turns reserved when speech starts", () => {
+  it("files a turn under the question on screen when the candidate started talking", () => {
+    const log = new TranscriptLog();
+    log.asked(0, Q[0]);
+    log.reserve("u1", 0); // speech started on question 1
+    log.asked(1, Q[1]); // the candidate jumped to question 2 before the turn was committed
+    log.observe([user("u1", null)], 1); // the history item first appears now
+    expect(log.hasPending(0)).toBe(true);
+    log.observe([user("u1", "Still about the die.")], 1);
+
+    expect(log.candidateText(0)).toBe("Still about the die.");
+    expect(log.candidateText(1)).toBe("");
+    expect(log.takeUnsaved(Q).turns).toContainEqual({ speaker: "candidate", content: "Still about the die.", question_id: "a" });
+  });
+
+  it("stops waiting for a turn whose transcription failed", () => {
+    const log = new TranscriptLog();
+    log.reserve("u1", 0);
+    expect(log.hasPending()).toBe(true);
+    log.drop("u1");
+    log.observe([user("u1", null)], 0); // the history item still has no transcript
+    expect(log.hasPending()).toBe(false);
+    expect(log.takeUnsaved(Q).turns).toEqual([]);
+  });
+
+  it("settles across all questions when no index is given", async () => {
+    const log = new TranscriptLog();
+    log.reserve("u1", 0);
+    log.reserve("u2", 2);
+    let done = false;
+    void log.settled(undefined, 60_000).then(() => (done = true));
+    log.observe([user("u1", "One")], 0);
+    await Promise.resolve();
+    expect(done).toBe(false);
+    log.observe([user("u1", "One"), user("u2", "Two")], 0);
+    await Promise.resolve();
+    expect(done).toBe(true);
+  });
+});
+
+describe("attempt boundaries", () => {
+  const asked0 = "What is E[X] for a fair die?";
+
+  it("Ask again: a word-for-word reading is not saved, so the reloaded answer keeps the earlier words", () => {
+    const log = new TranscriptLog();
+    log.asked(0, Q[0]);
+    log.observe([user("u1", "It is three")], 0);
+    log.observe([user("u1", "It is three"), agent("a1", asked0)], 0); // Ask again, read verbatim
+    log.observe([user("u1", "It is three"), agent("a1", asked0), user("u2", "point five.")], 0);
+
+    expect(log.candidateText(0)).toBe("It is three point five.");
+    const { turns } = log.takeUnsaved(Q);
+    expect(turns.filter((t) => t.speaker === "interviewer")).toEqual([
+      { speaker: "interviewer", content: asked0, question_id: "a" },
+    ]);
+    expect(answersFromTurns(turns, Q)).toEqual({ a: "It is three point five." });
+    expect(log.hasUnsaved(Q)).toBe(false);
+  });
+
+  it("leaving the question and coming back starts a fresh attempt, live and reloaded", () => {
+    const log = new TranscriptLog();
+    log.asked(0, Q[0]);
+    log.observe([user("u1", "First try.")], 0);
+    log.asked(1, Q[1]);
+    log.asked(0, Q[0]);
+    log.observe([user("u1", "First try."), user("u2", "Second try.")], 0);
+
+    expect(log.candidateText(0)).toBe("Second try.");
+    expect(answersFromTurns(log.takeUnsaved(Q).turns, Q)).toEqual({ a: "Second try." });
+  });
+
+  it("keeps interviewer lines that only contain the question among other words", () => {
+    const log = new TranscriptLog();
+    log.observe([agent("a1", `Question one: ${asked0}`)], 0);
+    expect(log.takeUnsaved(Q).turns).toEqual([
+      { speaker: "interviewer", content: `Question one: ${asked0}`, question_id: "a" },
+    ]);
+  });
+});

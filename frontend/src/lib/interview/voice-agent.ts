@@ -166,6 +166,11 @@ function readItem(item: HistoryItem): { speaker: Line["speaker"]; text: string; 
   return { speaker: "interviewer", text, pending: item.status === "in_progress" };
 }
 
+/** The question as the app records it when it puts the question on screen. */
+export function askedText(question: BankQuestion): string {
+  return plainText(question.title ? `${question.title}. ${question.prompt}` : question.prompt);
+}
+
 /**
  * Ties every spoken line to the question on screen when the line *began*.
  * Transcripts arrive late (the interviewer may already have moved on when the
@@ -176,13 +181,33 @@ export class TranscriptLog {
   private lines = new Map<string, Line>();
   private seq = 0;
   private saved = new Set<string>();
+  private failed = new Set<string>();
   private listeners = new Set<() => void>();
 
   /** Records the official question text when a question is put on screen. */
   asked(index: number, question: BankQuestion) {
     const key = `asked:${index}:${this.seq}`;
-    const text = plainText(question.title ? `${question.title}. ${question.prompt}` : question.prompt);
+    const text = askedText(question);
     this.lines.set(key, { key, seq: this.seq++, question: index, speaker: "interviewer", text, pending: false });
+    this.notify();
+  }
+
+  /**
+   * The candidate started speaking: files the turn under `current` now, before
+   * its history item or transcript exists, and keeps it pending until the
+   * transcript lands (or `drop`).
+   */
+  reserve(itemId: string, current: number) {
+    if (this.lines.has(itemId)) return;
+    this.lines.set(itemId, { key: itemId, seq: this.seq++, question: current, speaker: "candidate", text: "", pending: true });
+    this.notify();
+  }
+
+  /** The turn's transcript failed: stop waiting for it. */
+  drop(itemId: string) {
+    this.failed.add(itemId);
+    const line = this.lines.get(itemId);
+    if (line) this.lines.set(itemId, { ...line, pending: false });
     this.notify();
   }
 
@@ -197,6 +222,7 @@ export class TranscriptLog {
         seq: known?.seq ?? this.seq++,
         question: known?.question ?? current,
         ...read,
+        pending: read.pending && !this.failed.has(item.itemId),
       });
     }
     this.notify();
@@ -225,12 +251,13 @@ export class TranscriptLog {
     );
   }
 
-  hasPending(index: number): boolean {
-    return this.ordered().some((l) => l.question === index && l.pending);
+  /** Whether a question's lines (or, without `index`, any line) still await a transcript. */
+  hasPending(index?: number): boolean {
+    return this.ordered().some((l) => (index === undefined || l.question === index) && l.pending);
   }
 
-  /** Waits until a question's lines are complete, or the timeout passes. */
-  settled(index: number, timeoutMs = 4000): Promise<void> {
+  /** Waits until a question's lines (or, without `index`, all lines) are complete, or the timeout passes. */
+  settled(index?: number, timeoutMs = 4000): Promise<void> {
     if (!this.hasPending(index)) return Promise.resolve();
     return new Promise((resolve) => {
       const done = () => {
@@ -258,6 +285,10 @@ export class TranscriptLog {
       if (question !== undefined && line.question !== question) continue;
       if (line.pending || !line.text || this.saved.has(line.key)) continue;
       this.saved.add(line.key);
+      // Only the app's own marker may carry the exact question text: a saved
+      // transcript treats it as the start of a fresh attempt (`answersFromTurns`).
+      // The interviewer reading the question out word for word adds nothing to it.
+      if (this.isVerbatimReading(line, questions)) continue;
       keys.push(line.key);
       turns.push({ speaker: line.speaker, content: line.text, question_id: questions[line.question]?.id ?? null });
     }
@@ -266,6 +297,20 @@ export class TranscriptLog {
 
   unsave(keys: string[]) {
     for (const key of keys) this.saved.delete(key);
+  }
+
+  /** Whether complete lines are still waiting to be saved. */
+  hasUnsaved(questions: BankQuestion[]): boolean {
+    return this.ordered().some(
+      (l) => !l.pending && l.text && !this.saved.has(l.key) && !this.isVerbatimReading(l, questions),
+    );
+  }
+
+  private isVerbatimReading(line: Line, questions: BankQuestion[]): boolean {
+    const question = questions[line.question];
+    return (
+      line.speaker === "interviewer" && !line.key.startsWith("asked:") && !!question && line.text === askedText(question)
+    );
   }
 
   private ordered(): Line[] {
@@ -279,12 +324,13 @@ export class TranscriptLog {
 
 /**
  * Each question's answer from a saved transcript: the candidate's turns since
- * the question was last asked (asking it again starts a fresh answer).
+ * the app last put the question on screen. The app's marker is the only saved
+ * interviewer turn that is exactly the question's text (`TranscriptLog` drops
+ * word-for-word readings), so "Ask again" keeps the answer and leaving the
+ * question and coming back starts a fresh one.
  */
 export function answersFromTurns(turns: TurnIn[], questions: BankQuestion[]): Record<string, string> {
-  const asked = new Map(
-    questions.map((q) => [q.id, plainText(q.title ? `${q.title}. ${q.prompt}` : q.prompt)] as const),
-  );
+  const asked = new Map(questions.map((q) => [q.id, askedText(q)] as const));
   const answers: Record<string, string[]> = {};
   for (const t of turns) {
     if (!t.question_id) continue;

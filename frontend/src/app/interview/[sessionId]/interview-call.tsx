@@ -86,6 +86,8 @@ export function CallScreen({
   onFinish,
   initial,
   startedAt: callStart,
+  draft,
+  pending,
 }: {
   session: InterviewSession;
   label: string;
@@ -98,13 +100,18 @@ export function CallScreen({
   initial?: CallState;
   /** When the interview began (ms), so the clock carries on after a switch. */
   startedAt?: number;
+  /** What the candidate had already said to the current question in the voice call. */
+  draft?: string;
+  /** The voice call's saves still in flight; scoring waits for them. Resolves `false` if some failed. */
+  pending?: Promise<boolean>;
 }) {
   const toast = useToast();
   const questions = session.questions;
   const [call, setCall] = useState<CallState>(() => initial ?? startCall(questions.length));
-  const [mode, setMode] = useState<Mode>(recognition ? "ready" : "typing");
-  const [typed, setTyped] = useState(!recognition);
-  const [typedText, setTypedText] = useState("");
+  // A half-finished spoken answer carries on as text the candidate can edit or add to.
+  const [mode, setMode] = useState<Mode>(recognition && !draft ? "ready" : "typing");
+  const [typed, setTyped] = useState(!recognition || Boolean(draft));
+  const [typedText, setTypedText] = useState(draft ?? "");
   const [saving, setSaving] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const callRef = useRef<HTMLElement>(null);
@@ -190,6 +197,7 @@ export function CallScreen({
     token.current++;
     speaker.stop();
     await dictationRef.current.stop();
+    if (pending && !(await pending)) toast("Some of your answers couldn't be saved.", "error");
     const answers: Record<string, string> = {};
     state.answers.forEach((a, i) => {
       if (a) answers[questions[i].id] = a.text;
@@ -425,7 +433,12 @@ export function InterviewCall({
   const [seconds, setSeconds] = useState<number | null>(null);
   const [retrying, setRetrying] = useState(false);
   /** Set when the read-aloud call takes over from the voice agent. */
-  const [classic, setClassic] = useState<{ initial?: CallState; startedAt?: number } | null>(null);
+  const [classic, setClassic] = useState<{
+    initial?: CallState;
+    startedAt?: number;
+    draft?: string;
+    pending?: Promise<boolean>;
+  } | null>(null);
   const agent = useMemo(
     () => (voiceSession !== undefined ? voiceSession : voiceCallSupported() ? realtimeVoiceSession : null),
     [voiceSession],
@@ -500,9 +513,9 @@ export function InterviewCall({
           api={api}
           connect={agent}
           onFinish={onFinish}
-          onFallback={(state, startedAt, reason) => {
+          onFallback={({ state, startedAt, reason, draft, saved }) => {
             toast(`${reason} Switched to read-aloud mode.`, "error");
-            setClassic({ initial: state, startedAt });
+            setClassic({ initial: state, startedAt, draft, pending: saved });
           }}
         />
       </div>
@@ -514,6 +527,8 @@ export function InterviewCall({
         <CallScreen
           initial={classic?.initial}
           startedAt={classic?.startedAt}
+          draft={classic?.draft}
+          pending={classic?.pending}
           session={session}
           label={label}
           voice={voice}

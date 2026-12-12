@@ -68,6 +68,8 @@ function build() {
     agentSpeaking: vi.fn(),
     candidateSpeaking: vi.fn(),
     candidateDraft: vi.fn(),
+    candidateTurn: vi.fn(),
+    transcriptFailed: vi.fn(),
     disconnected: vi.fn(),
     error: vi.fn(),
   };
@@ -146,6 +148,37 @@ describe("realtimeVoiceSession", () => {
 
     session.listeners.error({ type: "error", error: new Error("boom") });
     expect(events.error).toHaveBeenCalledWith("boom");
+  });
+
+  it("reports each candidate turn when speech starts, with its item id", () => {
+    const { session, events } = build();
+    session.listeners.transport_event({ type: "input_audio_buffer.speech_started", item_id: "u7", audio_start_ms: 10 });
+    expect(events.candidateTurn).toHaveBeenCalledWith("u7");
+    expect(events.candidateSpeaking).toHaveBeenLastCalledWith(true);
+  });
+
+  it("reports a failed transcription and drops its draft", () => {
+    const { session, events } = build();
+    session.listeners.transport_event({ type: "conversation.item.input_audio_transcription.delta", item_id: "u1", delta: "Half" });
+    session.listeners.transport_event({ type: "conversation.item.input_audio_transcription.failed", item_id: "u1", error: {} });
+    expect(events.transcriptFailed).toHaveBeenCalledWith("u1");
+    expect(events.candidateDraft).toHaveBeenLastCalledWith("");
+  });
+
+  it("endTurn commits the candidate's audio only while they are speaking", () => {
+    const { voice, session } = build();
+    voice.endTurn();
+    expect(session.sent).toEqual([]);
+
+    session.listeners.transport_event({ type: "input_audio_buffer.speech_started", item_id: "u1" });
+    voice.endTurn();
+    voice.endTurn();
+    expect(session.sent).toEqual([{ type: "input_audio_buffer.commit" }]);
+
+    session.listeners.transport_event({ type: "input_audio_buffer.speech_started", item_id: "u2" });
+    session.listeners.transport_event({ type: "input_audio_buffer.speech_stopped", item_id: "u2" });
+    voice.endTurn();
+    expect(session.sent).toHaveLength(1);
   });
 
   it("reports a dropped connection, but not one it closed itself", async () => {

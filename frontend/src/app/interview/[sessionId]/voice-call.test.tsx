@@ -293,3 +293,171 @@ describe("the voice-agent interview", () => {
     expect(speaker.play).toHaveBeenCalled();
   });
 });
+
+describe("the voice-agent interview: ending, drops and slow starts", () => {
+  beforeEach(() => {
+    Object.values(router).forEach((fn) => fn.mockReset());
+    document.body.className = "";
+  });
+
+  const savedCandidate = (api: ReturnType<typeof fakeInterviewApi>, content: string) =>
+    vi.mocked(api.saveTurns).mock.calls.findIndex(([, turns]) => turns.some((t) => t.speaker === "candidate" && t.content === content));
+
+  it("End keeps the line open until the candidate's last words are transcribed, and saves them before scoring", async () => {
+    const { api, voice } = await connected();
+    let id = "";
+    act(() => {
+      id = voice.candidateStarts(); // the candidate's only answer, still being spoken
+    });
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+
+    expect(voice.session.mute).toHaveBeenLastCalledWith(true); // stops listening
+    expect(voice.session.endTurn).toHaveBeenCalled(); // commits what was said
+    expect(voice.session.close).not.toHaveBeenCalled();
+    expect(screen.getByText("Saving your answers…")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /End interview/ })).toBeDisabled();
+    expect(api.complete).not.toHaveBeenCalled();
+
+    act(() => voice.transcribed(id, "My only answer."));
+
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+    expect(voice.session.close).toHaveBeenCalled();
+    const saved = savedCandidate(api, "My only answer.");
+    expect(saved).toBeGreaterThanOrEqual(0);
+    expect(vi.mocked(api.saveTurns).mock.invocationCallOrder[saved]).toBeLessThan(vi.mocked(api.complete).mock.invocationCallOrder[0]);
+  });
+
+  it("End stops waiting for a transcript that failed", async () => {
+    const { api, voice } = await connected();
+    let id = "";
+    act(() => {
+      id = voice.candidateStarts();
+    });
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    act(() => voice.transcriptionFails(id));
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/interview")); // nothing was said
+    expect(api.complete).not.toHaveBeenCalled();
+  });
+
+  it("files a turn under the question on screen when the candidate started talking, even after a jump", async () => {
+    const { api, voice } = await connected();
+    let id = "";
+    act(() => {
+      id = voice.candidateStarts(); // talking about question 1
+    });
+    await userEvent.click(within(rail()).getAllByRole("button")[1]); // jumps before the turn is committed
+    act(() => voice.candidateStops(id)); // the history item first appears on question 2
+    act(() => voice.transcribed(id, "Still about question one."));
+
+    await waitFor(() =>
+      expect(api.saveTurns).toHaveBeenCalledWith(
+        "s1",
+        expect.arrayContaining([{ speaker: "candidate", content: "Still about question one.", question_id: "q1" }]),
+      ),
+    );
+    expect(progress()).toHaveTextContent("Question 2 of 3");
+    expect(screen.queryByLabelText("Your answer so far")).not.toBeInTheDocument();
+  });
+
+  it("a drop hands the current answer to the read-aloud call", async () => {
+    const { api, voice } = await connected();
+    act(() => voice.candidateSays("Half an answer about leadership."));
+    act(() => voice.events.disconnected?.());
+
+    expect(await screen.findByText(/connection dropped\. Switched to read-aloud mode/)).toBeInTheDocument();
+    expect(progress()).toHaveTextContent("Question 1 of 3");
+    expect(screen.getByRole("textbox", { name: "Your answer" })).toHaveValue("Half an answer about leadership.");
+    await waitFor(() => expect(savedCandidate(api, "Half an answer about leadership.")).toBeGreaterThanOrEqual(0));
+  });
+
+  it("after a drop, scoring waits for the voice call's saves", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r)); // the network holds every save
+    const api = fakeInterviewApi();
+    const save = api.saveTurns;
+    api.saveTurns = vi.fn(async (id: string, turns: TurnIn[]) => {
+      await gate;
+      return save(id, turns);
+    });
+    const { voice } = await connected({ api });
+    act(() => voice.candidateSays("Answer one."));
+    await act(async () => {
+      await voice.handlers.nextQuestion("answered");
+    });
+    act(() => voice.events.disconnected?.());
+    await screen.findByText(/Switched to read-aloud mode/);
+
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(api.complete).not.toHaveBeenCalled();
+    act(() => release());
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+  });
+
+  it("after a drop, a save that keeps failing is reported, and the interview is still scored", async () => {
+    const api = fakeInterviewApi({ saveTurns: vi.fn(async () => Promise.reject(new Error("offline"))) });
+    const { voice } = await connected({ api });
+    act(() => voice.candidateSays("Answer one."));
+    await act(async () => {
+      await voice.handlers.nextQuestion("answered");
+    });
+    act(() => voice.events.disconnected?.());
+    await screen.findByText(/Switched to read-aloud mode/);
+
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    expect(await screen.findByText("Some of your answers couldn't be saved.")).toBeInTheDocument();
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+  });
+
+  it("a drop during the goodbye scores the interview instead of reopening it", async () => {
+    const { api, voice } = await connected();
+    act(() => voice.candidateSays("My answer."));
+    await act(async () => {
+      await voice.handlers.endInterview();
+    });
+    expect(screen.getByText("Wrapping up…")).toBeInTheDocument();
+    act(() => voice.events.disconnected?.());
+
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+    expect(screen.queryByText(/Switched to read-aloud mode/)).not.toBeInTheDocument();
+  });
+
+  it("End works while connecting, and a connection that opens afterwards is closed", async () => {
+    let open!: () => void;
+    const voice = new FakeVoice();
+    voice.connectWaitsFor = new Promise<void>((r) => (open = r));
+    const { api } = await renderVoiceCall({ voice });
+    await waitFor(() => expect(voice.session.connect).toHaveBeenCalled());
+
+    const end = screen.getByRole("button", { name: /End interview/ });
+    expect(end).toBeEnabled();
+    await userEvent.click(end);
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/interview"));
+    expect(voice.session.endTurn).not.toHaveBeenCalled();
+
+    const closes = voice.session.close.mock.calls.length;
+    await act(async () => open());
+    expect(voice.session.close.mock.calls.length).toBeGreaterThan(closes);
+    expect(voice.session.say).not.toHaveBeenCalled();
+    expect(api.complete).not.toHaveBeenCalled();
+  });
+
+  it("falls back if the connection never opens (an unanswered microphone prompt)", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const voice = new FakeVoice();
+      voice.connectWaitsFor = new Promise<void>(() => {});
+      await renderVoiceCall({ voice });
+      await waitFor(() => expect(voice.session.connect).toHaveBeenCalled());
+      expect(screen.getByText(/Connecting to your interviewer/)).toBeInTheDocument();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(45_000);
+      });
+      expect(await screen.findByText(/took too long to connect\. Switched to read-aloud mode/)).toBeInTheDocument();
+      expect(voice.session.close).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

@@ -21,14 +21,32 @@ import { TranscriptLog, appMessages, toolResults, type MoveReason } from "@/lib/
 import { QuestionRail, QuestionText, StarBoard } from "./call-parts";
 import type { CallResult } from "./interview-call";
 
-type Phase = "connecting" | "live" | "closing";
+type Phase = "connecting" | "live" | "closing" | "ending";
 
 /** How long to wait for the goodbye before ending anyway. */
 const CLOSING_TIMEOUT_MS = 15_000;
+/** How long the microphone prompt and the connection may take before falling back. */
+const CONNECT_TIMEOUT_MS = 45_000;
+/** How long to keep the line open after the end for what was said to be transcribed. */
+const DRAIN_MS = 5_000;
+
+/** What the read-aloud call needs to carry on when the voice call can't. */
+export interface Handoff {
+  /** Where the interview is, with the answers given so far. */
+  state: CallState;
+  /** When the interview began (ms). */
+  startedAt: number;
+  reason: string;
+  /** What the candidate had said to the current question, to carry on from. */
+  draft: string;
+  /** Saving what was said; resolves `false` if some of it couldn't be saved. */
+  saved: Promise<boolean>;
+}
 
 function statusMessage(phase: Phase, s: { muted: boolean; agent: boolean; candidate: boolean }): React.ReactNode {
   if (phase === "connecting") return "Connecting to your interviewer… allow the microphone if asked.";
   if (phase === "closing") return "Wrapping up…";
+  if (phase === "ending") return "Saving your answers…";
   if (s.muted) return "You're muted. Unmute to answer.";
   if (s.candidate)
     return (
@@ -66,7 +84,7 @@ export function VoiceCallScreen({
   connect: VoiceSessionFactory;
   onFinish: (result: CallResult) => void;
   /** The voice call couldn't start or dropped: carry on in the read-aloud call. */
-  onFallback: (state: CallState, startedAt: number, reason: string) => void;
+  onFallback: (handoff: Handoff) => void;
 }) {
   const toast = useToast();
   const questions = session.questions;
@@ -90,6 +108,7 @@ export function VoiceCallScreen({
   const startedAt = useRef(0);
   const started = useRef(false);
   const ended = useRef(false);
+  const connected = useRef(false);
   const speakingRef = useRef(false);
   const closing = useRef<{ mark: number; timer: ReturnType<typeof setTimeout> } | null>(null);
   const saves = useRef(new Set<Promise<void>>());
@@ -116,16 +135,32 @@ export function VoiceCallScreen({
     saves.current.add(p);
   };
 
-  const finish = async () => {
+  /** Saves everything said so far (one retry). Resolves `false` if some of it couldn't be saved. */
+  const flush = async (): Promise<boolean> => {
+    await Promise.all(saves.current);
+    await save();
+    if (log.hasUnsaved(questions)) await save();
+    return !log.hasUnsaved(questions);
+  };
+
+  /**
+   * Ends the interview and hands the answers on for scoring. Stops listening
+   * first but keeps the line open (briefly) so what the candidate had just
+   * said is still transcribed and saved; `drain: false` when the line is gone.
+   */
+  const finish = async ({ drain = true } = {}) => {
     if (ended.current) return;
     ended.current = true;
     if (closing.current) clearTimeout(closing.current.timer);
-    voiceRef.current?.close();
-    await Promise.all(saves.current);
-    await Promise.all(questions.map((_, i) => log.settled(i, 2000)));
-    await save();
-    const { turns } = log.takeUnsaved(questions);
-    if (turns.length) toast("Some of your answers couldn't be saved.", "error");
+    setPhase("ending");
+    const voiceSession = voiceRef.current;
+    if (voiceSession && connected.current && drain) {
+      voiceSession.mute(true);
+      voiceSession.endTurn();
+      await log.settled(undefined, DRAIN_MS);
+    }
+    voiceSession?.close();
+    if (!(await flush())) toast("Some of your answers couldn't be saved.", "error");
     const answers: Record<string, string> = {};
     questions.forEach((q, i) => {
       const text = log.candidateText(i);
@@ -146,13 +181,26 @@ export function VoiceCallScreen({
     if (c && !speakingRef.current && log.spokeSince(c.mark)) void finish();
   };
 
+  /** The voice call couldn't start or dropped: hand over to the read-aloud call. */
   const fallback = (reason: string) => {
     if (ended.current) return;
+    // The goodbye was under way: the interview is over, so score it.
+    if (closing.current) {
+      void finish({ drain: false });
+      return;
+    }
     ended.current = true;
-    if (closing.current) clearTimeout(closing.current.timer);
     voiceRef.current?.close();
-    void save();
-    onFallback(callRef.current, startedAt.current, reason);
+    const state = callRef.current;
+    // Late transcripts land in the log after the move: the answers take the latest words.
+    const answers = state.answers.map((a, i) => (a ? { ...a, text: log.candidateText(i) || a.text } : a));
+    onFallback({
+      state: { ...state, answers },
+      startedAt: startedAt.current,
+      reason,
+      draft: log.candidateText(state.current),
+      saved: flush(),
+    });
   };
 
   /** Moves the screen to a question and records that it was asked. */
@@ -204,6 +252,8 @@ export function VoiceCallScreen({
         checkClosed();
       },
       candidateSpeaking: (speaking) => setCandidateSpeaking(speaking),
+      candidateTurn: (id) => log.reserve(id, callRef.current.current),
+      transcriptFailed: (id) => log.drop(id),
       candidateDraft: (text) => setDraft(text),
       disconnected() {
         fallback("The voice connection dropped.");
@@ -227,19 +277,28 @@ export function VoiceCallScreen({
       history: (items) => eventsRef.current.history?.(items),
       agentSpeaking: (s) => eventsRef.current.agentSpeaking?.(s),
       candidateSpeaking: (s) => eventsRef.current.candidateSpeaking?.(s),
+      candidateTurn: (id) => eventsRef.current.candidateTurn?.(id),
+      transcriptFailed: (id) => eventsRef.current.transcriptFailed?.(id),
       candidateDraft: (t) => eventsRef.current.candidateDraft?.(t),
       disconnected: () => eventsRef.current.disconnected?.(),
     };
+    // An unanswered microphone prompt or a stalled connection must not hang the screen.
+    const deadline = setTimeout(() => {
+      if (!cancelled) fallbackRef.current("The voice interviewer took too long to connect.");
+    }, CONNECT_TIMEOUT_MS);
     (async () => {
       const grant = await api.voiceAgent(session.id, voice);
-      if (cancelled) return;
+      if (cancelled || ended.current) return;
       const voiceSession = connect(grant, stableHandlers, stableEvents);
       voiceRef.current = voiceSession;
       await voiceSession.connect();
-      if (cancelled) {
+      clearTimeout(deadline);
+      // Ended (or fell back) while connecting: don't leave a call open.
+      if (cancelled || ended.current) {
         voiceSession.close();
         return;
       }
+      connected.current = true;
       setPhase("live");
       const at = callRef.current.current;
       if (started.current) {
@@ -250,10 +309,13 @@ export function VoiceCallScreen({
         voiceSession.say(appMessages.ready(questions[0], count));
       }
     })().catch(() => {
-      if (!cancelled) fallbackRef.current("The voice interviewer couldn't start.");
+      clearTimeout(deadline);
+      if (!cancelled && !ended.current) fallbackRef.current("The voice interviewer couldn't start.");
     });
     return () => {
       cancelled = true;
+      connected.current = false;
+      clearTimeout(deadline);
       clearInterval(tick);
       document.body.classList.remove("in-call");
       voiceRef.current?.close();
@@ -307,7 +369,7 @@ export function VoiceCallScreen({
   };
 
   const endNow = () => {
-    voiceSession?.interrupt();
+    if (connected.current) voiceSession?.interrupt();
     void finish();
   };
 
@@ -416,7 +478,7 @@ export function VoiceCallScreen({
             <button type="button" className="btn btn--ghost btn--sm call__skip" disabled={!live} onClick={skip}>
               <Icon name="skip" /> Skip
             </button>
-            <button type="button" className="call__end" disabled={phase === "connecting"} onClick={endNow}>
+            <button type="button" className="call__end" disabled={phase === "ending"} onClick={endNow}>
               <Icon name="logout" />
               End interview
             </button>

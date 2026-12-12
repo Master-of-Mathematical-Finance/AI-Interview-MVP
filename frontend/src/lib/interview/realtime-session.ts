@@ -4,7 +4,13 @@
  * WebRTC, which captures the microphone and plays the interviewer's audio.
  */
 
-import { RealtimeAgent, RealtimeSession, tool, type RealtimeItem } from "@openai/agents/realtime";
+import {
+  RealtimeAgent,
+  RealtimeSession,
+  tool,
+  type RealtimeItem,
+  type RealtimeTransportLayer,
+} from "@openai/agents/realtime";
 import { z } from "zod";
 
 import type { VoiceAgentGrant } from "./api";
@@ -27,6 +33,14 @@ export interface VoiceEvents {
   history(items: HistoryItem[]): void;
   agentSpeaking(speaking: boolean): void;
   candidateSpeaking(speaking: boolean): void;
+  /**
+   * The candidate began a turn (speech detected). Arrives before the turn's
+   * history item and transcript, so the turn can be filed under the question
+   * on screen when they started talking.
+   */
+  candidateTurn(itemId: string): void;
+  /** A turn's transcript will never arrive (transcription failed). */
+  transcriptFailed(itemId: string): void;
   /** The candidate's words as they are transcribed, before the line completes. */
   candidateDraft(text: string): void;
   disconnected(): void;
@@ -42,6 +56,8 @@ export interface VoiceSession {
   sendText(text: string): void;
   /** Stops the interviewer mid-sentence. */
   interrupt(): void;
+  /** If the candidate is mid-sentence, ends their turn now so it gets transcribed. */
+  endTurn(): void;
   mute(muted: boolean): void;
   close(): void;
 }
@@ -69,8 +85,22 @@ function message(error: unknown): string {
   return String(error);
 }
 
-/** The real voice session: the Agents SDK's `RealtimeAgent` in a `RealtimeSession`. */
-export const realtimeVoiceSession: VoiceSessionFactory = (grant, handlers, events) => {
+/**
+ * The real voice session: the Agents SDK's `RealtimeAgent` in a `RealtimeSession`,
+ * over WebRTC unless a transport is given (tests use the SDK's WebSocket one).
+ */
+export function createRealtimeVoiceSession(transport?: () => RealtimeTransportLayer): VoiceSessionFactory {
+  return (grant, handlers, events) => openSession(grant, handlers, events, transport?.());
+}
+
+export const realtimeVoiceSession: VoiceSessionFactory = createRealtimeVoiceSession();
+
+function openSession(
+  grant: VoiceAgentGrant,
+  handlers: VoiceHandlers,
+  events: Partial<VoiceEvents>,
+  transport: RealtimeTransportLayer | undefined,
+): VoiceSession {
   const config = sessionConfig(grant.session);
   const agent = new RealtimeAgent({
     name: "Interviewer",
@@ -92,6 +122,7 @@ export const realtimeVoiceSession: VoiceSessionFactory = (grant, handlers, event
   const session = new RealtimeSession(agent, {
     model: grant.session.model,
     config,
+    ...(transport ? { transport } : {}),
     // Interview transcripts stay out of OpenAI's tracing dashboard.
     tracingDisabled: true,
   });
@@ -112,10 +143,23 @@ export const realtimeVoiceSession: VoiceSessionFactory = (grant, handlers, event
   session.on("audio_stopped", () => events.agentSpeaking?.(false));
   session.on("audio_interrupted", () => events.agentSpeaking?.(false));
   session.on("error", (e) => events.error?.(message(e)));
+  let speaking = false;
   session.on("transport_event", (event) => {
-    if (event.type === "input_audio_buffer.speech_started") events.candidateSpeaking?.(true);
-    else if (event.type === "input_audio_buffer.speech_stopped") events.candidateSpeaking?.(false);
-    else if (event.type === "conversation.item.input_audio_transcription.delta") {
+    const id = (event as { item_id?: string }).item_id;
+    if (event.type === "input_audio_buffer.speech_started") {
+      speaking = true;
+      if (id) events.candidateTurn?.(id);
+      events.candidateSpeaking?.(true);
+    } else if (event.type === "input_audio_buffer.speech_stopped") {
+      speaking = false;
+      events.candidateSpeaking?.(false);
+    } else if (event.type === "conversation.item.input_audio_transcription.failed") {
+      if (id) {
+        drafts.delete(id);
+        events.candidateDraft?.([...drafts.values()].join(" "));
+        events.transcriptFailed?.(id);
+      }
+    } else if (event.type === "conversation.item.input_audio_transcription.delta") {
       const { item_id: id, delta } = event as { item_id?: string; delta?: string };
       if (id && delta) {
         drafts.set(id, `${drafts.get(id) ?? ""}${delta}`);
@@ -146,6 +190,11 @@ export const realtimeVoiceSession: VoiceSessionFactory = (grant, handlers, event
     interrupt() {
       session.interrupt();
     },
+    endTurn() {
+      if (!speaking) return;
+      speaking = false;
+      session.transport.sendEvent({ type: "input_audio_buffer.commit" });
+    },
     mute(muted) {
       session.mute(muted);
     },
@@ -154,4 +203,4 @@ export const realtimeVoiceSession: VoiceSessionFactory = (grant, handlers, event
       session.close();
     },
   };
-};
+}

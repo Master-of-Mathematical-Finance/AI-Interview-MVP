@@ -14,10 +14,13 @@ export class FakeVoice {
   events: Partial<VoiceEvents> = {};
   history: HistoryItem[] = [];
   connectError: Error | null = null;
+  /** The connection settles when this does (never, for an unanswered microphone prompt). */
+  connectWaitsFor: Promise<void> | null = null;
   private n = 0;
 
   session = {
     connect: vi.fn(async () => {
+      if (this.connectWaitsFor) await this.connectWaitsFor;
       if (this.connectError) throw this.connectError;
     }),
     say: vi.fn<VoiceSession["say"]>(),
@@ -25,6 +28,7 @@ export class FakeVoice {
       this.push({ itemId: this.id(), type: "message", role: "user", status: "completed", content: [{ type: "input_text", text }] });
     }),
     interrupt: vi.fn(),
+    endTurn: vi.fn(),
     mute: vi.fn<VoiceSession["mute"]>(),
     close: vi.fn(),
   } satisfies VoiceSession;
@@ -60,18 +64,35 @@ export class FakeVoice {
     this.events.agentSpeaking?.(false);
   }
 
-  /** The candidate starts speaking: the line exists before its transcript. Returns its id. */
+  /**
+   * The candidate starts speaking. As with the real API, only the speech-start
+   * event (with the turn's item id) arrives now; the history item comes when
+   * the turn is committed (`candidateStops`), the transcript later still.
+   */
   candidateStarts(): string {
     const id = this.id();
+    this.events.candidateTurn?.(id);
     this.events.candidateSpeaking?.(true);
-    this.push({ itemId: id, type: "message", role: "user", status: "completed", content: [{ type: "input_audio", transcript: null }] });
     return id;
+  }
+
+  /** The turn is committed: its history item appears, without a transcript yet. */
+  candidateStops(id: string) {
+    this.events.candidateSpeaking?.(false);
+    if (this.history.some((i) => i.itemId === id)) return;
+    this.push({ itemId: id, type: "message", role: "user", status: "completed", content: [{ type: "input_audio", transcript: null }] });
   }
 
   /** The transcript for a candidate line arrives. */
   transcribed(id: string, text: string) {
-    this.events.candidateSpeaking?.(false);
+    this.candidateStops(id);
     this.update(id, (i) => ({ ...i, content: [{ type: "input_audio", transcript: text }] }));
+  }
+
+  /** Transcription of a turn failed: its transcript never comes. */
+  transcriptionFails(id: string) {
+    this.candidateStops(id);
+    this.events.transcriptFailed?.(id);
   }
 
   /** The candidate says a whole line. */
