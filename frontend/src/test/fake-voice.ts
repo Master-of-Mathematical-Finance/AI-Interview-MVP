@@ -1,6 +1,6 @@
 import { vi } from "vitest";
 
-import type { VoiceAgentGrant } from "@/lib/interview/api";
+import type { VoiceAgentSetup } from "@/lib/interview/api";
 import type { VoiceEvents, VoiceHandlers, VoiceSession, VoiceSessionFactory } from "@/lib/interview/realtime-session";
 import type { HistoryItem } from "@/lib/interview/voice-agent";
 
@@ -9,7 +9,7 @@ import type { HistoryItem } from "@/lib/interview/voice-agent";
  * hear the candidate, call tools, drop the connection.
  */
 export class FakeVoice {
-  grant: VoiceAgentGrant | null = null;
+  setup: VoiceAgentSetup | null = null;
   handlers!: VoiceHandlers;
   events: Partial<VoiceEvents> = {};
   history: HistoryItem[] = [];
@@ -33,8 +33,8 @@ export class FakeVoice {
     close: vi.fn(),
   } satisfies VoiceSession;
 
-  factory: VoiceSessionFactory = (grant, handlers, events) => {
-    this.grant = grant;
+  factory: VoiceSessionFactory = (setup, handlers, events) => {
+    this.setup = setup;
     this.handlers = handlers;
     this.events = events;
     return this.session;

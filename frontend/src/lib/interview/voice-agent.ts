@@ -1,6 +1,6 @@
 /**
  * The live voice interviewer's logic, apart from the SDK and React:
- * - the session config the browser applies (exactly what the server minted),
+ * - the session config the browser applies (exactly what the server opens the call with),
  * - the messages the app sends the agent and the tool results it returns,
  * - a log that ties each spoken line to the question it belongs to.
  *
@@ -19,7 +19,7 @@ import { plainText } from "./call";
 // Session config
 
 /**
- * The SDK session config for the payload the server minted the secret with.
+ * The SDK session config for the payload the server opens the call with.
  * The SDK fills any field left out with its own default (another voice, another
  * transcriber), so every field the server set is carried over.
  */

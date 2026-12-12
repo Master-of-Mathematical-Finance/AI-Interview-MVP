@@ -13,13 +13,16 @@ export const DEFAULT_VOICE: Voice = "marin";
 export const RECOMMENDED_VOICES: readonly Voice[] = ["marin", "cedar"];
 
 /**
- * A short-lived client secret for the live voice interviewer, and the Realtime
- * session config (OpenAI's snake_case shape) it was minted with.
+ * What the live voice interviewer needs. The browser holds no OpenAI credential:
+ * its WebRTC offer goes to `callUrl` on our API, which opens the call with the
+ * server's key and this same `session` config (OpenAI's snake_case shape).
  */
-export interface VoiceAgentGrant {
-  client_secret: string;
-  expires_at: number;
+export interface VoiceAgentSetup {
   session: RealtimeSessionPayload;
+  /** Where the browser's WebRTC offer goes (`POST /sessions/{id}/voice-call`). */
+  callUrl: string;
+  /** The bearer for that request: the student's own sign-in token. */
+  token: () => Promise<string>;
 }
 
 export interface RealtimeSessionPayload {
@@ -142,16 +145,22 @@ export interface InterviewApi {
   saveTurns(sessionId: string, turns: TurnIn[]): Promise<void>;
   turns(sessionId: string): Promise<TurnIn[]>;
   speech(sessionId: string, questionId: string, voice: Voice, intro: SpeechIntro): Promise<Blob>;
-  voiceAgent(sessionId: string, voice: Voice): Promise<VoiceAgentGrant>;
+  voiceAgent(sessionId: string, voice: Voice): Promise<VoiceAgentSetup>;
   complete(sessionId: string): Promise<Feedback>;
   feedback(sessionId: string): Promise<Feedback>;
 }
 
-/** POSTs as the signed-in user and returns the response body as a blob (audio). */
-async function authedBlob(path: string, body: unknown): Promise<Blob> {
+/** The signed-in student's access token for our API. */
+async function accessToken(): Promise<string> {
   const { data } = await getSupabaseBrowserClient().auth.getSession();
   const token = data.session?.access_token;
   if (!token) throw new ApiError(401, "You are signed out. Sign in again to continue.");
+  return token;
+}
+
+/** POSTs as the signed-in user and returns the response body as a blob (audio). */
+async function authedBlob(path: string, body: unknown): Promise<Blob> {
+  const token = await accessToken();
   const response = await fetch(apiUrl(path), {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
@@ -191,11 +200,11 @@ export const interviewApi: InterviewApi = {
       voice,
       intro,
     }),
-  voiceAgent: (sessionId, voice) =>
-    authedApiFetch<VoiceAgentGrant>(
-      `/api/v1/sessions/${encodeURIComponent(sessionId)}/voice-agent`,
-      post({ voice }),
-    ),
+  async voiceAgent(sessionId, voice) {
+    const path = `/api/v1/sessions/${encodeURIComponent(sessionId)}`;
+    const { session } = await authedApiFetch<{ session: RealtimeSessionPayload }>(`${path}/voice-agent`, post({ voice }));
+    return { session, callUrl: apiUrl(`${path}/voice-call?voice=${encodeURIComponent(voice)}`), token: accessToken };
+  },
   complete: (sessionId) =>
     authedApiFetch<Feedback>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/complete`, post({})),
   feedback: (sessionId) =>

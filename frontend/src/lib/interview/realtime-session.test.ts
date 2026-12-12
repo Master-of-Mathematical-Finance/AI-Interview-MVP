@@ -1,15 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { GRANT } from "@/test/fake-interview";
+import { VOICE_SETUP } from "@/test/fake-interview";
 
 type Listener = (...args: unknown[]) => void;
 
 /** The SDK, recorded: what the wrapper builds and sends. */
 const sdk = vi.hoisted(() => ({
+  transports: [] as { baseUrl: string; useInsecureApiKey: boolean }[],
   agents: [] as { name: string; instructions: string; voice: string; tools: { name: string; parameters: unknown; execute: (a: unknown) => Promise<string> }[] }[],
   sessions: [] as {
     agent: unknown;
-    options: { model: string; config: unknown; tracingDisabled: boolean };
+    options: { model: string; config: unknown; tracingDisabled: boolean; transport: unknown };
     listeners: Record<string, Listener>;
     transportListeners: Record<string, Listener>;
     sent: unknown[];
@@ -46,7 +47,7 @@ vi.mock("@openai/agents/realtime", () => {
     };
     constructor(
       public agent: unknown,
-      public options: { model: string; config: unknown; tracingDisabled: boolean },
+      public options: { model: string; config: unknown; tracingDisabled: boolean; transport: unknown },
     ) {
       sdk.sessions.push(this);
     }
@@ -54,8 +55,13 @@ vi.mock("@openai/agents/realtime", () => {
       this.listeners[name] = fn;
     }
   }
+  class OpenAIRealtimeWebRTC {
+    constructor(public opts: { baseUrl: string; useInsecureApiKey: boolean }) {
+      sdk.transports.push(opts);
+    }
+  }
   const tool = (def: unknown) => def;
-  return { RealtimeAgent, RealtimeSession, tool };
+  return { OpenAIRealtimeWebRTC, RealtimeAgent, RealtimeSession, tool };
 });
 
 import { realtimeVoiceSession, voiceCallSupported } from "./realtime-session";
@@ -73,19 +79,20 @@ function build() {
     disconnected: vi.fn(),
     error: vi.fn(),
   };
-  const voice = realtimeVoiceSession(GRANT, handlers, events);
+  const voice = realtimeVoiceSession(VOICE_SETUP, handlers, events);
   return { voice, handlers, events, agent: sdk.agents.at(-1)!, session: sdk.sessions.at(-1)! };
 }
 
 describe("realtimeVoiceSession", () => {
   beforeEach(() => {
+    sdk.transports.length = 0;
     sdk.agents.length = 0;
     sdk.sessions.length = 0;
   });
 
   it("builds the agent from the server's prompt and voice, with the two interview tools", async () => {
     const { agent, handlers } = build();
-    expect(agent.instructions).toBe(GRANT.session.instructions);
+    expect(agent.instructions).toBe(VOICE_SETUP.session.instructions);
     expect(agent.voice).toBe("marin");
     expect(agent.tools.map((t) => t.name)).toEqual(["next_question", "end_interview"]);
 
@@ -100,11 +107,18 @@ describe("realtimeVoiceSession", () => {
     await expect(end.execute({})).resolves.toBe("ended");
   });
 
-  it("opens the session with the minted model and config, tracing off, using the client secret", async () => {
+  it("opens the session with the server's model and config, tracing off, over WebRTC through our API", async () => {
     const { voice, session } = build();
-    expect(session.options).toEqual({ model: "gpt-realtime-2.1", config: sessionConfig(GRANT.session), tracingDisabled: true });
+    expect(sdk.transports).toEqual([{ baseUrl: VOICE_SETUP.callUrl, useInsecureApiKey: true }]);
+    expect(session.options).toEqual({
+      model: "gpt-realtime-2.1",
+      config: sessionConfig(VOICE_SETUP.session),
+      transport: expect.objectContaining({ opts: sdk.transports[0] }),
+      tracingDisabled: true,
+    });
     await voice.connect();
-    expect(session.connect).toHaveBeenCalledWith({ apiKey: "ek_test" });
+    // The bearer is the student's own sign-in token, fetched when the call starts.
+    expect(session.connect).toHaveBeenCalledWith({ apiKey: VOICE_SETUP.token });
   });
 
   it("sends app messages as system items, then asks for a response", () => {

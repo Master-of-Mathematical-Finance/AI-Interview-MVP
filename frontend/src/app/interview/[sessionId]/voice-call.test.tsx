@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ToastProvider } from "@/components/ui/toast";
 import type { TurnIn } from "@/lib/interview/api";
-import { CALL_QUESTIONS, FEEDBACK, GRANT, fakeInterviewApi, fakeSpeaker } from "@/test/fake-interview";
+import { CALL_QUESTIONS, FEEDBACK, VOICE_SETUP, fakeInterviewApi, fakeSpeaker } from "@/test/fake-interview";
 import { FakeVoice } from "@/test/fake-voice";
 
 import { InterviewCall } from "./interview-call";
@@ -39,10 +39,10 @@ describe("the voice-agent interview", () => {
     document.body.className = "";
   });
 
-  it("mints a secret in the chosen voice, connects, and has the agent open with question 1", async () => {
+  it("gets the setup in the chosen voice, connects, and has the agent open with question 1", async () => {
     const { api, voice } = await connected();
     expect(api.voiceAgent).toHaveBeenCalledWith("s1", "cedar");
-    expect(voice.grant).toBe(GRANT);
+    expect(voice.setup).toBe(VOICE_SETUP);
     expect(voice.session.connect).toHaveBeenCalledTimes(1);
     expect(lastSaid(voice)).toMatch(/^\[Interview app\] The candidate is connected and ready\. .*question 1 of 3/);
     expect(lastSaid(voice)).toContain(`«${CALL_QUESTIONS[0].prompt}»`);

@@ -5,6 +5,7 @@
  */
 
 import {
+  OpenAIRealtimeWebRTC,
   RealtimeAgent,
   RealtimeSession,
   tool,
@@ -13,7 +14,7 @@ import {
 } from "@openai/agents/realtime";
 import { z } from "zod";
 
-import type { VoiceAgentGrant } from "./api";
+import type { VoiceAgentSetup } from "./api";
 import {
   END_INTERVIEW_TOOL,
   NEXT_QUESTION_TOOL,
@@ -63,7 +64,7 @@ export interface VoiceSession {
 }
 
 export type VoiceSessionFactory = (
-  grant: VoiceAgentGrant,
+  setup: VoiceAgentSetup,
   handlers: VoiceHandlers,
   events: Partial<VoiceEvents>,
 ) => VoiceSession;
@@ -86,26 +87,39 @@ function message(error: unknown): string {
 }
 
 /**
- * The real voice session: the Agents SDK's `RealtimeAgent` in a `RealtimeSession`,
- * over WebRTC unless a transport is given (tests use the SDK's WebSocket one).
+ * The SDK's WebRTC transport, pointed at our API instead of OpenAI: the offer
+ * goes to `callUrl` with the student's own sign-in token, and our server opens
+ * the call. `useInsecureApiKey` only lifts the SDK's check that the bearer is an
+ * OpenAI ephemeral key (`ek_…`); no OpenAI key of any kind is in the browser.
  */
-export function createRealtimeVoiceSession(transport?: () => RealtimeTransportLayer): VoiceSessionFactory {
-  return (grant, handlers, events) => openSession(grant, handlers, events, transport?.());
+function ourServerWebRtc(setup: VoiceAgentSetup): RealtimeTransportLayer {
+  return new OpenAIRealtimeWebRTC({ baseUrl: setup.callUrl, useInsecureApiKey: true });
+}
+
+/**
+ * The real voice session: the Agents SDK's `RealtimeAgent` in a `RealtimeSession`,
+ * over WebRTC through our API unless a transport is given (tests use the SDK's
+ * WebSocket one).
+ */
+export function createRealtimeVoiceSession(
+  transport: (setup: VoiceAgentSetup) => RealtimeTransportLayer = ourServerWebRtc,
+): VoiceSessionFactory {
+  return (setup, handlers, events) => openSession(setup, handlers, events, transport(setup));
 }
 
 export const realtimeVoiceSession: VoiceSessionFactory = createRealtimeVoiceSession();
 
 function openSession(
-  grant: VoiceAgentGrant,
+  setup: VoiceAgentSetup,
   handlers: VoiceHandlers,
   events: Partial<VoiceEvents>,
-  transport: RealtimeTransportLayer | undefined,
+  transport: RealtimeTransportLayer,
 ): VoiceSession {
-  const config = sessionConfig(grant.session);
+  const config = sessionConfig(setup.session);
   const agent = new RealtimeAgent({
     name: "Interviewer",
-    instructions: grant.session.instructions,
-    voice: grant.session.audio?.output?.voice,
+    instructions: setup.session.instructions,
+    voice: setup.session.audio?.output?.voice,
     tools: [
       tool({
         ...NEXT_QUESTION_TOOL,
@@ -120,9 +134,9 @@ function openSession(
     ],
   });
   const session = new RealtimeSession(agent, {
-    model: grant.session.model,
+    model: setup.session.model,
     config,
-    ...(transport ? { transport } : {}),
+    transport,
     // Interview transcripts stay out of OpenAI's tracing dashboard.
     tracingDisabled: true,
   });
@@ -171,7 +185,7 @@ function openSession(
   let closed = false;
   return {
     async connect() {
-      await session.connect({ apiKey: grant.client_secret });
+      await session.connect({ apiKey: setup.token });
       session.transport.on("connection_change", (status) => {
         if (status === "disconnected" && !closed) events.disconnected?.();
       });

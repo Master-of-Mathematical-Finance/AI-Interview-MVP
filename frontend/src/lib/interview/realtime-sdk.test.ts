@@ -1,7 +1,7 @@
 import { OpenAIRealtimeWebSocket } from "@openai/agents/realtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { GRANT } from "@/test/fake-interview";
+import { VOICE_SETUP } from "@/test/fake-interview";
 
 import { createRealtimeVoiceSession, type VoiceSession } from "./realtime-session";
 
@@ -35,13 +35,17 @@ type SdkSocket = Awaited<
 >;
 
 const sockets: FakeSocket[] = [];
+const tokens: string[] = [];
 let voice: VoiceSession | null = null;
 
 async function connectedSession() {
   const factory = createRealtimeVoiceSession(
     () =>
       new OpenAIRealtimeWebSocket({
-        createWebSocket: async () => {
+        // As over WebRTC, the bearer is the student's own token, not an OpenAI key.
+        useInsecureApiKey: true,
+        createWebSocket: async ({ apiKey }) => {
+          tokens.push(apiKey);
           const socket = new FakeSocket();
           sockets.push(socket);
           setTimeout(() => socket.open(), 0);
@@ -49,7 +53,7 @@ async function connectedSession() {
         },
       }),
   );
-  voice = factory(GRANT, { nextQuestion: vi.fn(async () => "next"), endInterview: vi.fn(async () => "ended") }, {});
+  voice = factory(VOICE_SETUP, { nextQuestion: vi.fn(async () => "next"), endInterview: vi.fn(async () => "ended") }, {});
   await voice.connect();
   await vi.waitFor(() => expect(sockets[0]?.sent.some((e) => e.type === "session.update")).toBe(true));
   return sockets[0];
@@ -60,15 +64,21 @@ describe("the session the SDK opens", () => {
     voice?.close();
     voice = null;
     sockets.length = 0;
+    tokens.length = 0;
   });
 
-  it("sends exactly the config the server minted in its session.update", async () => {
+  it("connects with the token the setup hands out, fetched when the call starts", async () => {
+    await connectedSession();
+    expect(tokens).toEqual(["jwt-test"]);
+  });
+
+  it("sends exactly the config the server opens the call with in its session.update", async () => {
     const socket = await connectedSession();
     const updates = socket.sent.filter((e) => e.type === "session.update");
     const session = updates.at(-1)!.session as Record<string, unknown>;
 
     // Everything the server chose survives the SDK's defaults.
-    expect(session).toMatchObject(GRANT.session);
+    expect(session).toMatchObject(VOICE_SETUP.session);
     // And the two interview tools are declared.
     const tools = session.tools as { type: string; name: string }[];
     expect(tools.map((t) => t.name).sort()).toEqual(["end_interview", "next_question"]);
@@ -78,11 +88,11 @@ describe("the session the SDK opens", () => {
   it("every session.update it sends keeps the server's voice, instructions and turn detection", async () => {
     const socket = await connectedSession();
     for (const update of socket.sent.filter((e) => e.type === "session.update")) {
-      const session = update.session as typeof GRANT.session;
-      if (session.instructions !== undefined) expect(session.instructions).toBe(GRANT.session.instructions);
+      const session = update.session as typeof VOICE_SETUP.session;
+      if (session.instructions !== undefined) expect(session.instructions).toBe(VOICE_SETUP.session.instructions);
       if (session.audio?.output?.voice !== undefined) expect(session.audio.output.voice).toBe("marin");
       if (session.audio?.input?.turn_detection !== undefined) {
-        expect(session.audio.input.turn_detection).toEqual(GRANT.session.audio?.input?.turn_detection);
+        expect(session.audio.input.turn_detection).toEqual(VOICE_SETUP.session.audio?.input?.turn_detection);
       }
     }
   });

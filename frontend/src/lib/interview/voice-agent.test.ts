@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { question } from "@/test/fake-bank";
-import { GRANT } from "@/test/fake-interview";
+import { VOICE_SETUP } from "@/test/fake-interview";
 
 import {
   TranscriptLog,
@@ -20,10 +20,10 @@ const Q = [
 ];
 
 describe("sessionConfig", () => {
-  it("carries over everything the server minted, in the SDK's shape", () => {
-    expect(sessionConfig(GRANT.session)).toEqual({
+  it("carries over everything the server chose, in the SDK's shape", () => {
+    expect(sessionConfig(VOICE_SETUP.session)).toEqual({
       model: "gpt-realtime-2.1",
-      instructions: GRANT.session.instructions,
+      instructions: VOICE_SETUP.session.instructions,
       outputModalities: ["audio"],
       audio: {
         input: {
@@ -53,7 +53,7 @@ describe("sessionConfig", () => {
 
   it("keeps an explicit null (turned off) and leaves out reasoning when the server did", () => {
     const config = sessionConfig({
-      ...GRANT.session,
+      ...VOICE_SETUP.session,
       reasoning: undefined,
       audio: { input: { turn_detection: null, noise_reduction: null }, output: { voice: "cedar" } },
     });

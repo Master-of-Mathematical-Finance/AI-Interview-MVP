@@ -287,9 +287,9 @@ export function VoiceCallScreen({
       if (!cancelled) fallbackRef.current("The voice interviewer took too long to connect.");
     }, CONNECT_TIMEOUT_MS);
     (async () => {
-      const grant = await api.voiceAgent(session.id, voice);
+      const setup = await api.voiceAgent(session.id, voice);
       if (cancelled || ended.current) return;
-      const voiceSession = connect(grant, stableHandlers, stableEvents);
+      const voiceSession = connect(setup, stableHandlers, stableEvents);
       voiceRef.current = voiceSession;
       await voiceSession.connect();
       clearTimeout(deadline);
