@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
 
-import { AppHeader } from "@/components/app-header";
+import { LegacyPage } from "@/components/legacy-page";
 
 import { InterviewRoom } from "./interview-room";
 
@@ -14,14 +14,11 @@ async function Room({ params }: { params: Promise<{ sessionId: string }> }) {
 
 export default function InterviewPage({ params }: PageProps<"/interview/[sessionId]">) {
   return (
-    <>
-      <AppHeader signedIn />
-      <main className="page page--interview">
-        <h1>Mock interview</h1>
-        <Suspense fallback={<p className="status">Loading interview…</p>}>
-          <Room params={params} />
-        </Suspense>
-      </main>
-    </>
+    <LegacyPage className="page page--interview">
+      <h1>Mock interview</h1>
+      <Suspense fallback={<p className="status">Loading interview…</p>}>
+        <Room params={params} />
+      </Suspense>
+    </LegacyPage>
   );
 }

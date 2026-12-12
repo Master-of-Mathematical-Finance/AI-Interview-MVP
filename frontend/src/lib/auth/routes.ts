@@ -1,4 +1,4 @@
-export const HOME_AFTER_SIGN_IN = "/practice";
+export const HOME_AFTER_SIGN_IN = "/";
 const PUBLIC_PATHS = new Set(["/", "/sign-in"]);
 
 export type RouteDecision = { type: "next" } | { type: "redirect"; to: string };
