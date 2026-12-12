@@ -12,6 +12,9 @@ Settings come from the environment:
                       earlier comment for the same head commit is updated, not repeated
   DRY_RUN=1           print the comment instead of posting it
 
+The result is also published as a `gpt-review` commit status on the head
+commit: pending while the review runs, then success or failure.
+
 Exit code 1 when the key is missing, the API fails, the reviewer gives no
 verdict, or the verdict is "Blocking issues".
 """
@@ -187,15 +190,20 @@ def pr_comments(repo: str, number: str) -> list[dict]:
     return comments
 
 
-def post_comment(repo: str, number: str, head: str, comment: str, author: str) -> None:
+def post_comment(repo: str, number: str, head: str, comment: str, author: str) -> str:
     """Post the review, or update our earlier one for the same head commit (re-runs)."""
     with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
         f.write(comment)
     found = existing_review_id(pr_comments(repo, number), head, author)
     if found:
-        run("gh", "api", "-X", "PATCH", f"repos/{repo}/issues/comments/{found}", "-F", f"body=@{f.name}")
+        args = ("-X", "PATCH", f"repos/{repo}/issues/comments/{found}")
     else:
-        run("gh", "api", f"repos/{repo}/issues/{number}/comments", "-F", f"body=@{f.name}")
+        args = (f"repos/{repo}/issues/{number}/comments",)
+    posted = run("gh", "api", *args, "-F", f"body=@{f.name}")
+    try:
+        return json.loads(posted).get("html_url", "")
+    except (ValueError, AttributeError):
+        return ""
 
 
 def issue_text(repo: str, number: int) -> str:
@@ -207,15 +215,27 @@ def issue_text(repo: str, number: int) -> str:
     return f"### Linked issue #{number}: {issue.get('title', '')}\n{issue.get('body') or ''}"
 
 
-def main() -> int:
-    env = os.environ
+STATUS_CONTEXT = "gpt-review"
+
+
+def set_status(repo: str, sha: str, state: str, description: str, url: str = "") -> None:
+    """Publish the review's result as a commit status on the exact head commit."""
+    args = ["gh", "api", f"repos/{repo}/statuses/{sha}", "-f", f"state={state}"]
+    args += ["-f", f"context={STATUS_CONTEXT}", "-f", f"description={description[:140]}"]
+    if url:
+        args += ["-f", f"target_url={url}"]
+    run(*args)
+
+
+def review(env: os._Environ | dict) -> tuple[int, str, str]:
+    """Run the review. Returns (exit code, status description, comment URL)."""
     key = env.get("AI_REVIEW_API_KEY", "").strip()
     if not key:
         print(
             "::error::Add the AI_REVIEW_API_KEY repository secret"
             " (Settings > Secrets and variables > Actions) to enable the GPT review."
         )
-        return 1
+        return 1, "AI_REVIEW_API_KEY is not set", ""
     model, base_url = env["AI_REVIEW_MODEL"], env["AI_REVIEW_BASE_URL"]
     repo, number = env["REPO"], env["PR_NUMBER"]
     base, head = env["BASE_SHA"], env["HEAD_SHA"]
@@ -227,26 +247,45 @@ def main() -> int:
         RULES_FILE.read_text(), env.get("PR_TITLE", ""), body, base, head, issues, diff
     )
     try:
-        review = chat(base_url, key, model, messages)
+        text = chat(base_url, key, model, messages)
     except RuntimeError as error:
         print(f"::error::{error}")
-        return 1
+        return 1, str(error), ""
 
-    comment = comment_body(review, head, model, diff_chars=len(diff))
+    comment = comment_body(text, head, model, diff_chars=len(diff))
+    url = ""
     if env.get("DRY_RUN") == "1":
         print(comment)
     else:
-        post_comment(repo, number, head, comment, env.get("REVIEW_AUTHOR", "github-actions[bot]"))
+        url = post_comment(repo, number, head, comment, env.get("REVIEW_AUTHOR", "github-actions[bot]"))
 
-    verdict = verdict_of(review)
+    verdict = verdict_of(text)
     print(f"Verdict: {verdict or 'none'}")
     if verdict is None:
         print("::error::The reviewer gave no verdict; re-run the review.")
-        return 1
+        return 1, "No verdict; re-run the review", url
     if verdict in FAILING_VERDICTS:
         print(f"::error::GPT review: {verdict}. Fix the blocking findings and push again.")
-        return 1
-    return 0
+        return 1, verdict, url
+    note = " (diff truncated: review the rest by hand)" if len(diff) > MAX_DIFF_CHARS else ""
+    return 0, verdict + note, url
+
+
+def main() -> int:
+    env = os.environ
+    publish = env.get("DRY_RUN") != "1"
+    repo, head = env.get("REPO", ""), env.get("HEAD_SHA", "")
+    if publish:
+        # Pending until this run finishes, so an older result never looks current.
+        set_status(repo, head, "pending", "GPT review running")
+    try:
+        code, description, url = review(env)
+    except Exception as error:  # noqa: BLE001 - always leave a final status
+        print(f"::error::GPT review crashed: {error}")
+        code, description, url = 1, "GPT review crashed; see the workflow log", ""
+    if publish:
+        set_status(repo, head, "success" if code == 0 else "failure", description, url)
+    return code
 
 
 if __name__ == "__main__":

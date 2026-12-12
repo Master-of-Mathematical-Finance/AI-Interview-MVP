@@ -10,6 +10,9 @@ name: AI PR review
 # base commit, and the PR's commits are fetched only as data for `git diff`.
 # The PR's own copy of the tooling is tested in ci.yml, without secrets.
 # So a change to the reviewer takes effect once it is merged.
+#
+# The result is published as a `gpt-review` commit status on the PR's exact
+# head commit (pending while running), which is what the merge rule checks.
 
 on:
   pull_request_target:
@@ -35,6 +38,7 @@ jobs:
       contents: read
       pull-requests: write
       issues: write
+      statuses: write # the gpt-review status on the PR's head commit
     steps:
       - name: Check out the trusted base commit
         uses: actions/checkout@v4

@@ -23,8 +23,23 @@ block() {
   exit 2
 }
 
-# Check each command of a compound line on its own (split on ; && || | and newlines),
-# so allowing one command can never let another through.
+# Deleting a merged branch is allowed, even while on main, but only as one standalone
+# command of exactly this shape (no quotes, no other commands, a plain branch name):
+#   git push [--force-with-lease=<branch>:<sha>] origin --delete <branch>
+# Anything else that is or contains a push goes through the checks below, which fail closed.
+safe_delete='^[[:space:]]*git[[:space:]]+push([[:space:]]+--force-with-lease=[A-Za-z0-9._/-]+:[0-9a-f]{40})?[[:space:]]+origin[[:space:]]+(--delete|-d)[[:space:]]+[A-Za-z0-9._/-]+[[:space:]]*$'
+if [[ "$cmd" != *$'\n'* ]] && printf '%s' "$cmd" | grep -Eq "$safe_delete"; then
+  target=$(printf '%s' "$cmd" | awk '{print $NF}')
+  lease_ref=$(printf '%s' "$cmd" | sed -nE 's/.*--force-with-lease=([^:]+):.*/\1/p')
+  for ref in "$target" "$lease_ref"; do
+    if printf '%s' "$ref" | grep -Eq '(^|/)(main|master)$'; then
+      block "deleting main is not allowed."
+    fi
+  done
+  exit 0
+fi
+
+# Check each command of a compound line on its own (split on ; & && || | and newlines).
 while IFS= read -r part; do
   # Remove shell quoting and escapes first, as the shell would: "main", 'main' and m\ain are main.
   part=$(printf '%s' "$part" | tr -d "\"'\\\\")
@@ -33,15 +48,11 @@ while IFS= read -r part; do
   if printf '%s' "$part" | grep -Eq 'push.*([[:space:]]|:|refs/heads/)(main|master)([[:space:]]|$)'; then
     block "pushing to main is not allowed."
   fi
-  # Deleting another branch after its PR merged ("git push origin --delete claude/x")
-  # is allowed; deleting main is caught above. Any other push is blocked while on main.
-  if printf '%s' "$part" | grep -Eq 'push.*[[:space:]](--delete|-d)[[:space:]]'; then
-    continue
-  fi
+  # Any other push is blocked while on main.
   if [ "$branch" = "main" ] || [ "$branch" = "master" ]; then
     block "the current branch is $branch; pushing it is not allowed."
   fi
-done < <(printf '%s\n' "$cmd" | sed -E 's/(&&|\|\||;|\|)/\n/g')
+done < <(printf '%s\n' "$cmd" | sed -E 's/(&&|\|\||;|\||&)/\n/g')
 
 if printf '%s' "$cmd" | grep -Eq 'git([[:space:]]+-C[[:space:]]+[^[:space:]]+)?[[:space:]]+commit'; then
   if [ "$branch" = "main" ] || [ "$branch" = "master" ]; then

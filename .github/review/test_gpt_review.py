@@ -219,8 +219,8 @@ class Main(unittest.TestCase):
     def test_no_verdict_fails(self):
         self.assertEqual(self.run_main("Some text")[0], 1)
 
-    def run_posting(self, existing):
-        """Run main() for real posting; return the gh calls made."""
+    def run_posting(self, existing, review="**Looks good**", env_extra=None):
+        """Run main() for real posting; return the commands it ran."""
         calls = []
 
         def fake_run(*args):
@@ -231,18 +231,61 @@ class Main(unittest.TestCase):
                 return json.dumps(existing)
             return "{}"
 
-        env = {**ENV, "DRY_RUN": "0", "REVIEW_AUTHOR": "bot"}
+        env = {**ENV, "DRY_RUN": "0", "REVIEW_AUTHOR": "bot", **(env_extra or {})}
         with (
             mock.patch.dict(os.environ, env, clear=True),
-            mock.patch.object(g, "chat", return_value="**Looks good**"),
+            mock.patch.object(g, "chat", return_value=review),
             mock.patch.object(g, "run", side_effect=fake_run),
             redirect_stdout(io.StringIO()),
         ):
-            self.assertEqual(g.main(), 0)
+            self.code = g.main()
         return calls
 
+    @staticmethod
+    def statuses(calls):
+        return [
+            dict(a.split("=", 1) for a in c[4::2])
+            for c in calls
+            if c[:3] == ("gh", "api", "repos/o/r/statuses/" + "h" * 40)
+        ]
+
+    def test_publishes_pending_then_success_on_the_head(self):
+        found = self.statuses(self.run_posting([]))
+        self.assertEqual([s["state"] for s in found], ["pending", "success"])
+        self.assertEqual({s["context"] for s in found}, {"gpt-review"})
+        self.assertEqual(found[-1]["description"], "Looks good")
+
+    def test_blocking_issues_publish_failure(self):
+        found = self.statuses(self.run_posting([], review="**Blocking issues**\n1. bug"))
+        self.assertEqual(self.code, 1)
+        self.assertEqual([s["state"] for s in found], ["pending", "failure"])
+
+    def test_a_missing_key_publishes_failure(self):
+        found = self.statuses(self.run_posting([], env_extra={"AI_REVIEW_API_KEY": ""}))
+        self.assertEqual(self.code, 1)
+        self.assertEqual(found[-1], {"state": "failure", "context": "gpt-review", "description": "AI_REVIEW_API_KEY is not set"})
+
+    def test_a_crash_still_publishes_failure(self):
+        with mock.patch.object(g, "build_messages", side_effect=KeyError("boom")):
+            found = self.statuses(self.run_posting([]))
+        self.assertEqual(self.code, 1)
+        self.assertEqual([s["state"] for s in found], ["pending", "failure"])
+
+    def test_dry_run_publishes_nothing(self):
+        out = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, ENV, clear=True),
+            mock.patch.object(g, "chat", return_value="**Looks good**"),
+            mock.patch.object(g, "run", return_value="+diff") as run,
+            redirect_stdout(out),
+        ):
+            self.assertEqual(g.main(), 0)
+        self.assertFalse(any("statuses" in " ".join(c.args) for c in run.call_args_list))
+
     def test_posts_one_marked_comment(self):
-        post = self.run_posting([])[-1]
+        posts = [c for c in self.run_posting([]) if c[:3] == ("gh", "api", "repos/o/r/issues/5/comments")]
+        self.assertEqual(len(posts), 1)
+        post = posts[0]
         self.assertEqual(post[:3], ("gh", "api", "repos/o/r/issues/5/comments"))
         with open(post[-1].removeprefix("body=@")) as f:
             self.assertTrue(f.read().startswith("<!-- ai-review -->\n<!-- head: " + "h" * 40))
@@ -250,7 +293,7 @@ class Main(unittest.TestCase):
     def test_a_rerun_updates_the_review_for_the_same_head(self):
         earlier = {"id": 77, "user": {"login": "bot"}, "body": g.comment_body("**Changes requested**", "h" * 40, "m")}
         calls = self.run_posting([earlier])
-        self.assertEqual(calls[-1][:5], ("gh", "api", "-X", "PATCH", "repos/o/r/issues/comments/77"))
+        self.assertIn(("gh", "api", "-X", "PATCH", "repos/o/r/issues/comments/77"), [c[:5] for c in calls])
         self.assertFalse(any(c[:3] == ("gh", "api", "repos/o/r/issues/5/comments") for c in calls))
 
 
