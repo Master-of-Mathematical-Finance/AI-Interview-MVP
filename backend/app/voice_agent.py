@@ -17,6 +17,7 @@ start with ``[Interview app]``.
 """
 
 import hashlib
+import ipaddress
 import json
 import logging
 import re
@@ -213,7 +214,14 @@ _PORT = re.compile(r"[0-9]{1,5}")
 _PAYLOAD_TYPE = re.compile(r"[0-9]{1,3}")
 _ORIGIN = re.compile(r"o=\S+ [0-9]{1,20} [0-9]{1,20} IN IP[46] \S+")
 _TIMING = re.compile(r"t=[0-9]{1,20} [0-9]{1,20}")
-_CONNECTION = re.compile(r"c=IN IP[46] \S+")
+_CONNECTION = re.compile(r"c=IN (?P<family>IP[46]) (?P<address>\S+)")
+_LINE = re.compile(r"[a-z]=.*")
+# The order of SDP lines (RFC 8866 §5): each line's type must not come before the
+# previous line's. Types in _ONCE may appear at most once in their part.
+_SESSION_ORDER = "vosiuepcbtrzka"
+_SESSION_ONCE = set("vosiuczk")
+_MEDIA_ORDER = "micbka"
+_MEDIA_ONCE = set("mick")
 _RTPMAP = re.compile(
     r"(?P<type>[0-9]{1,3}) (?P<name>[A-Za-z0-9._-]{1,64})"
     r"/(?P<rate>[0-9]{1,10})(?:/(?P<channels>[0-9]{1,3}))?"
@@ -300,6 +308,48 @@ def _valid_fingerprint(value: str | None) -> bool:
     return size is not None and len(match["bytes"].split(":")) == size
 
 
+def _valid_connection(line: str) -> bool:
+    """A unicast address of the family the line declares (`c=IN IP4 0.0.0.0`)."""
+    match = _CONNECTION.fullmatch(line)
+    if not match:
+        return False
+    try:
+        address = ipaddress.ip_address(match["address"])
+    except ValueError:
+        return False
+    return f"IP{address.version}" == match["family"] and not address.is_multicast
+
+
+def _check_order(lines: list[str], order: str, once: set[str], part: str) -> None:
+    """Every line is `<type>=<value>`, types come in RFC order, singletons once."""
+    seen: set[str] = set()
+    last = 0
+    for line in lines:
+        _require(_LINE.fullmatch(line) is not None, f"A {part} line is malformed")
+        kind = line[0]
+        _require(kind in order, f"Unexpected {kind}= line in the {part}")
+        rank = order.index(kind)
+        _require(rank >= last, f"The {part}'s lines are out of order")
+        _require(not (kind in once and kind in seen), f"More than one {kind}= line in the {part}")
+        seen.add(kind)
+        last = rank
+
+
+def _bundle(session: list[str]) -> tuple[str, ...] | None:
+    """The mids of the session's BUNDLE group (RFC 9143), or None without one."""
+    groups = [line.split()[1:] for line in session if line.startswith("a=group:BUNDLE")]
+    _require(len(groups) <= 1, "More than one BUNDLE group")
+    _require(
+        not groups or _distinct(groups[0]),
+        "A BUNDLE group must name its media",
+    )
+    return tuple(groups[0]) if groups else None
+
+
+def _distinct(mids: list[str]) -> bool:
+    return bool(mids) and len(set(mids)) == len(mids)
+
+
 def _codecs(section: list[str], formats: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
     """Each audio payload type's codec. A type without an a=rtpmap must be static."""
     mapped: dict[str, str] = {}
@@ -352,7 +402,7 @@ def _check_section(session: list[str], section: list[str]) -> MediaSection:
         line for line in session if line.startswith("c=")
     ]
     _require(
-        bool(connections) and all(_CONNECTION.fullmatch(line) for line in connections),
+        bool(connections) and all(_valid_connection(line) for line in connections),
         "A media section has no usable c= line",
     )
     _require(_matches(_ICE_UFRAG, _attribute("ice-ufrag", section, session)), "Bad a=ice-ufrag")
@@ -378,16 +428,28 @@ def check_sdp(sdp: str) -> list[MediaSection]:
     included."""
     _require(len(sdp.encode()) <= MAX_OFFER_BYTES, "The description is too big")
     _require(sdp.splitlines()[:1] == ["v=0"], "Not a WebRTC session description")
+    _require(all(line.strip() for line in sdp.splitlines()), "A description has a blank line")
     session, media = _sdp_sections(sdp)
-    _require(any(_ORIGIN.fullmatch(line) for line in session), "Missing or bad o= line")
+    _check_order(session, _SESSION_ORDER, _SESSION_ONCE, "session")
+    for section in media:
+        _check_order(section, _MEDIA_ORDER, _MEDIA_ONCE, "media section")
+    origins = [line for line in session if line.startswith("o=")]
+    _require(len(origins) == 1 and _ORIGIN.fullmatch(origins[0]) is not None, "Bad o= line")
     _require(any(line.startswith("s=") for line in session), "Missing s= line")
-    _require(any(_TIMING.fullmatch(line) for line in session), "Missing or bad t= line")
+    timings = [line for line in session if line.startswith("t=")]
+    _require(
+        bool(timings) and all(_TIMING.fullmatch(line) for line in timings), "Missing or bad t= line"
+    )
     sections = [_check_section(session, section) for section in media]
     kinds = [section.kind for section in sections]
     _require(
         kinds.count("audio") == 1 and kinds.count("application") <= 1,
         "Expected one audio stream and at most one data channel",
     )
+    mids = [section.mid for section in sections if section.mid is not None]
+    _require(len(set(mids)) == len(mids), "Two media sections share a mid")
+    bundle = _bundle(session)
+    _require(bundle is None or set(bundle) <= set(mids), "The BUNDLE group names a missing mid")
     return sections
 
 
@@ -407,6 +469,14 @@ def check_answer(answer: str, offer: str) -> None:
     _require(
         [(s.kind, s.mid) for s in answered] == [(s.kind, s.mid) for s in offered],
         "The answer's media sections don't match the offer",
+    )
+    # An answer can only bundle media the offer bundled (RFC 9143 §7.3).
+    offered_bundle = _bundle(_sdp_sections(offer)[0])
+    answered_bundle = _bundle(_sdp_sections(answer)[0])
+    _require(
+        answered_bundle is None
+        or (offered_bundle is not None and set(answered_bundle) <= set(offered_bundle)),
+        "The answer bundles media the offer didn't",
     )
     for mine, theirs in zip(offered, answered, strict=True):
         compatible = {"actpass": ("active", "passive"), "active": ("passive",)}
@@ -435,6 +505,17 @@ def safety_identifier(user_id: Any) -> str:
 # or rate-limited. A 5xx (or a gateway's) may come after the call was created.
 def _surely_refused(status_code: int) -> bool:
     return 300 <= status_code < 500
+
+
+async def _read_at_most(response: httpx.Response, limit: int) -> bytes | None:
+    """The response body, or None as soon as it passes `limit` bytes (the rest is
+    never read into memory)."""
+    body = bytearray()
+    async for chunk in response.aiter_bytes():
+        if len(body) + len(chunk) > limit:
+            return None
+        body += chunk
+    return bytes(body)
 
 
 class VoiceAgentClient:
@@ -475,30 +556,45 @@ class VoiceAgentClient:
         }
         form = {"sdp": (None, offer_sdp), "session": (None, json.dumps(session))}
         async with self._client() as client:
+            location: str | None = None
             try:
-                response = await client.post("/realtime/calls", files=form, headers=headers)
+                async with client.stream(
+                    "POST", "/realtime/calls", files=form, headers=headers
+                ) as response:
+                    if not 200 <= response.status_code < 300:
+                        logger.warning(
+                            "OpenAI realtime call failed with status %s", response.status_code
+                        )
+                        raise VoiceAgentError(
+                            f"OpenAI returned {response.status_code}",
+                            call_may_exist=not _surely_refused(response.status_code),
+                        )
+                    location = response.headers.get("location")
+                    body = await _read_at_most(response, MAX_OFFER_BYTES)
             except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
                 # Never reached OpenAI: no call.
                 raise VoiceAgentError("Could not reach OpenAI") from exc
             except httpx.HTTPError as exc:
-                # Sent, but no answer came back: a call may have started.
+                # Sent, but no (whole) answer came back: a call may have started.
+                await self._hang_up_at(client, location)
                 raise VoiceAgentError("No answer from OpenAI", call_may_exist=True) from exc
-            if not 200 <= response.status_code < 300:
-                logger.warning("OpenAI realtime call failed with status %s", response.status_code)
-                raise VoiceAgentError(
-                    f"OpenAI returned {response.status_code}",
-                    call_may_exist=not _surely_refused(response.status_code),
-                )
             try:
-                check_answer(response.text, offer_sdp)
-            except InvalidOfferError as exc:
-                call_id = self._call_id(response.headers.get("location"))
-                if call_id:
-                    await self._hang_up(client, call_id)
+                if body is None:
+                    raise InvalidOfferError("The answer is too big")
+                answer = body.decode()
+                check_answer(answer, offer_sdp)
+            except (InvalidOfferError, UnicodeDecodeError) as exc:
+                await self._hang_up_at(client, location)
                 raise VoiceAgentError(
                     "OpenAI returned an unusable answer", call_may_exist=True
                 ) from exc
-            return response.text
+            return answer
+
+    async def _hang_up_at(self, client: httpx.AsyncClient, location: str | None) -> None:
+        """Hangs up the call OpenAI's `Location` names, if it names one we trust."""
+        call_id = self._call_id(location)
+        if call_id:
+            await self._hang_up(client, call_id)
 
     @staticmethod
     def _call_id(location: str | None) -> str | None:

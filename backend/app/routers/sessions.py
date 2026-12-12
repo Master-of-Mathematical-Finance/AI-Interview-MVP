@@ -1,4 +1,5 @@
 import random
+import re
 import uuid
 
 from fastapi import APIRouter, HTTPException, Request, Response, status
@@ -151,14 +152,18 @@ NOT_CONFIGURED = "The voice interviewer is not configured"
 async def read_capped(request: Request, limit: int) -> bytes:
     """The request body, refusing (413) as soon as it passes `limit` bytes, whether
     or not a Content-Length was sent (a chunked upload is never buffered whole)."""
-    declared = request.headers.get("content-length")
-    if declared and declared.isdigit() and int(declared) > limit:
+    declared = (request.headers.get("content-length") or "").strip()
+    # Compared as text first, so a huge header is never converted to a number.
+    if re.fullmatch(r"[0-9]+", declared) and (
+        len(declared.lstrip("0")) > len(str(limit)) or int(declared) > limit
+    ):
         raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, detail="Offer too large")
     body = bytearray()
     async for chunk in request.stream():
-        body += chunk
-        if len(body) > limit:
+        # Checked before copying: an oversized chunk is never added to the body.
+        if len(body) + len(chunk) > limit:
             raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, detail="Offer too large")
+        body += chunk
     return bytes(body)
 
 

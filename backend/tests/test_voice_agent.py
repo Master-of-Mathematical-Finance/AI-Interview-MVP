@@ -491,6 +491,43 @@ BAD_OFFERS = {
         without(AUDIO, "a=rtpmap:111 opus/48000/2\r\n"), DATA
     ),
     "bad codec line": sdp(AUDIO.replace("a=rtpmap:111 opus/48000/2", "a=rtpmap:111 opus"), DATA),
+    "lines out of order": sdp(AUDIO, DATA, header="o=- 1 2 IN IP4 127.0.0.1\r\nt=0 0\r\ns=-\r\n"),
+    "a second, malformed origin line": sdp(
+        AUDIO, DATA, header="o=- 1 2 IN IP4 127.0.0.1\r\no=bad\r\ns=-\r\nt=0 0\r\n"
+    ),
+    "a second, malformed timing line": sdp(
+        AUDIO, DATA, header="o=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nt=x\r\n"
+    ),
+    "a line that isn't type=value": sdp(AUDIO + "garbage\r\n", DATA),
+    "an upper-case line type": sdp(AUDIO + "A=x\r\n", DATA),
+    "a blank line inside": sdp(AUDIO + "\r\n", DATA),
+    "an attribute before the media's connection line": sdp(
+        AUDIO.replace("c=IN IP4 0.0.0.0\r\n", "").replace(
+            "a=mid:0\r\n", "a=mid:0\r\nc=IN IP4 0.0.0.0\r\n"
+        ),
+        DATA,
+    ),
+    "two connection lines in a section": sdp(
+        AUDIO.replace("c=IN IP4 0.0.0.0", "c=IN IP4 0.0.0.0\r\nc=IN IP4 0.0.0.0"), DATA
+    ),
+    "connection address that isn't an IP": sdp(
+        AUDIO.replace("c=IN IP4 0.0.0.0", "c=IN IP4 x!"), DATA
+    ),
+    "IPv6 address declared as IP4": sdp(AUDIO.replace("c=IN IP4 0.0.0.0", "c=IN IP4 ::1"), DATA),
+    "multicast connection address": sdp(
+        AUDIO.replace("c=IN IP4 0.0.0.0", "c=IN IP4 224.2.1.1"), DATA
+    ),
+    "two sections share a mid": sdp(AUDIO, DATA.replace("a=mid:1", "a=mid:0")),
+    "BUNDLE naming a missing mid": sdp(
+        AUDIO,
+        DATA,
+        header="o=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 7\r\n",
+    ),
+    "BUNDLE naming a mid twice": sdp(
+        AUDIO,
+        DATA,
+        header="o=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 0\r\n",
+    ),
     "payload type with two codecs": sdp(
         AUDIO.replace(
             "a=rtpmap:111 opus/48000/2", "a=rtpmap:111 opus/48000/2\r\na=rtpmap:111 PCMU/8000"
@@ -515,6 +552,13 @@ def test_a_voice_call_offer_is_accepted() -> None:
             without(AUDIO, "c=IN IP4 0.0.0.0\r\n"),
             without(DATA, "c=IN IP4 0.0.0.0\r\n"),
             header="o=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 0.0.0.0\r\nt=0 0\r\n",
+        )
+    )
+    # IPv6 connection addresses, and a BUNDLE group of the sections' mids.
+    check_offer(sdp(AUDIO.replace("c=IN IP4 0.0.0.0", "c=IN IP6 ::"), DATA))
+    check_offer(
+        sdp(
+            AUDIO, DATA, header="o=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\n"
         )
     )
     # A static payload type needs no a=rtpmap.
@@ -573,6 +617,18 @@ def test_an_answer_must_fit_its_offer() -> None:
             ANSWER.replace("SAVPF 111", "SAVPF 0"),
             pcmu_offer.replace("PCMU/8000", "PCMA/8000"),
         )
+    # An answer can only bundle what the offer bundled, and only mids it has.
+    bundled_offer = OFFER.replace("t=0 0\r\n", "t=0 0\r\na=group:BUNDLE 0 1\r\n")
+    check_answer(ANSWER.replace("t=0 0\r\n", "t=0 0\r\na=group:BUNDLE 0 1\r\n"), bundled_offer)
+    check_answer(ANSWER.replace("t=0 0\r\n", "t=0 0\r\na=group:BUNDLE 0\r\n"), bundled_offer)
+    for bad_group in ("0 1 2", "0 0"):
+        with pytest.raises(InvalidOfferError):
+            check_answer(
+                ANSWER.replace("t=0 0\r\n", f"t=0 0\r\na=group:BUNDLE {bad_group}\r\n"),
+                bundled_offer,
+            )
+    with pytest.raises(InvalidOfferError):  # the offer bundled nothing
+        check_answer(ANSWER.replace("t=0 0\r\n", "t=0 0\r\na=group:BUNDLE 0 1\r\n"), OFFER)
     # The answer's DTLS role must complement an offer that already chose one.
     active_offer = OFFER.replace("a=setup:actpass", "a=setup:active")
     check_answer(ANSWER, active_offer)
@@ -649,6 +705,51 @@ def test_a_browser_answer_that_remaps_a_codec_is_502_and_hung_up(repo: FakeRepos
     client = make_client(repo, recording(sent, handler))
     assert call(client, start(client), BROWSER_OFFER).status_code == 502
     assert sent[-1].url.path.endswith("/realtime/calls/rtc_7/hangup")
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        BROWSER_ANSWER.replace("a=group:BUNDLE 0 1", "a=group:BUNDLE 0 1 2"),
+        BROWSER_ANSWER.replace("c=IN IP4 0.0.0.0", "c=IN IP4 not-an-address", 1),
+    ],
+    ids=["bundles a missing mid", "connection address that isn't an IP"],
+)
+def test_a_browser_answer_with_a_broken_structure_is_502_and_hung_up(
+    repo: FakeRepository, answer: str
+) -> None:
+    sent: list[httpx.Request] = []
+    assert answer != BROWSER_ANSWER
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/hangup"):
+            return httpx.Response(200)
+        return httpx.Response(201, text=answer, headers={"Location": "/v1/realtime/calls/rtc_8"})
+
+    client = make_client(repo, recording(sent, handler))
+    assert call(client, start(client), BROWSER_OFFER).status_code == 502
+    assert sent[-1].url.path.endswith("/realtime/calls/rtc_8/hangup")
+
+
+@pytest.mark.parametrize(
+    "offer",
+    [
+        BROWSER_OFFER.replace("t=0 0\r\n", "t=0 0\r\nt=x\r\n"),
+        BROWSER_OFFER.replace("s=-\r\n", "s=-\r\no=- 1 1 IN IP4 127.0.0.1\r\n"),
+        BROWSER_OFFER.replace("c=IN IP4 0.0.0.0", "c=IN IP6 0.0.0.0", 1),
+        BROWSER_OFFER.replace("a=group:BUNDLE 0 1", "a=group:BUNDLE 0 9"),
+    ],
+    ids=["bad second t=", "o= after s=", "IPv4 address declared IP6", "BUNDLE of a missing mid"],
+)
+def test_a_structurally_broken_browser_offer_is_400_without_calling_openai(
+    repo: FakeRepository, offer: str
+) -> None:
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
+    assert offer != BROWSER_OFFER
+    assert call(client, start(client), offer).status_code == 400
+    assert sent == []
+    assert repo.voice_calls == {}  # no reservation used
 
 
 def test_a_browser_offer_gets_the_browser_answer(repo: FakeRepository) -> None:
@@ -735,6 +836,108 @@ async def test_reading_stops_as_soon_as_the_body_passes_the_limit() -> None:
         await read_capped(request, 32_768)
     assert error.value.status_code == 413
     assert pulled["chunks"] == 33  # stopped at the first chunk past 32 KiB
+
+
+async def test_a_huge_content_length_is_413_without_reading_the_body() -> None:
+    pulled = {"chunks": 0}
+
+    async def receive():
+        pulled["chunks"] += 1
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    for declared in (b"9" * 5000, b"32769"):
+        request = Request(
+            {"type": "http", "method": "POST", "headers": [(b"content-length", declared)]}, receive
+        )
+        with pytest.raises(HTTPException) as error:
+            await read_capped(request, 32_768)
+        assert error.value.status_code == 413
+    assert pulled["chunks"] == 0
+    # Leading zeros are still a small number.
+    request = Request(
+        {"type": "http", "method": "POST", "headers": [(b"content-length", b"0000000000005")]},
+        receive,
+    )
+    assert await read_capped(request, 32_768) == b""
+
+
+async def test_a_single_chunk_past_the_limit_is_refused() -> None:
+    async def receive():
+        return {"type": "http.request", "body": b"x" * 40_000, "more_body": False}
+
+    request = Request({"type": "http", "method": "POST", "headers": []}, receive)
+    with pytest.raises(HTTPException) as error:
+        await read_capped(request, 32_768)
+    assert error.value.status_code == 413
+
+
+class EndlessAnswer(httpx.AsyncByteStream):
+    """An answer that never ends, counting the chunks read from it."""
+
+    def __init__(self) -> None:
+        self.pulled = 0
+
+    async def __aiter__(self):
+        while True:
+            self.pulled += 1
+            yield b"a=x" * 1000 + b"\r\n"
+
+
+class BrokenAnswer(httpx.AsyncByteStream):
+    """An answer whose connection drops partway."""
+
+    async def __aiter__(self):
+        yield b"v=0\r\n"
+        raise httpx.ReadError("connection reset")
+
+
+def answering(sent: list[httpx.Request], make_response):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/hangup"):
+            return httpx.Response(200)
+        return make_response()
+
+    return recording(sent, handler)
+
+
+def test_an_oversized_answer_is_502_hung_up_and_not_read_whole(repo: FakeRepository) -> None:
+    sent: list[httpx.Request] = []
+    stream = EndlessAnswer()
+    client = make_client(
+        repo,
+        answering(
+            sent,
+            lambda: httpx.Response(
+                201, stream=stream, headers={"Location": "/v1/realtime/calls/rtc_9"}
+            ),
+        ),
+    )
+    assert call(client, start(client), OFFER).status_code == 502
+    assert sent[-1].url.path.endswith("/realtime/calls/rtc_9/hangup")
+    assert stream.pulled == 11  # 3,002-byte chunks: stopped at the first past 32 KiB
+    assert len(repo.voice_calls) == 1  # the call existed: its slot stays used
+
+
+@pytest.mark.parametrize(
+    "make_response",
+    [
+        lambda: httpx.Response(
+            201, content=b"v=0\r\n\xff\xfe", headers={"Location": "/v1/realtime/calls/rtc_10"}
+        ),
+        lambda: httpx.Response(
+            201, stream=BrokenAnswer(), headers={"Location": "/v1/realtime/calls/rtc_10"}
+        ),
+    ],
+    ids=["not UTF-8", "connection dropped mid-answer"],
+)
+def test_an_answer_that_cant_be_read_is_502_and_hung_up(
+    repo: FakeRepository, make_response
+) -> None:
+    sent: list[httpx.Request] = []
+    client = make_client(repo, answering(sent, make_response))
+    assert call(client, start(client), OFFER).status_code == 502
+    assert sent[-1].url.path.endswith("/realtime/calls/rtc_10/hangup")
+    assert len(repo.voice_calls) == 1
 
 
 def test_the_browser_may_send_the_sdk_header_cross_origin(repo: FakeRepository) -> None:
