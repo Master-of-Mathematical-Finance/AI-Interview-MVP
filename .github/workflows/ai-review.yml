@@ -74,6 +74,11 @@ jobs:
         with:
           python-version: "3.12"
 
+      # The review API's account accepts only Codex official clients, so the script
+      # reaches the model through the official Codex CLI (pinned).
+      - name: Install the Codex CLI
+        run: npm install --global --no-fund --no-audit @openai/codex@0.177.4
+
       - name: GPT review
         id: review
         env:

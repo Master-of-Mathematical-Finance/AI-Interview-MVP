@@ -6,7 +6,7 @@ import os
 import subprocess
 import tempfile
 import unittest
-import urllib.error
+from pathlib import Path
 from contextlib import redirect_stdout
 from unittest import mock
 
@@ -163,79 +163,104 @@ class Messages(unittest.TestCase):
             self.assertIn(part, user)
 
 
-class FakeResponse(io.BytesIO):
-    def __enter__(self):
-        return self
+def finished(returncode=0, reply="Looks good", stderr=""):
+    """A fake `subprocess.run` for codex exec: writes `reply` to --output-last-message."""
+    calls = []
 
-    def __exit__(self, *exc):
-        return False
+    def fake(command, **kwargs):
+        calls.append((command, kwargs))
+        out = Path(command[command.index("--output-last-message") + 1])
+        if reply:
+            out.write_text(reply)
+        return subprocess.CompletedProcess(command, returncode, "", stderr)
+
+    return fake, calls
 
 
-def reply(text):
-    return FakeResponse(json.dumps({"choices": [{"message": {"content": text}}]}).encode())
+MESSAGES = [{"role": "system", "content": "RULES"}, {"role": "user", "content": "DIFF"}]
 
 
 class Chat(unittest.TestCase):
-    def test_posts_to_chat_completions_with_the_model_and_key(self):
-        with mock.patch.object(g._opener, "open", return_value=reply("ok")) as urlopen:
-            self.assertEqual(g.chat("https://api.example/v1/", "k", "m", [{"role": "user", "content": "hi"}]), "ok")
-        request = urlopen.call_args.args[0]
-        self.assertEqual(request.full_url, "https://api.example/v1/chat/completions")
-        self.assertEqual(request.get_header("Authorization"), "Bearer k")
-        self.assertEqual(json.loads(request.data)["model"], "m")
-        self.assertEqual(request.get_header("User-agent"), "superday-pr-review/1.0")
+    def test_runs_codex_exec_read_only_with_the_prompt_on_stdin(self):
+        fake, calls = finished(reply="Looks good\n\nFine.")
+        with mock.patch("subprocess.run", fake), mock.patch.dict(os.environ, {"PATH": "/bin"}, clear=True):
+            self.assertEqual(g.chat("https://api.example/v1/", "k", "m", MESSAGES), "Looks good\n\nFine.")
+        (command, kwargs), = calls
+        self.assertEqual(command[:2], ["codex", "exec"])
+        self.assertIn("--ephemeral", command)
+        self.assertEqual(command[command.index("--sandbox") + 1], "read-only")
+        self.assertEqual(command[-1], "-")
+        self.assertIn("RULES", kwargs["input"])
+        self.assertIn("DIFF", kwargs["input"])
+        self.assertLess(kwargs["input"].index("RULES"), kwargs["input"].index("DIFF"))
+        self.assertEqual(kwargs["env"]["AI_REVIEW_API_KEY"], "k")
+        self.assertEqual(kwargs["env"]["CODEX_HOME"], kwargs["env"]["HOME"])
+        self.assertEqual(set(kwargs["env"]), {"PATH", "HOME", "CODEX_HOME", "AI_REVIEW_API_KEY"})
 
-    def test_client_errors_are_not_retried(self):
-        error = urllib.error.HTTPError("u", 401, "no", {}, None)
-        with mock.patch.object(g._opener, "open", side_effect=error) as urlopen:
-            with self.assertRaisesRegex(RuntimeError, "HTTP 401"):
-                g.chat("https://api.example/v1", "k", "m", [])
-        self.assertEqual(urlopen.call_count, 1)
+    def test_the_config_names_the_provider_model_and_key_variable_but_not_the_key(self):
+        seen = {}
 
-    def test_server_errors_are_retried(self):
-        error = urllib.error.HTTPError("u", 502, "bad", {}, None)
-        with mock.patch.object(g._opener, "open", side_effect=[error, reply("ok")]), mock.patch("time.sleep"):
-            self.assertEqual(g.chat("https://api.example/v1", "k", "m", []), "ok")
+        def fake(command, **kwargs):
+            seen["config"] = Path(kwargs["env"]["CODEX_HOME"], "config.toml").read_text()
+            Path(command[command.index("--output-last-message") + 1]).write_text("Looks good")
+            return subprocess.CompletedProcess(command, 0, "", "")
 
+        with mock.patch("subprocess.run", fake):
+            g.chat("https://api.example/v1/", "sk-secret", "gpt-x", MESSAGES)
+        config = seen["config"]
+        self.assertIn('model = "gpt-x"', config)
+        self.assertIn('base_url = "https://api.example/v1"', config)
+        self.assertIn('env_key = "AI_REVIEW_API_KEY"', config)
+        self.assertIn('wire_api = "responses"', config)
+        self.assertIn('sandbox_mode = "read-only"', config)
+        self.assertNotIn("sk-secret", config)
 
-class Redirects(unittest.TestCase):
-    def test_the_key_is_never_sent_to_a_redirect_target(self):
-        import http.server
-        import threading
+    def test_the_codex_home_is_removed_afterwards(self):
+        fake, calls = finished()
+        with mock.patch("subprocess.run", fake):
+            g.chat("https://api.example/v1", "k", "m", MESSAGES)
+        self.assertFalse(Path(calls[0][1]["env"]["CODEX_HOME"]).exists())
 
-        seen = []
+    def test_a_failed_run_is_retried(self):
+        bad, _ = finished(returncode=1, reply="", stderr="boom")
+        good, _ = finished(reply="Looks good")
+        runs = iter([bad, good])
+        with mock.patch("subprocess.run", lambda c, **k: next(runs)(c, **k)), mock.patch("time.sleep"):
+            self.assertEqual(g.chat("https://api.example/v1", "k", "m", MESSAGES), "Looks good")
 
-        class Target(http.server.BaseHTTPRequestHandler):
-            def do_POST(self):
-                seen.append(self.headers.get("Authorization"))
-                self.send_response(200)
-                self.end_headers()
-                self.wfile.write(b'{"choices":[{"message":{"content":"x"}}]}')
+    def test_an_empty_reply_counts_as_a_failure(self):
+        fake, calls = finished(reply="")
+        with mock.patch("subprocess.run", fake), mock.patch("time.sleep"):
+            with self.assertRaisesRegex(RuntimeError, "Codex review failed"):
+                g.chat("https://api.example/v1", "k", "m", MESSAGES)
+        self.assertEqual(len(calls), g.CODEX_ATTEMPTS)
 
-            do_GET = do_POST
+    def test_the_error_names_the_failure_without_the_key(self):
+        fake, _ = finished(returncode=1, reply="", stderr="line one\n403 forbidden for sk-secret-123")
+        with mock.patch("subprocess.run", fake), mock.patch("time.sleep"):
+            with self.assertRaises(RuntimeError) as caught:
+                g.chat("https://api.example/v1", "sk-secret-123", "m", MESSAGES)
+        message = str(caught.exception)
+        self.assertIn("exit 1: 403 forbidden for ***", message)
+        self.assertNotIn("sk-secret-123", message)
 
-            def log_message(self, *args):
-                pass
+    def test_a_timeout_is_retried_then_reported(self):
+        def fake(command, **kwargs):
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
 
-        target = http.server.HTTPServer(("127.0.0.1", 0), Target)
+        with mock.patch("subprocess.run", fake), mock.patch("time.sleep"):
+            with self.assertRaisesRegex(RuntimeError, "timed out"):
+                g.chat("https://api.example/v1", "k", "m", MESSAGES)
 
-        class Redirector(Target):
-            def do_POST(self):
-                self.send_response(302)
-                self.send_header("Location", f"http://127.0.0.1:{target.server_port}/v1/chat/completions")
-                self.end_headers()
+    def test_a_missing_cli_fails_at_once(self):
+        with mock.patch("subprocess.run", side_effect=FileNotFoundError(2, "No such file")) as run:
+            with self.assertRaisesRegex(RuntimeError, "could not start"):
+                g.chat("https://api.example/v1", "k", "m", MESSAGES)
+        self.assertEqual(run.call_count, 1)
 
-        source = http.server.HTTPServer(("127.0.0.1", 0), Redirector)
-        for server in (target, source):
-            threading.Thread(target=server.serve_forever, daemon=True).start()
-        try:
-            with mock.patch.dict(os.environ, {"no_proxy": "127.0.0.1", "NO_PROXY": "127.0.0.1"}):
-                with self.assertRaisesRegex(RuntimeError, "HTTP 302"):
-                    g.chat(f"http://127.0.0.1:{source.server_port}/v1", "secret", "m", [])
-        finally:
-            target.shutdown()
-            source.shutdown()
-        self.assertEqual(seen, [])
+    def test_only_https_base_urls(self):
+        with self.assertRaisesRegex(RuntimeError, "https"):
+            g.chat("http://api.example/v1", "k", "m", MESSAGES)
 
 
 ENV = {

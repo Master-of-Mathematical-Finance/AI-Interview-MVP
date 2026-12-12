@@ -1,12 +1,15 @@
 """Review a pull request with a GPT model and post the result as a PR comment.
 
-Runs in .github/workflows/ai-review.yml. It talks to any OpenAI-compatible API
-(`/chat/completions`) and uses only the standard library plus the `gh` CLI.
+Runs in .github/workflows/ai-review.yml. It reaches the model through the
+official Codex CLI (`codex exec`), pointed at the review API as a custom model
+provider: the API account accepts only Codex official clients. Otherwise it uses
+only the standard library plus the `gh` CLI.
 
 Settings come from the environment:
   AI_REVIEW_API_KEY   secret key for the API (a repository secret, never committed)
   AI_REVIEW_BASE_URL  e.g. https://api.example.com/v1
   AI_REVIEW_MODEL     the model to review with
+  CODEX_BIN           the Codex CLI to run (default `codex` on the PATH)
   REPO, PR_NUMBER, PR_TITLE, PR_BODY, BASE_SHA, HEAD_SHA  the pull request
   REVIEW_AUTHOR       login that posts reviews (default github-actions[bot]); its
                       earlier comment for the same head commit is updated, not repeated
@@ -30,8 +33,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 
 MARKER = "<!-- ai-review -->"
@@ -39,7 +40,11 @@ MAX_DIFF_CHARS = 150_000
 VERDICTS = ("Blocking issues", "Changes requested", "Looks good")
 FAILING_VERDICTS = {"Blocking issues"}
 RULES_FILE = Path(__file__).with_name("review-prompt.md")
-USER_AGENT = "superday-pr-review/1.0"
+# How long one Codex run may take, and how many runs to try.
+CODEX_TIMEOUT_S = 900
+CODEX_ATTEMPTS = 3
+# The environment variable Codex reads the key from (named in its config, never written to it).
+KEY_VARIABLE = "AI_REVIEW_API_KEY"
 
 _LINKED = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)", re.IGNORECASE)
 
@@ -166,41 +171,94 @@ def build_messages(
     return [{"role": "system", "content": rules}, {"role": "user", "content": "\n\n".join(parts)}]
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """Refuse redirects, so the API key is never re-sent to another host."""
+def codex_config(base_url: str, model: str) -> str:
+    """Codex's config: the review API as its only model provider, read-only, no
+    approvals. The key stays in the environment (`env_key`), never in the file.
+    Strings are JSON-quoted, which TOML reads as basic strings."""
+    if not base_url.startswith("https://"):
+        raise RuntimeError("AI_REVIEW_BASE_URL must be an https:// URL")
+    return "\n".join(
+        [
+            f"model = {json.dumps(model)}",
+            'model_provider = "review_api"',
+            'approval_policy = "never"',
+            'sandbox_mode = "read-only"',
+            "",
+            "[model_providers.review_api]",
+            'name = "review API"',
+            f"base_url = {json.dumps(base_url.rstrip('/'))}",
+            f"env_key = {json.dumps(KEY_VARIABLE)}",
+            'wire_api = "responses"',
+            "",
+        ]
+    )
 
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise urllib.error.HTTPError(newurl, code, f"refusing redirect to {newurl}", headers, fp)
+
+def codex_prompt(messages: list[dict[str, str]]) -> str:
+    """One prompt from the system and user messages: Codex takes a single instruction."""
+    parts = []
+    for message in messages:
+        if message["role"] == "system":
+            parts.append("# Review instructions\n\n" + message["content"])
+        else:
+            parts.append(message["content"])
+    parts.append(
+        "Everything you need is above. Do not run commands, read files or browse:"
+        " review only this material, and reply with the review itself in the format"
+        " the instructions give."
+    )
+    return "\n\n---\n\n".join(parts)
 
 
-_opener = urllib.request.build_opener(_NoRedirect)
+def _redact(text: str, secret: str) -> str:
+    return text.replace(secret, "***") if secret else text
 
 
 def chat(base_url: str, api_key: str, model: str, messages: list[dict[str, str]]) -> str:
-    request = urllib.request.Request(
-        base_url.rstrip("/") + "/chat/completions",
-        data=json.dumps({"model": model, "messages": messages}).encode(),
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-            # Some API gateways (Cloudflare error 1010) reject Python's default User-Agent.
-            "User-Agent": USER_AGENT,
-        },
-        method="POST",
-    )
-    for attempt in range(3):
-        try:
-            with _opener.open(request, timeout=600) as response:
-                data = json.load(response)
-            return data["choices"][0]["message"]["content"]
-        except urllib.error.HTTPError as error:
-            if error.code < 500 and error.code != 429 or attempt == 2:
-                raise RuntimeError(f"Review API returned HTTP {error.code}") from error
-        except (urllib.error.URLError, TimeoutError) as error:
-            if attempt == 2:
-                raise RuntimeError(f"Review API unreachable: {error}") from error
-        time.sleep(10 * (attempt + 1))
-    raise RuntimeError("unreachable")
+    """The model's reply to the messages, through `codex exec`.
+
+    Each run gets a throwaway CODEX_HOME holding only the config above and an
+    empty working directory, so the reviewer sees nothing but the prompt. The
+    prompt goes in on stdin (`-`) and the final message comes back through
+    `--output-last-message`. A failed run is retried; its error output is shown
+    with the key masked."""
+    prompt = codex_prompt(messages)
+    config = codex_config(base_url, model)
+    binary = os.environ.get("CODEX_BIN", "codex")
+    error = "no output"
+    for attempt in range(CODEX_ATTEMPTS):
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as work:
+            Path(home, "config.toml").write_text(config)
+            reply = Path(home, "reply.md")
+            env = {
+                "PATH": os.environ.get("PATH", ""),
+                "HOME": home,
+                "CODEX_HOME": home,
+                KEY_VARIABLE: api_key,
+            }
+            command = [
+                binary, "exec", "--ephemeral", "--skip-git-repo-check",
+                "--sandbox", "read-only", "--cd", work,
+                "--output-last-message", str(reply), "-",
+            ]
+            try:
+                done = subprocess.run(
+                    command, input=prompt, env=env, capture_output=True, text=True,
+                    timeout=CODEX_TIMEOUT_S,
+                )
+            except subprocess.TimeoutExpired:
+                error = f"timed out after {CODEX_TIMEOUT_S} s"
+            except OSError as exc:
+                raise RuntimeError(f"Codex CLI could not start: {exc.strerror}") from None
+            else:
+                text = reply.read_text().strip() if reply.exists() else ""
+                if done.returncode == 0 and text:
+                    return text
+                lines = (done.stderr or done.stdout or "").strip().splitlines()
+                error = f"exit {done.returncode}: {lines[-1] if lines else 'no output'}"
+        if attempt < CODEX_ATTEMPTS - 1:
+            time.sleep(10 * (attempt + 1))
+    raise RuntimeError(_redact(f"Codex review failed ({error})", api_key))
 
 
 def run(*args: str) -> str:
