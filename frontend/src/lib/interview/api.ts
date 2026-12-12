@@ -1,0 +1,152 @@
+import { ApiError, apiUrl } from "@/lib/api";
+import type { BankQuestion, BankTrack } from "@/lib/bank";
+import { authedApiFetch } from "@/lib/supabase/authed-fetch";
+import { getSupabaseBrowserClient } from "@/lib/supabase/client";
+
+/** Shapes from the mock interview API (`/api/v1/sessions`, `/api/v1/me/progress`). */
+
+export const VOICES = ["alloy", "ash", "coral", "echo", "sage", "shimmer", "verse"] as const;
+export type Voice = (typeof VOICES)[number];
+
+/** What the interviewer says before reading a question. */
+export type SpeechIntro = "none" | "first" | "next" | "last";
+
+export const MAX_QUESTIONS = 20;
+
+export interface InterviewSession {
+  id: string;
+  track_id: string;
+  mode: "voice" | "text";
+  status: "active" | "completed" | "scored" | "failed";
+  started_at: string;
+  ended_at: string | null;
+  question_ids: string[];
+  questions: BankQuestion[];
+}
+
+export interface SubScores {
+  content: number;
+  structure: number;
+  delivery: number;
+  concision: number;
+}
+
+export interface StarNotes {
+  situation: string;
+  task: string;
+  action: string;
+  result: string;
+}
+
+export interface QuestionScore {
+  question_id: string | null;
+  topic: string;
+  score: number;
+  strengths: string;
+  improvements: string;
+  scores?: SubScores | null;
+  model_answer?: string | null;
+  star?: StarNotes | null;
+}
+
+export interface Feedback {
+  session_id: string;
+  overall_score: number;
+  summary: string;
+  question_scores: QuestionScore[];
+  next_steps: string[];
+  model: string;
+  created_at: string;
+}
+
+export interface TurnIn {
+  speaker: "interviewer" | "candidate";
+  content: string;
+  question_id: string | null;
+}
+
+export interface ProgressPoint {
+  session_id: string;
+  track_name: string;
+  started_at: string;
+  overall_score: number;
+  topic_scores: Record<string, number>;
+  question_count: number;
+  answered_count: number;
+}
+
+export interface Progress {
+  sessions: ProgressPoint[];
+  topics: { topic: string; average_score: number; attempts: number }[];
+}
+
+export interface NewSession {
+  trackId: string;
+  /** A fresh random set of this many questions from the track... */
+  questionCount?: number;
+  /** ...or exactly these questions, in this order. */
+  questionIds?: string[];
+}
+
+export interface InterviewApi {
+  tracks(): Promise<BankTrack[]>;
+  progress(): Promise<Progress>;
+  question(id: string): Promise<BankQuestion | null>;
+  createSession(input: NewSession): Promise<InterviewSession>;
+  session(id: string): Promise<InterviewSession>;
+  saveTurns(sessionId: string, turns: TurnIn[]): Promise<void>;
+  turns(sessionId: string): Promise<TurnIn[]>;
+  speech(sessionId: string, questionId: string, voice: Voice, intro: SpeechIntro): Promise<Blob>;
+  complete(sessionId: string): Promise<Feedback>;
+  feedback(sessionId: string): Promise<Feedback>;
+}
+
+/** POSTs as the signed-in user and returns the response body as a blob (audio). */
+async function authedBlob(path: string, body: unknown): Promise<Blob> {
+  const { data } = await getSupabaseBrowserClient().auth.getSession();
+  const token = data.session?.access_token;
+  if (!token) throw new ApiError(401, "You are signed out. Sign in again to continue.");
+  const response = await fetch(apiUrl(path), {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) throw new ApiError(response.status, `Request failed with status ${response.status}`);
+  return response.blob();
+}
+
+const post = (body: unknown) => ({ method: "POST", body: JSON.stringify(body) });
+
+export const interviewApi: InterviewApi = {
+  tracks: () => authedApiFetch<BankTrack[]>("/api/v1/tracks"),
+  progress: () => authedApiFetch<Progress>("/api/v1/me/progress"),
+  async question(id) {
+    const all = await authedApiFetch<BankQuestion[]>("/api/v1/questions");
+    return all.find((q) => q.id === id) ?? null;
+  },
+  createSession: ({ trackId, questionCount, questionIds }) =>
+    authedApiFetch<InterviewSession>(
+      "/api/v1/sessions",
+      post({
+        track_id: trackId,
+        mode: "voice",
+        ...(questionIds ? { question_ids: questionIds } : { question_count: questionCount }),
+      }),
+    ),
+  session: (id) => authedApiFetch<InterviewSession>(`/api/v1/sessions/${encodeURIComponent(id)}`),
+  async saveTurns(sessionId, turns) {
+    await authedApiFetch(`/api/v1/sessions/${encodeURIComponent(sessionId)}/turns`, post({ turns }));
+  },
+  turns: (sessionId) =>
+    authedApiFetch<TurnIn[]>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/turns`),
+  speech: (sessionId, questionId, voice, intro) =>
+    authedBlob(`/api/v1/sessions/${encodeURIComponent(sessionId)}/speech`, {
+      question_id: questionId,
+      voice,
+      intro,
+    }),
+  complete: (sessionId) =>
+    authedApiFetch<Feedback>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/complete`, post({})),
+  feedback: (sessionId) =>
+    authedApiFetch<Feedback>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/feedback`),
+};

@@ -62,7 +62,7 @@ describe("ProgressView", () => {
     expect(rows[0]).toHaveTextContent("Quant research");
     expect(rows[0]).toHaveTextContent("8.0");
     expect(within(rows[0]).getByLabelText("not covered")).toBeInTheDocument();
-    expect(within(rows[1]).getByRole("link")).toHaveAttribute("href", "/feedback/s-1");
+    expect(within(rows[1]).getByRole("link")).toHaveAttribute("href", "/interview/s-1");
   });
 
   it("shows an empty state before any scored interview", async () => {
