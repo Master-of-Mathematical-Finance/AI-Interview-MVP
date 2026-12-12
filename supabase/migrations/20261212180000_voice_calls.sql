@@ -96,9 +96,16 @@ begin
   -- This student's calls that left the hour never count again. Only their own
   -- rows, under their own lock, so students never wait on each other here;
   -- prune_voice_calls() clears everyone else's. Cleanup only: the count below
-  -- takes its own time.
-  delete from public.voice_calls
-    where user_id = p_user_id and started_at <= clock_timestamp() - interval '1 hour';
+  -- takes its own time. It never waits for a row lock: holding the interview
+  -- FOR SHARE while waiting on a call another transaction holds (say, deleting
+  -- the student's other interview) could deadlock with that transaction
+  -- finishing this interview. A locked row is left to the pruner.
+  delete from public.voice_calls v
+    where v.id in (
+      select e.id from public.voice_calls e
+      where e.user_id = p_user_id and e.started_at <= clock_timestamp() - interval '1 hour'
+      for update skip locked
+    );
 
   -- The call's time is read once, inside the counting statement, so after its
   -- snapshot: any call the snapshot no longer sees (pruned by another
