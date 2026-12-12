@@ -68,6 +68,20 @@ BROWSER_OFFER = (FIXTURES / "chromium_offer.sdp").read_text().replace("\n", "\r\
 BROWSER_ANSWER = (FIXTURES / "chromium_answer.sdp").read_text().replace("\n", "\r\n")
 
 
+def with_candidates(sdp: str, *lines: str) -> str:
+    """The description with ICE candidates added to its audio section."""
+    assert "a=ice-options:trickle\r\n" in sdp
+    added = "".join(f"a=candidate:{line}\r\n" for line in lines)
+    return sdp.replace("a=ice-options:trickle\r\n", "a=ice-options:trickle\r\n" + added, 1)
+
+
+GOOD_CANDIDATES = (
+    "842163049 1 udp 1677729535 203.0.113.7 46154 typ srflx raddr 0.0.0.0 rport 0 generation 0",
+    "1 1 udp 2122260223 4b1f5c3e-2a7d-4c3f-9b1e-6f2e8d9a1c3b.local 54321 typ host generation 0",
+    "2 1 tcp 1518280447 2001:db8::1 9 typ host tcptype active generation 0",
+)
+
+
 def with_session_lines(sdp: str, *lines: str) -> str:
     """The description with session-level attributes added before its first media."""
     assert "a=msid-semantic: WMS\r\n" in sdp
@@ -762,6 +776,9 @@ def test_a_browser_answer_that_remaps_a_codec_is_502_and_hung_up(repo: FakeRepos
             "m=audio 9 UDP/TLS/RTP/SAVPF 111 63 9 0 8 13 110 126",
             "m=audio 9 UDP/TLS/RTP/SAVPF 110",
         ),
+        with_candidates(BROWSER_ANSWER, "1 1 udp 2122260223 192.0.2.5 notaport typ host"),
+        BROWSER_ANSWER.replace("a=mid:1", "a=mid:", 1),
+        BROWSER_ANSWER.replace("IN IP4 127.0.0.1", "IN IP4 not_a_host!", 1),
     ],
     ids=[
         "bundles a missing mid",
@@ -772,6 +789,9 @@ def test_a_browser_answer_that_remaps_a_codec_is_502_and_hung_up(repo: FakeRepos
         "whitespace before a field",
         "session DTLS role set twice, overridden in every section",
         "selects only an offered keypad-event payload",
+        "malformed candidate",
+        "empty mid",
+        "origin address that isn't an address",
     ],
 )
 def test_a_browser_answer_with_a_broken_structure_is_502_and_hung_up(
@@ -821,6 +841,22 @@ def test_a_browser_answer_with_a_broken_structure_is_502_and_hung_up(
         ),
         BROWSER_OFFER.replace("opus/48000/2", "opus/0/2"),
         BROWSER_OFFER.replace("opus/48000/2", "opus/48000/0"),
+        BROWSER_OFFER.replace("IN IP4 127.0.0.1", "IN IP4 not_a_host!", 1),
+        BROWSER_OFFER.replace("IN IP4 127.0.0.1", "IN IP6 127.0.0.1", 1),
+        BROWSER_OFFER.replace("a=mid:1", "a=mid:", 1).replace("BUNDLE 0 1", "BUNDLE 0"),
+        BROWSER_OFFER.replace("a=mid:1", "a=mid:1 2", 1).replace("BUNDLE 0 1", "BUNDLE 0"),
+        with_candidates(BROWSER_OFFER, "1 1 udp 2122260223 192.0.2.5 notaport typ host"),
+        with_candidates(BROWSER_OFFER, "1 1 udp 2122260223 192.0.2.5 70000 typ host"),
+        with_candidates(BROWSER_OFFER, "1 1 udp 2122260223 bad_host! 5000 typ host"),
+        with_candidates(BROWSER_OFFER, "1 1 udp 2122260223 192.0.2.5 5000 typ nonsense"),
+        with_candidates(BROWSER_OFFER, "1 0 udp 2122260223 192.0.2.5 5000 typ host"),
+        with_candidates(BROWSER_OFFER, "1 1 sctp 2122260223 192.0.2.5 5000 typ host"),
+        with_candidates(BROWSER_OFFER, "1 1 udp 9999999999 192.0.2.5 5000 typ host"),
+        with_candidates(
+            BROWSER_OFFER, "1 1 udp 1677729535 203.0.113.7 5000 typ srflx raddr 0.0.0.0"
+        ),
+        with_candidates(BROWSER_OFFER, "1 1 udp 2122260223 192.0.2.5 5000 typ host generation"),
+        with_candidates(BROWSER_OFFER, "1 1 udp 2122260223 224.0.0.1 5000 typ host"),
     ],
     ids=[
         "bad second t=",
@@ -845,6 +881,20 @@ def test_a_browser_answer_with_a_broken_structure_is_502_and_hung_up(
         "redundancy and comfort noise only",
         "clock rate of zero",
         "zero channels",
+        "origin address that isn't an address",
+        "IPv4 origin declared IP6",
+        "empty mid",
+        "mid with a space",
+        "candidate port that isn't a number",
+        "candidate port out of range",
+        "candidate host that isn't a host",
+        "candidate of an unknown type",
+        "candidate component zero",
+        "candidate over an unknown transport",
+        "candidate priority over 32 bits",
+        "candidate raddr without rport",
+        "candidate extension without a value",
+        "multicast candidate",
     ],
 )
 def test_a_structurally_broken_browser_offer_is_400_without_calling_openai(
@@ -869,8 +919,15 @@ def test_a_structurally_broken_browser_offer_is_400_without_calling_openai(
             "a=setup:passive",
             "a=recvonly",
         ),
+        with_candidates(BROWSER_OFFER, *GOOD_CANDIDATES),
+        BROWSER_OFFER.replace("IN IP4 127.0.0.1", "IN IP4 host.example.com", 1),
     ],
-    ids=["lines ended by LF", "valid session attributes overridden in every section"],
+    ids=[
+        "lines ended by LF",
+        "valid session attributes overridden in every section",
+        "well-formed candidates",
+        "origin given as a host name",
+    ],
 )
 def test_a_well_formed_browser_offer_variant_is_accepted(repo: FakeRepository, offer: str) -> None:
     def handler(request: httpx.Request) -> httpx.Response:

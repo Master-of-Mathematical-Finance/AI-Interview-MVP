@@ -213,7 +213,20 @@ _CALL_ID = re.compile(r"^/v1/realtime/calls/(rtc_[A-Za-z0-9_-]+)$")
 _NUMBER = re.compile(r"[0-9]{1,10}")
 _PORT = re.compile(r"[0-9]{1,5}")
 _PAYLOAD_TYPE = re.compile(r"[0-9]{1,3}")
-_ORIGIN = re.compile(r"o=\S+ [0-9]{1,20} [0-9]{1,20} IN IP[46] \S+")
+_ORIGIN = re.compile(r"o=\S+ [0-9]{1,20} [0-9]{1,20} IN (?P<family>IP[46]) (?P<address>\S+)")
+# A host name (RFC 1123), as an origin or an mDNS ICE candidate (`<uuid>.local`) gives one.
+_HOSTNAME = re.compile(
+    r"(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*"
+)
+# An identification tag (a=mid, a=group): an SDP token (RFC 5888, 8866).
+_TOKEN = re.compile(r"[!#$%&'*+\-.0-9A-Z^_`a-z{|}~]{1,32}")
+# An ICE candidate (RFC 8839 §5.1): foundation, component, transport, priority,
+# address, port, type, then name-value extensions (raddr/rport, generation, ...).
+_CANDIDATE = re.compile(
+    r"(?P<foundation>[A-Za-z0-9+/]{1,32}) (?P<component>[0-9]{1,3}) (?P<transport>[A-Za-z]{3})"
+    r" (?P<priority>[0-9]{1,10}) (?P<address>\S+) (?P<port>[0-9]{1,5})"
+    r" typ (?:host|srflx|prflx|relay)(?P<extensions>(?: [!-~]+ [!-~]+)*)"
+)
 _TIMING = re.compile(r"t=[0-9]{1,20} [0-9]{1,20}")
 _CONNECTION = re.compile(r"c=IN (?P<family>IP[46]) (?P<address>\S+)")
 _LINE = re.compile(r"[a-z]=.*")
@@ -351,6 +364,46 @@ def _valid_connection(line: str) -> bool:
     return f"IP{address.version}" == match["family"] and not address.is_multicast
 
 
+def _valid_address(address: str, family: str | None = None) -> bool:
+    """A unicast IP address (of `family`, if given) or a host name."""
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return _HOSTNAME.fullmatch(address) is not None and not address.replace(".", "").isdigit()
+    return (family is None or f"IP{ip.version}" == family) and not ip.is_multicast
+
+
+def _valid_origin(line: str) -> bool:
+    match = _ORIGIN.fullmatch(line)
+    return match is not None and _valid_address(match["address"], match["family"])
+
+
+def _valid_port(value: str | None, *, zero: bool = False) -> bool:
+    return _matches(_PORT, value) and (0 if zero else 1) <= int(value or 0) <= 65535
+
+
+def _valid_candidate(value: str) -> bool:
+    """An `a=candidate` value (RFC 8839): every field well formed, so the peer
+    parses the same candidate. Port 0 or 9 appears on TCP candidates."""
+    match = _CANDIDATE.fullmatch(value)
+    if not match:
+        return False
+    fields = match["extensions"].split()
+    names, values = fields[0::2], fields[1::2]
+    extensions = dict(zip(names, values, strict=True))
+    return (
+        1 <= int(match["component"]) <= 256
+        and match["transport"].upper() in ("UDP", "TCP")
+        and int(match["priority"]) <= 2**32 - 1
+        and _valid_address(match["address"])
+        and _valid_port(match["port"], zero=True)
+        and len(extensions) == len(names)
+        and ("raddr" not in extensions or _valid_address(extensions["raddr"]))
+        and ("rport" not in extensions or _valid_port(extensions["rport"], zero=True))
+        and ("raddr" in extensions) == ("rport" in extensions)
+    )
+
+
 def _check_order(lines: list[str], order: str, once: set[str], part: str) -> None:
     """Every line is `<type>=<value>`, types come in RFC order, singletons once."""
     seen: set[str] = set()
@@ -371,7 +424,7 @@ def _bundle(session: list[str]) -> tuple[str, ...] | None:
     groups = [line.split()[1:] for line in session if line.startswith("a=group:BUNDLE")]
     _require(len(groups) <= 1, "More than one BUNDLE group")
     _require(
-        not groups or _distinct(groups[0]),
+        not groups or (_distinct(groups[0]) and all(_TOKEN.fullmatch(mid) for mid in groups[0])),
         "A BUNDLE group must name its media",
     )
     return tuple(groups[0]) if groups else None
@@ -461,8 +514,18 @@ def _check_section(session: list[str], section: list[str]) -> MediaSection:
     )
     setup = _attribute("setup", section, session, valid=lambda v: v in _SETUP_ROLES)
     _require(setup is not None, "Missing or bad a=setup (the DTLS role)")
+    # Candidates are optional (an offer made before ICE gathering has none), but
+    # each one given must be well formed.
+    _require(
+        all(
+            _valid_candidate(c)
+            for c in _attributes("candidate", section) + _attributes("candidate", session)
+        ),
+        "Bad a=candidate",
+    )
+    mid = _attribute("mid", section, valid=lambda v: _TOKEN.fullmatch(v) is not None)
     assert setup is not None
-    return MediaSection(kind, int(port), formats, _attribute("mid", section), setup, codecs)
+    return MediaSection(kind, int(port), formats, mid, setup, codecs)
 
 
 def check_sdp(sdp: str) -> list[MediaSection]:
@@ -484,7 +547,7 @@ def check_sdp(sdp: str) -> list[MediaSection]:
     for section in media:
         _check_order(section, _MEDIA_ORDER, _MEDIA_ONCE, "media section")
     origins = [line for line in session if line.startswith("o=")]
-    _require(len(origins) == 1 and _ORIGIN.fullmatch(origins[0]) is not None, "Bad o= line")
+    _require(len(origins) == 1 and _valid_origin(origins[0]), "Bad o= line")
     _require(any(line.startswith("s=") for line in session), "Missing s= line")
     timings = [line for line in session if line.startswith("t=")]
     _require(
