@@ -14,13 +14,13 @@ const router = { push: vi.fn(), replace: vi.fn() };
 vi.mock("next/navigation", () => ({ useRouter: () => router }));
 
 async function renderVoiceCall({ api = fakeInterviewApi(), voice = new FakeVoice(), speaker = fakeSpeaker() } = {}) {
-  render(
+  const { unmount } = render(
     <ToastProvider>
       <InterviewCall sessionId="s1" voice="cedar" api={api} speaker={speaker} recognition={null} voiceSession={voice.factory} />
     </ToastProvider>,
   );
   await screen.findByRole("region", { name: "Mock interview" });
-  return { api, voice, speaker };
+  return { api, voice, speaker, unmount };
 }
 
 /** Connected: the app has told the agent the candidate is ready. */
@@ -507,6 +507,109 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     await userEvent.click(screen.getByRole("button", { name: /End interview/ })); // without submitting
     await waitFor(() => expect(api.complete).toHaveBeenCalledWith("s1"));
     expect(router.replace).not.toHaveBeenCalled();
+  });
+
+  it("ending right after a drop saves and scores speech that was still being transcribed", async () => {
+    const { api, voice } = await connected();
+    act(() => {
+      const id = voice.candidateStarts();
+      voice.heard(id, "I would hedge with"); // an interim delta, never a final transcript
+    });
+    act(() => voice.events.disconnected?.());
+    await screen.findByText(/Switched to read-aloud mode/);
+    expect(screen.getByRole("textbox", { name: "Your answer" })).toHaveValue("I would hedge with");
+
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ })); // without submitting
+    await waitFor(() => expect(api.complete).toHaveBeenCalledWith("s1"));
+    expect(router.replace).not.toHaveBeenCalled();
+    const saved = await api.turns("s1");
+    expect(answersFromTurns(saved, CALL_QUESTIONS)).toEqual({ q1: "I would hedge with" });
+  });
+
+  it("ending after a drop doesn't save unsent typed text as an answer", async () => {
+    const { api, voice } = await connected();
+    act(() => {
+      const id = voice.candidateStarts();
+      voice.heard(id, "I would hedge with");
+    });
+    act(() => voice.events.disconnected?.());
+    const box = await screen.findByRole("textbox", { name: "Your answer" });
+    await userEvent.type(box, " options, typed but not sent");
+
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    await waitFor(() => expect(api.complete).toHaveBeenCalledWith("s1"));
+    const saved = await api.turns("s1");
+    expect(answersFromTurns(saved, CALL_QUESTIONS)).toEqual({ q1: "I would hedge with" });
+  });
+
+  it("leaving the page during the goodbye doesn't end or score the interview later", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { api, voice, unmount } = await connected();
+      act(() => voice.candidateSays("My answer."));
+      await act(async () => {
+        await voice.handlers.endInterview();
+      });
+      expect(screen.getByText("Wrapping up…")).toBeInTheDocument();
+      unmount();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20_000); // past the goodbye's fallback timer
+      });
+      expect(api.complete).not.toHaveBeenCalled();
+      expect(router.replace).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("leaving the page while the final save is pending doesn't score the interview", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const api = fakeInterviewApi();
+    const save = api.saveTurns;
+    api.saveTurns = vi.fn(async (id: string, turns: TurnIn[]) => {
+      await gate;
+      return save(id, turns);
+    });
+    const { voice, unmount } = await connected({ api });
+    act(() => voice.candidateSays("My answer."));
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    await waitFor(() => expect(api.saveTurns).toHaveBeenCalled());
+    unmount();
+    await act(async () => release());
+    await waitFor(() => expect((api.saveTurns as ReturnType<typeof vi.fn>).mock.results.length).toBeGreaterThan(0));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    expect(api.complete).not.toHaveBeenCalled();
+    expect(router.replace).not.toHaveBeenCalled();
+    // What was said is still saved.
+    expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "My answer." });
+  });
+
+  it("a transcript that lands after the save timeout for a question already left is saved then", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { api, voice } = await connected();
+      let id = "";
+      act(() => {
+        id = voice.candidateStarts(); // not transcribed yet
+      });
+      await act(async () => {
+        await voice.handlers.nextQuestion("answered");
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000); // the departed question's save gives up waiting
+      });
+      expect(savedCandidate(api, "Words that arrive late.")).toBe(-1);
+
+      act(() => voice.transcribed(id, "Words that arrive late."));
+      await waitFor(() => expect(savedCandidate(api, "Words that arrive late.")).toBeGreaterThan(-1));
+      expect(api.complete).not.toHaveBeenCalled(); // without ending
+      expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "Words that arrive late." });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("a drop during the goodbye scores the interview instead of reopening it", async () => {

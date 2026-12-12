@@ -45,6 +45,12 @@ export interface Handoff {
   reason: string;
   /** What the candidate had said (or typed and not sent) for the current question, to carry on from. */
   draft: string;
+  /**
+   * Speech on the current question that was still being transcribed when the
+   * call dropped. It counts as the start of the answer but isn't saved: the
+   * read-aloud call saves it if the candidate ends without sending an answer.
+   */
+  spoken: string;
   /** Saving what was said; resolves `false` if some of it couldn't be saved. */
   saved: Promise<boolean>;
 }
@@ -127,6 +133,14 @@ export function VoiceCallScreen({
     played: boolean;
   } | null>(null);
   const saves = useRef(new Set<Promise<void>>());
+  // Questions left with a line still awaiting its transcript after their save:
+  // saved again when it lands.
+  const late = useRef(new Set<number>());
+  // The screen was unmounted (or hidden): nothing may end the interview from it.
+  const disposed = useRef(false);
+  // The result of an interview that ended while the screen was hidden, handed on
+  // if it is shown again.
+  const heldResult = useRef<CallResult | null>(null);
   const saveQueue = useRef<Promise<unknown>>(Promise.resolve());
   // Bumped whenever the screen changes question; a tool call from a response that
   // began before the latest move is stale (`responseMoves` notes each response's).
@@ -164,7 +178,9 @@ export function VoiceCallScreen({
     const p = log
       .settled(question)
       .then(() => save(question))
-      .then(() => undefined)
+      .then(() => {
+        if (log.hasPending(question)) late.current.add(question);
+      })
       .finally(() => saves.current.delete(p));
     saves.current.add(p);
   };
@@ -201,7 +217,14 @@ export function VoiceCallScreen({
       const text = log.candidateText(i);
       if (text) answers[q.id] = text;
     });
-    onFinish({ answers, seconds: (Date.now() - startedAt.current) / 1000 });
+    const result = { answers, seconds: (Date.now() - startedAt.current) / 1000 };
+    // Left the page meanwhile: what was said is saved, but scoring (and leaving
+    // for the summary) waits until the screen is shown again, if it ever is.
+    if (disposed.current) {
+      heldResult.current = result;
+      return;
+    }
+    onFinish(result);
   };
 
   /** The interview is over: let the interviewer say goodbye, then end. */
@@ -226,7 +249,7 @@ export function VoiceCallScreen({
 
   /** The voice call couldn't start or dropped: hand over to the read-aloud call. */
   const fallback = (reason: string) => {
-    if (ended.current) return;
+    if (ended.current || disposed.current) return;
     // The goodbye was under way: the interview is over, so score it.
     if (closing.current) {
       void finish({ drain: false });
@@ -240,17 +263,17 @@ export function VoiceCallScreen({
     // only after the candidate left it, and the current one (so ending right
     // away still scores it). What was said on the current question also carries
     // over as the draft below, so it can be edited; a submitted edit replaces it.
+    // Speech still being transcribed on the current question counts too.
+    const spoken = log.interimText(state.current);
     const answers = state.answers.map((a, i) => {
-      const text = log.candidateText(i);
+      const text = [log.candidateText(i), i === state.current ? spoken : ""].filter(Boolean).join(" ");
       if (a) return { ...a, text: text || a.text };
       return text ? { text, typed: false } : a;
     });
     // Everything on screen for the current question carries over: what was
     // transcribed, what was still being transcribed, and what was typed but not sent.
-    const draft = [log.candidateText(state.current), log.interimText(state.current), typed[state.current]?.trim()]
-      .filter(Boolean)
-      .join(" ");
-    onFallback({ state: { ...state, answers }, startedAt: startedAt.current, reason, draft, saved: flush() });
+    const draft = [log.candidateText(state.current), spoken, typed[state.current]?.trim()].filter(Boolean).join(" ");
+    onFallback({ state: { ...state, answers }, startedAt: startedAt.current, reason, draft, spoken, saved: flush() });
   };
 
   /** Moves the screen to a question and records that it was asked. */
@@ -298,12 +321,22 @@ export function VoiceCallScreen({
   const handlersRef = useRef(handlers);
   const eventsRef = useRef<Partial<VoiceEvents>>({});
   const fallbackRef = useRef(fallback);
+  const finishRef = useRef(finish);
+  const onFinishRef = useRef(onFinish);
   useEffect(() => {
     handlersRef.current = handlers;
     fallbackRef.current = fallback;
+    finishRef.current = finish;
+    onFinishRef.current = onFinish;
     eventsRef.current = {
       history(items) {
         log.observe(items, callRef.current.current);
+        // A question left before its last transcript landed: save it now.
+        for (const question of late.current) {
+          if (log.hasPending(question)) continue;
+          late.current.delete(question);
+          saveLater(question);
+        }
         rerender();
         checkClosed();
       },
@@ -347,7 +380,23 @@ export function VoiceCallScreen({
   // Connect once (and again if the page is shown again after being hidden).
   useEffect(() => {
     let cancelled = false;
-    ended.current = false;
+    disposed.current = false;
+    // Shown again after the interview ended (or began to) while hidden: carry
+    // that on instead of reconnecting.
+    if (ended.current) {
+      const held = heldResult.current;
+      heldResult.current = null;
+      if (held) onFinishRef.current(held);
+      return () => {
+        disposed.current = true;
+      };
+    }
+    if (closing.current) {
+      void finishRef.current({ drain: false });
+      return () => {
+        disposed.current = true;
+      };
+    }
     if (!startedAt.current) startedAt.current = Date.now();
     document.body.classList.add("in-call");
     const tick = setInterval(() => setElapsed((Date.now() - startedAt.current) / 1000), 500);
@@ -400,7 +449,10 @@ export function VoiceCallScreen({
     });
     return () => {
       cancelled = true;
+      disposed.current = true;
       connected.current = false;
+      // The goodbye's fallback timer must not end the interview from a page that's gone.
+      if (closing.current) clearTimeout(closing.current.timer);
       clearTimeout(deadline);
       clearInterval(tick);
       document.body.classList.remove("in-call");

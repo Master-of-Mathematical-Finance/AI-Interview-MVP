@@ -87,6 +87,7 @@ export function CallScreen({
   initial,
   startedAt: callStart,
   draft,
+  spoken: carriedSpeech,
   pending,
 }: {
   session: InterviewSession;
@@ -102,6 +103,8 @@ export function CallScreen({
   startedAt?: number;
   /** What the candidate had already said to the current question in the voice call. */
   draft?: string;
+  /** Speech on that question the voice call couldn't save (still being transcribed when it dropped). */
+  spoken?: string;
   /** The voice call's saves still in flight; scoring waits for them. Resolves `false` if some failed. */
   pending?: Promise<boolean>;
 }) {
@@ -120,6 +123,8 @@ export function CallScreen({
   const audioCache = useRef(new Map<string, Blob>());
   const startedAt = useRef(0);
   const finishing = useRef(false);
+  // Carried-over speech not yet saved; a submitted answer to its question replaces it.
+  const carried = useRef(carriedSpeech ? { question: initial?.current ?? 0, text: carriedSpeech } : null);
 
   const switchToTyping = useCallback(() => {
     typedRef.current = true;
@@ -197,7 +202,21 @@ export function CallScreen({
     token.current++;
     speaker.stop();
     await dictationRef.current.stop();
-    if (pending && !(await pending)) toast("Some of your answers couldn't be saved.", "error");
+    let saved = !pending || (await pending);
+    // Speech carried over from the voice call and never sent: save it, after
+    // the voice call's own saves, so the transcript holds the answer that's scored.
+    const speech = carried.current;
+    if (speech) {
+      try {
+        await api.saveTurns(session.id, [
+          { speaker: "candidate", content: speech.text, question_id: questions[speech.question].id },
+        ]);
+        carried.current = null;
+      } catch {
+        saved = false;
+      }
+    }
+    if (!saved) toast("Some of your answers couldn't be saved.", "error");
     const answers: Record<string, string> = {};
     state.answers.forEach((a, i) => {
       if (a) answers[questions[i].id] = a.text;
@@ -244,6 +263,7 @@ export function CallScreen({
       return;
     }
     setSaving(false);
+    if (carried.current?.question === call.current) carried.current = null;
     await advance(submitAnswer(call, { text, typed }));
   };
 
@@ -440,6 +460,7 @@ export function InterviewCall({
     initial?: CallState;
     startedAt?: number;
     draft?: string;
+    spoken?: string;
     pending?: Promise<boolean>;
   } | null>(null);
   const agent = useMemo(
@@ -516,9 +537,9 @@ export function InterviewCall({
           api={api}
           connect={agent}
           onFinish={onFinish}
-          onFallback={({ state, startedAt, reason, draft, saved }) => {
+          onFallback={({ state, startedAt, reason, draft, spoken, saved }) => {
             toast(`${reason} Switched to read-aloud mode.`, "error");
-            setClassic({ initial: state, startedAt, draft, pending: saved });
+            setClassic({ initial: state, startedAt, draft, spoken, pending: saved });
           }}
         />
       </div>
@@ -531,6 +552,7 @@ export function InterviewCall({
           initial={classic?.initial}
           startedAt={classic?.startedAt}
           draft={classic?.draft}
+          spoken={classic?.spoken}
           pending={classic?.pending}
           session={session}
           label={label}
