@@ -52,6 +52,7 @@ TEASER = Question(
     title="The 100 lockers",
     hint="Count divisors.",
     solution="<p>Perfect squares.</p>",
+    follow_ups=["Which lockers have been toggled exactly twice?"],
 )
 
 
@@ -123,6 +124,14 @@ def test_brain_teasers_show_title_hint_and_solution(client: TestClient) -> None:
     assert teaser["title"] == "The 100 lockers"
     assert teaser["hint"] == "Count divisors."
     assert teaser["solution"] == "<p>Perfect squares.</p>"
+
+
+def test_questions_carry_follow_ups_defaulting_to_empty(client: TestClient) -> None:
+    teaser = client.get("/api/v1/questions", params={"source": "brainteaser"}).json()[0]
+    mock = client.get("/api/v1/questions", params={"source": "mock"}).json()[0]
+
+    assert teaser["follow_ups"] == ["Which lockers have been toggled exactly twice?"]
+    assert mock["follow_ups"] == []
 
 
 def test_tracks_skip_empty_ones_in_position_order_with_counts(client: TestClient) -> None:

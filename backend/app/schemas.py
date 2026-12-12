@@ -54,6 +54,8 @@ class Question(BaseModel):
     title: str | None = None
     hint: str | None = None
     solution: str | None = None
+    # Questions an interviewer is likely to ask next (brain teasers for now).
+    follow_ups: list[str] = []
 
 
 class CatalogSummary(BaseModel):
