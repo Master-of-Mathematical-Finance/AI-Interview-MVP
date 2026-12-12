@@ -1,0 +1,421 @@
+[
+  {
+    "id": "lockers",
+    "title": "The 100 lockers",
+    "difficulty": "easy",
+    "prompt": "There are 100 closed lockers. Student 1 toggles every locker, student 2 toggles every 2nd locker, student 3 every 3rd, and so on up to student 100. Which lockers are open at the end?",
+    "hint": "How many times is locker n toggled?",
+    "solution": "<p>Locker $n$ is toggled once for each divisor of $n$. Divisors come in pairs $(d, n/d)$, except when $d = n/d$, i.e. when $n$ is a perfect square.</p>\n        <p>So only perfect squares have an odd number of divisors and end up open: <strong>1, 4, 9, …, 100 — ten lockers</strong>.</p>",
+    "spoken": null,
+    "followUps": [
+      "Which lockers have been toggled exactly twice?"
+    ],
+    "keyPoints": [
+      "Links toggles to divisors",
+      "Divisors come in pairs",
+      "Perfect squares stay open",
+      "Answer: 10 lockers"
+    ]
+  },
+  {
+    "id": "bt-burning-ropes",
+    "title": "Timing 45 minutes with two ropes",
+    "difficulty": "easy",
+    "prompt": "You have two ropes. Each takes exactly 60 minutes to burn, but they burn unevenly, so half a rope does not take 30 minutes. How do you measure exactly 45 minutes?",
+    "hint": "What happens if you light a rope at both ends?",
+    "solution": "<p>Lighting a rope at both ends burns it in 30 minutes, whatever the unevenness.</p>\n        <p>Light rope A at both ends and rope B at one end. When A finishes, 30 minutes have passed and B has 30 minutes left. Now light the other end of B: it burns out in 15 more minutes. <strong>Total: 45 minutes.</strong></p>",
+    "spoken": null,
+    "followUps": [
+      "How many distinct times can you measure with three ropes?"
+    ],
+    "keyPoints": [
+      "Lights a rope at both ends",
+      "Gets 30 minutes from the first rope",
+      "Lights the second end of the other rope"
+    ]
+  },
+  {
+    "id": "bt-coin-weighing",
+    "title": "Find the fake coin in three weighings",
+    "difficulty": "medium",
+    "prompt": "You have 9 coins. One is fake and lighter than the others. With a balance scale, what is the fewest weighings that always finds the fake? Then: with 12 coins, where the fake may be heavier or lighter, can you do it in 3?",
+    "hint": "Each weighing has three outcomes, not two.",
+    "solution": "<p><strong>9 coins: 2 weighings.</strong> Split into three groups of 3 and weigh two groups. The lighter side, or the group left off if they balance, holds the fake. Repeat with 1 vs 1 from that group.</p>\n        <p>In general $k$ weighings separate $3^k$ coins when you know the fake is lighter. <strong>12 coins, heavier or lighter: yes, 3 weighings.</strong> There are 24 possibilities and $3^3 = 27 \\ge 24$; start with 4 vs 4 and track which coins are \"possibly heavy\" or \"possibly light\".</p>",
+    "spoken": null,
+    "followUps": [
+      "What is the largest number of coins you can handle in 3 weighings if the fake may be heavy or light?"
+    ],
+    "keyPoints": [
+      "Uses three outcomes per weighing",
+      "States the 3^k bound",
+      "Gets 2 weighings for 9 coins"
+    ]
+  },
+  {
+    "id": "bt-pirates",
+    "title": "Five pirates split 100 gold coins",
+    "difficulty": "hard",
+    "prompt": "Five perfectly rational pirates, ranked 1 (most senior) to 5, split 100 coins. The most senior pirate proposes a split and everyone votes. With at least half the votes the split stands; otherwise the proposer is thrown overboard and the next pirate proposes. Pirates value their life first, then gold, then seeing others thrown overboard. What does pirate 1 propose?",
+    "hint": "Solve it backwards, starting with only two pirates left.",
+    "solution": "<p>Work backwards. With pirates 4 and 5 left, 4 keeps all 100 (his own vote is half). With 3, 4, 5: pirate 3 offers 1 coin to 5, who would get nothing otherwise: (99, 0, 1).</p>\n        <p>With 2–5: pirate 2 needs one more vote and buys pirate 4 with 1 coin: (99, 0, 1, 0). With all five: pirate 1 needs two more votes and buys pirates 3 and 5 with 1 coin each.</p>\n        <p><strong>Pirate 1 proposes (98, 0, 1, 0, 1).</strong></p>",
+    "spoken": null,
+    "followUps": [
+      "What changes if a split needs a strict majority?"
+    ],
+    "keyPoints": [
+      "Uses backward induction",
+      "Buys votes with one coin each",
+      "Reaches 98, 0, 1, 0, 1"
+    ]
+  },
+  {
+    "id": "bt-clock-angle",
+    "title": "Angle between clock hands at 3:15",
+    "difficulty": "easy",
+    "prompt": "What is the angle between the hour and minute hands of a clock at 3:15? How many times a day do the hands overlap?",
+    "hint": "The hour hand moves too: half a degree per minute.",
+    "solution": "<p>The minute hand is at $90^\\circ$. The hour hand starts at $90^\\circ$ at 3:00 and moves $0.5^\\circ$ per minute, so it is at $97.5^\\circ$. <strong>The angle is $7.5^\\circ$.</strong></p>\n        <p>The minute hand gains $5.5^\\circ$ per minute, so it laps the hour hand every $720/11$ minutes: <strong>22 overlaps a day</strong>, not 24.</p>",
+    "spoken": null,
+    "followUps": [
+      "At what exact time after 3:00 do the hands first overlap?"
+    ],
+    "keyPoints": [
+      "Accounts for the moving hour hand",
+      "Gets 7.5 degrees",
+      "Gets 22 overlaps"
+    ]
+  },
+  {
+    "id": "bt-two-eggs",
+    "title": "Two eggs and a 100-floor building",
+    "difficulty": "medium",
+    "prompt": "You have two identical eggs and a 100-floor building. An egg breaks if dropped from floor $F$ or higher. What is the fewest drops that always finds $F$ in the worst case?",
+    "hint": "If the first egg breaks, the second must search floor by floor. Make every first-egg step \"cost\" the same.",
+    "solution": "<p>If the first drop is from floor $k$ and it breaks, the second egg needs up to $k-1$ more drops. So the gaps between first-egg drops should shrink by one each time: $k, k-1, k-2, \\dots$</p>\n        <p>We need $k + (k-1) + \\dots + 1 = k(k+1)/2 \\ge 100$, so $k = 14$. Drop from floors 14, 27, 39, 50, … <strong>Answer: 14 drops.</strong></p>",
+    "spoken": null,
+    "followUps": [
+      "How does the answer change with three eggs?"
+    ],
+    "keyPoints": [
+      "Second egg searches linearly",
+      "Shrinking steps / triangular numbers",
+      "Gets 14"
+    ]
+  },
+  {
+    "id": "bt-bridge-torch",
+    "title": "Four people cross a bridge at night",
+    "difficulty": "medium",
+    "prompt": "Four people must cross a bridge at night with one torch. At most two cross at a time, walking at the slower person’s pace, and the torch must be carried on every crossing. They take 1, 2, 5 and 10 minutes. What is the fastest total time?",
+    "hint": "Send the two slowest across together.",
+    "solution": "<p>1 and 2 cross (2). 1 returns (1). 5 and 10 cross (10). 2 returns (2). 1 and 2 cross (2).</p>\n        <p><strong>Total: 17 minutes.</strong> The naive plan of having 1 escort everyone takes 19.</p>",
+    "spoken": null,
+    "followUps": [
+      "When is escorting everyone with the fastest person actually optimal?"
+    ],
+    "keyPoints": [
+      "Slowest two cross together",
+      "Gets 17 minutes"
+    ]
+  },
+  {
+    "id": "bt-hundred-prisoners-hats",
+    "title": "Prisoners in a line with hats",
+    "difficulty": "hard",
+    "prompt": "100 prisoners stand in a line, each wearing a red or blue hat. Each sees every hat in front of them but not their own or those behind. Starting at the back, each says \"red\" or \"blue\" aloud; those who name their own hat colour go free. They may agree a strategy beforehand. How many can they guarantee to save?",
+    "hint": "The first speaker can pass on one bit of information.",
+    "solution": "<p>The last prisoner says \"red\" if they see an odd number of red hats, otherwise \"blue\". They have a 50% chance.</p>\n        <p>Every later prisoner knows the parity, sees the hats in front and has heard the hats behind, so they can work out their own colour. <strong>99 are guaranteed to go free.</strong></p>",
+    "spoken": null,
+    "followUps": [
+      "How does this generalise to three hat colours?"
+    ],
+    "keyPoints": [
+      "Uses parity",
+      "First speaker signals, others deduce",
+      "Saves 99"
+    ]
+  },
+  {
+    "id": "bt-handshakes",
+    "title": "Handshakes at a party",
+    "difficulty": "easy",
+    "prompt": "At a party, everyone shakes hands with everyone else exactly once. There are 66 handshakes. How many people are at the party?",
+    "hint": "Count pairs.",
+    "solution": "<p>Each handshake is a pair of people, so $\\binom{n}{2} = n(n-1)/2 = 66$, giving $n(n-1) = 132$. <strong>$n = 12$ people.</strong></p>",
+    "spoken": null,
+    "followUps": [
+      "Show that some two people at any party shook the same number of hands."
+    ],
+    "keyPoints": [
+      "Counts pairs: n(n-1)/2",
+      "Gets 12"
+    ]
+  },
+  {
+    "id": "bt-wait-for-six",
+    "title": "Rolling until you see a 6",
+    "difficulty": "easy",
+    "prompt": "You roll a fair six-sided die until a 6 comes up. On average, how many rolls does it take?",
+    "hint": "Each roll is a success with probability 1/6. Or write an equation for the expected value.",
+    "solution": "<p>Let $E$ be the expected number of rolls. The first roll is a 6 with probability $1/6$; otherwise you are back where you started, one roll down:</p>\n        <p>$$E = 1 + \\tfrac{5}{6}E \\;\\Rightarrow\\; E = 6.$$</p>\n        <p>This is the mean of a geometric distribution, $1/p$. <strong>6 rolls.</strong></p>",
+    "spoken": null,
+    "followUps": [
+      "How many rolls on average until you have seen all six faces?"
+    ],
+    "keyPoints": [
+      "Sets up E = 1 + (5/6)E or uses 1/p",
+      "Gets 6"
+    ]
+  },
+  {
+    "id": "bt-two-heads-in-a-row",
+    "title": "Flipping until two heads in a row",
+    "difficulty": "medium",
+    "prompt": "You flip a fair coin until you get two heads in a row. What is the expected number of flips?",
+    "hint": "Condition on how the first one or two flips go.",
+    "solution": "<p>Let $E$ be the expected number of flips from the start.</p>\n        <ul><li>First flip tails (prob $1/2$): you have used 1 flip and start over.</li>\n        <li>Heads then tails (prob $1/4$): 2 flips used, start over.</li>\n        <li>Heads then heads (prob $1/4$): done in 2 flips.</li></ul>\n        <p>$$E = \\tfrac12(1+E) + \\tfrac14(2+E) + \\tfrac14\\cdot 2 \\;\\Rightarrow\\; \\tfrac14E = \\tfrac32 \\;\\Rightarrow\\; E = 6.$$</p>\n        <p><strong>6 flips.</strong> (Waiting for heads then tails takes only 4. Ask why they differ.)</p>",
+    "spoken": null,
+    "followUps": [
+      "What about three heads in a row?",
+      "Why is HT faster on average than HH?"
+    ],
+    "keyPoints": [
+      "Conditions on the first flips",
+      "Gets 6"
+    ]
+  },
+  {
+    "id": "bt-reroll-die",
+    "title": "Roll a die, with one chance to reroll",
+    "difficulty": "medium",
+    "prompt": "You roll a die and are paid the number showing, in dollars. After seeing the first roll you may roll once more, but then you must take the second result. What is the game worth with the best strategy?",
+    "hint": "Work backwards. What is the second roll worth on average?",
+    "solution": "<p>The second roll is worth $3.5$ on average. So keep the first roll if it beats $3.5$ (a 4, 5 or 6) and reroll otherwise.</p>\n        <p>$$\\tfrac36\\cdot\\tfrac{4+5+6}{3} + \\tfrac36\\cdot 3.5 = 2.5 + 1.75 = 4.25.$$</p>\n        <p><strong>The game is worth 4.25 dollars.</strong></p>",
+    "spoken": null,
+    "followUps": [
+      "What if you get two rerolls?",
+      "How much would you pay to play?"
+    ],
+    "keyPoints": [
+      "Works backwards from the last roll (3.5)",
+      "Keeps 4, 5 or 6",
+      "Gets 4.25"
+    ]
+  },
+  {
+    "id": "bt-monty-hall",
+    "title": "The Monty Hall problem",
+    "difficulty": "easy",
+    "prompt": "There are three doors: a car is behind one and goats are behind the other two. You pick a door. The host, who knows where the car is, opens another door to show a goat, then offers to let you switch. Should you?",
+    "hint": "What is the chance your first pick was right?",
+    "solution": "<p>Your first pick is right with probability $1/3$, and the host's action doesn't change that. The remaining $2/3$ now sits on the one other closed door.</p>\n        <p><strong>Switch: you win with probability 2/3</strong> instead of 1/3.</p>",
+    "spoken": null,
+    "followUps": [
+      "What if the host opened a door at random and it happened to show a goat?",
+      "What about 100 doors with 98 opened?"
+    ],
+    "keyPoints": [
+      "First pick wins 1/3 of the time",
+      "Switch wins 2/3",
+      "Uses that the host knows"
+    ]
+  },
+  {
+    "id": "bt-two-children",
+    "title": "Two children, at least one a boy",
+    "difficulty": "medium",
+    "prompt": "A family has two children. You learn that at least one of them is a boy. What is the probability that both are boys?",
+    "hint": "List the equally likely families.",
+    "solution": "<p>The equally likely families are BB, BG, GB, GG. \"At least one boy\" rules out GG, leaving three, of which one is BB.</p>\n        <p><strong>1/3.</strong> (If instead you are told the <em>older</em> child is a boy, the answer is 1/2.)</p>",
+    "spoken": null,
+    "followUps": [
+      "What if you meet one of the children at random and it is a boy?"
+    ],
+    "keyPoints": [
+      "Lists BB, BG, GB, GG",
+      "Gets 1/3"
+    ]
+  },
+  {
+    "id": "bt-ants-triangle",
+    "title": "Three ants on a triangle",
+    "difficulty": "easy",
+    "prompt": "Three ants sit on the corners of a triangle. Each picks a direction at random and walks along an edge. What is the probability that no two ants collide?",
+    "hint": "When do they avoid each other?",
+    "solution": "<p>There are $2^3 = 8$ equally likely choices. The ants only avoid each other if all walk clockwise or all walk anticlockwise: 2 cases.</p>\n        <p><strong>2/8 = 1/4.</strong> With $n$ ants on an $n$-gon it is $2/2^n$.</p>",
+    "spoken": null,
+    "followUps": [
+      "What about n ants on an n-sided polygon?"
+    ],
+    "keyPoints": [
+      "Counts 8 outcomes",
+      "All same direction",
+      "Gets 1/4"
+    ]
+  },
+  {
+    "id": "bt-broken-stick",
+    "title": "Breaking a stick into a triangle",
+    "difficulty": "hard",
+    "prompt": "You break a stick at two points chosen uniformly at random. What is the probability that the three pieces can form a triangle?",
+    "hint": "A triangle needs every piece to be shorter than half the stick.",
+    "solution": "<p>Take the stick as $[0,1]$ and the break points as $x, y$ uniform on the unit square. The pieces form a triangle exactly when no piece is longer than $1/2$.</p>\n        <p>For $x &lt; y$ that means $x &lt; \\tfrac12$, $y &gt; \\tfrac12$ and $y - x &lt; \\tfrac12$: a triangle of area $1/8$. The case $y &lt; x$ gives another $1/8$.</p>\n        <p><strong>1/4.</strong></p>",
+    "spoken": null,
+    "followUps": [
+      "What if you break the stick once, then break the longer piece at random?"
+    ],
+    "keyPoints": [
+      "Each piece under half",
+      "Uses the unit square",
+      "Gets 1/4"
+    ]
+  },
+  {
+    "id": "bt-birthday",
+    "title": "The birthday problem",
+    "difficulty": "easy",
+    "prompt": "How many people do you need in a room for the chance that two share a birthday to be more than 50%?",
+    "hint": "Work out the chance that everyone has a different birthday.",
+    "solution": "<p>The chance all $n$ birthdays differ is $\\prod_{k=0}^{n-1}\\frac{365-k}{365} \\approx e^{-n(n-1)/730}$.</p>\n        <p>This drops below $1/2$ when $n(n-1)/730 &gt; \\ln 2$, i.e. $n(n-1) &gt; 506$. <strong>23 people</strong> (about 50.7%).</p>",
+    "spoken": null,
+    "followUps": [
+      "How many people until someone shares your birthday?"
+    ],
+    "keyPoints": [
+      "Uses the complement (all different)",
+      "Gets 23"
+    ]
+  },
+  {
+    "id": "bt-coupon-die",
+    "title": "Rolling until you see every face",
+    "difficulty": "medium",
+    "prompt": "You roll a fair die until each of the six faces has appeared at least once. What is the expected number of rolls?",
+    "hint": "Split the wait into stages: the wait for a new face when you have seen k faces.",
+    "solution": "<p>With $k$ faces seen, a new face comes up with probability $(6-k)/6$, so that stage takes $6/(6-k)$ rolls on average.</p>\n        <p>$$E = \\tfrac66 + \\tfrac65 + \\tfrac64 + \\tfrac63 + \\tfrac62 + \\tfrac61 = 6\\left(1 + \\tfrac12 + \\cdots + \\tfrac16\\right) = 14.7.$$</p>\n        <p><strong>14.7 rolls.</strong> This is the coupon collector problem.</p>",
+    "spoken": null,
+    "followUps": [
+      "Roughly how does this grow for an n-sided die?"
+    ],
+    "keyPoints": [
+      "Splits into geometric stages",
+      "Harmonic sum",
+      "Gets 14.7"
+    ]
+  },
+  {
+    "id": "bt-trailing-zeros",
+    "title": "Zeros at the end of 100!",
+    "difficulty": "easy",
+    "prompt": "How many zeros are at the end of 100 factorial (100 × 99 × … × 1)?",
+    "hint": "Each trailing zero needs a factor of 10 = 2 × 5. Which factor is scarcer?",
+    "solution": "<p>There are far more 2s than 5s, so count factors of 5: $\\lfloor 100/5 \\rfloor + \\lfloor 100/25 \\rfloor = 20 + 4$.</p>\n        <p><strong>24 zeros.</strong></p>",
+    "spoken": null,
+    "followUps": [
+      "How many trailing zeros does 1000! have?"
+    ],
+    "keyPoints": [
+      "Counts factors of 5",
+      "Includes 25, 50, 75, 100 twice",
+      "Gets 24"
+    ]
+  },
+  {
+    "id": "bt-poisoned-wine",
+    "title": "One poisoned bottle in 1000",
+    "difficulty": "medium",
+    "prompt": "One of 1000 bottles of wine is poisoned. Anyone who drinks even a drop shows symptoms in exactly 24 hours. You have 24 hours. What is the smallest number of testers you need to find the bottle?",
+    "hint": "Each tester gives one yes-or-no answer. How many answers do you need?",
+    "solution": "<p>Number the bottles 0 to 999 in binary, which needs 10 bits since $2^{10} = 1024 \\ge 1000$. Tester $i$ drinks from every bottle whose bit $i$ is 1.</p>\n        <p>After 24 hours, the testers who show symptoms spell out the poisoned bottle's number in binary. <strong>10 testers.</strong></p>",
+    "spoken": null,
+    "followUps": [
+      "What if you have two rounds of 24 hours?",
+      "What if two bottles are poisoned?"
+    ],
+    "keyPoints": [
+      "Uses binary labels",
+      "2^10 = 1024",
+      "Gets 10"
+    ]
+  },
+  {
+    "id": "bt-three-switches",
+    "title": "Three switches, one bulb",
+    "difficulty": "easy",
+    "prompt": "Three switches outside a closed room control one bulb inside. You can flip the switches as you like, but you may enter the room only once. How do you find which switch controls the bulb?",
+    "hint": "A bulb gives you more than on or off.",
+    "solution": "<p>Turn switch 1 on for a few minutes, then turn it off and turn switch 2 on. Go in.</p>\n        <p><strong>On: switch 2. Off but warm: switch 1. Off and cold: switch 3.</strong></p>",
+    "spoken": null,
+    "followUps": [
+      "How would you do it with four switches?"
+    ],
+    "keyPoints": [
+      "Uses the heat of the bulb",
+      "Leaves one switch on for a while"
+    ]
+  },
+  {
+    "id": "bt-mislabelled-boxes",
+    "title": "Three mislabelled boxes of fruit",
+    "difficulty": "easy",
+    "prompt": "Three boxes are labelled \"Apples\", \"Oranges\" and \"Apples and oranges\". Every label is wrong. You may take one fruit from one box without looking inside. How do you label all three boxes correctly?",
+    "hint": "Which box can you be sure is not mixed?",
+    "solution": "<p>Take a fruit from the box labelled \"Apples and oranges\". Its label is wrong, so it holds only one kind: the fruit you draw tells you which.</p>\n        <p>Say it is an apple. The box labelled \"Oranges\" can't be oranges and can't be apples now, so it is mixed. The last box is oranges. <strong>One draw is enough.</strong></p>",
+    "spoken": null,
+    "followUps": [],
+    "keyPoints": [
+      "Draws from the \"mixed\" box",
+      "Deduces the other two"
+    ]
+  },
+  {
+    "id": "bt-two-guards",
+    "title": "Two doors, two guards",
+    "difficulty": "medium",
+    "prompt": "Two doors: one leads out, one does not. One guard always tells the truth and the other always lies, but you do not know which is which. You may ask one guard one yes-or-no question. What do you ask?",
+    "hint": "Make both guards give the same answer.",
+    "solution": "<p>Point at a door and ask either guard: <em>\"If I asked the other guard whether this door leads out, would he say yes?\"</em></p>\n        <p>The truthful guard reports the liar's false answer; the liar lies about the truthful guard's true answer. Either way the reply is wrong. <strong>Do the opposite of what they say.</strong></p>",
+    "spoken": null,
+    "followUps": [
+      "Can you find a question whose answer you can take at face value?"
+    ],
+    "keyPoints": [
+      "Asks about the other guard",
+      "Takes the opposite answer"
+    ]
+  },
+  {
+    "id": "bt-rope-around-earth",
+    "title": "A rope around the Earth",
+    "difficulty": "easy",
+    "prompt": "A rope is tied tightly around the equator. You add 1 metre to its length and lift it evenly all the way round. How high off the ground is it?",
+    "hint": "Compare the two circumferences.",
+    "solution": "<p>$2\\pi(R + h) = 2\\pi R + 1$, so $h = 1/(2\\pi) \\approx 0.16$ m.</p>\n        <p><strong>About 16 cm</strong>, whatever the size of the planet.</p>",
+    "spoken": null,
+    "followUps": [
+      "What if you pull the rope up at a single point instead?"
+    ],
+    "keyPoints": [
+      "Sets up 2π(R+h) = 2πR + 1",
+      "Gets about 16 cm",
+      "Notes it does not depend on R"
+    ]
+  },
+  {
+    "id": "bt-russian-roulette",
+    "title": "Spin again or not?",
+    "difficulty": "medium",
+    "prompt": "A six-chamber revolver has two bullets in adjacent chambers. The cylinder is spun and the first pull of the trigger is empty. Before the next pull, is it better to spin the cylinder again or not?",
+    "hint": "Given an empty chamber, where in the cycle could you be?",
+    "solution": "<p>Of the four empty chambers, exactly one is followed by a bullet. So without spinning, the next chamber is empty with probability $3/4$.</p>\n        <p>Spinning gives $4/6 = 2/3$. <strong>Don't spin: 3/4 beats 2/3.</strong></p>",
+    "spoken": null,
+    "followUps": [
+      "What if the two bullets were not next to each other?"
+    ],
+    "keyPoints": [
+      "Not spinning: 3/4",
+      "Spinning: 2/3",
+      "Don't spin"
+    ]
+  }
+]

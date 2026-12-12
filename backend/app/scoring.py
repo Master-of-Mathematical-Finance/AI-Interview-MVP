@@ -65,7 +65,8 @@ class ScoringError(Exception):
 
 def build_scoring_input(material: ScoringMaterial, transcript: list[TurnIn]) -> str:
     questions = "\n\n".join(
-        f"Question id: {q.id}\nTopic: {q.topic} (difficulty {q.difficulty}/5)\n"
+        f"Question id: {q.id}\nTopic: {q.topic}"
+        f"{f' (difficulty {q.difficulty}/5)' if q.difficulty else ''}\n"
         f"Question: {q.prompt}\n"
         f"Reference answer: {q.reference_answer or 'not provided'}\n"
         f"Rubric: {'; '.join(q.rubric) if q.rubric else 'not provided'}"

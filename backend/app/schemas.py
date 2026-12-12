@@ -17,7 +17,7 @@ class Track(BaseModel):
     id: uuid.UUID
     slug: str
     name: str
-    kind: Literal["role", "firm"]
+    kind: Literal["role", "firm", "topic"]
     description: str | None
 
 
@@ -28,7 +28,7 @@ class Question(BaseModel):
 
     id: uuid.UUID
     topic: str
-    difficulty: int
+    difficulty: int | None
     prompt: str
 
 

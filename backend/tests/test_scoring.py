@@ -10,8 +10,8 @@ from app.auth import current_user
 from app.config import Settings
 from app.main import create_app
 from app.repository import get_repository
-from app.schemas import Question, Track, TurnIn
-from app.scoring import FEEDBACK_SCHEMA, ScoringClient, get_scoring_client
+from app.schemas import Question, ScoringMaterial, ScoringQuestion, Track, TurnIn
+from app.scoring import FEEDBACK_SCHEMA, ScoringClient, build_scoring_input, get_scoring_client
 from tests.fakes import FakeRepository
 from tests.test_sessions_api import ALICE, BOB
 
@@ -304,3 +304,15 @@ def test_feedback_schema_is_strict() -> None:
             check(node["items"])
 
     check(FEEDBACK_SCHEMA)
+
+
+def test_scoring_input_leaves_out_difficulty_for_bank_questions() -> None:
+    bank = ScoringQuestion(
+        **Q1.model_dump() | {"difficulty": None, "topic": "markets"},
+        reference_answer=None,
+        rubric=[],
+    )
+    material = ScoringMaterial(track=TRACK, questions=[bank])
+    text = build_scoring_input(material, [TurnIn(speaker="candidate", content="An answer")])
+    assert "Topic: markets\n" in text
+    assert "None/5" not in text

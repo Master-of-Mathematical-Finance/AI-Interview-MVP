@@ -223,3 +223,10 @@ def test_api_key_is_not_in_settings_repr() -> None:
     settings = Settings(environment="test", openai_api_key=SecretStr(API_KEY))
 
     assert API_KEY not in repr(settings)
+
+
+def test_instructions_leave_out_difficulty_for_bank_questions() -> None:
+    bank = QUESTION.model_copy(update={"difficulty": None, "topic": "behavioral"})
+    instructions = build_instructions(InterviewMaterial(track=TRACK, questions=[bank]))
+    assert f"1. [behavioral] {bank.prompt}" in instructions
+    assert "None" not in instructions
