@@ -47,12 +47,14 @@ export function PageEffects() {
 
   useEffect(() => {
     window.scrollTo?.(0, 0);
-    const view = document.querySelector<HTMLElement>(".view");
-    if (!view) return;
-    view.classList.remove("is-entering");
-    void view.offsetWidth; // restart the animation
-    view.classList.add("is-entering");
-    const done = setTimeout(() => view.classList.remove("is-entering"), 700);
+    // The class goes on <main> (already hydrated), not on the page's .view, which may
+    // still be hydrating inside a Suspense boundary.
+    const main = document.getElementById("main");
+    if (!main) return;
+    main.classList.remove("is-entering");
+    void main.offsetWidth; // restart the animation
+    main.classList.add("is-entering");
+    const done = setTimeout(() => main.classList.remove("is-entering"), 700);
 
     const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
     if (reduced || !("IntersectionObserver" in window)) return () => clearTimeout(done);
@@ -65,8 +67,8 @@ export function PageEffects() {
         }),
       { rootMargin: "0px 0px -8% 0px" },
     );
-    view
-      .querySelectorAll<HTMLElement>(":scope > .container > .section, :scope > .container.section")
+    main
+      .querySelectorAll<HTMLElement>(":scope > .view > .container > .section, :scope > .view > .container.section")
       .forEach((el, i) => {
         if (el.getBoundingClientRect().top < innerHeight * 0.9) return;
         el.classList.add("sd-reveal");
