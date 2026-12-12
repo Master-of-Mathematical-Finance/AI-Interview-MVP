@@ -2,7 +2,7 @@
 -- The rows these tests race on have to be committed for the other connections to
 -- see them, so they are made and removed over a separate connection.
 begin;
-select plan(20);
+select plan(22);
 
 create extension if not exists dblink with schema extensions;
 
@@ -40,11 +40,11 @@ $$;
 select pg_temp.connect('setup');
 select pg_temp.connect('reserve');
 select pg_temp.connect('other');
--- The scheduled pruner would race the fixtures: pause it while the tests run.
+-- The scheduled pruner would race the fixtures: hold it off with its own lock.
+-- A session lock, so nothing about the job changes, and it goes away with the
+-- connection however the run ends.
 select extensions.dblink_exec('setup', $$
-  do $d$ begin
-    perform cron.alter_job(jobid, active := false) from cron.job where jobname = 'prune-voice-calls';
-  end $d$
+  do $d$ begin perform pg_advisory_lock(hashtext('public.prune_voice_calls'), 0); end $d$
 $$);
 create temporary table other_pid on commit drop as
   select pid from extensions.dblink('other', 'select pg_backend_pid()') as t(pid integer);
@@ -218,13 +218,14 @@ select lives_ok(
 );
 
 -- The same holds for a call the pruner holds: the reservation leaves it to the
--- pruner, which deletes it once it gets to commit.
+-- pruner, which deletes it before it commits. The setup connection holds the
+-- pruner's lock, so it plays the pruner.
 select extensions.dblink_exec('setup', $$
   insert into public.voice_calls (session_id, user_id, started_at) values
     ('f3000000-0000-0000-0000-000000000001', 'f3f3f3f3-0000-0000-0000-000000000003', clock_timestamp() - interval '2 hours')
 $$);
-select extensions.dblink_exec('other', 'begin');
-select * from extensions.dblink('other', $$
+select extensions.dblink_exec('setup', 'begin');
+select * from extensions.dblink('setup', $$
   select 1 from public.voice_calls where user_id = 'f3f3f3f3-0000-0000-0000-000000000003' for update
 $$) as t(locked integer);
 select extensions.dblink_send_query('reserve', $$
@@ -235,19 +236,19 @@ select ok(
   pg_temp.finishes_without_waiting('reserve', (select pid from reserve_pid)),
   'the reservation doesn''t wait on an expired call the pruner holds'
 );
--- Had it waited, the call would never return: end the other transaction so it
--- does, and the tests below fail instead of hanging.
-select extensions.dblink_exec('other', 'rollback') where extensions.dblink_is_busy('reserve') = 1;
+-- Had it waited, the call would never return: end the pruner's transaction so
+-- it does, and the tests below fail instead of hanging.
+select extensions.dblink_exec('setup', 'rollback') where extensions.dblink_is_busy('reserve') = 1;
 select isnt(
   (select call_id from extensions.dblink_get_result('reserve') as t(call_id bigint)),
   null, 'an expired call doesn''t count, held or not'
 );
 select * from extensions.dblink_get_result('reserve') as t(call_id bigint);
 select is(
-  (select n from extensions.dblink('other', 'select public.prune_voice_calls(100)') as t(n integer)),
+  (select n from extensions.dblink('setup', 'select public.prune_voice_calls(100)') as t(n integer)),
   1, 'the pruner deletes the call the reservation left'
 );
-select extensions.dblink_exec('other', 'commit');
+select extensions.dblink_exec('setup', 'commit');
 select extensions.dblink_exec('setup', $$
   delete from public.voice_calls where user_id = 'f3f3f3f3-0000-0000-0000-000000000003'
 $$);
@@ -302,11 +303,20 @@ select extensions.dblink_exec('setup', $$
   delete from auth.users where id in ('f1f1f1f1-0000-0000-0000-000000000001', 'f2f2f2f2-0000-0000-0000-000000000002',
     'f3f3f3f3-0000-0000-0000-000000000003', 'f4f4f4f4-0000-0000-0000-000000000004')
 $$);
+-- The pruner's lock holds a prune off until the session lets it go.
+select extensions.dblink_send_query('other', 'select public.prune_voice_calls(100)');
+select ok(
+  pg_temp.waits_for_lock((select pid from other_pid)),
+  'a prune waits while another session holds the pruner''s lock'
+);
 select extensions.dblink_exec('setup', $$
-  do $d$ begin
-    perform cron.alter_job(jobid, active := true) from cron.job where jobname = 'prune-voice-calls';
-  end $d$
+  do $d$ begin perform pg_advisory_unlock(hashtext('public.prune_voice_calls'), 0); end $d$
 $$);
+select ok(
+  (select n from extensions.dblink_get_result('other') as t(n integer)) is not null,
+  'and runs once it lets go'
+);
+select * from extensions.dblink_get_result('other') as t(n integer);
 select extensions.dblink_disconnect('setup');
 select extensions.dblink_disconnect('reserve');
 select extensions.dblink_disconnect('other');

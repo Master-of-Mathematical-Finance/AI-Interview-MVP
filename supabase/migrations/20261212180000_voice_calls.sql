@@ -155,13 +155,22 @@ revoke execute on function public.reserve_voice_call(uuid, uuid, integer, intege
 -- Deletes up to p_batch calls that left the hour (any student's), skipping rows
 -- another transaction holds, and returns how many it deleted. For a scheduled
 -- job, or the API, to keep the table at about an hour of calls.
+-- Runs one at a time: a run first waits on the pruner's advisory lock (the
+-- two-key form, apart from the students' one-key locks), so runs never compete
+-- for the same rows, and a session holding that lock keeps the job off the table
+-- until it lets go or disconnects (the concurrency tests rely on this).
 create function public.prune_voice_calls(p_batch integer default 1000)
 returns integer
-language sql
+language plpgsql
 set search_path = ''
 as $$
+declare
+  pruned integer;
+begin
+  perform pg_advisory_xact_lock(hashtext('public.prune_voice_calls'), 0);
   -- statement_timestamp() is fixed for the run, so the cutoff bounds an index
-  -- scan of voice_calls_started_idx instead of being recomputed per row.
+  -- scan of voice_calls_started_idx instead of being recomputed per row. After
+  -- a wait on the lock it is the earlier time, so the run deletes no more.
   with expired as (
     select v.id from public.voice_calls v
     where v.started_at <= statement_timestamp() - interval '1 hour'
@@ -171,7 +180,9 @@ as $$
   ), deleted as (
     delete from public.voice_calls v using expired e where v.id = e.id returning 1
   )
-  select count(*)::integer from deleted;
+  select count(*)::integer into pruned from deleted;
+  return pruned;
+end;
 $$;
 
 revoke execute on function public.prune_voice_calls(integer)

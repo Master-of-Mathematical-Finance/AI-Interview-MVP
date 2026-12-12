@@ -1,5 +1,5 @@
 begin;
-select plan(45);
+select plan(47);
 
 -- Shape and access ------------------------------------------------------------
 
@@ -207,9 +207,9 @@ select ok(
   'anon cannot prune calls'
 );
 select is(
-  (select row(schedule, command)::text from cron.job where jobname = 'prune-voice-calls'),
-  row('* * * * *', 'select public.prune_voice_calls(5000)')::text,
-  'a scheduled job prunes expired calls every minute'
+  (select row(schedule, command, active)::text from cron.job where jobname = 'prune-voice-calls'),
+  row('* * * * *', 'select public.prune_voice_calls(5000)', true)::text,
+  'an active scheduled job prunes expired calls every minute'
 );
 
 -- Cascades ----------------------------------------------------------------------
@@ -227,15 +227,23 @@ select is(
 
 -- Plain-text prompts ------------------------------------------------------------
 
--- The voice agent reads prompts and titles as plain text; only brain-teaser
--- solutions are HTML, and they never reach the agent. The check is a complete
--- tag candidate, independent of how well formed any attributes are: `<` (or
--- `</`), a letter, the rest of the name as HTML reads it (up to a space, `/` or
--- `>`), then optionally a space or `/` and anything up to the closing `>`. So
--- <my-card_v2 x>, <img/src=x> and <span data-label=a"b>text count, quoted `<`
--- and `>` included; comparisons, spaced (a < b) or not (x<y and y<z), don't.
+-- The voice agent reads titles, prompts, follow-ups and hints as plain text;
+-- only brain-teaser solutions (and their reference answers) are HTML, and they
+-- never reach the agent. A tag candidate is any of:
+-- * an element tag, however its attributes are written: `<` (or `</`), a
+--   letter, the rest of the name as HTML reads it (up to a space, `/` or `>`),
+--   then optionally a space or `/` and anything up to the closing `>`. So
+--   <my-card_v2 x>, <img/src=x> and <span data-label=a"b>text count, quoted
+--   `<` and `>` included;
+-- * a comment, declaration or CDATA section: `<!--`, `<!` and a letter, or
+--   `<![`, up to a `>`;
+-- * a processing instruction: `<?` and a letter, up to a `>`.
+-- Comparisons, spaced (a < b) or not (x<y and y<z), don't count.
+create function pg_temp.has_tag(t text) returns boolean language sql immutable as $f$
+  select t ~ $re$</?[A-Za-z][^\s/<>]*(?:[\s/][^>]*)?>|<!(?:--|\[|[A-Za-z])[^>]*>|<\?[A-Za-z][^>]*>$re$
+$f$;
 select is(
-  (select array_agg(sample ~ $re$</?[A-Za-z][^\s/<>]*(?:[\s/][^>]*)?>$re$ order by n)
+  (select array_agg(pg_temp.has_tag(sample) order by n)
    from (values
      (1, '<p class="intro">'), (2, '<a href="x">'), (3, '<img src=x/>'), (4, '</div>'), (5, '<br/>'),
      (6, '<img alt="x < y" src="x">'), (7, $s$<span title='a > b'>$s$), (8, '<em>'),
@@ -243,17 +251,30 @@ select is(
      (12, '<my-card_v2 title="x">'), (13, '<x-y.z data-a=1>'), (14, '<my_el/>'),
      (15, '<img/src=x>'), (16, '<svg/onload=go()>'), (17, '<a href="x"/>'),
      (18, '<span data-label=a"b>text'), (19, '<p'), (20, 'x<y'),
-     (21, 'Assume x<y and y<z.'), (22, 'If a<b, is a^2<b^2?'), (23, '<td  colspan=2 >')
+     (21, 'Assume x<y and y<z.'), (22, 'If a<b, is a^2<b^2?'), (23, '<td  colspan=2 >'),
+     (24, 'Before <!-- hidden --> after'), (25, '<!DOCTYPE html>'), (26, '<![CDATA[x]]>'),
+     (27, '<?xml version="1.0"?>'), (28, 'Is 3 < !p or p! > 3?'), (29, 'x<!y'), (30, 'n < ?')
    ) as s(n, sample)),
   array[true, true, true, true, true, true, true, true, false, false, false, true, true, true, true, true, true,
-        true, false, false, false, false, true],
-  'the tag pattern catches tags however their attributes are written, and spares comparisons'
+        true, false, false, false, false, true,
+        true, true, true, true, false, false, false],
+  'the tag pattern catches tags, comments and declarations, and spares comparisons'
+);
+select ok(
+  (select count(*) from public.questions) > 0
+    and (select count(*) from public.questions where source = 'brainteaser') > 0,
+  'the question bank, brain teasers included, is loaded'
+);
+select is(
+  (select count(*)::int from public.questions q
+   where pg_temp.has_tag(q.prompt) or pg_temp.has_tag(q.title) or pg_temp.has_tag(q.hint)
+      or exists (select 1 from jsonb_array_elements_text(q.follow_ups) f where pg_temp.has_tag(f))),
+  0, 'nothing the voice agent reads carries HTML'
 );
 select is(
   (select count(*)::int from public.questions
-   where prompt ~ $re$</?[A-Za-z][^\s/<>]*(?:[\s/][^>]*)?>$re$
-      or title ~ $re$</?[A-Za-z][^\s/<>]*(?:[\s/][^>]*)?>$re$),
-  0, 'question prompts and titles carry no HTML'
+   where source <> 'brainteaser' and (pg_temp.has_tag(solution) or pg_temp.has_tag(reference_answer))),
+  0, 'only brain-teaser solutions are HTML'
 );
 
 select * from finish();
