@@ -37,7 +37,14 @@ class Verdict(unittest.TestCase):
     def test_reads_the_verdict_on_the_first_line(self):
         self.assertEqual(g.verdict_of("**Changes requested**\n1. nit; looks good otherwise"), "Changes requested")
         self.assertEqual(g.verdict_of("Verdict: **Blocking issues**\n1. bug"), "Blocking issues")
-        self.assertEqual(g.verdict_of("## Review\n\n**looks good**."), "Looks good")
+        self.assertEqual(g.verdict_of("\n**looks good**."), "Looks good")
+        self.assertEqual(g.verdict_of("Changes requested\n1. nit"), "Changes requested")
+
+    def test_malformed_verdicts_fail_closed(self):
+        self.assertIsNone(g.verdict_of("## Review\n\n**Looks good**"))  # heading first
+        self.assertIsNone(g.verdict_of("**Looks good*"))  # unbalanced bold
+        self.assertIsNone(g.verdict_of("Looks good**"))
+        self.assertIsNone(g.verdict_of("**Looks good**, mostly"))
 
     def test_no_verdict(self):
         self.assertIsNone(g.verdict_of("I reviewed the code."))

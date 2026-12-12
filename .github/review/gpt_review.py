@@ -58,10 +58,17 @@ def truncate_diff(diff: str, limit: int = MAX_DIFF_CHARS) -> str:
     )
 
 
+# The whole line: optional "Verdict:", the verdict, optionally in balanced **bold**, an optional period.
+_V = "looks good|changes requested|blocking issues"
 _VERDICT_LINE = re.compile(
-    r"^\s*(?:verdict\s*:\s*)?\**\s*(looks good|changes requested|blocking issues)\s*\**\s*\.?\s*$",
+    rf"^\s*(?:verdict\s*:\s*)?(?:\*\*(?P<bold>{_V})\*\*|(?P<plain>{_V}))\.?\s*$",
     re.IGNORECASE,
 )
+
+
+def _verdict_in(line: str) -> str | None:
+    m = _VERDICT_LINE.match(line)
+    return _canonical(m.group("bold") or m.group("plain")) if m else None
 
 
 def _review_lines(review: str) -> list[str]:
@@ -82,12 +89,12 @@ def verdict_of(review: str) -> str | None:
     Fails closed: None when the first line is not exactly a verdict, or when a
     later line is a different verdict on its own.
     """
-    lines = [line for line in _review_lines(review) if line.strip()]
-    first = _VERDICT_LINE.match(lines[0]) if lines else None
-    if not first:
+    # Parse the model's raw output, before any clean-up: the verdict must come first.
+    lines = [line for line in review.splitlines() if line.strip()]
+    verdict = _verdict_in(lines[0]) if lines else None
+    if not verdict:
         return None
-    verdict = _canonical(first.group(1))
-    others = {_canonical(m.group(1)) for line in lines[1:] if (m := _VERDICT_LINE.match(line))}
+    others = {v for line in lines[1:] if (v := _verdict_in(line))}
     return None if others - {verdict} else verdict
 
 

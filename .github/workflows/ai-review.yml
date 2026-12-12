@@ -7,7 +7,7 @@ name: AI PR review
 # Security: this job holds the API key and a token that can comment, so it
 # never runs code from the pull request. pull_request_target runs this file
 # from the base branch, the reviewer script and rules are checked out from the
-# base commit, and the PR's commits are fetched only as data for `git diff`.
+# default branch, and the PR's commits are fetched only as data for `git diff`.
 # The PR's own copy of the tooling is tested in ci.yml, without secrets.
 # So a change to the reviewer takes effect once it is merged.
 #
@@ -39,19 +39,33 @@ jobs:
       pull-requests: write
       issues: write
       statuses: write # the gpt-review status on the PR's head commit
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
-      - name: Check out the trusted base commit
+      - name: Mark the review pending on the head commit
+        run: >-
+          gh api "repos/$REPO/statuses/$HEAD_SHA" -f state=pending -f context=gpt-review
+          -f description="GPT review queued"
+
+      # The reviewer comes from the default branch, never from the PR or its base
+      # branch (a stacked PR's base could carry unreviewed changes to it).
+      - name: Check out the trusted reviewer from the default branch
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 0
 
-      - name: Fetch the PR's commits as data (never run)
+      - name: Fetch the PR's base and head as data (never run)
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          git fetch --no-tags origin "+refs/pull/$PR_NUMBER/head:refs/remotes/pr/head"
+          git fetch --no-tags origin "+refs/heads/$BASE_REF:refs/remotes/pr/base" \
+            "+refs/pull/$PR_NUMBER/head:refs/remotes/pr/head"
+          git cat-file -e "$BASE_SHA^{commit}"
           git cat-file -e "$HEAD_SHA^{commit}"
 
       - uses: actions/setup-python@v5
@@ -59,18 +73,24 @@ jobs:
           python-version: "3.12"
 
       - name: GPT review
+        id: review
         env:
           AI_REVIEW_API_KEY: ${{ secrets.AI_REVIEW_API_KEY }}
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BODY: ${{ github.event.pull_request.body }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           if [ ! -f .github/review/gpt_review.py ]; then
-            echo "::error::The base branch has no GPT reviewer yet; review this PR by hand."
+            echo "::error::The default branch has no GPT reviewer yet; review this PR by hand."
             exit 1
           fi
           python .github/review/gpt_review.py
+
+      # If the job broke before the review finished (checkout, fetch, setup, cancel), don't
+      # leave "pending". When the review step itself fails, the script already set the status.
+      - name: Mark the review failed
+        if: (failure() || cancelled()) && steps.review.outcome != 'failure'
+        run: >-
+          gh api "repos/$REPO/statuses/$HEAD_SHA" -f state=failure -f context=gpt-review
+          -f description="GPT review job failed; see the workflow log"

@@ -9,7 +9,7 @@ cmd=$(printf '%s' "$input" | jq -r '.tool_input.command // empty' 2>/dev/null)
 [ -z "$cmd" ] && exit 0
 
 # Only look at commands that run git push or git commit.
-if ! printf '%s' "$cmd" | grep -Eq '(^|[;&|[:space:]])git([[:space:]]+-C[[:space:]]+[^[:space:]]+)?[[:space:]]+(push|commit)([[:space:]]|$)'; then
+if ! printf '%s' "$cmd" | grep -Eq '(^|[;&|[:space:]])git([[:space:]].*)?[[:space:]](push|commit)([[:space:]]|$)'; then
   exit 0
 fi
 
@@ -43,7 +43,12 @@ fi
 while IFS= read -r part; do
   # Remove shell quoting and escapes first, as the shell would: "main", 'main' and m\ain are main.
   part=$(printf '%s' "$part" | tr -d "\"'\\\\")
-  printf '%s' "$part" | grep -Eq 'git([[:space:]]+-C[[:space:]]+[^[:space:]]+)?[[:space:]]+push' || continue
+  # Any git invocation with "push" in it, whatever global options come first (-C, -c, --git-dir...).
+  printf '%s' "$part" | grep -Eq '(^|[[:space:]])git([[:space:]].*)?[[:space:]]push([[:space:]]|$)' || continue
+  # Pushes whose destination can't be read from the text could update main: refuse them.
+  if printf '%s' "$part" | grep -Eq -- '--all|--mirror|\*|\$|`'; then
+    block "this push's destination can't be checked (--all, --mirror, wildcards or variables); name the branch."
+  fi
   # Explicit main/master target: "origin main", "HEAD:main", ":main", "refs/heads/main".
   if printf '%s' "$part" | grep -Eq 'push.*([[:space:]]|:|refs/heads/)(main|master)([[:space:]]|$)'; then
     block "pushing to main is not allowed."
@@ -54,7 +59,7 @@ while IFS= read -r part; do
   fi
 done < <(printf '%s\n' "$cmd" | sed -E 's/(&&|\|\||;|\||&)/\n/g')
 
-if printf '%s' "$cmd" | grep -Eq 'git([[:space:]]+-C[[:space:]]+[^[:space:]]+)?[[:space:]]+commit'; then
+if printf '%s' "$cmd" | grep -Eq '(^|[;&|[:space:]])git([[:space:]].*)?[[:space:]]commit([[:space:]]|$)'; then
   if [ "$branch" = "main" ] || [ "$branch" = "master" ]; then
     block "committing directly on $branch is not allowed."
   fi
