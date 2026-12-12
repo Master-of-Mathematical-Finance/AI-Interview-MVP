@@ -8,10 +8,10 @@ import "./magic.css";
 
 import { PageEffects } from "@/components/page-effects";
 import { SiteFooter } from "@/components/site-footer";
-import { type Account, SiteNav, SiteNavView } from "@/components/site-nav";
+import { SiteNav, SiteNavView } from "@/components/site-nav";
 import { IconSprite } from "@/components/ui/icons";
 import { ToastProvider } from "@/components/ui/toast";
-import { getSupabaseServerClient } from "@/lib/supabase/server";
+import { currentAccount } from "@/lib/auth/current-account";
 
 const plex = IBM_Plex_Sans({
   subsets: ["latin"],
@@ -25,21 +25,6 @@ export const metadata: Metadata = {
   description:
     "Interview questions, answers and practice tools collected by students of the University of Toronto Master of Mathematical Finance program.",
 };
-
-/** The signed-in student, from the verified session cookie (null when signed out). */
-async function currentAccount(): Promise<Account | null> {
-  try {
-    const supabase = await getSupabaseServerClient();
-    const { data } = await supabase.auth.getClaims();
-    const claims = data?.claims;
-    if (!claims || typeof claims.email !== "string") return null;
-    const metadata = (claims.user_metadata ?? {}) as Record<string, unknown>;
-    const name = typeof metadata.display_name === "string" ? metadata.display_name : null;
-    return { name, email: claims.email };
-  } catch {
-    return null;
-  }
-}
 
 /** The nav needs the session cookie and URL, so it streams in after the static shell. */
 async function Nav() {
