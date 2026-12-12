@@ -1,15 +1,20 @@
 #!/usr/bin/env bash
 # PreToolUse hook for Bash: blocks pushes to main and commits made on main.
 # GitHub branch protection is unavailable on this private free-plan repo,
-# so this is the guard that keeps work going through PRs.
+# so this is the guard that keeps work going through PRs. It is a local guard
+# for the agent's own commands and fails closed when it can't tell what a push does.
 # Exit 2 = block the tool call; stderr is shown to Claude.
 
 input=$(cat)
 cmd=$(printf '%s' "$input" | jq -r '.tool_input.command // empty' 2>/dev/null)
 [ -z "$cmd" ] && exit 0
 
+# Shell quoting and escapes removed, as the shell would: "main", 'main', m\ain and g'i't
+# all read as the plain word. Every check except the strict deletion rule uses this.
+norm=$(printf '%s' "$cmd" | tr -d "\"'\\\\")
+
 # Only look at commands that run git push or git commit.
-if ! printf '%s' "$cmd" | grep -Eq '(^|[;&|[:space:]])git([[:space:]].*)?[[:space:]](push|commit)([[:space:]]|$)'; then
+if ! printf '%s' "$norm" | grep -Eq '(^|[;&|[:space:]])git([[:space:]].*)?[[:space:]](push|commit)([[:space:]]|$)'; then
   exit 0
 fi
 
@@ -41,8 +46,6 @@ fi
 
 # Check each command of a compound line on its own (split on ; & && || | and newlines).
 while IFS= read -r part; do
-  # Remove shell quoting and escapes first, as the shell would: "main", 'main' and m\ain are main.
-  part=$(printf '%s' "$part" | tr -d "\"'\\\\")
   # Any git invocation with "push" in it, whatever global options come first (-C, -c, --git-dir...).
   printf '%s' "$part" | grep -Eq '(^|[[:space:]])git([[:space:]].*)?[[:space:]]push([[:space:]]|$)' || continue
   # Pushes whose destination can't be read from the text could update main: refuse them.
@@ -53,13 +56,28 @@ while IFS= read -r part; do
   if printf '%s' "$part" | grep -Eq 'push.*([[:space:]]|:|refs/heads/)(main|master)([[:space:]]|$)'; then
     block "pushing to main is not allowed."
   fi
+  # Name the remote and the branch: without them git takes the destination from config.
+  read -ra words <<< "$part"
+  seen_push=0; skip=0; args=0
+  for w in "${words[@]}"; do
+    if [ "$seen_push" = 0 ]; then [ "$w" = push ] && seen_push=1; continue; fi
+    if [ "$skip" = 1 ]; then skip=0; continue; fi
+    case "$w" in
+      -o|--push-option|--repo|--receive-pack|--exec) skip=1 ;;
+      -*|[0-9]\>*|\>*|[0-9]) ;;  # options, and redirections such as 2>&1 or 2>/dev/null
+      *) args=$((args + 1)) ;;
+    esac
+  done
+  if [ "$args" -lt 2 ]; then
+    block "name the remote and the branch: git push origin <branch>."
+  fi
   # Any other push is blocked while on main.
   if [ "$branch" = "main" ] || [ "$branch" = "master" ]; then
     block "the current branch is $branch; pushing it is not allowed."
   fi
-done < <(printf '%s\n' "$cmd" | sed -E 's/(&&|\|\||;|\||&)/\n/g')
+done < <(printf '%s\n' "$norm" | sed -E 's/(&&|\|\||;|\||&)/\n/g')
 
-if printf '%s' "$cmd" | grep -Eq '(^|[;&|[:space:]])git([[:space:]].*)?[[:space:]]commit([[:space:]]|$)'; then
+if printf '%s' "$norm" | grep -Eq '(^|[;&|[:space:]])git([[:space:]].*)?[[:space:]]commit([[:space:]]|$)'; then
   if [ "$branch" = "main" ] || [ "$branch" = "master" ]; then
     block "committing directly on $branch is not allowed."
   fi

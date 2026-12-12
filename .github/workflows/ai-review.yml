@@ -43,11 +43,13 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      # The script touches this after publishing a final status (see the last step).
+      GPT_REVIEW_DONE_FILE: /tmp/gpt-review-done-${{ github.run_id }}
     steps:
       - name: Mark the review pending on the head commit
         run: >-
           gh api "repos/$REPO/statuses/$HEAD_SHA" -f state=pending -f context=gpt-review
-          -f description="GPT review queued"
+          -f description="GPT review queued · PR #${{ github.event.pull_request.number }}"
 
       # The reviewer comes from the default branch, never from the PR or its base
       # branch (a stacked PR's base could carry unreviewed changes to it).
@@ -87,10 +89,13 @@ jobs:
           fi
           python .github/review/gpt_review.py
 
-      # If the job broke before the review finished (checkout, fetch, setup, cancel), don't
-      # leave "pending". When the review step itself fails, the script already set the status.
+      # If the job failed without the script publishing a final status (checkout, fetch or
+      # setup broke, the script never started, or its last status call failed), don't leave
+      # "pending". A run cancelled for a newer one skips this, so it can't overwrite that one.
       - name: Mark the review failed
-        if: (failure() || cancelled()) && steps.review.outcome != 'failure'
-        run: >-
-          gh api "repos/$REPO/statuses/$HEAD_SHA" -f state=failure -f context=gpt-review
-          -f description="GPT review job failed; see the workflow log"
+        if: failure()
+        run: |
+          if [ ! -f "$GPT_REVIEW_DONE_FILE" ]; then
+            gh api "repos/$REPO/statuses/$HEAD_SHA" -f state=failure -f context=gpt-review \
+              -f description="GPT review job failed; see the workflow log · PR #${{ github.event.pull_request.number }}"
+          fi

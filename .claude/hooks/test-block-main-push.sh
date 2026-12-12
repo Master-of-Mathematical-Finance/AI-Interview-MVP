@@ -46,6 +46,17 @@ check 2 claude/x "git push origin \$TARGET"
 check 2 claude/x "git push origin HEAD:\`echo main\`"
 check 0 claude/x "git -c core.x=y push -u origin claude/x"
 check 2 main "git -c user.name=x commit -m y"
+# Quoted command words are read as the shell reads them.
+check 2 main "\\\"git\\\" \\\"push\\\" origin claude/x"
+check 2 claude/x "g'i't pu'sh' origin main"
+check 2 main "g'i't commit -m x"
+# The destination must be named; otherwise git takes it from upstream or push config.
+check 2 claude/x "git push"
+check 2 claude/x "git push origin"
+check 2 claude/x "git push -q -u origin"
+check 0 claude/x "git push -q origin claude/x 2>/dev/null"
+check 0 claude/x "git push -q -u origin claude/x 2>&1 | grep -v remote"
+check 0 claude/x "git push -o ci.skip origin claude/x"
 # Quoting and escapes can't hide main.
 check 2 claude/x "git push origin --delete \\\"main\\\""
 check 2 claude/x "git push origin --delete 'main'"

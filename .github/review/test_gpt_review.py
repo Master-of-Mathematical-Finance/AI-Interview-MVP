@@ -4,6 +4,7 @@ import io
 import json
 import os
 import subprocess
+import tempfile
 import unittest
 import urllib.error
 from contextlib import redirect_stdout
@@ -71,6 +72,58 @@ class CommentBody(unittest.TestCase):
         body = g.comment_body("<!-- ai-review -->\n## Review\n**Looks good**", "abcdef1234567", "m")
         self.assertEqual(body.count("<!-- ai-review -->"), 1)
         self.assertNotIn("## Review", body)
+
+
+class Fingerprint(unittest.TestCase):
+    base = ("5", "Title", "Body", "b" * 40, "h" * 40)
+
+    def test_same_inputs_same_fingerprint(self):
+        self.assertEqual(g.inputs_fingerprint(*self.base), g.inputs_fingerprint(*self.base))
+        # Surrounding whitespace doesn't count (shells and the API trim it differently).
+        self.assertEqual(g.inputs_fingerprint("5", " Title ", "Body\n", "b" * 40, "h" * 40), g.inputs_fingerprint(*self.base))
+
+    def test_another_pr_with_the_same_head_differs(self):
+        self.assertNotEqual(g.inputs_fingerprint("6", *self.base[1:]), g.inputs_fingerprint(*self.base))
+
+    def test_a_same_head_edit_or_retarget_differs(self):
+        fp = g.inputs_fingerprint(*self.base)
+        self.assertNotEqual(g.inputs_fingerprint("5", "Title", "Body edited", "b" * 40, "h" * 40), fp)
+        self.assertNotEqual(g.inputs_fingerprint("5", "New title", "Body", "b" * 40, "h" * 40), fp)
+        self.assertNotEqual(g.inputs_fingerprint("5", "Title", "Body", "c" * 40, "h" * 40), fp)
+
+    def test_cli_prints_the_fingerprint_of_the_live_pr(self):
+        env = {"PR_NUMBER": "5", "PR_TITLE": "Title", "PR_BODY": "Body", "BASE_SHA": "b" * 40, "HEAD_SHA": "h" * 40}
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, env, clear=True), redirect_stdout(out):
+            self.assertEqual(g.main(["fingerprint"]), 0)
+        self.assertEqual(out.getvalue().strip(), g.inputs_fingerprint(*self.base))
+
+    def test_a_review_of_older_inputs_is_not_updated_in_place(self):
+        old = g.inputs_tag("5", "old")
+        comments = [{"id": 1, "user": {"login": "bot"}, "body": g.comment_body("**Looks good**", "h" * 40, "m", tag=old)}]
+        self.assertIsNone(g.existing_review_id(comments, "h" * 40, "bot", g.inputs_tag("5", "new")))
+        self.assertEqual(g.existing_review_id(comments, "h" * 40, "bot", old), 1)
+
+
+class DoneFile(unittest.TestCase):
+    def test_a_final_status_is_recorded_for_the_workflow(self):
+        with tempfile.TemporaryDirectory() as d:
+            done = os.path.join(d, "done")
+            with mock.patch.dict(os.environ, {"GPT_REVIEW_DONE_FILE": done}), mock.patch.object(g, "run"):
+                g.set_status("o/r", "h" * 40, "pending", "x")
+                self.assertFalse(os.path.exists(done))
+                g.set_status("o/r", "h" * 40, "failure", "x")
+            with open(done) as f:
+                self.assertEqual(f.read(), "failure")
+
+    def test_a_failed_status_call_records_nothing(self):
+        with tempfile.TemporaryDirectory() as d:
+            done = os.path.join(d, "done")
+            error = subprocess.CalledProcessError(1, "gh")
+            with mock.patch.dict(os.environ, {"GPT_REVIEW_DONE_FILE": done}), mock.patch.object(g, "run", side_effect=error):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    g.set_status("o/r", "h" * 40, "success", "x")
+            self.assertFalse(os.path.exists(done))
 
 
 class Truncation(unittest.TestCase):
@@ -260,7 +313,9 @@ class Main(unittest.TestCase):
         found = self.statuses(self.run_posting([]))
         self.assertEqual([s["state"] for s in found], ["pending", "success"])
         self.assertEqual({s["context"] for s in found}, {"gpt-review"})
-        self.assertEqual(found[-1]["description"], "Looks good")
+        fp = g.inputs_fingerprint("5", "T", "", "b" * 40, "h" * 40)
+        self.assertEqual(found[0]["description"], f"GPT review running · PR #5 · inputs {fp}")
+        self.assertEqual(found[-1]["description"], f"Looks good · PR #5 · inputs {fp}")
 
     def test_blocking_issues_publish_failure(self):
         found = self.statuses(self.run_posting([], review="**Blocking issues**\n1. bug"))
@@ -270,7 +325,8 @@ class Main(unittest.TestCase):
     def test_a_missing_key_publishes_failure(self):
         found = self.statuses(self.run_posting([], env_extra={"AI_REVIEW_API_KEY": ""}))
         self.assertEqual(self.code, 1)
-        self.assertEqual(found[-1], {"state": "failure", "context": "gpt-review", "description": "AI_REVIEW_API_KEY is not set"})
+        self.assertEqual(found[-1]["state"], "failure")
+        self.assertTrue(found[-1]["description"].startswith("AI_REVIEW_API_KEY is not set · PR #5 · inputs "))
 
     def test_a_crash_still_publishes_failure(self):
         with mock.patch.object(g, "build_messages", side_effect=KeyError("boom")):
@@ -303,7 +359,8 @@ class Main(unittest.TestCase):
             self.assertTrue(f.read().startswith("<!-- ai-review -->\n<!-- head: " + "h" * 40))
 
     def test_a_rerun_updates_the_review_for_the_same_head(self):
-        earlier = {"id": 77, "user": {"login": "bot"}, "body": g.comment_body("**Changes requested**", "h" * 40, "m")}
+        tag = g.inputs_tag("5", g.inputs_fingerprint("5", "T", "", "b" * 40, "h" * 40))
+        earlier = {"id": 77, "user": {"login": "bot"}, "body": g.comment_body("**Changes requested**", "h" * 40, "m", tag=tag)}
         calls = self.run_posting([earlier])
         self.assertIn(("gh", "api", "-X", "PATCH", "repos/o/r/issues/comments/77"), [c[:5] for c in calls])
         self.assertFalse(any(c[:3] == ("gh", "api", "repos/o/r/issues/5/comments") for c in calls))

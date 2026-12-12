@@ -22,6 +22,7 @@ verdict, or the verdict is "Blocking issues".
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -102,6 +103,20 @@ def head_tag(head_sha: str) -> str:
     return f"<!-- head: {head_sha} -->"
 
 
+def inputs_fingerprint(number: str, title: str, body: str, base: str, head: str) -> str:
+    """Identifies what was reviewed: the PR, its title and description, base and head.
+
+    Recompute it from the live PR before merging (`gpt_review.py fingerprint`); a
+    different value means the result belongs to another PR or to older inputs.
+    """
+    data = json.dumps([str(number), (title or "").strip(), (body or "").strip(), base, head])
+    return hashlib.sha256(data.encode()).hexdigest()[:16]
+
+
+def inputs_tag(number: str, fingerprint: str) -> str:
+    return f"<!-- pr: {number} inputs: {fingerprint} -->"
+
+
 def truncation_notice(diff_chars: int, limit: int = MAX_DIFF_CHARS) -> str:
     if diff_chars <= limit:
         return ""
@@ -111,22 +126,28 @@ def truncation_notice(diff_chars: int, limit: int = MAX_DIFF_CHARS) -> str:
     )
 
 
-def comment_body(review: str, head_sha: str, model: str, diff_chars: int = 0) -> str:
+def comment_body(
+    review: str, head_sha: str, model: str, diff_chars: int = 0, tag: str = ""
+) -> str:
     text = "\n".join(_review_lines(review)).strip()
+    meta = f"{MARKER}\n{head_tag(head_sha)}\n" + (f"{tag}\n" if tag else "")
     return (
-        f"{MARKER}\n{head_tag(head_sha)}\n## GPT review ({head_sha[:7]})\n\n"
+        f"{meta}## GPT review ({head_sha[:7]})\n\n"
         f"{truncation_notice(diff_chars)}{text}\n\n---\n_Reviewed by `{model}`._\n"
     )
 
 
-def existing_review_id(comments: list[dict], head_sha: str, author: str) -> int | None:
-    """Our earlier review comment for this exact head commit, if any."""
+def existing_review_id(
+    comments: list[dict], head_sha: str, author: str, tag: str = ""
+) -> int | None:
+    """Our earlier review comment for this exact head commit (and inputs), if any."""
     for comment in comments:
         lines = (comment.get("body") or "").splitlines()
         # Only the script's own first two lines count, never text the model wrote.
         if (
             (comment.get("user") or {}).get("login") == author
             and lines[:2] == [MARKER, head_tag(head_sha)]
+            and (not tag or lines[2:3] == [tag])
         ):
             return comment["id"]
     return None
@@ -198,11 +219,13 @@ def pr_comments(repo: str, number: str) -> list[dict]:
     return comments
 
 
-def post_comment(repo: str, number: str, head: str, comment: str, author: str) -> str:
+def post_comment(
+    repo: str, number: str, head: str, comment: str, author: str, tag: str = ""
+) -> str:
     """Post the review, or update our earlier one for the same head commit (re-runs)."""
     with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
         f.write(comment)
-    found = existing_review_id(pr_comments(repo, number), head, author)
+    found = existing_review_id(pr_comments(repo, number), head, author, tag)
     if found:
         args = ("-X", "PATCH", f"repos/{repo}/issues/comments/{found}")
     else:
@@ -227,12 +250,19 @@ STATUS_CONTEXT = "gpt-review"
 
 
 def set_status(repo: str, sha: str, state: str, description: str, url: str = "") -> None:
-    """Publish the review's result as a commit status on the exact head commit."""
+    """Publish the review's result as a commit status on the exact head commit.
+
+    After a final (success/failure) status, touch $GPT_REVIEW_DONE_FILE so the
+    workflow's fallback step knows not to overwrite it.
+    """
     args = ["gh", "api", f"repos/{repo}/statuses/{sha}", "-f", f"state={state}"]
     args += ["-f", f"context={STATUS_CONTEXT}", "-f", f"description={description[:140]}"]
     if url:
         args += ["-f", f"target_url={url}"]
     run(*args)
+    done = os.environ.get("GPT_REVIEW_DONE_FILE")
+    if done and state in ("success", "failure"):
+        Path(done).write_text(state)
 
 
 def review(env: os._Environ | dict) -> tuple[int, str, str]:
@@ -260,12 +290,14 @@ def review(env: os._Environ | dict) -> tuple[int, str, str]:
         print(f"::error::{error}")
         return 1, str(error), ""
 
-    comment = comment_body(text, head, model, diff_chars=len(diff))
+    tag = inputs_tag(number, fingerprint_of(env))
+    comment = comment_body(text, head, model, diff_chars=len(diff), tag=tag)
     url = ""
     if env.get("DRY_RUN") == "1":
         print(comment)
     else:
-        url = post_comment(repo, number, head, comment, env.get("REVIEW_AUTHOR", "github-actions[bot]"))
+        author = env.get("REVIEW_AUTHOR", "github-actions[bot]")
+        url = post_comment(repo, number, head, comment, author, tag)
 
     verdict = verdict_of(text)
     print(f"Verdict: {verdict or 'none'}")
@@ -279,23 +311,36 @@ def review(env: os._Environ | dict) -> tuple[int, str, str]:
     return 0, verdict + note, url
 
 
-def main() -> int:
+def fingerprint_of(env) -> str:
+    return inputs_fingerprint(
+        env.get("PR_NUMBER", ""), env.get("PR_TITLE", ""), env.get("PR_BODY", ""),
+        env.get("BASE_SHA", ""), env.get("HEAD_SHA", ""),
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
     env = os.environ
+    if (argv or [])[:1] == ["fingerprint"]:
+        print(fingerprint_of(env))
+        return 0
     # PUBLISH_STATUS=0 is for manual runs outside Actions that can't write statuses.
     publish = env.get("DRY_RUN") != "1" and env.get("PUBLISH_STATUS", "1") != "0"
     repo, head = env.get("REPO", ""), env.get("HEAD_SHA", "")
+    # Every status names the PR and the inputs it covers; check both before merging.
+    ident = f"PR #{env.get('PR_NUMBER', '')} · inputs {fingerprint_of(env)}"
     if publish:
         # Pending until this run finishes, so an older result never looks current.
-        set_status(repo, head, "pending", "GPT review running")
+        set_status(repo, head, "pending", f"GPT review running · {ident}")
     try:
         code, description, url = review(env)
     except Exception as error:  # noqa: BLE001 - always leave a final status
         print(f"::error::GPT review crashed: {error}")
         code, description, url = 1, "GPT review crashed; see the workflow log", ""
     if publish:
-        set_status(repo, head, "success" if code == 0 else "failure", description, url)
+        state = "success" if code == 0 else "failure"
+        set_status(repo, head, state, f"{description} · {ident}", url)
     return code
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))
