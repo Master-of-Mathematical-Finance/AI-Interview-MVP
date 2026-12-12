@@ -45,7 +45,7 @@ export function ProgressView({ api = defaultApi }: { api?: ApiCall }) {
       <div className="empty">
         <h2>No scored interviews yet</h2>
         <p>Finish an interview and its scores show up here, by topic, over time.</p>
-        <Link className="button button--primary" href="/practice">
+        <Link className="button button--primary" href="/interview">
           Start practising
         </Link>
       </div>

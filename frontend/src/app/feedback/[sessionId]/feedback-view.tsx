@@ -125,7 +125,7 @@ export function FeedbackView({ sessionId, api = defaultApi, pollMs = 3000, maxPo
             <button type="button" className="button button--primary" onClick={retryScoring}>
               Retry scoring
             </button>
-            <Link className="button button--quiet" href="/practice">
+            <Link className="button button--quiet" href="/interview">
               Back to practice
             </Link>
           </div>
@@ -155,7 +155,7 @@ export function FeedbackView({ sessionId, api = defaultApi, pollMs = 3000, maxPo
                 Try again
               </button>
             )}
-            <Link className="button button--quiet" href="/practice">
+            <Link className="button button--quiet" href="/interview">
               Back to practice
             </Link>
           </div>
@@ -249,7 +249,7 @@ function FeedbackReport({ feedback, transcript }: { feedback: Feedback; transcri
       </details>
 
       <div className="actions">
-        <Link className="button button--primary" href="/practice">
+        <Link className="button button--primary" href="/interview">
           Practise again
         </Link>
         <Link className="button button--quiet" href="/progress">

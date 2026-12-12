@@ -188,7 +188,7 @@ describe("InterviewRoom", () => {
     await user.click(await screen.findByRole("button", { name: "End interview" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("nothing to score");
     expect(push).not.toHaveBeenCalled();
-    expect(screen.getByRole("link", { name: "Back to practice" })).toHaveAttribute("href", "/practice");
+    expect(screen.getByRole("link", { name: "Back to practice" })).toHaveAttribute("href", "/interview");
   });
 
   it("lets the student retry ending when the last answers can't be saved", async () => {

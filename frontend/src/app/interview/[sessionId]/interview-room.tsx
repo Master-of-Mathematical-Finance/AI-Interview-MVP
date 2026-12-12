@@ -238,7 +238,7 @@ export function InterviewRoom({
                 Try again
               </button>
             )}
-            <Link className="button button--quiet" href="/practice">
+            <Link className="button button--quiet" href="/interview">
               Back to practice
             </Link>
           </div>

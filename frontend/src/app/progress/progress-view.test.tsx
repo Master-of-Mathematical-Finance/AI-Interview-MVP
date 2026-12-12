@@ -68,7 +68,7 @@ describe("ProgressView", () => {
   it("shows an empty state before any scored interview", async () => {
     render(<ProgressView api={api({ sessions: [], topics: [] })} />);
     expect(await screen.findByRole("heading", { name: "No scored interviews yet" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Start practising" })).toHaveAttribute("href", "/practice");
+    expect(screen.getByRole("link", { name: "Start practising" })).toHaveAttribute("href", "/interview");
   });
 
   it("shows loading, then an error with retry", async () => {
