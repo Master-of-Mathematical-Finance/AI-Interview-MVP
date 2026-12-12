@@ -570,6 +570,27 @@ def test_a_voice_call_offer_is_accepted() -> None:
             AUDIO, DATA, header="o=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\n"
         )
     )
+    # Several fingerprints (one per hash) are allowed; each must be valid.
+    sha1 = "sha-1 " + ":".join(["CD"] * 20)
+    check_offer(
+        sdp(
+            AUDIO.replace(
+                f"a=fingerprint:{FINGERPRINT}",
+                f"a=fingerprint:{FINGERPRINT}\r\na=fingerprint:{sha1}",
+            ),
+            DATA,
+        )
+    )
+    with pytest.raises(InvalidOfferError):
+        check_offer(
+            sdp(
+                AUDIO.replace(
+                    f"a=fingerprint:{FINGERPRINT}",
+                    f"a=fingerprint:{FINGERPRINT}\r\na=fingerprint:sha-1 AB",
+                ),
+                DATA,
+            )
+        )
     # A static payload type needs no a=rtpmap.
     check_offer(sdp(AUDIO.replace("SAVPF 111", "SAVPF 111 0"), DATA))
     check_offer(OFFER.replace("\r\n", "\n"))  # bare newlines

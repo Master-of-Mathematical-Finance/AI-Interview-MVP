@@ -277,11 +277,16 @@ def _attribute(name: str, *scopes: list[str]) -> str | None:
     """The attribute's value at the first scope that sets it (media level before
     session). Set twice in one scope, it is ambiguous: refused."""
     for scope in scopes:
-        values = [line[len(name) + 3 :].strip() for line in scope if line.startswith(f"a={name}:")]
+        values = _attributes(name, scope)
         _require(len(values) <= 1, f"a={name} is set twice in one place")
         if values:
             return values[0]
     return None
+
+
+def _attributes(name: str, scope: list[str]) -> list[str]:
+    """Every value the scope gives the attribute."""
+    return [line[len(name) + 3 :].strip() for line in scope if line.startswith(f"a={name}:")]
 
 
 def _direction(session: list[str], section: list[str]) -> str:
@@ -411,7 +416,13 @@ def _check_section(session: list[str], section: list[str]) -> MediaSection:
     )
     _require(_matches(_ICE_UFRAG, _attribute("ice-ufrag", section, session)), "Bad a=ice-ufrag")
     _require(_matches(_ICE_PWD, _attribute("ice-pwd", section, session)), "Bad a=ice-pwd")
-    _require(_valid_fingerprint(_attribute("fingerprint", section, session)), "Bad a=fingerprint")
+    # A description may list several fingerprints (one per hash, RFC 8122): all
+    # at the first scope that has any must be valid.
+    fingerprints = _attributes("fingerprint", section) or _attributes("fingerprint", session)
+    _require(
+        bool(fingerprints) and all(_valid_fingerprint(f) for f in fingerprints),
+        "Bad a=fingerprint",
+    )
     setup = _attribute("setup", section, session)
     _require(setup in _SETUP_ROLES, "Missing or bad a=setup (the DTLS role)")
     assert setup is not None
