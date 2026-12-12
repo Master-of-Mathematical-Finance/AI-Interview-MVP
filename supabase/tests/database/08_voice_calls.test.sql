@@ -1,5 +1,5 @@
 begin;
-select plan(33);
+select plan(38);
 
 -- Shape and access ------------------------------------------------------------
 
@@ -111,8 +111,10 @@ select isnt(
   null, 'calls older than an hour do not count'
 );
 select is(
-  (select count(*)::int from public.voice_calls where started_at < clock_timestamp() - interval '1 hour'),
-  0, 'expired calls are deleted'
+  (select count(*)::int from public.voice_calls
+   where user_id = 'dddddddd-dddd-dddd-dddd-dddddddddddd'
+     and started_at < clock_timestamp() - interval '1 hour'),
+  0, 'the student''s expired calls are deleted when they reserve'
 );
 -- A call 50 minutes old is kept and still counts, whoever reserves next.
 update public.voice_calls set started_at = clock_timestamp() - interval '50 minutes'
@@ -143,6 +145,29 @@ select is(
   true, 'with only the student cap hit, retry_after waits for its oldest call'
 );
 
+-- Pruning -----------------------------------------------------------------------
+
+insert into public.voice_calls (session_id, user_id, started_at) values
+  ('e0000000-0000-0000-0000-000000000001', 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', clock_timestamp() - interval '3 hours'),
+  ('e0000000-0000-0000-0000-000000000001', 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', clock_timestamp() - interval '2 hours'),
+  ('e0000000-0000-0000-0000-000000000001', 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', clock_timestamp() - interval '90 minutes');
+select is(public.prune_voice_calls(2), 2, 'pruning deletes at most a batch of expired calls');
+select is(public.prune_voice_calls(), 1, 'pruning deletes the rest of the expired calls');
+select is(
+  (select count(*)::int from public.voice_calls where started_at > clock_timestamp() - interval '1 hour'),
+  (select count(*)::int from public.voice_calls),
+  'pruning keeps every call inside the hour'
+);
+select ok(
+  not has_function_privilege('authenticated', 'public.prune_voice_calls(integer)', 'execute'),
+  'authenticated cannot prune calls'
+);
+select is(
+  (select row(schedule, command)::text from cron.job where jobname = 'prune-voice-calls'),
+  row('*/10 * * * *', 'select public.prune_voice_calls(5000)')::text,
+  'a scheduled job prunes expired calls every 10 minutes'
+);
+
 -- Cascades ----------------------------------------------------------------------
 
 delete from public.interview_sessions where id = 'd0000000-0000-0000-0000-000000000002';
@@ -162,18 +187,19 @@ select is(
 -- solutions are HTML, and they never reach the agent. A tag is `<`, a name and
 -- optional attributes; maths with spaced comparisons is not.
 select is(
-  (select array_agg(sample ~ '</?[A-Za-z][A-Za-z0-9-]*(\s[^<>]*)?/?>' order by n)
+  (select array_agg(sample ~ $re$</?[A-Za-z][A-Za-z0-9-]*(\s+([^<>"']|"[^"]*"|'[^']*')*)?/?>$re$ order by n)
    from (values
      (1, '<p class="intro">'), (2, '<a href="x">'), (3, '<img src=x/>'), (4, '</div>'), (5, '<br/>'),
-     (6, 'P(X < 0) > 1/2'), (7, 'a < b and c > d'), (8, 'E[X] >= 0 <= 1')
+     (6, '<img alt="x < y" src="x">'), (7, $s$<span title='a > b'>$s$), (8, '<em>'),
+     (9, 'P(X < 0) > 1/2'), (10, 'a < b and c > d'), (11, 'E[X] >= 0 <= 1')
    ) as s(n, sample)),
-  array[true, true, true, true, true, false, false, false],
-  'the tag pattern catches tags with attributes and spares spaced comparisons'
+  array[true, true, true, true, true, true, true, true, false, false, false],
+  'the tag pattern catches tags, quoted attributes included, and spares spaced comparisons'
 );
 select is(
   (select count(*)::int from public.questions
-   where prompt ~ '</?[A-Za-z][A-Za-z0-9-]*(\s[^<>]*)?/?>'
-      or title ~ '</?[A-Za-z][A-Za-z0-9-]*(\s[^<>]*)?/?>'),
+   where prompt ~ $re$</?[A-Za-z][A-Za-z0-9-]*(\s+([^<>"']|"[^"]*"|'[^']*')*)?/?>$re$
+      or title ~ $re$</?[A-Za-z][A-Za-z0-9-]*(\s+([^<>"']|"[^"]*"|'[^']*')*)?/?>$re$),
   0, 'question prompts and titles carry no HTML'
 );
 

@@ -30,8 +30,12 @@ revoke all on public.voice_calls from anon, authenticated;
 --
 -- One advisory lock per student serialises reservations from every API process;
 -- an interview belongs to one student, so it covers the interview's cap too.
--- Both counts and both frees-up times come from one statement (one snapshot),
--- so a call released meanwhile can't be half counted.
+-- The lock only helps if each statement after it sees what earlier holders
+-- committed, which is READ COMMITTED (Postgres' default, and the API's): under
+-- REPEATABLE READ or SERIALIZABLE the transaction's snapshot predates the lock,
+-- so the function refuses to run (0A000). Both counts and both frees-up times
+-- come from one statement (one snapshot), so a call released meanwhile can't be
+-- half counted.
 create function public.reserve_voice_call(
   p_session_id uuid,
   p_user_id uuid,
@@ -55,20 +59,34 @@ begin
   if coalesce(p_per_session, 0) < 1 or coalesce(p_per_user, 0) < 1 then
     raise exception 'caps must be positive integers' using errcode = '22023';
   end if;
-  if p_session_id is null or p_user_id is null or not exists (
-    select 1 from public.interview_sessions s
+  if p_session_id is null or p_user_id is null then
+    raise exception 'interview and user are required' using errcode = '22023';
+  end if;
+  if current_setting('transaction_isolation') <> 'read committed' then
+    raise exception 'reserve_voice_call needs READ COMMITTED, not %',
+      current_setting('transaction_isolation')
+      using errcode = '0A000';
+  end if;
+
+  perform pg_advisory_xact_lock(hashtextextended('voice_calls:' || p_user_id::text, 0));
+
+  -- Checked after the lock, and the row held (FOR KEY SHARE) until commit, so the
+  -- interview can't be deleted or change hands before the call is recorded.
+  perform 1 from public.interview_sessions s
     where s.id = p_session_id and s.user_id = p_user_id
-  ) then
+    for key share;
+  if not found then
     raise exception 'interview % does not belong to user %', p_session_id, p_user_id
       using errcode = '22023';
   end if;
 
-  perform pg_advisory_xact_lock(hashtextextended('voice_calls:' || p_user_id::text, 0));
   at_time := clock_timestamp();
   since := at_time - interval '1 hour';
 
-  -- Calls that left the hour never count again.
-  delete from public.voice_calls where started_at <= since;
+  -- This student's calls that left the hour never count again. Only their own
+  -- rows, under their own lock, so students never wait on each other here;
+  -- prune_voice_calls() clears everyone else's.
+  delete from public.voice_calls where user_id = p_user_id and started_at <= since;
 
   -- With n calls in the hour and a cap of c, a slot frees up when the c-th most
   -- recent call leaves the hour.
@@ -106,3 +124,34 @@ $$;
 
 revoke execute on function public.reserve_voice_call(uuid, uuid, integer, integer)
   from public, anon, authenticated;
+
+-- Deletes up to p_batch calls that left the hour (any student's), skipping rows
+-- another transaction holds, and returns how many it deleted. For a scheduled
+-- job, or the API, to keep the table at about an hour of calls.
+create function public.prune_voice_calls(p_batch integer default 1000)
+returns integer
+language sql
+set search_path = ''
+as $$
+  with expired as (
+    select v.id from public.voice_calls v
+    where v.started_at <= clock_timestamp() - interval '1 hour'
+    order by v.started_at
+    limit greatest(coalesce(p_batch, 0), 0)
+    for update skip locked
+  ), deleted as (
+    delete from public.voice_calls v using expired e where v.id = e.id returning 1
+  )
+  select count(*)::integer from deleted;
+$$;
+
+revoke execute on function public.prune_voice_calls(integer)
+  from public, anon, authenticated;
+
+-- Prune every 10 minutes, in batches, outside any student's reservation.
+create extension if not exists pg_cron;
+select cron.schedule(
+  'prune-voice-calls',
+  '*/10 * * * *',
+  $$select public.prune_voice_calls(5000)$$
+);
