@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.config import Settings, get_settings
 from app.db import create_engine
-from app.routers import catalog, me, sessions
+from app.routers import catalog, me, sessions, submissions
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -39,6 +39,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(me.router)
     app.include_router(catalog.router)
     app.include_router(sessions.router)
+    app.include_router(submissions.router)
 
     return app
 

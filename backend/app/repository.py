@@ -10,17 +10,23 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_db
 from app.schemas import (
+    CatalogSummary,
     Feedback,
     FeedbackDraft,
     InterviewMaterial,
+    Profile,
     Progress,
     ProgressPoint,
     Question,
+    QuestionMark,
+    QuestionMarkUpdate,
     ScoringMaterial,
     ScoringQuestion,
     Session,
     SessionMode,
     SessionStatus,
+    Submission,
+    SubmissionCreate,
     TopicProgress,
     Track,
     TurnIn,
@@ -39,8 +45,29 @@ class Repository(Protocol):
     async def list_tracks(self) -> list[Track]: ...
 
     async def list_questions(
-        self, *, track_slug: str | None, topic: str | None, difficulty: int | None
+        self,
+        *,
+        track_slug: str | None,
+        topic: str | None,
+        difficulty: int | None,
+        sources: list[str] | None = None,
     ) -> list[Question]: ...
+
+    async def catalog_summary(self) -> CatalogSummary: ...
+
+    async def get_profile(self, *, user_id: uuid.UUID, email: str) -> Profile: ...
+
+    async def question_exists(self, question_id: uuid.UUID) -> bool: ...
+
+    async def list_marks(self, *, user_id: uuid.UUID) -> list[QuestionMark]: ...
+
+    async def set_mark(
+        self, *, user_id: uuid.UUID, question_id: uuid.UUID, update: QuestionMarkUpdate
+    ) -> QuestionMark: ...
+
+    async def create_submission(
+        self, *, user_id: uuid.UUID, submission: SubmissionCreate
+    ) -> Submission: ...
 
     async def track_exists(self, track_id: uuid.UUID) -> bool: ...
 
@@ -88,6 +115,16 @@ SESSION_COLUMNS = """
       '{}'
     ) as question_ids
 """
+# What students may see of a question: never reference_answer or rubric.
+QUESTION_COLUMNS = """
+    q.id, q.topic, q.difficulty, q.prompt, q.slug, q.source, q.firm, q.role, q.round,
+    q.title, q.hint, q.solution
+"""
+TRACK_COLUMNS = "t.id, t.slug, t.name, t.kind, t.description, t.position"
+MARK_COLUMNS = """
+    question_id, solved_at is not null as solved, saved_at is not null as saved,
+    solved_at, saved_at
+"""
 FEEDBACK_COLUMNS = (
     "session_id, overall_score::float as overall_score, summary, question_scores, "
     "next_steps, model, created_at"
@@ -102,21 +139,41 @@ class SqlRepository:
         await self.db.commit()
 
     async def list_tracks(self) -> list[Track]:
+        """Tracks that hold questions, in display order."""
         rows = await self.db.execute(
-            text("select id, slug, name, kind, description from public.tracks order by name")
+            text(
+                f"""
+                select {TRACK_COLUMNS}, count(tq.question_id)::int as question_count
+                from public.tracks t
+                join public.track_questions tq on tq.track_id = t.id
+                group by t.id
+                order by t.position, t.name
+                """
+            )
         )
         return [Track.model_validate(row) for row in rows.mappings()]
 
     async def list_questions(
-        self, *, track_slug: str | None, topic: str | None, difficulty: int | None
+        self,
+        *,
+        track_slug: str | None,
+        topic: str | None,
+        difficulty: int | None,
+        sources: list[str] | None = None,
     ) -> list[Question]:
+        # Bank order: the position in the Mixed track follows the source files (grouped by
+        # firm, role and round). Questions outside the bank come last.
         rows = await self.db.execute(
             text(
-                """
-                select q.id, q.topic, q.difficulty, q.prompt
+                f"""
+                select {QUESTION_COLUMNS}
                 from public.questions q
+                left join public.track_questions mixed
+                  on mixed.question_id = q.id
+                  and mixed.track_id = (select id from public.tracks where slug = 'mixed')
                 where (cast(:topic as text) is null or q.topic = :topic)
                   and (cast(:difficulty as smallint) is null or q.difficulty = :difficulty)
+                  and (cast(:sources as text[]) is null or q.source = any(:sources))
                   and (
                     cast(:track as text) is null
                     or exists (
@@ -125,12 +182,134 @@ class SqlRepository:
                       where tq.question_id = q.id and t.slug = :track
                     )
                   )
-                order by q.topic, q.difficulty, q.created_at, q.id
+                order by mixed.position nulls last, q.topic, q.difficulty, q.created_at, q.id
                 """
             ),
-            {"track": track_slug, "topic": topic, "difficulty": difficulty},
+            {
+                "track": track_slug,
+                "topic": topic,
+                "difficulty": difficulty,
+                "sources": sources or None,
+            },
         )
         return [Question.model_validate(row) for row in rows.mappings()]
+
+    async def catalog_summary(self) -> CatalogSummary:
+        row = (
+            (
+                await self.db.execute(
+                    text(
+                        """
+                        select
+                          count(*) filter (where source = 'interview')::int
+                            as interview_questions,
+                          count(*) filter (where source = 'brainteaser')::int as brain_teasers,
+                          coalesce(
+                            array_agg(distinct firm)
+                              filter (where source = 'interview' and firm is not null),
+                            '{}'
+                          ) as firms
+                        from public.questions
+                        """
+                    )
+                )
+            )
+            .mappings()
+            .one()
+        )
+        summary = CatalogSummary.model_validate(row)
+        # Alphabetical as people read it, whatever the database collation.
+        summary.firms.sort(key=str.casefold)
+        return summary
+
+    async def get_profile(self, *, user_id: uuid.UUID, email: str) -> Profile:
+        row = (
+            await self.db.execute(
+                text("select display_name, cohort from public.profiles where id = :id"),
+                {"id": user_id},
+            )
+        ).mappings().one_or_none() or {}
+        return Profile(id=user_id, email=email, **dict(row))
+
+    async def question_exists(self, question_id: uuid.UUID) -> bool:
+        result = await self.db.execute(
+            text("select exists (select 1 from public.questions where id = :id)"),
+            {"id": question_id},
+        )
+        return bool(result.scalar())
+
+    async def list_marks(self, *, user_id: uuid.UUID) -> list[QuestionMark]:
+        rows = await self.db.execute(
+            text(
+                f"""
+                select {MARK_COLUMNS} from public.question_marks
+                where user_id = :user_id and (solved_at is not null or saved_at is not null)
+                order by updated_at desc
+                """
+            ),
+            {"user_id": user_id},
+        )
+        return [QuestionMark.model_validate(row) for row in rows.mappings()]
+
+    async def set_mark(
+        self, *, user_id: uuid.UUID, question_id: uuid.UUID, update: QuestionMarkUpdate
+    ) -> QuestionMark:
+        # A field left out (null) keeps its value; true stamps it now (unless already set);
+        # false clears it.
+        result = await self.db.execute(
+            text(
+                f"""
+                insert into public.question_marks (user_id, question_id, solved_at, saved_at)
+                values (
+                  :user_id, :question_id,
+                  case when cast(:solved as boolean) then now() end,
+                  case when cast(:saved as boolean) then now() end
+                )
+                on conflict (user_id, question_id) do update set
+                  solved_at = case
+                    when cast(:solved as boolean) is null then question_marks.solved_at
+                    when cast(:solved as boolean) then coalesce(question_marks.solved_at, now())
+                  end,
+                  saved_at = case
+                    when cast(:saved as boolean) is null then question_marks.saved_at
+                    when cast(:saved as boolean) then coalesce(question_marks.saved_at, now())
+                  end,
+                  updated_at = now()
+                returning {MARK_COLUMNS}
+                """
+            ),
+            {
+                "user_id": user_id,
+                "question_id": question_id,
+                "solved": update.solved,
+                "saved": update.saved,
+            },
+        )
+        mark = QuestionMark.model_validate(result.mappings().one())
+        await self.db.commit()
+        return mark
+
+    async def create_submission(
+        self, *, user_id: uuid.UUID, submission: SubmissionCreate
+    ) -> Submission:
+        data = submission.model_dump()
+        result = await self.db.execute(
+            text(
+                """
+                insert into public.question_submissions
+                  (user_id, title, prompt, topic, firm, role, round, difficulty, solution,
+                   follow_ups, year_asked, cohort, anonymous)
+                values
+                  (:user_id, :title, :prompt, :topic, :firm, :role, :round, :difficulty,
+                   :solution, cast(:follow_ups as jsonb), :year_asked, :cohort, :anonymous)
+                returning id, status, created_at
+                """
+            ),
+            {**data, "user_id": user_id, "follow_ups": json.dumps(data["follow_ups"])},
+        )
+        created = Submission.model_validate(result.mappings().one())
+        await self.db.commit()
+        return created
 
     async def track_exists(self, track_id: uuid.UUID) -> bool:
         result = await self.db.execute(
@@ -229,7 +408,7 @@ class SqlRepository:
                 await self.db.execute(
                     text(
                         """
-                        select t.id, t.slug, t.name, t.kind, t.description
+                        select t.id, t.slug, t.name, t.kind, t.description, t.position
                         from public.interview_sessions s
                         join public.tracks t on t.id = s.track_id
                         where s.id = :session_id
@@ -245,7 +424,7 @@ class SqlRepository:
         # the drill's chosen questions if it has any, otherwise the track's default set.
         question_rows = await self.db.execute(
             text(
-                """
+                f"""
                 with chosen as (
                   select sq.question_id, sq.position
                   from public.session_questions sq where sq.session_id = :session_id
@@ -256,7 +435,7 @@ class SqlRepository:
                   select tq.question_id, tq.position from public.track_questions tq
                   where tq.track_id = :track_id and not exists (select 1 from chosen)
                 )
-                select q.id, q.topic, q.difficulty, q.prompt, q.reference_answer, q.rubric
+                select {QUESTION_COLUMNS}, q.reference_answer, q.rubric
                 from picked p
                 join public.questions q on q.id = p.question_id
                 order by p.position, q.id

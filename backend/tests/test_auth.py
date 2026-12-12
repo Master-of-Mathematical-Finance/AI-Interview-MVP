@@ -11,6 +11,8 @@ from fastapi.testclient import TestClient
 from app.auth import get_signing_key_resolver
 from app.config import Settings
 from app.main import create_app
+from app.repository import get_repository
+from tests.fakes import FakeRepository
 
 SUPABASE_URL = "https://project.supabase.test"
 ISSUER = f"{SUPABASE_URL}/auth/v1"
@@ -50,6 +52,8 @@ def auth_client() -> TestClient:
     app = create_app(settings)
     resolver: Callable[[str], Any] = lambda _token: signing_key.public_key()  # noqa: E731
     app.dependency_overrides[get_signing_key_resolver] = lambda: resolver
+    repo = FakeRepository()
+    app.dependency_overrides[get_repository] = lambda: repo
     return TestClient(app)
 
 
@@ -61,7 +65,12 @@ def test_valid_token_returns_user(auth_client: TestClient) -> None:
     response = auth_client.get("/api/v1/me", headers=bearer(make_token()))
 
     assert response.status_code == 200
-    assert response.json() == {"id": str(USER_ID), "email": "alice@mail.utoronto.ca"}
+    assert response.json() == {
+        "id": str(USER_ID),
+        "email": "alice@mail.utoronto.ca",
+        "display_name": None,
+        "cohort": None,
+    }
 
 
 def test_missing_token_is_401(auth_client: TestClient) -> None:

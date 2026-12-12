@@ -4,9 +4,14 @@ import uuid
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
 
 SessionMode = Literal["voice", "text"]
+QuestionSource = Literal["interview", "mock", "brainteaser", "practice"]
+# The question bank's categories, plus the brain teasers.
+Topic = Literal[
+    "behavioral", "markets", "finance", "investments", "quant", "coding", "brainteasers"
+]
 SessionStatus = Literal["active", "completed", "scored", "failed"]
 TurnSpeaker = Literal["interviewer", "candidate"]
 
@@ -19,6 +24,8 @@ class Track(BaseModel):
     name: str
     kind: Literal["role", "firm", "topic"]
     description: str | None
+    position: int = 0
+    question_count: int = 0
 
 
 class Question(BaseModel):
@@ -30,6 +37,86 @@ class Question(BaseModel):
     topic: str
     difficulty: int | None
     prompt: str
+    slug: str | None = None
+    source: QuestionSource = "practice"
+    # Where an interview question was asked.
+    firm: str | None = None
+    role: str | None = None
+    round: str | None = None
+    # Brain teasers: a short name, a hint and the worked solution (HTML with $maths$).
+    title: str | None = None
+    hint: str | None = None
+    solution: str | None = None
+
+
+class CatalogSummary(BaseModel):
+    """Public counts for the home page."""
+
+    interview_questions: int
+    brain_teasers: int
+    firms: list[str]
+
+
+class Profile(BaseModel):
+    id: uuid.UUID
+    email: str
+    display_name: str | None = None
+    cohort: str | None = None
+
+
+class QuestionMark(BaseModel):
+    question_id: uuid.UUID
+    solved: bool
+    saved: bool
+    solved_at: datetime | None
+    saved_at: datetime | None
+
+
+class QuestionMarkUpdate(BaseModel):
+    """Leave a field out to keep its current value."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    solved: bool | None = None
+    saved: bool | None = None
+
+
+def _clean_lines(items: list[str]) -> list[str]:
+    return [item.strip() for item in items if item.strip()]
+
+
+ShortText = Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)]
+
+
+class SubmissionCreate(BaseModel):
+    """A question a student was asked, sent in for review."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    prompt: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=5000)]
+    topic: Topic
+    firm: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    role: ShortText | None = None
+    round: Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)] | None = None
+    difficulty: Literal["easy", "medium", "hard"] | None = None
+    solution: Annotated[str, StringConstraints(strip_whitespace=True, max_length=10_000)] | None = (
+        None
+    )
+    follow_ups: Annotated[
+        list[Annotated[str, StringConstraints(max_length=500)]],
+        Field(max_length=10),
+        AfterValidator(_clean_lines),
+    ] = []
+    year_asked: Annotated[int, Field(ge=2000, le=2100)] | None = None
+    cohort: Annotated[str, StringConstraints(strip_whitespace=True, max_length=40)] | None = None
+    anonymous: bool = True
+
+
+class Submission(BaseModel):
+    id: uuid.UUID
+    status: Literal["pending", "accepted", "rejected"]
+    created_at: datetime
 
 
 MAX_DRILL_QUESTIONS = 5

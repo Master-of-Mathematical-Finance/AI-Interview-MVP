@@ -4,17 +4,23 @@ import uuid
 from datetime import UTC, datetime
 
 from app.schemas import (
+    CatalogSummary,
     Feedback,
     FeedbackDraft,
     InterviewMaterial,
+    Profile,
     Progress,
     ProgressPoint,
     Question,
+    QuestionMark,
+    QuestionMarkUpdate,
     ScoringMaterial,
     ScoringQuestion,
     Session,
     SessionMode,
     SessionStatus,
+    Submission,
+    SubmissionCreate,
     TopicProgress,
     Track,
     TurnIn,
@@ -31,15 +37,29 @@ class FakeRepository:
         self.reference_answers: dict[uuid.UUID, tuple[str | None, list[str]]] = {}
         self.session_questions: dict[uuid.UUID, list[uuid.UUID]] = {}
         self.events: list[str] = []
+        self.profiles: dict[uuid.UUID, dict] = {}
+        self.marks: dict[tuple[uuid.UUID, uuid.UUID], QuestionMark] = {}  # (user, question)
+        self.submissions: list[tuple[uuid.UUID, SubmissionCreate]] = []
 
     async def release(self) -> None:
         self.events.append("release")
 
     async def list_tracks(self) -> list[Track]:
-        return sorted(self.tracks, key=lambda t: t.name)
+        counted = [
+            t.model_copy(
+                update={"question_count": sum(t.slug in slugs for _, slugs in self.questions)}
+            )
+            for t in self.tracks
+        ]
+        return sorted((t for t in counted if t.question_count), key=lambda t: (t.position, t.name))
 
     async def list_questions(
-        self, *, track_slug: str | None, topic: str | None, difficulty: int | None
+        self,
+        *,
+        track_slug: str | None,
+        topic: str | None,
+        difficulty: int | None,
+        sources: list[str] | None = None,
     ) -> list[Question]:
         return [
             q
@@ -47,7 +67,58 @@ class FakeRepository:
             if (track_slug is None or track_slug in slugs)
             and (topic is None or q.topic == topic)
             and (difficulty is None or q.difficulty == difficulty)
+            and (not sources or q.source in sources)
         ]
+
+    async def catalog_summary(self) -> CatalogSummary:
+        bank = [q for q, _ in self.questions]
+        return CatalogSummary(
+            interview_questions=sum(q.source == "interview" for q in bank),
+            brain_teasers=sum(q.source == "brainteaser" for q in bank),
+            firms=sorted(
+                {q.firm for q in bank if q.source == "interview" and q.firm}, key=str.casefold
+            ),
+        )
+
+    async def get_profile(self, *, user_id: uuid.UUID, email: str) -> Profile:
+        return Profile(id=user_id, email=email, **self.profiles.get(user_id, {}))
+
+    async def question_exists(self, question_id: uuid.UUID) -> bool:
+        return any(q.id == question_id for q, _ in self.questions)
+
+    async def list_marks(self, *, user_id: uuid.UUID) -> list[QuestionMark]:
+        return [
+            m for (owner, _), m in self.marks.items() if owner == user_id and (m.solved or m.saved)
+        ]
+
+    async def set_mark(
+        self, *, user_id: uuid.UUID, question_id: uuid.UUID, update: QuestionMarkUpdate
+    ) -> QuestionMark:
+        now = datetime.now(UTC)
+        old = self.marks.get((user_id, question_id))
+
+        def stamp(flag: bool | None, previous: datetime | None) -> datetime | None:
+            if flag is None:
+                return previous
+            return (previous or now) if flag else None
+
+        solved_at = stamp(update.solved, old.solved_at if old else None)
+        saved_at = stamp(update.saved, old.saved_at if old else None)
+        mark = QuestionMark(
+            question_id=question_id,
+            solved=solved_at is not None,
+            saved=saved_at is not None,
+            solved_at=solved_at,
+            saved_at=saved_at,
+        )
+        self.marks[(user_id, question_id)] = mark
+        return mark
+
+    async def create_submission(
+        self, *, user_id: uuid.UUID, submission: SubmissionCreate
+    ) -> Submission:
+        self.submissions.append((user_id, submission))
+        return Submission(id=uuid.uuid4(), status="pending", created_at=datetime.now(UTC))
 
     async def track_exists(self, track_id: uuid.UUID) -> bool:
         return any(t.id == track_id for t in self.tracks)

@@ -89,7 +89,7 @@ def test_list_questions_filters(client: TestClient) -> None:
 def test_questions_do_not_expose_answers_or_rubric(client: TestClient) -> None:
     question = client.get("/api/v1/questions").json()[0]
 
-    assert set(question) == {"id", "topic", "difficulty", "prompt"}
+    assert "reference_answer" not in question and "rubric" not in question
 
 
 def test_questions_reject_out_of_range_difficulty(client: TestClient) -> None:
