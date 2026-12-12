@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/components/ui/toast";
 import type { TurnIn } from "@/lib/interview/api";
 import { CALL_QUESTIONS, FEEDBACK, VOICE_SETUP, fakeInterviewApi, fakeSpeaker } from "@/test/fake-interview";
+import { answersFromTurns, toolResults } from "@/lib/interview/voice-agent";
 import { FakeVoice } from "@/test/fake-voice";
 
 import { InterviewCall } from "./interview-call";
@@ -66,13 +67,10 @@ describe("the voice-agent interview", () => {
     let id = "";
     act(() => {
       id = voice.candidateStarts();
-      voice.events.candidateDraft?.("I would um");
+      voice.heard(id, "I would um");
     });
     expect(screen.getByLabelText("Your answer so far")).toHaveTextContent("I would um");
-    act(() => {
-      voice.events.candidateDraft?.("");
-      voice.transcribed(id, "I would um lead with the result.");
-    });
+    act(() => voice.transcribed(id, "I would um lead with the result."));
     const caption = screen.getByLabelText("Your answer so far");
     expect(caption).toHaveTextContent("I would um lead with the result.");
     expect(within(caption).getByText("um").tagName).toBe("MARK");
@@ -459,5 +457,186 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("the voice-agent interview: save order, drafts, stale tools, typing and errors", () => {
+  beforeEach(() => {
+    Object.values(router).forEach((fn) => fn.mockReset());
+    document.body.className = "";
+  });
+
+  /** Plays two attempts at question 1, the first one's save held (then released or failed). */
+  async function twoAttempts(firstSave: "delayed" | "rejected") {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const api = fakeInterviewApi();
+    const save = api.saveTurns;
+    let n = 0;
+    api.saveTurns = vi.fn(async (id: string, turns: TurnIn[]) => {
+      if (++n === 1) {
+        await gate;
+        if (firstSave === "rejected") throw new Error("offline");
+      }
+      return save(id, turns);
+    });
+    const { voice } = await connected({ api });
+    act(() => voice.candidateSays("First try."));
+    await act(async () => {
+      await voice.handlers.nextQuestion("answered"); // saves question 1: held
+    });
+    await userEvent.click(within(rail()).getAllByRole("button")[0]); // back to question 1: a fresh attempt
+    act(() => voice.candidateSays("Second try."));
+    await act(async () => {
+      await voice.handlers.nextQuestion("answered"); // saves question 1 again
+    });
+    act(() => release());
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+    return api;
+  }
+
+  it.each(["delayed", "rejected"] as const)(
+    "a %s first save can't put an old attempt after a newer one: a reload restores the latest answer",
+    async (firstSave) => {
+      const api = await twoAttempts(firstSave);
+      const saved = await api.turns("s1");
+      expect(answersFromTurns(saved, CALL_QUESTIONS)).toEqual({ q1: "Second try." });
+      // Every line was saved once, in the order it was said.
+      expect(saved.filter((t) => t.question_id === "q1").map((t) => t.content)).toEqual([
+        CALL_QUESTIONS[0].prompt,
+        "First try.",
+        CALL_QUESTIONS[0].prompt,
+        "Second try.",
+      ]);
+    },
+  );
+
+  it("a late transcript from an earlier attempt is saved before the newer attempt's lines", async () => {
+    const { api, voice } = await connected();
+    let late = "";
+    act(() => {
+      late = voice.candidateStarts(); // attempt 1, not transcribed yet
+    });
+    await userEvent.click(within(rail()).getAllByRole("button")[1]);
+    await userEvent.click(within(rail()).getAllByRole("button")[0]); // attempt 2
+    act(() => voice.candidateSays("Second try."));
+    await act(async () => {
+      await voice.handlers.nextQuestion("answered");
+    });
+    act(() => voice.transcribed(late, "Late words from the first try."));
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+
+    const saved = await api.turns("s1");
+    expect(answersFromTurns(saved, CALL_QUESTIONS)).toEqual({ q1: "Second try." });
+    expect(saved.filter((t) => t.question_id === "q1").map((t) => t.content)).toEqual([
+      CALL_QUESTIONS[0].prompt,
+      "Late words from the first try.",
+      CALL_QUESTIONS[0].prompt,
+      "Second try.",
+    ]);
+  });
+
+  it("a drop before the transcript lands hands over what was heard so far", async () => {
+    const { voice } = await connected();
+    act(() => {
+      const id = voice.candidateStarts();
+      voice.heard(id, "Half a thought about");
+    });
+    act(() => voice.events.disconnected?.());
+    await screen.findByText(/Switched to read-aloud mode/);
+    expect(screen.getByRole("textbox", { name: "Your answer" })).toHaveValue("Half a thought about");
+  });
+
+  it("a draft stays with the question it was spoken under, even after a jump", async () => {
+    const { voice } = await connected();
+    let id = "";
+    act(() => {
+      id = voice.candidateStarts();
+      voice.heard(id, "About question one");
+    });
+    await userEvent.click(within(rail()).getAllByRole("button")[1]);
+    act(() => voice.heard(id, "About question one, still"));
+    expect(progress()).toHaveTextContent("Question 2 of 3");
+    expect(screen.queryByLabelText("Your answer so far")).not.toBeInTheDocument();
+  });
+
+  it("typed text stays with its question, and a drop hands it over", async () => {
+    const { voice } = await connected();
+    await userEvent.click(screen.getByRole("button", { name: /Type instead/ }));
+    await userEvent.type(screen.getByLabelText("Type your answer"), "Typed, not sent");
+
+    await userEvent.click(screen.getByRole("button", { name: /Skip/ }));
+    expect(screen.getByLabelText("Type your answer")).toHaveValue("");
+    expect(voice.session.sendText).not.toHaveBeenCalled();
+
+    await userEvent.click(within(rail()).getAllByRole("button")[0]);
+    expect(screen.getByLabelText("Type your answer")).toHaveValue("Typed, not sent");
+
+    act(() => voice.events.disconnected?.());
+    await screen.findByText(/Switched to read-aloud mode/);
+    expect(screen.getByRole("textbox", { name: "Your answer" })).toHaveValue("Typed, not sent");
+  });
+
+  it("the agent's tools do nothing once the interview is ending", async () => {
+    const { api, voice } = await connected();
+    let id = "";
+    act(() => {
+      id = voice.candidateStarts();
+    });
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ })); // draining
+    let next = "";
+    let end = "";
+    await act(async () => {
+      next = await voice.handlers.nextQuestion("answered");
+      end = await voice.handlers.endInterview();
+    });
+    expect(next).toBe(toolResults.over());
+    expect(end).toBe(toolResults.ended());
+    expect(progress()).toHaveTextContent("Question 1 of 3");
+    expect(screen.getByText("Saving your answers…")).toBeInTheDocument();
+
+    act(() => voice.transcribed(id, "Last words."));
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+  });
+
+  it("ignores a tool call from a reply that began before the candidate moved on screen", async () => {
+    const { voice } = await connected();
+    act(() => voice.responds("resp_old"));
+    await userEvent.click(within(rail()).getAllByRole("button")[2]); // jump to question 3
+
+    let result = "";
+    await act(async () => {
+      result = await voice.handlers.nextQuestion("answered", { responseId: "resp_old" });
+    });
+    expect(result).toMatch(/^Ignored: the candidate has since moved to question 3 of 3 on screen\./);
+    expect(progress()).toHaveTextContent("Question 3 of 3");
+    await act(async () => {
+      result = await voice.handlers.endInterview({ responseId: "resp_old" });
+    });
+    expect(result).toMatch(/^Ignored:/);
+    expect(screen.queryByText("Wrapping up…")).not.toBeInTheDocument();
+
+    // A reply that began after the move is acted on.
+    act(() => voice.responds("resp_new"));
+    await act(async () => {
+      result = await voice.handlers.nextQuestion("skipped", { responseId: "resp_new" });
+    });
+    expect(result).toBe(toolResults.over());
+    expect(screen.getByText("Wrapping up…")).toBeInTheDocument();
+  });
+
+  it("a fatal SDK error hands over to the read-aloud call; a harmless one is ignored", async () => {
+    const { voice } = await connected();
+    act(() => voice.events.error?.({ code: "response_cancel_not_active", message: "nothing to cancel", fatal: false }));
+    expect(screen.queryByText(/Switched to read-aloud mode/)).not.toBeInTheDocument();
+    expect(voice.session.close).not.toHaveBeenCalled();
+
+    act(() => voice.candidateSays("My answer so far."));
+    act(() => voice.events.error?.({ code: "session_expired", message: "Too long", fatal: true }));
+    expect(await screen.findByText(/ran into a problem\. Switched to read-aloud mode/)).toBeInTheDocument();
+    expect(voice.session.close).toHaveBeenCalled();
+    expect(screen.getByRole("textbox", { name: "Your answer" })).toHaveValue("My answer so far.");
   });
 });

@@ -95,6 +95,16 @@ export class FakeVoice {
     this.events.transcriptFailed?.(id);
   }
 
+  /** Part of a turn's transcript arrives (the SDK passes the text so far). */
+  heard(id: string, textSoFar: string) {
+    this.events.candidateDraft?.(id, textSoFar);
+  }
+
+  /** The model starts a response (tool calls name it). */
+  responds(responseId: string) {
+    this.events.responseStarted?.(responseId);
+  }
+
   /** The candidate says a whole line. */
   candidateSays(text: string) {
     this.transcribed(this.candidateStarts(), text);

@@ -77,7 +77,9 @@ describe("the call state machine", () => {
 
 describe("call helpers", () => {
   it("turns question HTML and maths into plain words", () => {
-    expect(plainText("<p>Find $E[X]$ &amp; $\\sigma^2$.</p>")).toBe("Find E[X] & 2.");
+    expect(plainText("Find $E[X]$ & $\\sigma^2$.")).toBe("Find E[X] & 2.");
+    // Angle brackets in a plain-text prompt are maths, not tags.
+    expect(plainText("Is $a<b>c$ when a<b and c>d?")).toBe("Is a<b>c when a<b and c>d?");
   });
 
   it("formats the clock, verdict and score colour", () => {

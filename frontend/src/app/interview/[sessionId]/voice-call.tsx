@@ -15,7 +15,13 @@ import {
   submitAnswer,
   type CallState,
 } from "@/lib/interview/call";
-import type { VoiceEvents, VoiceHandlers, VoiceSession, VoiceSessionFactory } from "@/lib/interview/realtime-session";
+import type {
+  ToolCall,
+  VoiceEvents,
+  VoiceHandlers,
+  VoiceSession,
+  VoiceSessionFactory,
+} from "@/lib/interview/realtime-session";
 import { TranscriptLog, appMessages, toolResults, type MoveReason } from "@/lib/interview/voice-agent";
 
 import { QuestionRail, QuestionText, StarBoard } from "./call-parts";
@@ -37,7 +43,7 @@ export interface Handoff {
   /** When the interview began (ms). */
   startedAt: number;
   reason: string;
-  /** What the candidate had said to the current question, to carry on from. */
+  /** What the candidate had said (or typed and not sent) for the current question, to carry on from. */
   draft: string;
   /** Saving what was said; resolves `false` if some of it couldn't be saved. */
   saved: Promise<boolean>;
@@ -96,10 +102,10 @@ export function VoiceCallScreen({
   const [call, setCall] = useState<CallState>(() => startCall(count));
   const [agentSpeaking, setAgentSpeaking] = useState(false);
   const [candidateSpeaking, setCandidateSpeaking] = useState(false);
-  const [draft, setDraft] = useState("");
   const [muted, setMuted] = useState(false);
   const [typing, setTyping] = useState(false);
-  const [typedText, setTypedText] = useState("");
+  // Unsent typed answers, kept per question so moving on doesn't send or lose them.
+  const [typed, setTyped] = useState<Record<number, string>>({});
   const [elapsed, setElapsed] = useState(0);
 
   const stageRef = useRef<HTMLElement>(null);
@@ -112,34 +118,54 @@ export function VoiceCallScreen({
   const speakingRef = useRef(false);
   const closing = useRef<{ mark: number; timer: ReturnType<typeof setTimeout> } | null>(null);
   const saves = useRef(new Set<Promise<void>>());
+  const saveQueue = useRef<Promise<unknown>>(Promise.resolve());
+  // Bumped whenever the screen changes question; a tool call from a response that
+  // began before the latest move is stale (`responseMoves` notes each response's).
+  const moves = useRef(0);
+  const responseMoves = useRef(new Map<string, number>());
 
   const setCallState = (next: CallState) => {
     callRef.current = next;
     setCall(next);
   };
 
-  const save = async (question?: number) => {
-    if (question !== undefined) await log.settled(question);
-    const { turns, keys } = log.takeUnsaved(questions, question);
-    if (!turns.length) return;
-    try {
-      await api.saveTurns(session.id, turns);
-    } catch {
-      log.unsave(keys); // tried again when the interview ends
-    }
+  /**
+   * Saves complete lines, one request at a time and in order, so a retry can't
+   * overtake a newer save (the saved transcript is read back in order). Resolves
+   * `false` if the request failed; its lines are tried again with the next save.
+   */
+  const save = (question?: number, force = false): Promise<boolean> => {
+    const run = saveQueue.current.then(async () => {
+      const { turns, keys } = log.takeUnsaved(questions, question, { force });
+      if (!turns.length) return true;
+      try {
+        await api.saveTurns(session.id, turns);
+        return true;
+      } catch {
+        log.unsave(keys);
+        return false;
+      }
+    });
+    saveQueue.current = run;
+    return run;
   };
 
   /** Saves a question's lines once its last transcript lands. */
   const saveLater = (question: number) => {
-    const p = save(question).finally(() => saves.current.delete(p));
+    const p = log
+      .settled(question)
+      .then(() => save(question))
+      .then(() => undefined)
+      .finally(() => saves.current.delete(p));
     saves.current.add(p);
   };
 
   /** Saves everything said so far (one retry). Resolves `false` if some of it couldn't be saved. */
   const flush = async (): Promise<boolean> => {
     await Promise.all(saves.current);
-    await save();
-    if (log.hasUnsaved(questions)) await save();
+    // The call is over: lines still waiting for a transcript never get one.
+    await save(undefined, true);
+    if (log.hasUnsaved(questions)) await save(undefined, true);
     return !log.hasUnsaved(questions);
   };
 
@@ -194,28 +220,35 @@ export function VoiceCallScreen({
     const state = callRef.current;
     // Late transcripts land in the log after the move: the answers take the latest words.
     const answers = state.answers.map((a, i) => (a ? { ...a, text: log.candidateText(i) || a.text } : a));
-    onFallback({
-      state: { ...state, answers },
-      startedAt: startedAt.current,
-      reason,
-      draft: log.candidateText(state.current),
-      saved: flush(),
-    });
+    // Everything on screen for the current question carries over: what was
+    // transcribed, what was still being transcribed, and what was typed but not sent.
+    const draft = [log.candidateText(state.current), log.interimText(state.current), typed[state.current]?.trim()]
+      .filter(Boolean)
+      .join(" ");
+    onFallback({ state: { ...state, answers }, startedAt: startedAt.current, reason, draft, saved: flush() });
   };
 
   /** Moves the screen to a question and records that it was asked. */
   const show = (next: CallState) => {
     const from = callRef.current.current;
+    if (next.finished || next.current !== from) moves.current += 1;
     setCallState(next);
     saveLater(from);
     if (!next.finished && next.current !== from) log.asked(next.current, questions[next.current]);
   };
 
+  /** Whether a tool call comes from a response that began before the screen last moved. */
+  const isStale = (call?: ToolCall) => {
+    const at = call?.responseId === undefined ? undefined : responseMoves.current.get(call.responseId);
+    return at !== undefined && at !== moves.current;
+  };
+
   // The tools the agent calls, and what it hears back.
   const handlers: VoiceHandlers = {
-    async nextQuestion(reason: MoveReason) {
-      if (closing.current) return toolResults.over();
+    async nextQuestion(reason: MoveReason, call?: ToolCall) {
+      if (ended.current || closing.current) return toolResults.over();
       const state = callRef.current;
+      if (isStale(call)) return toolResults.stale(state.current, questions[state.current], count);
       const from = state.current;
       const next =
         reason === "answered"
@@ -228,8 +261,11 @@ export function VoiceCallScreen({
       }
       return toolResults.next(next.current, questions[next.current], count);
     },
-    async endInterview() {
-      saveLater(callRef.current.current);
+    async endInterview(call?: ToolCall) {
+      if (ended.current || closing.current) return toolResults.ended();
+      const at = callRef.current.current;
+      if (isStale(call)) return toolResults.stale(at, questions[at], count);
+      saveLater(at);
       startClosing();
       return toolResults.ended();
     },
@@ -254,9 +290,16 @@ export function VoiceCallScreen({
       candidateSpeaking: (speaking) => setCandidateSpeaking(speaking),
       candidateTurn: (id) => log.reserve(id, callRef.current.current),
       transcriptFailed: (id) => log.drop(id),
-      candidateDraft: (text) => setDraft(text),
+      candidateDraft(id, text) {
+        log.interim(id, text, callRef.current.current);
+        rerender();
+      },
+      responseStarted: (id) => responseMoves.current.set(id, moves.current),
       disconnected() {
         fallback("The voice connection dropped.");
+      },
+      error(error) {
+        if (error.fatal) fallback("The voice interviewer ran into a problem.");
       },
     };
   });
@@ -270,8 +313,8 @@ export function VoiceCallScreen({
     const tick = setInterval(() => setElapsed((Date.now() - startedAt.current) / 1000), 500);
     // Stable wrappers: the SDK keeps these, the latest render's logic runs.
     const stableHandlers: VoiceHandlers = {
-      nextQuestion: (reason) => handlersRef.current.nextQuestion(reason),
-      endInterview: () => handlersRef.current.endInterview(),
+      nextQuestion: (reason, call) => handlersRef.current.nextQuestion(reason, call),
+      endInterview: (call) => handlersRef.current.endInterview(call),
     };
     const stableEvents: Partial<VoiceEvents> = {
       history: (items) => eventsRef.current.history?.(items),
@@ -279,8 +322,10 @@ export function VoiceCallScreen({
       candidateSpeaking: (s) => eventsRef.current.candidateSpeaking?.(s),
       candidateTurn: (id) => eventsRef.current.candidateTurn?.(id),
       transcriptFailed: (id) => eventsRef.current.transcriptFailed?.(id),
-      candidateDraft: (t) => eventsRef.current.candidateDraft?.(t),
+      candidateDraft: (id, t) => eventsRef.current.candidateDraft?.(id, t),
+      responseStarted: (id) => eventsRef.current.responseStarted?.(id),
       disconnected: () => eventsRef.current.disconnected?.(),
+      error: (e) => eventsRef.current.error?.(e),
     };
     // An unanswered microphone prompt or a stalled connection must not hang the screen.
     const deadline = setTimeout(() => {
@@ -361,6 +406,9 @@ export function VoiceCallScreen({
     setMuted(!muted);
   };
 
+  const typedText = typed[call.current] ?? "";
+  const setTypedText = (text: string) => setTyped((all) => ({ ...all, [callRef.current.current]: text }));
+
   const sendTyped = () => {
     const text = typedText.trim();
     if (!voiceSession || !live || !text) return;
@@ -375,7 +423,8 @@ export function VoiceCallScreen({
 
   const question = questions[call.current];
   const answer = log.candidateText(call.current);
-  const caption = [answer, candidateSpeaking || draft ? draft : ""].filter(Boolean);
+  const draft = log.interimText(call.current);
+  const caption = [answer, draft].filter(Boolean);
   const orbMode: OrbMode =
     phase === "connecting" ? "thinking" : agentSpeaking ? "speaking" : candidateSpeaking ? "listening" : "idle";
   const meta = [topicName(question.topic), question.firm, question.round].filter(Boolean);

@@ -80,19 +80,14 @@ export const END_INTERVIEW_TOOL = {
 
 export type MoveReason = "answered" | "skipped";
 
-/** Question text as the agent reads it: HTML stripped, LaTeX kept, in «» quotes. */
+/**
+ * Question text as the agent reads it, in «» quotes, LaTeX kept. Bank prompts
+ * and titles are plain text (a database test pins this; only brain-teaser
+ * solutions are HTML), so `<` and `>` are maths and stay as written.
+ */
 export function spokenQuestion(question: BankQuestion): string {
   const raw = question.title && question.source === "brainteaser" ? `${question.title}. ${question.prompt}` : question.prompt;
-  const text = raw
-    .replace(/<[^>]+>/g, " ")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/«/g, '"')
-    .replace(/»/g, '"')
-    .replace(/\s+/g, " ")
-    .trim();
+  const text = raw.replace(/«/g, '"').replace(/»/g, '"').replace(/\s+/g, " ").trim();
   return `«${text}»`;
 }
 
@@ -128,6 +123,9 @@ export const toolResults = {
     "That was the last question. The interview is over: close it now as in step 5 (thank the candidate, say their feedback is being prepared) and do not ask anything else.",
   ended: () =>
     "The interview has ended at the candidate's request. Close it now as in step 5 and do not ask anything else.",
+  /** A tool call from a reply that began before the candidate moved on screen. */
+  stale: (index: number, question: BankQuestion, count: number) =>
+    `Ignored: the candidate has since moved to ${of(index, count)} on screen. Nothing changed. Carry on with ${of(index, count)}: ${spokenQuestion(question)}`,
 };
 
 // ---------------------------------------------------------------------------
@@ -149,6 +147,8 @@ interface Line {
   speaker: "interviewer" | "candidate";
   text: string;
   pending: boolean;
+  /** What has been transcribed so far of a turn still pending. */
+  interim: string;
 }
 
 function readItem(item: HistoryItem): { speaker: Line["speaker"]; text: string; pending: boolean } | null {
@@ -188,7 +188,7 @@ export class TranscriptLog {
   asked(index: number, question: BankQuestion) {
     const key = `asked:${index}:${this.seq}`;
     const text = askedText(question);
-    this.lines.set(key, { key, seq: this.seq++, question: index, speaker: "interviewer", text, pending: false });
+    this.lines.set(key, { key, seq: this.seq++, question: index, speaker: "interviewer", text, pending: false, interim: "" });
     this.notify();
   }
 
@@ -199,15 +199,35 @@ export class TranscriptLog {
    */
   reserve(itemId: string, current: number) {
     if (this.lines.has(itemId)) return;
-    this.lines.set(itemId, { key: itemId, seq: this.seq++, question: current, speaker: "candidate", text: "", pending: true });
+    this.lines.set(itemId, {
+      key: itemId,
+      seq: this.seq++,
+      question: current,
+      speaker: "candidate",
+      text: "",
+      pending: true,
+      interim: "",
+    });
     this.notify();
   }
 
-  /** The turn's transcript failed: stop waiting for it. */
+  /**
+   * The turn's transcript so far. It stays with the question the turn began
+   * under, even if the screen has moved on since.
+   */
+  interim(itemId: string, text: string, current: number) {
+    this.reserve(itemId, current);
+    const line = this.lines.get(itemId)!;
+    if (!line.pending) return;
+    this.lines.set(itemId, { ...line, interim: text });
+    this.notify();
+  }
+
+  /** The turn's transcript failed: stop waiting for it. What was heard of it is kept. */
   drop(itemId: string) {
     this.failed.add(itemId);
     const line = this.lines.get(itemId);
-    if (line) this.lines.set(itemId, { ...line, pending: false });
+    if (line) this.lines.set(itemId, { ...line, pending: false, text: line.text || line.interim, interim: "" });
     this.notify();
   }
 
@@ -217,12 +237,17 @@ export class TranscriptLog {
       const read = readItem(item);
       if (!read) continue;
       const known = this.lines.get(item.itemId);
+      const failed = this.failed.has(item.itemId);
+      const pending = read.pending && !failed;
       this.lines.set(item.itemId, {
         key: item.itemId,
         seq: known?.seq ?? this.seq++,
         question: known?.question ?? current,
         ...read,
-        pending: read.pending && !this.failed.has(item.itemId),
+        // A failed transcript keeps what was heard of it.
+        text: read.text || (failed ? (known?.text ?? "") : ""),
+        pending,
+        interim: pending ? (known?.interim ?? "") : "",
       });
     }
     this.notify();
@@ -235,6 +260,17 @@ export class TranscriptLog {
       if (line.question !== index) continue;
       if (line.key.startsWith("asked:")) parts = [];
       else if (line.speaker === "candidate" && line.text) parts.push(line.text);
+    }
+    return parts.join(" ");
+  }
+
+  /** What is being transcribed right now for one question since it was last asked (not yet final). */
+  interimText(index: number): string {
+    let parts: string[] = [];
+    for (const line of this.ordered()) {
+      if (line.question !== index) continue;
+      if (line.key.startsWith("asked:")) parts = [];
+      else if (line.pending && line.interim) parts.push(line.interim);
     }
     return parts.join(" ");
   }
@@ -277,13 +313,29 @@ export class TranscriptLog {
    * The complete lines not yet saved, as turns, and marks them saved. Pass
    * `question` to take one question's lines; omit it to take everything left.
    * If the save fails, hand the keys back to `unsave`.
+   *
+   * A saved transcript is read back in order (`answersFromTurns`), so each
+   * question's lines are taken in the order they began, and never past one that
+   * still awaits its transcript: a late answer to an earlier attempt can't land
+   * after the marker of a newer one. With `force` (the call is over) lines that
+   * will never complete are skipped instead.
    */
-  takeUnsaved(questions: BankQuestion[], question?: number): { turns: TurnIn[]; keys: string[] } {
+  takeUnsaved(
+    questions: BankQuestion[],
+    question?: number,
+    { force = false }: { force?: boolean } = {},
+  ): { turns: TurnIn[]; keys: string[] } {
     const turns: TurnIn[] = [];
     const keys: string[] = [];
+    const blocked = new Set<number>();
     for (const line of this.ordered()) {
       if (question !== undefined && line.question !== question) continue;
-      if (line.pending || !line.text || this.saved.has(line.key)) continue;
+      if (blocked.has(line.question)) continue;
+      if (line.pending) {
+        if (!force) blocked.add(line.question);
+        continue;
+      }
+      if (!line.text || this.saved.has(line.key)) continue;
       this.saved.add(line.key);
       // Only the app's own marker may carry the exact question text: a saved
       // transcript treats it as the start of a fresh attempt (`answersFromTurns`).

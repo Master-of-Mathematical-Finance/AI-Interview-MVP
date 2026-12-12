@@ -7,7 +7,7 @@ type Listener = (...args: unknown[]) => void;
 /** The SDK, recorded: what the wrapper builds and sends. */
 const sdk = vi.hoisted(() => ({
   transports: [] as { baseUrl: string; useInsecureApiKey: boolean }[],
-  agents: [] as { name: string; instructions: string; voice: string; tools: { name: string; parameters: unknown; execute: (a: unknown) => Promise<string> }[] }[],
+  agents: [] as { name: string; instructions: string; voice: string; tools: { name: string; parameters: unknown; execute: (a: unknown, context?: unknown, details?: unknown) => Promise<string> }[] }[],
   sessions: [] as {
     agent: unknown;
     options: { model: string; config: unknown; tracingDisabled: boolean; transport: unknown };
@@ -78,6 +78,7 @@ function build() {
     transcriptFailed: vi.fn(),
     disconnected: vi.fn(),
     error: vi.fn(),
+    responseStarted: vi.fn(),
   };
   const voice = realtimeVoiceSession(VOICE_SETUP, handlers, events);
   return { voice, handlers, events, agent: sdk.agents.at(-1)!, session: sdk.sessions.at(-1)! };
@@ -103,8 +104,14 @@ describe("realtimeVoiceSession", () => {
     expect(schema.safeParse({ reason: "bored" }).success).toBe(false);
 
     await expect(next.execute({ reason: "skipped" })).resolves.toBe("next");
-    expect(handlers.nextQuestion).toHaveBeenCalledWith("skipped");
+    expect(handlers.nextQuestion).toHaveBeenCalledWith("skipped", {});
     await expect(end.execute({})).resolves.toBe("ended");
+
+    // The SDK passes the transport's tool-call event: its response id reaches the handlers.
+    await next.execute({ reason: "answered" }, {}, { toolCall: { callId: "c1", responseId: "resp_7" } });
+    expect(handlers.nextQuestion).toHaveBeenLastCalledWith("answered", { responseId: "resp_7" });
+    await end.execute({}, {}, { toolCall: { callId: "c2", responseId: "resp_8" } });
+    expect(handlers.endInterview).toHaveBeenLastCalledWith({ responseId: "resp_8" });
   });
 
   it("opens the session with the server's model and config, tracing off, over WebRTC through our API", async () => {
@@ -153,15 +160,41 @@ describe("realtimeVoiceSession", () => {
     expect(events.candidateSpeaking).toHaveBeenLastCalledWith(true);
     session.listeners.transport_event({ type: "conversation.item.input_audio_transcription.delta", item_id: "u1", delta: "Three " });
     session.listeners.transport_event({ type: "conversation.item.input_audio_transcription.delta", item_id: "u1", delta: "point five" });
-    expect(events.candidateDraft).toHaveBeenLastCalledWith("Three point five");
+    // Each turn's draft is reported with its item id, so it stays with its turn.
+    expect(events.candidateDraft).toHaveBeenLastCalledWith("u1", "Three point five");
+    session.listeners.transport_event({ type: "conversation.item.input_audio_transcription.delta", item_id: "u2", delta: "And" });
+    expect(events.candidateDraft).toHaveBeenLastCalledWith("u2", "And");
 
     const history = [{ itemId: "u1", type: "message", role: "user", status: "completed", content: [{ type: "input_audio", transcript: "Three point five." }] }];
     session.listeners.history_updated(history);
     expect(events.history).toHaveBeenLastCalledWith(history);
-    expect(events.candidateDraft).toHaveBeenLastCalledWith(""); // the draft gives way to the transcript
+
+    session.listeners.transport_event({ type: "response.created", response: { id: "resp_1" } });
+    expect(events.responseStarted).toHaveBeenCalledWith("resp_1");
 
     session.listeners.error({ type: "error", error: new Error("boom") });
-    expect(events.error).toHaveBeenCalledWith("boom");
+    expect(events.error).toHaveBeenLastCalledWith({ message: "boom", fatal: true });
+  });
+
+  it("tells a fatal error from one a live call shrugs off", () => {
+    const { session, events } = build();
+    const serverError = (code: string, message = code) => ({
+      type: "error",
+      error: { type: "error", error: { type: "invalid_request_error", code, message } },
+    });
+    for (const code of ["response_cancel_not_active", "conversation_already_has_active_response", "input_audio_buffer_commit_empty"]) {
+      session.listeners.error(serverError(code));
+      expect(events.error).toHaveBeenLastCalledWith({ code, message: code, fatal: false });
+    }
+    session.listeners.error(serverError("session_expired", "Your session hit the maximum duration."));
+    expect(events.error).toHaveBeenLastCalledWith({
+      code: "session_expired",
+      message: "Your session hit the maximum duration.",
+      fatal: true,
+    });
+    const slip = Object.assign(new Error("Tool nope not found"), { name: "ModelBehaviorError" });
+    session.listeners.error({ type: "error", error: slip });
+    expect(events.error).toHaveBeenLastCalledWith({ message: "Tool nope not found", fatal: false });
   });
 
   it("reports each candidate turn when speech starts, with its item id", () => {
@@ -176,7 +209,9 @@ describe("realtimeVoiceSession", () => {
     session.listeners.transport_event({ type: "conversation.item.input_audio_transcription.delta", item_id: "u1", delta: "Half" });
     session.listeners.transport_event({ type: "conversation.item.input_audio_transcription.failed", item_id: "u1", error: {} });
     expect(events.transcriptFailed).toHaveBeenCalledWith("u1");
-    expect(events.candidateDraft).toHaveBeenLastCalledWith("");
+    // Its draft starts afresh if the item ever gets more deltas.
+    session.listeners.transport_event({ type: "conversation.item.input_audio_transcription.delta", item_id: "u1", delta: "Again" });
+    expect(events.candidateDraft).toHaveBeenLastCalledWith("u1", "Again");
   });
 
   it("endTurn commits the candidate's audio only while they are speaking", () => {

@@ -23,10 +23,22 @@ import {
   type MoveReason,
 } from "./voice-agent";
 
+/** Which model response asked for a tool (from `responseStarted`). */
+export interface ToolCall {
+  responseId?: string;
+}
+
 /** What the agent's tools do; the call screen supplies them. */
 export interface VoiceHandlers {
-  nextQuestion(reason: MoveReason): Promise<string>;
-  endInterview(): Promise<string>;
+  nextQuestion(reason: MoveReason, call?: ToolCall): Promise<string>;
+  endInterview(call?: ToolCall): Promise<string>;
+}
+
+/** An error the SDK reported. `fatal` unless it is one a live call shrugs off. */
+export interface VoiceError {
+  code?: string;
+  message: string;
+  fatal: boolean;
 }
 
 export interface VoiceEvents {
@@ -42,10 +54,12 @@ export interface VoiceEvents {
   candidateTurn(itemId: string): void;
   /** A turn's transcript will never arrive (transcription failed). */
   transcriptFailed(itemId: string): void;
-  /** The candidate's words as they are transcribed, before the line completes. */
-  candidateDraft(text: string): void;
+  /** A turn's words so far, as they are transcribed, before the line completes. */
+  candidateDraft(itemId: string, text: string): void;
+  /** The model began a response; tool calls name the response they came from. */
+  responseStarted(responseId: string): void;
   disconnected(): void;
-  error(message: string): void;
+  error(error: VoiceError): void;
 }
 
 export interface VoiceSession {
@@ -87,6 +101,34 @@ function message(error: unknown): string {
 }
 
 /**
+ * Server errors a live call shrugs off: cancelling or committing when there is
+ * nothing to cancel or commit (an interrupt races the end of a reply), or asking
+ * for a reply while one is under way.
+ */
+const BENIGN_CODES = new Set([
+  "response_cancel_not_active",
+  "conversation_already_has_active_response",
+  "input_audio_buffer_commit_empty",
+]);
+
+/** The SDK's `error` event as a `VoiceError`. Its payload is `{ type: "error", error }`. */
+export function voiceError(event: unknown): VoiceError {
+  const inner = (event as { error?: unknown } | null)?.error ?? event;
+  // A Realtime API error event: { type: "error", error: { type, code, message } }.
+  const server =
+    inner && typeof inner === "object" && (inner as { type?: unknown }).type === "error"
+      ? ((inner as { error?: { code?: unknown; message?: unknown } }).error ?? {})
+      : null;
+  if (server) {
+    const code = typeof server.code === "string" ? server.code : undefined;
+    return { code, message: message(server), fatal: !code || !BENIGN_CODES.has(code) };
+  }
+  // The model called a tool that doesn't exist: the SDK has already told it so.
+  const modelSlip = inner instanceof Error && inner.name === "ModelBehaviorError";
+  return { message: message(inner), fatal: !modelSlip };
+}
+
+/**
  * The SDK's WebRTC transport, pointed at our API instead of OpenAI: the offer
  * goes to `callUrl` with the student's own sign-in token, and our server opens
  * the call. `useInsecureApiKey` only lifts the SDK's check that the bearer is an
@@ -109,6 +151,12 @@ export function createRealtimeVoiceSession(
 
 export const realtimeVoiceSession: VoiceSessionFactory = createRealtimeVoiceSession();
 
+/** The response a tool call came from: the realtime SDK passes its transport event as `toolCall`. */
+function toolCall(details: unknown): ToolCall {
+  const responseId = (details as { toolCall?: { responseId?: unknown } } | undefined)?.toolCall?.responseId;
+  return typeof responseId === "string" ? { responseId } : {};
+}
+
 function openSession(
   setup: VoiceAgentSetup,
   handlers: VoiceHandlers,
@@ -124,12 +172,12 @@ function openSession(
       tool({
         ...NEXT_QUESTION_TOOL,
         parameters: z.object({ reason: z.enum(["answered", "skipped"]) }),
-        execute: async ({ reason }) => handlers.nextQuestion(reason),
+        execute: async ({ reason }, _context, details) => handlers.nextQuestion(reason, toolCall(details)),
       }),
       tool({
         ...END_INTERVIEW_TOOL,
         parameters: z.object({}),
-        execute: async () => handlers.endInterview(),
+        execute: async (_input, _context, details) => handlers.endInterview(toolCall(details)),
       }),
     ],
   });
@@ -141,6 +189,7 @@ function openSession(
     tracingDisabled: true,
   });
 
+  // Each turn's transcript so far, by item id, until its final transcript lands.
   const drafts = new Map<string, string>();
   session.on("history_updated", (history: RealtimeItem[]) => {
     for (const item of history) {
@@ -150,13 +199,12 @@ function openSession(
         item.content.some((c) => c.type === "input_audio" && typeof c.transcript === "string");
       if (done) drafts.delete(item.itemId);
     }
-    events.candidateDraft?.([...drafts.values()].join(" "));
     events.history?.(history as HistoryItem[]);
   });
   session.on("audio_start", () => events.agentSpeaking?.(true));
   session.on("audio_stopped", () => events.agentSpeaking?.(false));
   session.on("audio_interrupted", () => events.agentSpeaking?.(false));
-  session.on("error", (e) => events.error?.(message(e)));
+  session.on("error", (e) => events.error?.(voiceError(e)));
   let speaking = false;
   session.on("transport_event", (event) => {
     const id = (event as { item_id?: string }).item_id;
@@ -167,17 +215,20 @@ function openSession(
     } else if (event.type === "input_audio_buffer.speech_stopped") {
       speaking = false;
       events.candidateSpeaking?.(false);
+    } else if (event.type === "response.created") {
+      const responseId = (event as { response?: { id?: string } }).response?.id;
+      if (responseId) events.responseStarted?.(responseId);
     } else if (event.type === "conversation.item.input_audio_transcription.failed") {
       if (id) {
         drafts.delete(id);
-        events.candidateDraft?.([...drafts.values()].join(" "));
         events.transcriptFailed?.(id);
       }
     } else if (event.type === "conversation.item.input_audio_transcription.delta") {
-      const { item_id: id, delta } = event as { item_id?: string; delta?: string };
+      const { delta } = event as { delta?: string };
       if (id && delta) {
-        drafts.set(id, `${drafts.get(id) ?? ""}${delta}`);
-        events.candidateDraft?.([...drafts.values()].join(" "));
+        const text = `${drafts.get(id) ?? ""}${delta}`;
+        drafts.set(id, text);
+        events.candidateDraft?.(id, text);
       }
     }
   });

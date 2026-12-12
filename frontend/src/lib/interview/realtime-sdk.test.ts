@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { VOICE_SETUP } from "@/test/fake-interview";
 
-import { createRealtimeVoiceSession, type VoiceSession } from "./realtime-session";
+import { createRealtimeVoiceSession, realtimeVoiceSession, type VoiceSession } from "./realtime-session";
+import { END_INTERVIEW_TOOL, NEXT_QUESTION_TOOL } from "./voice-agent";
 
 /**
  * The pinned Agents SDK, unmocked: our session over the SDK's WebSocket transport
@@ -75,14 +76,45 @@ describe("the session the SDK opens", () => {
   it("sends exactly the config the server opens the call with in its session.update", async () => {
     const socket = await connectedSession();
     const updates = socket.sent.filter((e) => e.type === "session.update");
-    const session = updates.at(-1)!.session as Record<string, unknown>;
+    expect(updates).toHaveLength(1);
 
-    // Everything the server chose survives the SDK's defaults.
-    expect(session).toMatchObject(VOICE_SETUP.session);
-    // And the two interview tools are declared.
-    const tools = session.tools as { type: string; name: string }[];
-    expect(tools.map((t) => t.name).sort()).toEqual(["end_interview", "next_question"]);
-    expect(tools.every((t) => t.type === "function")).toBe(true);
+    // The server's config, plus only what the SDK adds: audio formats, the
+    // default speed, and the two interview tools.
+    const server = VOICE_SETUP.session;
+    const pcm = { type: "audio/pcm", rate: 24000 };
+    expect(updates[0].session).toEqual({
+      ...server,
+      audio: {
+        input: { ...server.audio?.input, format: pcm },
+        output: { ...server.audio?.output, format: pcm, speed: 1 },
+      },
+      tools: [
+        {
+          type: "function",
+          name: NEXT_QUESTION_TOOL.name,
+          description: NEXT_QUESTION_TOOL.description,
+          parameters: {
+            $schema: "http://json-schema.org/draft-07/schema#",
+            type: "object",
+            properties: { reason: { type: "string", enum: ["answered", "skipped"] } },
+            required: ["reason"],
+            additionalProperties: false,
+          },
+        },
+        {
+          type: "function",
+          name: END_INTERVIEW_TOOL.name,
+          description: END_INTERVIEW_TOOL.description,
+          parameters: {
+            $schema: "http://json-schema.org/draft-07/schema#",
+            type: "object",
+            properties: {},
+            required: [],
+            additionalProperties: false,
+          },
+        },
+      ],
+    });
   });
 
   it("every session.update it sends keeps the server's voice, instructions and turn detection", async () => {
@@ -95,5 +127,104 @@ describe("the session the SDK opens", () => {
         expect(session.audio.input.turn_detection).toEqual(VOICE_SETUP.session.audio?.input?.turn_detection);
       }
     }
+  });
+});
+
+/**
+ * The transport the browser really uses: the pinned SDK's WebRTC one, with a
+ * fake peer connection, microphone and network, to see where the offer goes.
+ */
+describe("the WebRTC call the browser opens", () => {
+  class FakeChannel extends EventTarget {
+    readyState = "connecting";
+    sent: { type: string; [key: string]: unknown }[] = [];
+    send(data: string) {
+      this.sent.push(JSON.parse(data));
+    }
+    close() {
+      this.readyState = "closed";
+    }
+    open() {
+      this.readyState = "open";
+      this.dispatchEvent(new Event("open"));
+    }
+    receive(event: object) {
+      this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(event) }));
+    }
+  }
+
+  class FakePeerConnection {
+    static last: FakePeerConnection | null = null;
+    channel = new FakeChannel();
+    tracks: unknown[] = [];
+    remote: RTCSessionDescriptionInit | null = null;
+    ontrack: unknown = null;
+    onconnectionstatechange: unknown = null;
+    connectionState = "new";
+    constructor() {
+      FakePeerConnection.last = this;
+    }
+    createDataChannel() {
+      return this.channel;
+    }
+    addTrack(track: unknown) {
+      this.tracks.push(track);
+    }
+    getSenders() {
+      return this.tracks.map((track) => ({ track }));
+    }
+    async createOffer() {
+      return { type: "offer", sdp: "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\n(the browser's offer)" };
+    }
+    async setLocalDescription() {}
+    async setRemoteDescription(answer: RTCSessionDescriptionInit) {
+      this.remote = answer;
+      setTimeout(() => this.channel.open(), 0);
+    }
+    close() {}
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    FakePeerConnection.last = null;
+  });
+
+  it("posts the offer to our API's call URL with the student's token, never to OpenAI, and applies our answer", async () => {
+    const track = { kind: "audio", enabled: true, stop: vi.fn() };
+    const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+      new Response("v=0\r\n(the answer)", {
+        status: 201,
+        headers: { "Content-Type": "application/sdp", Location: "/v1/realtime/calls/rtc_1" },
+      }),
+    );
+    vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
+    vi.stubGlobal("fetch", fetch);
+    vi.stubGlobal("navigator", {
+      ...navigator,
+      mediaDevices: { getUserMedia: vi.fn(async () => ({ getAudioTracks: () => [track] })) },
+    });
+
+    const voice = realtimeVoiceSession(
+      VOICE_SETUP,
+      { nextQuestion: vi.fn(async () => "next"), endInterview: vi.fn(async () => "ended") },
+      {},
+    );
+    const connecting = voice.connect();
+    await vi.waitFor(() => expect(FakePeerConnection.last?.channel.sent.length).toBeGreaterThan(0));
+    const peer = FakePeerConnection.last!;
+    peer.channel.receive({ type: "session.updated", event_id: "e1", session: { type: "realtime" } });
+    await connecting;
+
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const [url, init] = fetch.mock.calls[0];
+    expect(String(url)).toBe(VOICE_SETUP.callUrl);
+    expect(String(url)).not.toContain("openai.com");
+    expect(init?.method).toBe("POST");
+    expect(init?.body).toBe("v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\n(the browser's offer)");
+    expect(init?.headers).toMatchObject({ "Content-Type": "application/sdp", Authorization: "Bearer jwt-test" });
+    expect(peer.remote).toEqual({ type: "answer", sdp: "v=0\r\n(the answer)" });
+    expect(peer.tracks).toEqual([track]);
+    expect(peer.channel.sent.map((e) => e.type)).toContain("session.update");
+    voice.close();
   });
 });
