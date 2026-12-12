@@ -4,8 +4,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 /**
  * Live captions from the browser's own speech recognition (Chrome, Edge,
- * Safari). The audio never leaves the browser; only the finished text is sent
- * to the API with the answer.
+ * Safari). The browser may send the audio to its vendor's speech service
+ * (Chrome uses Google's); our API and OpenAI only ever get the finished text.
  */
 
 interface RecognitionResult {
