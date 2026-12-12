@@ -91,22 +91,31 @@ def head_tag(head_sha: str) -> str:
     return f"<!-- head: {head_sha} -->"
 
 
-def comment_body(review: str, head_sha: str, model: str) -> str:
+def truncation_notice(diff_chars: int, limit: int = MAX_DIFF_CHARS) -> str:
+    if diff_chars <= limit:
+        return ""
+    return (
+        f"> [!WARNING]\n> The diff ({diff_chars:,} characters) was cut at {limit:,}. The rest was"
+        " **not reviewed**: review it by hand before merging.\n\n"
+    )
+
+
+def comment_body(review: str, head_sha: str, model: str, diff_chars: int = 0) -> str:
     text = "\n".join(_review_lines(review)).strip()
     return (
-        f"{MARKER}\n{head_tag(head_sha)}\n## GPT review ({head_sha[:7]})\n\n{text}"
-        f"\n\n---\n_Reviewed by `{model}`._\n"
+        f"{MARKER}\n{head_tag(head_sha)}\n## GPT review ({head_sha[:7]})\n\n"
+        f"{truncation_notice(diff_chars)}{text}\n\n---\n_Reviewed by `{model}`._\n"
     )
 
 
 def existing_review_id(comments: list[dict], head_sha: str, author: str) -> int | None:
     """Our earlier review comment for this exact head commit, if any."""
     for comment in comments:
-        body = comment.get("body") or ""
+        lines = (comment.get("body") or "").splitlines()
+        # Only the script's own first two lines count, never text the model wrote.
         if (
             (comment.get("user") or {}).get("login") == author
-            and body.startswith(MARKER)
-            and head_tag(head_sha) in body
+            and lines[:2] == [MARKER, head_tag(head_sha)]
         ):
             return comment["id"]
     return None
@@ -125,6 +134,16 @@ def build_messages(
     return [{"role": "system", "content": rules}, {"role": "user", "content": "\n\n".join(parts)}]
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects, so the API key is never re-sent to another host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(newurl, code, f"refusing redirect to {newurl}", headers, fp)
+
+
+_opener = urllib.request.build_opener(_NoRedirect)
+
+
 def chat(base_url: str, api_key: str, model: str, messages: list[dict[str, str]]) -> str:
     request = urllib.request.Request(
         base_url.rstrip("/") + "/chat/completions",
@@ -139,7 +158,7 @@ def chat(base_url: str, api_key: str, model: str, messages: list[dict[str, str]]
     )
     for attempt in range(3):
         try:
-            with urllib.request.urlopen(request, timeout=600) as response:
+            with _opener.open(request, timeout=600) as response:
                 data = json.load(response)
             return data["choices"][0]["message"]["content"]
         except urllib.error.HTTPError as error:
@@ -213,7 +232,7 @@ def main() -> int:
         print(f"::error::{error}")
         return 1
 
-    comment = comment_body(review, head, model)
+    comment = comment_body(review, head, model, diff_chars=len(diff))
     if env.get("DRY_RUN") == "1":
         print(comment)
     else:

@@ -13,7 +13,8 @@ name: AI PR review
 
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened, ready_for_review]
+    # edited: a new title, description or linked issue is a new input, so review again.
+    types: [opened, synchronize, reopened, ready_for_review, edited]
 
 permissions: {}
 

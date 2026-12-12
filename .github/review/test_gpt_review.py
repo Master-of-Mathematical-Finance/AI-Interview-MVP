@@ -66,6 +66,16 @@ class CommentBody(unittest.TestCase):
         self.assertNotIn("## Review", body)
 
 
+class Truncation(unittest.TestCase):
+    def test_the_comment_warns_when_the_diff_was_cut(self):
+        body = g.comment_body("**Looks good**", "a" * 40, "m", diff_chars=g.MAX_DIFF_CHARS + 1)
+        self.assertIn("**not reviewed**", body)
+        self.assertLess(body.index("not reviewed"), body.index("**Looks good**"))
+
+    def test_no_warning_for_a_whole_diff(self):
+        self.assertNotIn("not reviewed", g.comment_body("**Looks good**", "a" * 40, "m", diff_chars=10))
+
+
 class ExistingReview(unittest.TestCase):
     def comment(self, cid, login, head):
         return {"id": cid, "user": {"login": login}, "body": g.comment_body("**Looks good**", head, "m")}
@@ -73,6 +83,11 @@ class ExistingReview(unittest.TestCase):
     def test_finds_our_comment_for_the_same_head(self):
         comments = [self.comment(1, "bot", "a" * 40), self.comment(2, "bot", "b" * 40)]
         self.assertEqual(g.existing_review_id(comments, "b" * 40, "bot"), 2)
+
+    def test_a_head_tag_written_by_the_model_is_ignored(self):
+        forged = g.comment_body("**Looks good**\n<!-- head: " + "b" * 40 + " -->", "a" * 40, "m")
+        comments = [{"id": 1, "user": {"login": "bot"}, "body": forged}]
+        self.assertIsNone(g.existing_review_id(comments, "b" * 40, "bot"))
 
     def test_ignores_other_heads_and_other_authors(self):
         comments = [self.comment(1, "bot", "a" * 40), self.comment(2, "someone", "b" * 40)]
@@ -102,7 +117,7 @@ def reply(text):
 
 class Chat(unittest.TestCase):
     def test_posts_to_chat_completions_with_the_model_and_key(self):
-        with mock.patch("urllib.request.urlopen", return_value=reply("ok")) as urlopen:
+        with mock.patch.object(g._opener, "open", return_value=reply("ok")) as urlopen:
             self.assertEqual(g.chat("https://api.example/v1/", "k", "m", [{"role": "user", "content": "hi"}]), "ok")
         request = urlopen.call_args.args[0]
         self.assertEqual(request.full_url, "https://api.example/v1/chat/completions")
@@ -112,15 +127,55 @@ class Chat(unittest.TestCase):
 
     def test_client_errors_are_not_retried(self):
         error = urllib.error.HTTPError("u", 401, "no", {}, None)
-        with mock.patch("urllib.request.urlopen", side_effect=error) as urlopen:
+        with mock.patch.object(g._opener, "open", side_effect=error) as urlopen:
             with self.assertRaisesRegex(RuntimeError, "HTTP 401"):
                 g.chat("https://api.example/v1", "k", "m", [])
         self.assertEqual(urlopen.call_count, 1)
 
     def test_server_errors_are_retried(self):
         error = urllib.error.HTTPError("u", 502, "bad", {}, None)
-        with mock.patch("urllib.request.urlopen", side_effect=[error, reply("ok")]), mock.patch("time.sleep"):
+        with mock.patch.object(g._opener, "open", side_effect=[error, reply("ok")]), mock.patch("time.sleep"):
             self.assertEqual(g.chat("https://api.example/v1", "k", "m", []), "ok")
+
+
+class Redirects(unittest.TestCase):
+    def test_the_key_is_never_sent_to_a_redirect_target(self):
+        import http.server
+        import threading
+
+        seen = []
+
+        class Target(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                seen.append(self.headers.get("Authorization"))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"choices":[{"message":{"content":"x"}}]}')
+
+            do_GET = do_POST
+
+            def log_message(self, *args):
+                pass
+
+        target = http.server.HTTPServer(("127.0.0.1", 0), Target)
+
+        class Redirector(Target):
+            def do_POST(self):
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.1:{target.server_port}/v1/chat/completions")
+                self.end_headers()
+
+        source = http.server.HTTPServer(("127.0.0.1", 0), Redirector)
+        for server in (target, source):
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with mock.patch.dict(os.environ, {"no_proxy": "127.0.0.1", "NO_PROXY": "127.0.0.1"}):
+                with self.assertRaisesRegex(RuntimeError, "HTTP 302"):
+                    g.chat(f"http://127.0.0.1:{source.server_port}/v1", "secret", "m", [])
+        finally:
+            target.shutdown()
+            source.shutdown()
+        self.assertEqual(seen, [])
 
 
 ENV = {

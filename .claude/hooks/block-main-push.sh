@@ -26,6 +26,8 @@ block() {
 # Check each command of a compound line on its own (split on ; && || | and newlines),
 # so allowing one command can never let another through.
 while IFS= read -r part; do
+  # Remove shell quoting and escapes first, as the shell would: "main", 'main' and m\ain are main.
+  part=$(printf '%s' "$part" | tr -d "\"'\\\\")
   printf '%s' "$part" | grep -Eq 'git([[:space:]]+-C[[:space:]]+[^[:space:]]+)?[[:space:]]+push' || continue
   # Explicit main/master target: "origin main", "HEAD:main", ":main", "refs/heads/main".
   if printf '%s' "$part" | grep -Eq 'push.*([[:space:]]|:|refs/heads/)(main|master)([[:space:]]|$)'; then

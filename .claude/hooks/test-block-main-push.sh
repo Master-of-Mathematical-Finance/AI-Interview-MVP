@@ -27,5 +27,11 @@ check 2 main "git push origin --delete claude/x; git push origin HEAD"
 check 2 main "git push origin -d claude/x || git push -u origin HEAD"
 check 0 main "git fetch origin && git push origin --delete claude/x"
 check 2 claude/x "git push origin --delete claude/y && git push origin main"
+# Quoting and escapes can't hide main.
+check 2 claude/x "git push origin --delete \\\"main\\\""
+check 2 claude/x "git push origin --delete 'main'"
+check 2 claude/x "git push origin --delete m\\\\ain"
+check 2 claude/x "git push origin --delete refs/heads/'main'"
+check 0 claude/x "git push origin --delete 'claude/y'"
 rm -rf "$tmp"
 exit $fail
