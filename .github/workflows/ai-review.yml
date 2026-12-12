@@ -1,17 +1,21 @@
 name: AI PR review
 
 # Every PR is reviewed by a GPT model, a different model from the one that
-# writes the code. The model is reached through an OpenAI-compatible API.
+# writes the code, through an OpenAI-compatible API.
 # Needs the AI_REVIEW_API_KEY repository secret (never commit the key).
+#
+# Security: this job holds the API key and a token that can comment, so it
+# never runs code from the pull request. pull_request_target runs this file
+# from the base branch, the reviewer script and rules are checked out from the
+# base commit, and the PR's commits are fetched only as data for `git diff`.
+# The PR's own copy of the tooling is tested in ci.yml, without secrets.
+# So a change to the reviewer takes effect once it is merged.
 
 on:
-  pull_request:
+  pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review]
 
-permissions:
-  contents: read
-  pull-requests: write
-  issues: write
+permissions: {}
 
 concurrency:
   group: ai-review-${{ github.event.pull_request.number }}
@@ -26,20 +30,28 @@ jobs:
     if: github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out the trusted base commit
+        uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.base.sha }}
           fetch-depth: 0
+
+      - name: Fetch the PR's commits as data (never run)
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git fetch --no-tags origin "+refs/pull/$PR_NUMBER/head:refs/remotes/pr/head"
+          git cat-file -e "$HEAD_SHA^{commit}"
 
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-
-      - name: Test the review script and the main-branch hook
-        run: |
-          python -m unittest discover -s .github/review -v
-          bash .claude/hooks/test-block-main-push.sh
 
       - name: GPT review
         env:
@@ -52,5 +64,8 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          git fetch --no-tags origin "$BASE_SHA"
+          if [ ! -f .github/review/gpt_review.py ]; then
+            echo "::error::The base branch has no GPT reviewer yet; review this PR by hand."
+            exit 1
+          fi
           python .github/review/gpt_review.py

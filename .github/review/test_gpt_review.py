@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import subprocess
 import unittest
 import urllib.error
 from contextlib import redirect_stdout
@@ -33,25 +34,49 @@ class TruncateDiff(unittest.TestCase):
 
 
 class Verdict(unittest.TestCase):
-    def test_first_verdict_wins(self):
-        self.assertEqual(g.verdict_of("**Changes requested**\n1. ... looks good otherwise"), "Changes requested")
-        self.assertEqual(g.verdict_of("Verdict: **Blocking issues**"), "Blocking issues")
-        self.assertEqual(g.verdict_of("**looks good**"), "Looks good")
+    def test_reads_the_verdict_on_the_first_line(self):
+        self.assertEqual(g.verdict_of("**Changes requested**\n1. nit; looks good otherwise"), "Changes requested")
+        self.assertEqual(g.verdict_of("Verdict: **Blocking issues**\n1. bug"), "Blocking issues")
+        self.assertEqual(g.verdict_of("## Review\n\n**looks good**."), "Looks good")
 
     def test_no_verdict(self):
         self.assertIsNone(g.verdict_of("I reviewed the code."))
+        self.assertIsNone(g.verdict_of(""))
+
+    def test_a_verdict_phrase_in_prose_does_not_count(self):
+        self.assertIsNone(g.verdict_of("The change looks good to me.\n**Blocking issues**"))
+        self.assertIsNone(g.verdict_of("Overall this looks good"))
+
+    def test_conflicting_verdict_lines_fail_closed(self):
+        self.assertIsNone(g.verdict_of("**Looks good**\n\n1. ...\n\n**Blocking issues**"))
+        self.assertEqual(g.verdict_of("**Looks good**\n\n**Looks good**"), "Looks good")
 
 
 class CommentBody(unittest.TestCase):
-    def test_starts_with_marker_and_heading(self):
+    def test_starts_with_marker_and_heading_and_tags_the_full_head(self):
         body = g.comment_body("**Looks good**\n\nNo findings.", "abcdef1234567", "gpt-x")
-        self.assertTrue(body.startswith("<!-- ai-review -->\n## GPT review (abcdef1)\n\n**Looks good**"))
+        self.assertTrue(
+            body.startswith("<!-- ai-review -->\n<!-- head: abcdef1234567 -->\n## GPT review (abcdef1)\n\n**Looks good**")
+        )
         self.assertIn("Reviewed by `gpt-x`", body)
 
     def test_drops_the_models_own_marker_and_heading(self):
         body = g.comment_body("<!-- ai-review -->\n## Review\n**Looks good**", "abcdef1234567", "m")
         self.assertEqual(body.count("<!-- ai-review -->"), 1)
         self.assertNotIn("## Review", body)
+
+
+class ExistingReview(unittest.TestCase):
+    def comment(self, cid, login, head):
+        return {"id": cid, "user": {"login": login}, "body": g.comment_body("**Looks good**", head, "m")}
+
+    def test_finds_our_comment_for_the_same_head(self):
+        comments = [self.comment(1, "bot", "a" * 40), self.comment(2, "bot", "b" * 40)]
+        self.assertEqual(g.existing_review_id(comments, "b" * 40, "bot"), 2)
+
+    def test_ignores_other_heads_and_other_authors(self):
+        comments = [self.comment(1, "bot", "a" * 40), self.comment(2, "someone", "b" * 40)]
+        self.assertIsNone(g.existing_review_id(comments, "b" * 40, "bot"))
 
 
 class Messages(unittest.TestCase):
@@ -139,15 +164,74 @@ class Main(unittest.TestCase):
     def test_no_verdict_fails(self):
         self.assertEqual(self.run_main("Some text")[0], 1)
 
-    def test_posts_one_marked_comment(self):
-        with mock.patch.dict(os.environ, {**ENV, "DRY_RUN": "0"}, clear=True), mock.patch.object(
-            g, "chat", return_value="**Looks good**"
-        ), mock.patch.object(g, "run", return_value="+diff") as run, redirect_stdout(io.StringIO()):
+    def run_posting(self, existing):
+        """Run main() for real posting; return the gh calls made."""
+        calls = []
+
+        def fake_run(*args):
+            calls.append(args)
+            if args[:2] == ("git", "diff"):
+                return "+diff"
+            if "comments?per_page=100&page=1" in args[-1]:
+                return json.dumps(existing)
+            return "{}"
+
+        env = {**ENV, "DRY_RUN": "0", "REVIEW_AUTHOR": "bot"}
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(g, "chat", return_value="**Looks good**"),
+            mock.patch.object(g, "run", side_effect=fake_run),
+            redirect_stdout(io.StringIO()),
+        ):
             self.assertEqual(g.main(), 0)
-        post = run.call_args_list[-1].args
+        return calls
+
+    def test_posts_one_marked_comment(self):
+        post = self.run_posting([])[-1]
         self.assertEqual(post[:3], ("gh", "api", "repos/o/r/issues/5/comments"))
         with open(post[-1].removeprefix("body=@")) as f:
-            self.assertTrue(f.read().startswith("<!-- ai-review -->\n## GPT review (hhhhhhh)"))
+            self.assertTrue(f.read().startswith("<!-- ai-review -->\n<!-- head: " + "h" * 40))
+
+    def test_a_rerun_updates_the_review_for_the_same_head(self):
+        earlier = {"id": 77, "user": {"login": "bot"}, "body": g.comment_body("**Changes requested**", "h" * 40, "m")}
+        calls = self.run_posting([earlier])
+        self.assertEqual(calls[-1][:5], ("gh", "api", "-X", "PATCH", "repos/o/r/issues/comments/77"))
+        self.assertFalse(any(c[:3] == ("gh", "api", "repos/o/r/issues/5/comments") for c in calls))
+
+
+class LinkedIssueText(unittest.TestCase):
+    def test_includes_the_issue_title_and_body(self):
+        issue = json.dumps({"title": "Add X", "body": "- [ ] criterion"})
+        with mock.patch.object(g, "run", return_value=issue) as run:
+            text = g.issue_text("o/r", 7)
+        run.assert_called_once_with("gh", "api", "repos/o/r/issues/7")
+        self.assertEqual(text, "### Linked issue #7: Add X\n- [ ] criterion")
+
+    def test_an_unreadable_issue_is_noted(self):
+        error = subprocess.CalledProcessError(1, "gh")
+        with mock.patch.object(g, "run", side_effect=error):
+            self.assertIn("could not be read", g.issue_text("o/r", 7))
+
+    def test_main_sends_linked_issues_to_the_model(self):
+        sent = {}
+
+        def fake_chat(base_url, key, model, messages):
+            sent["user"] = messages[1]["content"]
+            return "**Looks good**"
+
+        def fake_run(*args):
+            if args[:2] == ("gh", "api"):
+                return json.dumps({"title": "Add X", "body": "criterion A"})
+            return "+diff"
+
+        with (
+            mock.patch.dict(os.environ, {**ENV, "PR_BODY": "Closes #7"}, clear=True),
+            mock.patch.object(g, "chat", side_effect=fake_chat),
+            mock.patch.object(g, "run", side_effect=fake_run),
+            redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(g.main(), 0)
+        self.assertIn("### Linked issue #7: Add X\ncriterion A", sent["user"])
 
 
 if __name__ == "__main__":

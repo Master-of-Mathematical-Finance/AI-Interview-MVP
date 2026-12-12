@@ -21,5 +21,11 @@ check 0 main "git status"
 check 0 claude/x "git push -u origin claude/x"
 check 0 claude/x "git commit -m x"
 check 2 claude/x "git push origin main"
+# Compound commands: each git command is checked on its own.
+check 2 main "git push origin --delete claude/x && git push"
+check 2 main "git push origin --delete claude/x; git push origin HEAD"
+check 2 main "git push origin -d claude/x || git push -u origin HEAD"
+check 0 main "git fetch origin && git push origin --delete claude/x"
+check 2 claude/x "git push origin --delete claude/y && git push origin main"
 rm -rf "$tmp"
 exit $fail

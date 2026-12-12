@@ -8,6 +8,8 @@ Settings come from the environment:
   AI_REVIEW_BASE_URL  e.g. https://api.example.com/v1
   AI_REVIEW_MODEL     the model to review with
   REPO, PR_NUMBER, PR_TITLE, PR_BODY, BASE_SHA, HEAD_SHA  the pull request
+  REVIEW_AUTHOR       login that posts reviews (default github-actions[bot]); its
+                      earlier comment for the same head commit is updated, not repeated
   DRY_RUN=1           print the comment instead of posting it
 
 Exit code 1 when the key is missing, the API fails, the reviewer gives no
@@ -52,19 +54,62 @@ def truncate_diff(diff: str, limit: int = MAX_DIFF_CHARS) -> str:
     )
 
 
+_VERDICT_LINE = re.compile(
+    r"^\s*(?:verdict\s*:\s*)?\**\s*(looks good|changes requested|blocking issues)\s*\**\s*\.?\s*$",
+    re.IGNORECASE,
+)
+
+
+def _review_lines(review: str) -> list[str]:
+    """The review's lines without a marker or heading the model added itself."""
+    lines = review.strip().splitlines()
+    while lines and (lines[0].strip() in ("", MARKER) or lines[0].lstrip().startswith("#")):
+        lines.pop(0)
+    return lines
+
+
+def _canonical(verdict: str) -> str:
+    return next(v for v in VERDICTS if v.lower() == verdict.lower())
+
+
 def verdict_of(review: str) -> str | None:
-    """The first verdict the review names, or None."""
-    found = [(m.start(), v) for v in VERDICTS for m in [re.search(re.escape(v), review, re.I)] if m]
-    return min(found)[1] if found else None
+    """The verdict on the review's first line, or None.
+
+    Fails closed: None when the first line is not exactly a verdict, or when a
+    later line is a different verdict on its own.
+    """
+    lines = [line for line in _review_lines(review) if line.strip()]
+    first = _VERDICT_LINE.match(lines[0]) if lines else None
+    if not first:
+        return None
+    verdict = _canonical(first.group(1))
+    others = {_canonical(m.group(1)) for line in lines[1:] if (m := _VERDICT_LINE.match(line))}
+    return None if others - {verdict} else verdict
+
+
+def head_tag(head_sha: str) -> str:
+    return f"<!-- head: {head_sha} -->"
 
 
 def comment_body(review: str, head_sha: str, model: str) -> str:
-    lines = review.strip().splitlines()
-    # Drop a marker or heading the model added itself; we write our own.
-    while lines and (lines[0].strip() in ("", MARKER) or lines[0].lstrip().startswith("#")):
-        lines.pop(0)
-    text = "\n".join(lines).strip()
-    return f"{MARKER}\n## GPT review ({head_sha[:7]})\n\n{text}\n\n---\n_Reviewed by `{model}`._\n"
+    text = "\n".join(_review_lines(review)).strip()
+    return (
+        f"{MARKER}\n{head_tag(head_sha)}\n## GPT review ({head_sha[:7]})\n\n{text}"
+        f"\n\n---\n_Reviewed by `{model}`._\n"
+    )
+
+
+def existing_review_id(comments: list[dict], head_sha: str, author: str) -> int | None:
+    """Our earlier review comment for this exact head commit, if any."""
+    for comment in comments:
+        body = comment.get("body") or ""
+        if (
+            (comment.get("user") or {}).get("login") == author
+            and body.startswith(MARKER)
+            and head_tag(head_sha) in body
+        ):
+            return comment["id"]
+    return None
 
 
 def build_messages(
@@ -111,6 +156,29 @@ def run(*args: str) -> str:
     return subprocess.run(args, check=True, capture_output=True, text=True).stdout
 
 
+def pr_comments(repo: str, number: str) -> list[dict]:
+    comments: list[dict] = []
+    for page in range(1, 21):
+        batch = json.loads(
+            run("gh", "api", f"repos/{repo}/issues/{number}/comments?per_page=100&page={page}")
+        )
+        comments += batch
+        if len(batch) < 100:
+            break
+    return comments
+
+
+def post_comment(repo: str, number: str, head: str, comment: str, author: str) -> None:
+    """Post the review, or update our earlier one for the same head commit (re-runs)."""
+    with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
+        f.write(comment)
+    found = existing_review_id(pr_comments(repo, number), head, author)
+    if found:
+        run("gh", "api", "-X", "PATCH", f"repos/{repo}/issues/comments/{found}", "-F", f"body=@{f.name}")
+    else:
+        run("gh", "api", f"repos/{repo}/issues/{number}/comments", "-F", f"body=@{f.name}")
+
+
 def issue_text(repo: str, number: int) -> str:
     try:
         raw = run("gh", "api", f"repos/{repo}/issues/{number}")
@@ -149,9 +217,7 @@ def main() -> int:
     if env.get("DRY_RUN") == "1":
         print(comment)
     else:
-        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
-            f.write(comment)
-        run("gh", "api", f"repos/{repo}/issues/{number}/comments", "-F", f"body=@{f.name}")
+        post_comment(repo, number, head, comment, env.get("REVIEW_AUTHOR", "github-actions[bot]"))
 
     verdict = verdict_of(review)
     print(f"Verdict: {verdict or 'none'}")

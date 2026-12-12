@@ -23,19 +23,23 @@ block() {
   exit 2
 }
 
-if printf '%s' "$cmd" | grep -Eq 'git([[:space:]]+-C[[:space:]]+[^[:space:]]+)?[[:space:]]+push'; then
+# Check each command of a compound line on its own (split on ; && || | and newlines),
+# so allowing one command can never let another through.
+while IFS= read -r part; do
+  printf '%s' "$part" | grep -Eq 'git([[:space:]]+-C[[:space:]]+[^[:space:]]+)?[[:space:]]+push' || continue
   # Explicit main/master target: "origin main", "HEAD:main", ":main", "refs/heads/main".
-  if printf '%s' "$cmd" | grep -Eq 'push[^;&|]*([[:space:]]|:|refs/heads/)(main|master)([[:space:]]|$|[;&|])'; then
+  if printf '%s' "$part" | grep -Eq 'push.*([[:space:]]|:|refs/heads/)(main|master)([[:space:]]|$)'; then
     block "pushing to main is not allowed."
   fi
-  # Bare "git push" while on main. Deleting another branch after its PR merged
-  # ("git push origin --delete claude/x") is allowed; deleting main is caught above.
-  if printf '%s' "$cmd" | grep -Eq 'push[^;&|]*[[:space:]](--delete|-d)[[:space:]]'; then
-    :
-  elif [ "$branch" = "main" ] || [ "$branch" = "master" ]; then
+  # Deleting another branch after its PR merged ("git push origin --delete claude/x")
+  # is allowed; deleting main is caught above. Any other push is blocked while on main.
+  if printf '%s' "$part" | grep -Eq 'push.*[[:space:]](--delete|-d)[[:space:]]'; then
+    continue
+  fi
+  if [ "$branch" = "main" ] || [ "$branch" = "master" ]; then
     block "the current branch is $branch; pushing it is not allowed."
   fi
-fi
+done < <(printf '%s\n' "$cmd" | sed -E 's/(&&|\|\||;|\|)/\n/g')
 
 if printf '%s' "$cmd" | grep -Eq 'git([[:space:]]+-C[[:space:]]+[^[:space:]]+)?[[:space:]]+commit'; then
   if [ "$branch" = "main" ] || [ "$branch" = "master" ]; then
