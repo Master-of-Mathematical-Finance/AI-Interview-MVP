@@ -14,7 +14,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 
-from app.repository import SqlRepository
+from app.repository import InterviewNotActiveError, SqlRepository
 from tests.integration.conftest import DATABASE_URL
 
 
@@ -120,3 +120,50 @@ async def test_reserving_outside_read_committed_is_refused(engines, interview) -
                 text("select call_id from public.reserve_voice_call(:s, :u, 3, 10)"),
                 {"s": session_id, "u": user_id},
             )
+
+
+async def complete(conn, session_id: uuid.UUID) -> None:
+    await conn.execute(
+        text("update public.interview_sessions set status = 'completed' where id = :s"),
+        {"s": session_id},
+    )
+
+
+async def test_a_finished_interview_cannot_reserve_a_call(engines, interview) -> None:
+    user_id, session_id = interview
+    async with engines[0].begin() as conn:
+        await complete(conn, session_id)
+    with pytest.raises(InterviewNotActiveError):
+        await reserve(engines[1], user_id, session_id)
+    # The refusal left the connection usable and recorded nothing.
+    async with engines[1].connect() as conn:
+        count = await conn.scalar(
+            text("select count(*) from public.voice_calls where session_id = :s"),
+            {"s": session_id},
+        )
+    assert count == 0
+
+
+async def test_an_interview_cannot_finish_while_its_call_is_being_recorded(
+    engines, interview
+) -> None:
+    user_id, session_id = interview
+    async with engines[0].connect() as reserving, engines[1].connect() as finishing:
+        await reserving.begin()
+        result = await reserving.execute(
+            text("select call_id from public.reserve_voice_call(:s, :u, 3, 10)"),
+            {"s": session_id, "u": user_id},
+        )
+        assert result.scalar() is not None
+        # Completing the interview from another process waits for the reservation...
+        await finishing.begin()
+        await finishing.execute(text("set local lock_timeout = '200ms'"))
+        with pytest.raises(DBAPIError, match="lock timeout"):
+            await complete(finishing, session_id)
+        await finishing.rollback()
+        await reserving.commit()
+    # ...and once it has finished, the next reservation is refused.
+    async with engines[1].begin() as conn:
+        await complete(conn, session_id)
+    with pytest.raises(InterviewNotActiveError):
+        await reserve(engines[0], user_id, session_id)

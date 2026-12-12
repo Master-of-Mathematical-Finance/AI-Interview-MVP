@@ -4,7 +4,7 @@ import uuid
 from fastapi import APIRouter, HTTPException, Request, Response, status
 
 from app.auth import CurrentUser, CurrentUserDep
-from app.repository import Repository, RepositoryDep
+from app.repository import InterviewNotActiveError, Repository, RepositoryDep
 from app.schemas import (
     DEFAULT_VOICE,
     Feedback,
@@ -80,7 +80,7 @@ async def add_turns(
 ) -> TurnsCreated:
     session = await owned_session(repo, user, session_id)
     if session.status != "active":
-        raise HTTPException(status.HTTP_409_CONFLICT, detail="Session is no longer active")
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=NOT_ACTIVE)
     count = await repo.add_turns(session_id=session.id, turns=body.turns)
     return TurnsCreated(count=count)
 
@@ -128,11 +128,14 @@ async def speak_question(
     )
 
 
+NOT_ACTIVE = "Session is no longer active"
+
+
 async def voice_material(repo: Repository, user: CurrentUser, session_id: uuid.UUID):
     """The student's own active session and its questions, for the voice interviewer."""
     session = await owned_session(repo, user, session_id)
     if session.status != "active":
-        raise HTTPException(status.HTTP_409_CONFLICT, detail="Session is no longer active")
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=NOT_ACTIVE)
     material = await repo.get_interview_material(session_id=session.id)
     await repo.release()
     if not material.questions:
@@ -213,12 +216,16 @@ async def start_voice_call(
         agent.require_key()
     except VoiceAgentUnavailableError as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=NOT_CONFIGURED) from exc
-    reservation = await repo.reserve_voice_call(
-        session_id=session.id,
-        user_id=user.id,
-        per_session=agent.settings.realtime_calls_per_session_hour,
-        per_user=agent.settings.realtime_calls_per_user_hour,
-    )
+    try:
+        reservation = await repo.reserve_voice_call(
+            session_id=session.id,
+            user_id=user.id,
+            per_session=agent.settings.realtime_calls_per_session_hour,
+            per_user=agent.settings.realtime_calls_per_user_hour,
+        )
+    except InterviewNotActiveError as exc:
+        # It finished after voice_material() looked.
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=NOT_ACTIVE) from exc
     if reservation.call_id is None:
         raise HTTPException(
             status.HTTP_429_TOO_MANY_REQUESTS,

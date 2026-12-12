@@ -3,6 +3,7 @@
 import uuid
 from datetime import UTC, datetime
 
+from app.repository import InterviewNotActiveError
 from app.schemas import (
     CatalogSummary,
     Feedback,
@@ -264,6 +265,9 @@ class FakeRepository:
         per_session: int,
         per_user: int,
     ) -> VoiceCallReservation:
+        _, session = self.sessions[session_id]
+        if session.status != "active":
+            raise InterviewNotActiveError
         calls = self.voice_calls.values()
         if (
             sum(s == session_id for s, _ in calls) >= per_session

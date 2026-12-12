@@ -139,6 +139,9 @@ def question_plan(material: InterviewMaterial) -> str:
     return "\n".join(lines)
 
 
+_PLACEHOLDER = re.compile(r"\{\{(track|count|plural|plan)\}\}")
+
+
 def interviewer_instructions(material: InterviewMaterial) -> str:
     """The voice interviewer's system prompt for one session.
 
@@ -147,12 +150,15 @@ def interviewer_instructions(material: InterviewMaterial) -> str:
     """
     count = len(material.questions)
     plural = "question" if count == 1 else "questions"
-    return (
-        INTERVIEWER_PROMPT.replace("{{track}}", quoted(material.track.name, 200))
-        .replace("{{count}}", str(count))
-        .replace("{{plural}}", plural)
-        .replace("{{plan}}", question_plan(material))
-    )
+    values = {
+        "track": quoted(material.track.name, 200),
+        "count": str(count),
+        "plural": plural,
+        "plan": question_plan(material),
+    }
+    # One pass over the template, so a placeholder inside a value (a track named
+    # "{{plan}}") stays literal instead of being expanded in turn.
+    return _PLACEHOLDER.sub(lambda match: values[match[1]], INTERVIEWER_PROMPT)
 
 
 def transcription_config(model: str) -> dict[str, Any]:
@@ -207,6 +213,23 @@ _PORT = re.compile(r"[0-9]{1,5}")
 _PAYLOAD_TYPE = re.compile(r"[0-9]{1,3}")
 _ORIGIN = re.compile(r"o=\S+ [0-9]{1,20} [0-9]{1,20} IN IP[46] \S+")
 _TIMING = re.compile(r"t=[0-9]{1,20} [0-9]{1,20}")
+_CONNECTION = re.compile(r"c=IN IP[46] \S+")
+_RTPMAP = re.compile(
+    r"(?P<type>[0-9]{1,3}) (?P<name>[A-Za-z0-9._-]{1,64})"
+    r"/(?P<rate>[0-9]{1,10})(?:/(?P<channels>[0-9]{1,3}))?"
+)
+# RTP payload types below 35 are static or reserved: a description may use one
+# without an a=rtpmap (RFC 3551). Every other type means only what its a=rtpmap says.
+_STATIC_TYPES = 35
+_STATIC_CODECS = {
+    0: "pcmu/8000/1",
+    3: "gsm/8000/1",
+    4: "g723/8000/1",
+    8: "pcma/8000/1",
+    9: "g722/8000/1",
+    13: "cn/8000/1",
+    18: "g729/8000/1",
+}
 _ICE_UFRAG = re.compile(r"[A-Za-z0-9+/]{4,256}")
 _ICE_PWD = re.compile(r"[A-Za-z0-9+/]{22,256}")
 _FINGERPRINT = re.compile(r"(?P<hash>[A-Za-z0-9-]+) (?P<bytes>[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2})*)")
@@ -222,6 +245,8 @@ class MediaSection:
     formats: tuple[str, ...]
     mid: str | None
     setup: str  # the DTLS role: actpass, active or passive
+    # Each audio payload type's codec, as `name/rate/channels` in lower case.
+    codecs: tuple[tuple[str, str], ...] = ()
 
 
 def _sdp_sections(sdp: str) -> tuple[list[str], list[list[str]]]:
@@ -275,6 +300,26 @@ def _valid_fingerprint(value: str | None) -> bool:
     return size is not None and len(match["bytes"].split(":")) == size
 
 
+def _codecs(section: list[str], formats: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
+    """Each audio payload type's codec. A type without an a=rtpmap must be static."""
+    mapped: dict[str, str] = {}
+    for line in section:
+        if not line.startswith("a=rtpmap:"):
+            continue
+        match = _RTPMAP.fullmatch(line[len("a=rtpmap:") :].strip())
+        _require(match is not None, "Bad a=rtpmap")
+        assert match is not None
+        codec = f"{match['name'].lower()}/{match['rate']}/{match['channels'] or '1'}"
+        _require(mapped.setdefault(match["type"], codec) == codec, "A payload type has two codecs")
+    codecs = []
+    for kind in formats:
+        number = int(kind)
+        codec = mapped.get(kind) or _STATIC_CODECS.get(number, f"static:{number}")
+        _require(kind in mapped or number < _STATIC_TYPES, "A dynamic payload type has no a=rtpmap")
+        codecs.append((kind, codec))
+    return tuple(codecs)
+
+
 def _check_section(session: list[str], section: list[str]) -> MediaSection:
     parts = section[0][2:].split(" ")
     _require(len(parts) >= 4, "A media line is incomplete")
@@ -290,7 +335,9 @@ def _check_section(session: list[str], section: list[str]) -> MediaSection:
         _require(_direction(session, section) == "sendrecv", "Audio must flow both ways")
         # WebRTC sends RTP and RTCP on one port (RFC 8834); a peer without it can't connect.
         _require("a=rtcp-mux" in section, "Audio must multiplex RTCP (a=rtcp-mux)")
+        codecs = _codecs(section, formats)
     else:
+        codecs = ()
         _require(
             proto == "UDP/DTLS/SCTP" and formats == ("webrtc-datachannel",),
             "The data channel must be SCTP over DTLS",
@@ -300,22 +347,32 @@ def _check_section(session: list[str], section: list[str]) -> MediaSection:
             _matches(_PORT, sctp_port) and 0 < int(sctp_port or 0) <= 65535,
             "The data channel has no SCTP port",
         )
+    # Every section needs a connection address, its own or the session's (RFC 8866).
+    connections = [line for line in section if line.startswith("c=")] or [
+        line for line in session if line.startswith("c=")
+    ]
+    _require(
+        bool(connections) and all(_CONNECTION.fullmatch(line) for line in connections),
+        "A media section has no usable c= line",
+    )
     _require(_matches(_ICE_UFRAG, _attribute("ice-ufrag", section, session)), "Bad a=ice-ufrag")
     _require(_matches(_ICE_PWD, _attribute("ice-pwd", section, session)), "Bad a=ice-pwd")
     _require(_valid_fingerprint(_attribute("fingerprint", section, session)), "Bad a=fingerprint")
     setup = _attribute("setup", section, session)
     _require(setup in _SETUP_ROLES, "Missing or bad a=setup (the DTLS role)")
     assert setup is not None
-    return MediaSection(kind, int(port), formats, _attribute("mid", section), setup)
+    return MediaSection(kind, int(port), formats, _attribute("mid", section), setup, codecs)
 
 
 def check_sdp(sdp: str) -> list[MediaSection]:
     """Checks an offer or an answer is a complete WebRTC description of one voice
     call and returns its media sections in order: a `v=0` first line and
     well-formed `o=`, `s=` and `t=` lines; exactly one live, two-way audio stream
-    over DTLS-SRTP with RTCP multiplexed; at most one data-channel transport
+    over DTLS-SRTP with RTCP multiplexed, whose dynamic payload types all have a
+    codec (`a=rtpmap`); at most one data-channel transport
     (SCTP over DTLS, with its SCTP port; SDP can't limit how many logical
-    channels open on it); no other media; and, for every section, valid ICE
+    channels open on it); no other media; and, for every section, a connection
+    address (its own `c=` line or the session's), valid ICE
     credentials, a DTLS fingerprint whose length matches its hash, and a DTLS
     role. Raises `InvalidOfferError` for anything else, malformed numbers
     included."""
@@ -342,7 +399,8 @@ def check_offer(sdp: str) -> list[MediaSection]:
 def check_answer(answer: str, offer: str) -> None:
     """OpenAI's answer must describe one voice call and fit the offer: the same
     media sections in the same order (JSEP: an answer can't add, drop or reorder
-    them), the same mids, audio formats the browser offered, and a DTLS role that
+    them), the same mids, audio formats the browser offered with the codecs it
+    offered them as (an answer can't reuse a payload type for another codec), and a DTLS role that
     complements the offer's (RFC 8842: never `actpass` in an answer)."""
     offered = check_sdp(offer)
     answered = check_sdp(answer)
@@ -360,6 +418,11 @@ def check_answer(answer: str, offer: str) -> None:
             _require(
                 bool(theirs.formats) and set(theirs.formats) <= set(mine.formats),
                 "The answer picked an audio format the browser didn't offer",
+            )
+            offered_codecs = dict(mine.codecs)
+            _require(
+                all(offered_codecs[kind] == codec for kind, codec in theirs.codecs),
+                "The answer gave an offered payload type another codec",
             )
 
 

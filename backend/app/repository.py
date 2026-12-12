@@ -6,6 +6,7 @@ from typing import Annotated, Protocol
 
 from fastapi import Depends
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_db
@@ -32,6 +33,14 @@ from app.schemas import (
     TurnIn,
     VoiceCallReservation,
 )
+
+
+class InterviewNotActiveError(Exception):
+    """The interview finished (or was scored) before a voice call could be recorded."""
+
+
+# Postgres' object_not_in_prerequisite_state: reserve_voice_call's "not active".
+NOT_ACTIVE = "55000"
 
 
 class Repository(Protocol):
@@ -117,7 +126,9 @@ class Repository(Protocol):
         per_session: int,
         per_user: int,
     ) -> VoiceCallReservation:
-        """Counts a call against the interview's and the student's hourly caps, or refuses it."""
+        """Counts a call against the interview's and the student's hourly caps, or refuses
+        it. Raises `InterviewNotActiveError` if the interview has finished, checked
+        atomically with the reservation."""
         ...
 
     async def release_voice_call(self, *, call_id: int) -> None:
@@ -651,23 +662,31 @@ class SqlRepository:
         per_user: int,
     ) -> VoiceCallReservation:
         # Checked and recorded in one statement under a per-student lock, so the
-        # caps hold across every API process and survive restarts (#86).
-        row = (
-            await self.db.execute(
-                text(
-                    """
-                    select call_id, retry_after
-                    from public.reserve_voice_call(:session_id, :user_id, :per_session, :per_user)
-                    """
-                ),
-                {
-                    "session_id": session_id,
-                    "user_id": user_id,
-                    "per_session": per_session,
-                    "per_user": per_user,
-                },
-            )
-        ).one()
+        # caps hold across every API process and survive restarts (#86). The
+        # function holds the interview row, so it can't finish meanwhile.
+        try:
+            row = (
+                await self.db.execute(
+                    text(
+                        """
+                        select call_id, retry_after
+                        from public.reserve_voice_call(
+                          :session_id, :user_id, :per_session, :per_user)
+                        """
+                    ),
+                    {
+                        "session_id": session_id,
+                        "user_id": user_id,
+                        "per_session": per_session,
+                        "per_user": per_user,
+                    },
+                )
+            ).one()
+        except DBAPIError as exc:
+            await self.db.rollback()
+            if getattr(exc.orig, "sqlstate", None) == NOT_ACTIVE:
+                raise InterviewNotActiveError from exc
+            raise
         await self.db.commit()
         return VoiceCallReservation(call_id=row.call_id, retry_after=row.retry_after)
 

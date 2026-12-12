@@ -304,6 +304,27 @@ def test_a_finished_session_is_409(repo: FakeRepository, endpoint) -> None:
     assert sent == []  # no call starts for a finished interview
 
 
+def test_an_interview_that_finishes_before_its_call_is_recorded_is_409(
+    repo: FakeRepository,
+) -> None:
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
+    session_id = uuid.UUID(start(client))
+    reserve = repo.reserve_voice_call
+
+    async def finish_first(**kwargs):
+        # The interview is completed after the route checked it was active.
+        await repo.set_session_status(session_id=session_id, status="completed")
+        return await reserve(**kwargs)
+
+    repo.reserve_voice_call = finish_first  # type: ignore[method-assign]
+    response = call(client, str(session_id))
+    assert response.status_code == 409
+    assert response.json()["detail"] == "Session is no longer active"
+    assert sent == []
+    assert repo.voice_calls == {}
+
+
 @pytest.mark.parametrize("endpoint", [setup, call])
 def test_without_an_openai_key_is_503(repo: FakeRepository, endpoint) -> None:
     client = make_client(repo, ok, key=None)
@@ -463,6 +484,19 @@ BAD_OFFERS = {
         AUDIO.replace(FINGERPRINT, "sha-1 " + ":".join(["AB"] * 32)), DATA
     ),
     "far too big": sdp(AUDIO + "a=x\r\n" * 10_000, DATA),
+    "audio without a connection line": sdp(without(AUDIO, "c=IN IP4 0.0.0.0\r\n"), DATA),
+    "data channel without a connection line": sdp(AUDIO, without(DATA, "c=IN IP4 0.0.0.0\r\n")),
+    "bad connection line": sdp(AUDIO.replace("c=IN IP4 0.0.0.0", "c=IN IP4"), DATA),
+    "dynamic payload type without a codec": sdp(
+        without(AUDIO, "a=rtpmap:111 opus/48000/2\r\n"), DATA
+    ),
+    "bad codec line": sdp(AUDIO.replace("a=rtpmap:111 opus/48000/2", "a=rtpmap:111 opus"), DATA),
+    "payload type with two codecs": sdp(
+        AUDIO.replace(
+            "a=rtpmap:111 opus/48000/2", "a=rtpmap:111 opus/48000/2\r\na=rtpmap:111 PCMU/8000"
+        ),
+        DATA,
+    ),
 }
 
 
@@ -475,6 +509,16 @@ def test_offers_that_are_not_one_voice_call_are_refused(offer: str) -> None:
 def test_a_voice_call_offer_is_accepted() -> None:
     check_offer(OFFER)
     check_offer(sdp(AUDIO))  # without the data channel
+    # The connection line can come from the session level.
+    check_offer(
+        sdp(
+            without(AUDIO, "c=IN IP4 0.0.0.0\r\n"),
+            without(DATA, "c=IN IP4 0.0.0.0\r\n"),
+            header="o=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 0.0.0.0\r\nt=0 0\r\n",
+        )
+    )
+    # A static payload type needs no a=rtpmap.
+    check_offer(sdp(AUDIO.replace("SAVPF 111", "SAVPF 111 0"), DATA))
     check_offer(OFFER.replace("\r\n", "\n"))  # bare newlines
     # The direction can come from the session level.
     check_offer(
@@ -513,6 +557,22 @@ def test_an_answer_must_fit_its_offer() -> None:
     ):
         with pytest.raises(InvalidOfferError):
             check_answer(bad, OFFER)
+    # An answer can't give an offered payload type another codec.
+    for remapped in (
+        ANSWER.replace("a=rtpmap:111 opus/48000/2", "a=rtpmap:111 PCMU/8000"),
+        ANSWER.replace("a=rtpmap:111 opus/48000/2", "a=rtpmap:111 opus/16000/2"),
+    ):
+        with pytest.raises(InvalidOfferError):
+            check_answer(remapped, OFFER)
+    # Codec names are case-insensitive, and a static type keeps its codec unwritten.
+    check_answer(ANSWER.replace("opus/48000/2", "OPUS/48000/2"), OFFER)
+    pcmu_offer = sdp(AUDIO.replace("SAVPF 111", "SAVPF 111 0") + "a=rtpmap:0 PCMU/8000\r\n", DATA)
+    check_answer(ANSWER.replace("SAVPF 111", "SAVPF 0"), pcmu_offer)
+    with pytest.raises(InvalidOfferError):
+        check_answer(
+            ANSWER.replace("SAVPF 111", "SAVPF 0"),
+            pcmu_offer.replace("PCMU/8000", "PCMA/8000"),
+        )
     # The answer's DTLS role must complement an offer that already chose one.
     active_offer = OFFER.replace("a=setup:actpass", "a=setup:active")
     check_answer(ANSWER, active_offer)
@@ -536,6 +596,8 @@ BROWSER_REQUIRED = [
     "a=ice-pwd:",
     "a=fingerprint:",
     "a=sctp-port:5000",
+    "c=IN IP4",
+    "a=rtpmap:111 ",
 ]
 
 
@@ -571,6 +633,22 @@ def test_a_browser_answer_missing_a_required_field_is_502_and_hung_up(
     client = make_client(repo, recording(sent, handler))
     assert call(client, start(client), BROWSER_OFFER).status_code == 502
     assert sent[-1].url.path.endswith("/realtime/calls/rtc_5/hangup")
+
+
+def test_a_browser_answer_that_remaps_a_codec_is_502_and_hung_up(repo: FakeRepository) -> None:
+    sent: list[httpx.Request] = []
+    # Opus's payload type, answered as PCMU: the browser would decode it wrongly.
+    answer = BROWSER_ANSWER.replace("a=rtpmap:111 opus/48000/2", "a=rtpmap:111 PCMU/8000")
+    assert answer != BROWSER_ANSWER
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/hangup"):
+            return httpx.Response(200)
+        return httpx.Response(201, text=answer, headers={"Location": "/v1/realtime/calls/rtc_7"})
+
+    client = make_client(repo, recording(sent, handler))
+    assert call(client, start(client), BROWSER_OFFER).status_code == 502
+    assert sent[-1].url.path.endswith("/realtime/calls/rtc_7/hangup")
 
 
 def test_a_browser_offer_gets_the_browser_answer(repo: FakeRepository) -> None:
@@ -775,6 +853,18 @@ def test_the_prompt_keeps_the_interviewer_neutral_and_in_english() -> None:
     assert "NEVER praise an answer" in prompt
     assert "ONLY in English" in prompt
     assert "Do not repeat the same sentence twice" in prompt
+
+
+def test_placeholders_inside_session_data_stay_literal() -> None:
+    track = TRADING.model_copy(update={"name": "{{plan}} desk"})
+    question = PRICE.model_copy(update={"prompt": "What is {{count}} squared?"})
+    prompt = interviewer_instructions(InterviewMaterial(track=track, questions=[question]))
+    track_line = next(line for line in prompt.splitlines() if "Interview track:" in line)
+    assert track_line.endswith("Interview track: «{{plan}} desk».")
+    assert "What is {{count}} squared?" in prompt
+    # The template's own placeholders were all filled, once each.
+    assert prompt.count("1. ") == 1
+    assert "{{track}}" not in prompt and "{{plural}}" not in prompt
 
 
 def test_the_prompt_names_only_the_browser_tools() -> None:
