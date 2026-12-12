@@ -2,15 +2,22 @@
 -- interview and per student (#82) are counted here, not in each API process, so
 -- they hold across workers and replicas and survive restarts.
 
+-- So a call can name its interview and the interview's owner together (below).
+alter table public.interview_sessions
+  add constraint interview_sessions_id_user_key unique (id, user_id);
+
 create table public.voice_calls (
   id bigint generated always as identity primary key,
-  session_id uuid not null references public.interview_sessions (id) on delete cascade,
+  session_id uuid not null,
   user_id uuid not null references auth.users (id) on delete cascade,
-  started_at timestamptz not null default clock_timestamp()
+  started_at timestamptz not null default clock_timestamp(),
+  -- A call is charged to the student who owns the interview, never another.
+  foreign key (session_id, user_id)
+    references public.interview_sessions (id, user_id) on delete cascade
 );
 
 create index voice_calls_user_started_idx on public.voice_calls (user_id, started_at);
-create index voice_calls_session_started_idx on public.voice_calls (session_id, started_at);
+create index voice_calls_session_user_idx on public.voice_calls (session_id, user_id);
 create index voice_calls_started_idx on public.voice_calls (started_at);
 
 -- Only the backend's privileged connection uses it: RLS on, no policies, no grants.
@@ -18,16 +25,18 @@ alter table public.voice_calls enable row level security;
 revoke all on public.voice_calls from anon, authenticated;
 
 -- Records a call if the interview and the student are both under their caps for
--- the last window_seconds. Returns the new call's id, or a null id and the
--- seconds until a slot frees up. One advisory lock per student serialises
--- concurrent reservations from every API process (an interview belongs to one
--- student, so it covers the interview's cap too).
+-- the last hour. Returns the new call's id, or a null id and the seconds until a
+-- slot frees up. The interview must belong to the student (22023 otherwise).
+--
+-- One advisory lock per student serialises reservations from every API process;
+-- an interview belongs to one student, so it covers the interview's cap too.
+-- Both counts and both frees-up times come from one statement (one snapshot),
+-- so a call released meanwhile can't be half counted.
 create function public.reserve_voice_call(
   p_session_id uuid,
   p_user_id uuid,
   p_per_session integer,
-  p_per_user integer,
-  p_window_seconds integer
+  p_per_user integer
 )
 returns table (call_id bigint, retry_after integer)
 language plpgsql
@@ -36,44 +45,53 @@ as $$
 declare
   at_time timestamptz;
   since timestamptz;
-  window_length interval := make_interval(secs => p_window_seconds);
   session_count integer;
   user_count integer;
-  frees_at timestamptz := '-infinity';
-  oldest timestamptz;
+  session_frees_at timestamptz;
+  user_frees_at timestamptz;
+  frees_at timestamptz;
   new_id bigint;
 begin
-  if p_per_session < 1 or p_per_user < 1 or p_window_seconds < 1 then
-    raise exception 'caps and window must be positive' using errcode = '22023';
+  if coalesce(p_per_session, 0) < 1 or coalesce(p_per_user, 0) < 1 then
+    raise exception 'caps must be positive integers' using errcode = '22023';
+  end if;
+  if p_session_id is null or p_user_id is null or not exists (
+    select 1 from public.interview_sessions s
+    where s.id = p_session_id and s.user_id = p_user_id
+  ) then
+    raise exception 'interview % does not belong to user %', p_session_id, p_user_id
+      using errcode = '22023';
   end if;
 
   perform pg_advisory_xact_lock(hashtextextended('voice_calls:' || p_user_id::text, 0));
   at_time := clock_timestamp();
-  since := at_time - window_length;
+  since := at_time - interval '1 hour';
 
-  -- Expired calls never count again.
+  -- Calls that left the hour never count again.
   delete from public.voice_calls where started_at <= since;
 
-  select count(*) into user_count
-    from public.voice_calls where user_id = p_user_id;
-  select count(*) into session_count
-    from public.voice_calls where session_id = p_session_id;
+  -- With n calls in the hour and a cap of c, a slot frees up when the c-th most
+  -- recent call leaves the hour.
+  with recent as (
+    select v.session_id, v.started_at
+    from public.voice_calls v
+    where v.user_id = p_user_id and v.started_at > since
+  )
+  select
+    count(*) filter (where r.session_id = p_session_id),
+    count(*),
+    (select x.started_at from recent x where x.session_id = p_session_id
+      order by x.started_at desc offset p_per_session - 1 limit 1),
+    (select x.started_at from recent x
+      order by x.started_at desc offset p_per_user - 1 limit 1)
+  into session_count, user_count, session_frees_at, user_frees_at
+  from recent r;
 
-  -- A slot frees up when enough of the oldest calls leave the window.
-  if session_count >= p_per_session then
-    select started_at into oldest from public.voice_calls
-      where session_id = p_session_id
-      order by started_at offset session_count - p_per_session limit 1;
-    frees_at := greatest(frees_at, oldest + window_length);
-  end if;
-  if user_count >= p_per_user then
-    select started_at into oldest from public.voice_calls
-      where user_id = p_user_id
-      order by started_at offset user_count - p_per_user limit 1;
-    frees_at := greatest(frees_at, oldest + window_length);
-  end if;
-
-  if frees_at > '-infinity' then
+  if session_count >= p_per_session or user_count >= p_per_user then
+    frees_at := greatest(
+      case when session_count >= p_per_session then session_frees_at end,
+      case when user_count >= p_per_user then user_frees_at end
+    ) + interval '1 hour';
     return query select null::bigint,
       greatest(1, ceil(extract(epoch from frees_at - at_time)))::integer;
     return;
@@ -86,5 +104,5 @@ begin
 end;
 $$;
 
-revoke execute on function public.reserve_voice_call(uuid, uuid, integer, integer, integer)
+revoke execute on function public.reserve_voice_call(uuid, uuid, integer, integer)
   from public, anon, authenticated;
