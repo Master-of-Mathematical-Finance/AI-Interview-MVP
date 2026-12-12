@@ -199,6 +199,9 @@ async def test_bank_questions_by_source_in_file_order(repo: SqlRepository) -> No
     )
     assert len(teasers) == 25 and teasers[0].title == "The 100 lockers"
     assert teasers[0].solution and teasers[0].hint
+    assert teasers[0].follow_ups == ["Which lockers have been toggled exactly twice?"]
+    assert sum(1 for t in teasers if t.follow_ups) == 24
+    assert all(q.follow_ups == [] for q in asked)
 
 
 async def test_catalog_summary_counts_the_bank(repo: SqlRepository) -> None:

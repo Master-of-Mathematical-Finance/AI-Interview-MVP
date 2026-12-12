@@ -123,7 +123,7 @@ SESSION_COLUMNS = """
 # What students may see of a question: never reference_answer or rubric.
 QUESTION_COLUMNS = """
     q.id, q.topic, q.difficulty, q.prompt, q.slug, q.source, q.firm, q.role, q.round,
-    q.title, q.hint, q.solution
+    q.title, q.hint, q.solution, q.follow_ups
 """
 TRACK_COLUMNS = "t.id, t.slug, t.name, t.kind, t.description, t.position"
 MARK_COLUMNS = """
