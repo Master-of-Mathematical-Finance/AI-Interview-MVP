@@ -147,7 +147,13 @@ def order_diff(diff: str) -> str:
     chunks = re.split(r"(?m)^(?=diff --git )", diff)
     head, files = (chunks[0], chunks[1:]) if not chunks[0].startswith("diff --git ") else ("", chunks)
 
-    return head + "".join(sorted(files, key=lambda chunk: _file_rank(chunk_path(chunk))))
+    ordered = sorted(files, key=lambda chunk: _file_rank(chunk_path(chunk)))
+    # Only the input's last block can lack a final newline: if it moved, end its
+    # line, so it can't run into the next block's header.
+    return head + "".join(
+        chunk if chunk.endswith("\n") or i == len(ordered) - 1 else chunk + "\n"
+        for i, chunk in enumerate(ordered)
+    )
 
 
 def truncate_diff(diff: str, limit: int = MAX_DIFF_CHARS) -> str:
@@ -254,6 +260,15 @@ def existing_review_id(
     return None
 
 
+def _diff_for_prompt(diff: str) -> str:
+    """The diff reordered (`order_diff`), cut only if the diff as given is over the
+    limit: a newline the reordering adds can't push an at-limit diff over it."""
+    ordered = order_diff(diff)
+    if len(diff) <= MAX_DIFF_CHARS:
+        return ordered
+    return truncate_diff(ordered)
+
+
 def build_messages(
     rules: str, title: str, body: str, base: str, head: str, issues: list[str], diff: str
 ) -> list[dict[str, str]]:
@@ -263,7 +278,7 @@ def build_messages(
         "### PR description\n" + (body.strip() or "(empty)"),
         *issues,
         "### Diff (`git diff base...head`; source files first, then tests, then lockfiles)\n"
-        "```diff\n" + truncate_diff(order_diff(diff)) + "\n```",
+        "```diff\n" + _diff_for_prompt(diff) + "\n```",
     ]
     return [{"role": "system", "content": rules}, {"role": "user", "content": "\n\n".join(parts)}]
 
