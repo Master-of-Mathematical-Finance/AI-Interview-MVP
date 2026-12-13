@@ -448,6 +448,11 @@ class MediaSection:
     # The RTP header extensions mapped for it (id, URI, direction), at its own
     # level or the session's.
     extensions: frozenset[tuple[int, str, str]] = frozenset()
+    # Its ICE gathering is complete (a=end-of-candidates): `candidates` is final.
+    gathered: bool = False
+    # Its transport as it applies here (its own or the session's): ICE ufrag and
+    # password and the DTLS fingerprint (hash in lower case, bytes in upper).
+    transport: tuple[str | None, str | None, str | None] = (None, None, None)
 
 
 def _sdp_lines(sdp: str) -> list[str]:
@@ -738,6 +743,8 @@ def _codecs(section: list[str], formats: tuple[str, ...]) -> tuple[tuple[str, st
     codecs = []
     for kind in formats:
         number = int(kind)
+        # Mapped or not, a reserved or video type is no audio codec.
+        _require(number not in _NOT_AUDIO_TYPES, "A static payload type isn't an audio codec")
         codec = mapped.get(kind) or _STATIC_CODECS.get(number, f"static:{number}")
         _require(kind in mapped or number < _STATIC_TYPES, "A dynamic payload type has no a=rtpmap")
         codecs.append((kind, codec))
@@ -862,6 +869,10 @@ def _check_section(session: list[str], section: list[str]) -> MediaSection:
         _candidate_kind(c) for c in _attributes("candidate", section) if c.split()[1] == "1"
     )
     rtcp_mux = "a=rtcp-mux" in section
+    fingerprint = next(iter(media_prints or session_prints), None)
+    if fingerprint is not None:
+        algorithm, value = fingerprint.split(" ", 1)
+        fingerprint = f"{algorithm.lower()} {value.upper()}"
     return MediaSection(
         kind,
         int(port),
@@ -873,6 +884,8 @@ def _check_section(session: list[str], section: list[str]) -> MediaSection:
         bundle_only,
         rtcp_mux,
         frozenset((i, uri, way) for i, (uri, way) in {**session_extensions, **extensions}.items()),
+        "a=end-of-candidates" in section or "a=end-of-candidates" in session,
+        (ufrag, pwd, fingerprint),
     )
 
 
@@ -1019,6 +1032,12 @@ def check_answer(answer: str, offer: str) -> None:
     _require(
         len({s.setup for s in bundled}) <= 1, "The answer gives bundled media different DTLS roles"
     )
+    # Bundled media share one ICE and DTLS transport: one set of credentials,
+    # one certificate (RFC 9143 §7.3).
+    _require(
+        len({s.transport for s in bundled}) <= 1,
+        "The answer gives bundled media different ICE credentials or certificates",
+    )
     # A bundle's transport is its tag section's, the group's first mid (RFC 9143):
     # its candidates are the ones the browser uses for the whole group.
     tags = [s for s in answered if answered_bundle and s.mid == answered_bundle[0]]
@@ -1030,14 +1049,21 @@ def check_answer(answer: str, offer: str) -> None:
     offered_by_mid = {s.mid: s for s in offered}
     offered_tag = offered_by_mid.get(offered_bundle[0]) if offered_bundle else None
 
-    def browser_side(mid: str | None) -> list[tuple[str, str | None]]:
+    def browser_side(mid: str | None) -> MediaSection:
         section = offered_by_mid[mid]
         if section.bundle_only and offered_tag is not None:
             section = offered_tag
-        return list(section.candidates)
+        return section
+
+    def usable(candidate: tuple[str, str | None], mine: MediaSection) -> bool:
+        # Until the browser's list is final (a=end-of-candidates), it may still
+        # gather one that pairs with any candidate OpenAI can be reached on.
+        return _pairs_with(candidate, list(mine.candidates)) or (
+            not mine.gathered and candidate[0] in _ALWAYS_USABLE
+        )
 
     _require(
-        all(any(_pairs_with(c, browser_side(s.mid)) for c in s.candidates) for s in transports),
+        all(any(usable(c, browser_side(s.mid)) for c in s.candidates) for s in transports),
         "The answer gives no ICE candidates the browser can use for a transport",
     )
     for mine, theirs in zip(offered, answered, strict=True):

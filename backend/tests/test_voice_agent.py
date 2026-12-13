@@ -1844,36 +1844,46 @@ SERVER_TCP_PASSIVE_V4 = "1 1 tcp 1518280447 192.0.2.10 3478 typ host tcptype pas
 SERVER_TCP_PASSIVE_V6 = "1 1 tcp 1518280447 2001:db8::2 3478 typ host tcptype passive"
 
 
+GATHERED = "a=end-of-candidates"
+
+
 @pytest.mark.parametrize(
-    ("offered", "answered", "status"),
+    ("offered", "answered", "gathered", "status"),
     [
-        ((), SERVER_TCP_ACTIVE, 502),  # it only connects out; nothing to connect to
-        ((UDP_V4,), SERVER_TCP_ACTIVE, 502),
-        ((UDP_V6,), SERVER_CANDIDATE, 502),  # IPv4 can't pair with IPv6
-        ((TCP_ACTIVE_V6,), SERVER_TCP_PASSIVE_V4, 502),
-        ((), SERVER_CANDIDATE, 201),  # before gathering: UDP is always usable
-        ((), SERVER_TCP_PASSIVE_V4, 201),
-        ((UDP_V4,), SERVER_CANDIDATE, 201),
-        ((MDNS,), SERVER_CANDIDATE, 201),  # a hostname may be either family
-        ((TCP_ACTIVE_V6,), SERVER_TCP_PASSIVE_V6, 201),
+        ((), SERVER_TCP_ACTIVE, False, 502),  # it only connects out; nothing to connect to
+        ((UDP_V4,), SERVER_TCP_ACTIVE, False, 502),
+        ((UDP_V6,), SERVER_CANDIDATE, True, 502),  # IPv4 can't pair with IPv6
+        ((TCP_ACTIVE_V6,), SERVER_TCP_PASSIVE_V4, True, 502),
+        ((), SERVER_CANDIDATE, False, 201),  # before gathering: UDP is always usable
+        ((), SERVER_TCP_PASSIVE_V4, False, 201),
+        ((UDP_V4,), SERVER_CANDIDATE, True, 201),
+        ((MDNS,), SERVER_CANDIDATE, True, 201),  # a hostname may be either family
+        ((TCP_ACTIVE_V6,), SERVER_TCP_PASSIVE_V6, True, 201),
+        # Gathering still under way (trickle ICE): the browser may yet find a pair.
+        ((UDP_V6,), SERVER_CANDIDATE, False, 201),
+        ((TCP_ACTIVE_V6,), SERVER_TCP_PASSIVE_V4, False, 201),
     ],
     ids=[
         "active TCP only, no offered candidates",
         "active TCP only, UDP offered",
-        "IPv4 only, IPv6 offered",
-        "passive TCP on IPv4, active TCP on IPv6 offered",
+        "IPv4 only, IPv6 offered, gathering complete",
+        "passive TCP on IPv4, active TCP on IPv6 offered, gathering complete",
         "UDP, no offered candidates",
         "passive TCP, no offered candidates",
         "UDP, UDP offered",
         "IPv4 UDP, mDNS offered",
         "passive TCP, active TCP offered",
+        "IPv4 only, IPv6 offered so far",
+        "passive TCP on IPv4, active TCP on IPv6 offered so far",
     ],
 )
 def test_an_answer_needs_a_candidate_the_browser_can_pair_with(
-    repo: FakeRepository, offered: tuple[str, ...], answered: str, status: int
+    repo: FakeRepository, offered: tuple[str, ...], answered: str, gathered: bool, status: int
 ) -> None:
     sent: list[httpx.Request] = []
     offer = with_candidates(BROWSER_OFFER, *offered) if offered else BROWSER_OFFER
+    if gathered:
+        offer = on_audio_section(offer, GATHERED)
     answer = BROWSER_ANSWER.replace(SERVER_CANDIDATE, answered)
     client = make_client(repo, openai_answers(answer, sent))
     assert call(client, start(client), offer).status_code == status
@@ -1909,6 +1919,8 @@ def test_unbundled_media_need_candidates_for_their_own_transport(
     offer = on_data_section(
         with_candidates(BROWSER_OFFER.replace("a=group:BUNDLE 0 1\r\n", ""), UDP_V4), UDP_V6
     )
+    # Both sections' gathering is complete: their candidates are final.
+    offer = offer.replace("a=ice-options:trickle\r\n", f"a=ice-options:trickle\r\n{GATHERED}\r\n")
     answer = on_data_section(
         BROWSER_ANSWER.replace("a=group:BUNDLE 0 1\r\n", "").replace(SERVER_CANDIDATE, audio),
         SERVER_UDP_V6,
@@ -1923,6 +1935,71 @@ def test_unbundled_media_need_candidates_for_their_own_transport(
             "/v1/realtime/calls/rtc_13/hangup",
         ]
         assert call(client, session_id, offer).status_code == 429  # the slot stays used
+
+
+OTHER_UFRAG = "zzzz"
+OTHER_PWD = "z" * 24
+
+
+def on_data_answer(answer: str, old: str, new: str) -> str:
+    """The answer with `old` replaced by `new` in its data section only."""
+    head, data = answer.split("m=application", 1)
+    assert old in data
+    return head + "m=application" + data.replace(old, new, 1)
+
+
+def answer_attribute(name: str) -> str:
+    line = next(line for line in BROWSER_ANSWER.split("\r\n") if line.startswith(f"a={name}:"))
+    return line
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda a: on_data_answer(a, answer_attribute("ice-ufrag"), f"a=ice-ufrag:{OTHER_UFRAG}"),
+        lambda a: on_data_answer(a, answer_attribute("ice-pwd"), f"a=ice-pwd:{OTHER_PWD}"),
+        lambda a: on_data_answer(
+            a, answer_attribute("fingerprint"), "a=fingerprint:sha-256 " + ":".join(["AB"] * 32)
+        ),
+    ],
+    ids=["ICE ufrag", "ICE password", "DTLS fingerprint"],
+)
+def test_an_answer_giving_bundled_media_different_transports_is_502_hung_up_and_keeps_its_slot(
+    repo: FakeRepository, change
+) -> None:
+    """Bundled media share one ICE and DTLS transport."""
+    answer = change(BROWSER_ANSWER)
+    assert answer != BROWSER_ANSWER
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(answer, sent))
+    assert call(client, start(client), BROWSER_OFFER).status_code == 502
+    assert [r.url.path for r in sent] == [
+        "/v1/realtime/calls",
+        "/v1/realtime/calls/rtc_13/hangup",
+    ]
+    assert len(repo.voice_calls) == 1
+
+
+def test_bundled_media_may_spell_one_fingerprint_differently() -> None:
+    fingerprint = answer_attribute("fingerprint")
+    algorithm, value = fingerprint.split(":", 1)[1].split(" ", 1)
+    respelled = f"a=fingerprint:{algorithm.upper()} {value.lower()}"
+    check_answer(on_data_answer(BROWSER_ANSWER, fingerprint, respelled), BROWSER_OFFER)
+
+
+@pytest.mark.parametrize("payload_type", [1, 2, 19, 25, 34])
+def test_an_offer_listing_an_unmapped_reserved_or_video_type_is_400_before_reserving(
+    repo: FakeRepository, payload_type: int
+) -> None:
+    offer = BROWSER_OFFER.replace(
+        "m=audio 9 UDP/TLS/RTP/SAVPF 111 63 9 0 8 13 110 126",
+        f"m=audio 9 UDP/TLS/RTP/SAVPF 111 63 9 0 8 13 110 126 {payload_type}",
+    )
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
+    assert call(client, start(client), offer).status_code == 400
+    assert sent == []
+    assert repo.voice_calls == {}
 
 
 @pytest.mark.parametrize(
