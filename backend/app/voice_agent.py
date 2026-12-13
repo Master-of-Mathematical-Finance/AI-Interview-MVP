@@ -779,6 +779,10 @@ def _check_section(session: list[str], section: list[str]) -> MediaSection:
         _require(not _named(name, session), f"a={name} is only allowed in a media section")
     for name, only in _SECTION_ONLY.items():
         _require(kind == only or not _named(name, section), f"a={name} isn't allowed in {kind}")
+    # A section sends one track, which may belong to several streams: every
+    # a=msid in it names the same track id (RFC 8830 §2), or Chromium refuses it.
+    tracks = {(value.split(" ") + [""])[1] for value in _attributes("msid", section)}
+    _require(len(tracks) <= 1, "The a=msid lines of a section name different tracks")
     # Header extensions are declared at one level only (RFC 8285 §5): Chromium
     # refuses a description that maps them at both.
     _require(
@@ -1147,6 +1151,9 @@ class VoiceAgentClient:
         }
         form = {"sdp": (None, offer_sdp), "session": (None, json.dumps(session))}
         location: str | None = None
+        # OpenAI's headers refused the call (its status): whatever fails after
+        # (closing the refusal), no call started.
+        refusal: int | None = None
         sending = False
         # Whether the transport reports its steps (httpcore does): then a request
         # that failed before any step sent it surely never reached OpenAI.
@@ -1161,7 +1168,9 @@ class VoiceAgentClient:
         async def refuse_redirects(response: httpx.Response) -> None:
             # A redirect is a refusal (no call). Raised before httpx reads its
             # Location, which can fail on a malformed one as if the call broke.
+            nonlocal refusal
             if 300 <= response.status_code < 400:
+                refusal = response.status_code
                 on_refused()
                 raise _Redirected(response.status_code)
 
@@ -1191,6 +1200,7 @@ class VoiceAgentClient:
                     ) as response:
                         sent()
                         if _surely_refused(response.status_code):
+                            refusal = response.status_code
                             on_refused()
                         if not 200 <= response.status_code < 300:
                             logger.warning(
@@ -1222,6 +1232,10 @@ class VoiceAgentClient:
                     # Never reached OpenAI: no call.
                     raise VoiceAgentError("Could not reach OpenAI") from exc
                 except httpx.HTTPError as exc:
+                    if refusal is not None:
+                        # Refused, then closing that response failed: still no call.
+                        logger.warning("OpenAI realtime call failed with status %s", refusal)
+                        raise VoiceAgentError(f"OpenAI returned {refusal}") from exc
                     if traced and not sending:
                         # Failed before sending anything to OpenAI (say, an HTTPS
                         # proxy refused the tunnel): no call.

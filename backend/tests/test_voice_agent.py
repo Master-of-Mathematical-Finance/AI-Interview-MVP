@@ -1231,6 +1231,35 @@ def test_a_request_cancelled_while_a_refusal_closes_frees_its_slot(
     assert repo.voice_calls == {}  # the next attempt may use the slot
 
 
+class FailsToClose(httpx.AsyncByteStream):
+    """A refusal's body whose connection breaks as it closes."""
+
+    async def __aiter__(self):
+        yield b'{"error": "refused"}'
+
+    async def aclose(self) -> None:
+        raise httpx.ReadError("connection reset while closing")
+
+
+@pytest.mark.parametrize("status_code", [403, 302])
+def test_a_refusal_whose_response_fails_to_close_frees_its_slot(
+    repo: FakeRepository, status_code: int
+) -> None:
+    sent: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        headers = {"Location": "https://example.com/"} if status_code == 302 else {}
+        return httpx.Response(status_code, headers=headers, stream=FailsToClose())
+
+    client = make_client(repo, handler, realtime_calls_per_session_hour=1)
+    session_id = start(client)
+    assert call(client, session_id).status_code == 502
+    assert [r.url.path for r in sent] == ["/v1/realtime/calls"]  # nothing to hang up
+    assert repo.voice_calls == {}
+    assert call(client, session_id).status_code == 502  # the slot was free: not 429
+
+
 def test_a_failed_opening_stops_watching_for_the_browser_to_leave(repo: FakeRepository) -> None:
     """OpenAI fails (502 to the browser) while the server would still be
     listening for a disconnect: the watcher is stopped before the request ends."""
@@ -1892,6 +1921,53 @@ def on_data_section_line(sdp: str, line: str) -> str:
     head, data = sdp.split("m=application", 1)
     marker = "a=ice-options:trickle\r\n"
     return head + "m=application" + data.replace(marker, f"{marker}{line}\r\n", 1)
+
+
+TRACK = "d70c2440-2d0c-4e21-b4aa-2ccd04168a2c"
+
+
+@pytest.mark.parametrize(
+    ("line", "status"),
+    [
+        (f"a=msid:other {TRACK}", None),  # the same track in a second stream: allowed
+        ("a=msid:- another-track", 400),  # another track in the same section
+        ("a=msid:other", 400),  # no track id beside one that names a track
+    ],
+    ids=["same track, two streams", "two tracks", "a track and none"],
+)
+def test_an_offer_whose_msid_lines_name_different_tracks_is_400_before_reserving(
+    repo: FakeRepository, line: str, status: int | None
+) -> None:
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(BROWSER_ANSWER, sent))
+    offer = BROWSER_OFFER.replace(f"a=msid:- {TRACK}\r\n", f"a=msid:- {TRACK}\r\n{line}\r\n")
+    assert offer != BROWSER_OFFER
+    response = call(client, start(client), offer)
+    if status is None:
+        assert response.status_code == 201
+    else:
+        assert response.status_code == status
+        assert sent == []
+        assert repo.voice_calls == {}
+
+
+def test_an_answer_whose_msid_lines_name_different_tracks_is_502_hung_up_and_keeps_its_slot(
+    repo: FakeRepository,
+) -> None:
+    track = "4bfdadbd-29ce-4b64-9336-939ffd00ed0d"
+    answer = BROWSER_ANSWER.replace(
+        f"a=msid:- {track}\r\n", f"a=msid:- {track}\r\na=msid:- another-track\r\n"
+    )
+    assert answer != BROWSER_ANSWER
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(answer, sent), realtime_calls_per_session_hour=1)
+    session_id = start(client)
+    assert call(client, session_id, BROWSER_OFFER).status_code == 502
+    assert [r.url.path for r in sent] == [
+        "/v1/realtime/calls",
+        "/v1/realtime/calls/rtc_13/hangup",
+    ]
+    assert call(client, session_id, BROWSER_OFFER).status_code == 429  # the slot stays used
 
 
 MISPLACED = {
