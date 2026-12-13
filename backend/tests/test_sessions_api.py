@@ -178,9 +178,43 @@ def test_list_turns_in_order(client: TestClient) -> None:
 
     assert response.status_code == 200
     assert response.json() == [
-        {"speaker": "interviewer", "content": "Q1", "question_id": None},
-        {"speaker": "candidate", "content": "A1", "question_id": None},
+        {"speaker": "interviewer", "content": "Q1", "question_id": None, "attempt_id": None},
+        {"speaker": "candidate", "content": "A1", "question_id": None, "attempt_id": None},
     ]
+
+
+def test_turns_keep_their_attempt(client: TestClient) -> None:
+    created = client.post("/api/v1/sessions", json={"track_id": str(TRADING.id)}).json()
+    attempt = str(uuid.uuid4())
+    turns = [{"speaker": "candidate", "content": "A1", "attempt_id": attempt}]
+    assert (
+        client.post(f"/api/v1/sessions/{created['id']}/turns", json={"turns": turns}).status_code
+        == 201
+    )
+    listed = client.get(f"/api/v1/sessions/{created['id']}/turns").json()
+    assert listed == [
+        {"speaker": "candidate", "content": "A1", "question_id": None, "attempt_id": attempt}
+    ]
+
+
+def test_a_batch_already_stored_is_stored_once(client: TestClient, repo: FakeRepository) -> None:
+    created = client.post("/api/v1/sessions", json={"track_id": str(TRADING.id)}).json()
+    url = f"/api/v1/sessions/{created['id']}/turns"
+    batch = {"batch_id": str(uuid.uuid4()), "turns": [{"speaker": "candidate", "content": "A1"}]}
+
+    first = client.post(url, json=batch)
+    retry = client.post(url, json=batch)  # the first landed, but its answer was lost
+
+    assert (first.status_code, first.json()) == (201, {"count": 1})
+    assert (retry.status_code, retry.json()) == (201, {"count": 0})
+    assert [t.content for t in repo.turns[uuid.UUID(created["id"])]] == ["A1"]
+    # Another batch, or one without an id, is stored as usual.
+    other = {"batch_id": str(uuid.uuid4()), "turns": [{"speaker": "candidate", "content": "A2"}]}
+    assert client.post(url, json=other).json() == {"count": 1}
+    plain = {"turns": [{"speaker": "candidate", "content": "A3"}]}
+    assert client.post(url, json=plain).json() == {"count": 1}
+    assert client.post(url, json=plain).json() == {"count": 1}
+    assert [t.content for t in repo.turns[uuid.UUID(created["id"])]] == ["A1", "A2", "A3", "A3"]
 
 
 def test_add_turns_to_finished_session_is_409(client: TestClient, repo: FakeRepository) -> None:
@@ -202,6 +236,8 @@ def test_add_turns_to_finished_session_is_409(client: TestClient, repo: FakeRepo
         {"turns": []},
         {"turns": [{"speaker": "candidate", "content": ""}]},
         {"turns": [{"speaker": "narrator", "content": "x"}]},
+        {"turns": [{"speaker": "candidate", "content": "x"}], "batch_id": "not-a-uuid"},
+        {"turns": [{"speaker": "candidate", "content": "x", "attempt_id": "nope"}]},
     ],
 )
 def test_add_turns_validates_payload(client: TestClient, payload: dict) -> None:

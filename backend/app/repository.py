@@ -88,7 +88,9 @@ class Repository(Protocol):
 
     async def get_session(self, *, user_id: uuid.UUID, session_id: uuid.UUID) -> Session | None: ...
 
-    async def add_turns(self, *, session_id: uuid.UUID, turns: list[TurnIn]) -> int: ...
+    async def add_turns(
+        self, *, session_id: uuid.UUID, turns: list[TurnIn], batch_id: uuid.UUID | None = None
+    ) -> int: ...
 
     async def get_interview_material(self, *, session_id: uuid.UUID) -> InterviewMaterial: ...
 
@@ -398,12 +400,35 @@ class SqlRepository:
         row = result.mappings().one_or_none()
         return Session.model_validate(row) if row else None
 
-    async def add_turns(self, *, session_id: uuid.UUID, turns: list[TurnIn]) -> int:
+    async def add_turns(
+        self, *, session_id: uuid.UUID, turns: list[TurnIn], batch_id: uuid.UUID | None = None
+    ) -> int:
+        """Stores turns in order and returns how many. A named batch is recorded in
+        the same transaction: one the session already stored is stored again as
+        nothing (0). A concurrent save of the same batch waits on the first, then
+        finds it stored; if the first failed, its batch wasn't recorded either."""
+        if batch_id is not None:
+            recorded = await self.db.execute(
+                text(
+                    """
+                    insert into public.session_turn_batches (session_id, batch_id)
+                    values (:session_id, :batch_id)
+                    on conflict do nothing
+                    returning batch_id
+                    """
+                ),
+                {"session_id": session_id, "batch_id": batch_id},
+            )
+            if recorded.first() is None:
+                await self.db.commit()
+                return 0
         await self.db.execute(
             text(
                 """
-                insert into public.session_turns (session_id, speaker, content, question_id)
-                values (:session_id, cast(:speaker as public.turn_speaker), :content, :question_id)
+                insert into public.session_turns
+                  (session_id, speaker, content, question_id, attempt_id)
+                values (:session_id, cast(:speaker as public.turn_speaker), :content,
+                        :question_id, :attempt_id)
                 """
             ),
             [
@@ -412,6 +437,7 @@ class SqlRepository:
                     "speaker": turn.speaker,
                     "content": turn.content,
                     "question_id": turn.question_id,
+                    "attempt_id": turn.attempt_id,
                 }
                 for turn in turns
             ],
@@ -511,7 +537,7 @@ class SqlRepository:
         rows = await self.db.execute(
             text(
                 """
-                select speaker::text as speaker, content, question_id
+                select speaker::text as speaker, content, question_id, attempt_id
                 from public.session_turns where session_id = :id order by id
                 """
             ),

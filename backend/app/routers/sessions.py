@@ -68,7 +68,7 @@ async def add_turns(
     session = await owned_session(repo, user, session_id)
     if session.status != "active":
         raise HTTPException(status.HTTP_409_CONFLICT, detail="Session is no longer active")
-    count = await repo.add_turns(session_id=session.id, turns=body.turns)
+    count = await repo.add_turns(session_id=session.id, turns=body.turns, batch_id=body.batch_id)
     return TurnsCreated(count=count)
 
 

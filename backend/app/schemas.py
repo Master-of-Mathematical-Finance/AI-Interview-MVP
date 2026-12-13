@@ -174,10 +174,17 @@ class TurnIn(BaseModel):
     speaker: TurnSpeaker
     content: Annotated[str, Field(min_length=1, max_length=20_000)]
     question_id: uuid.UUID | None = None
+    # The attempt (one visit to its question) the turn belongs to, so it reads
+    # back with that attempt whatever order it was saved in. Without one, the
+    # transcript's order separates attempts.
+    attempt_id: uuid.UUID | None = None
 
 
 class TurnsCreate(BaseModel):
     turns: Annotated[list[TurnIn], Field(min_length=1, max_length=100)]
+    # Names the save: one whose batch the session already stored (a retry after a
+    # timeout that had landed) stores nothing.
+    batch_id: uuid.UUID | None = None
 
 
 class TurnsCreated(BaseModel):
