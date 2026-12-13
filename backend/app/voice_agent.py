@@ -242,11 +242,15 @@ _CONNECTION = re.compile(r"c=IN (?P<family>IP[46]) (?P<address>\S+)")
 _LINE = re.compile(r"[a-z]=.*")
 _BANDWIDTH = re.compile(r"(?P<type>[!#$%&'*+\-.0-9A-Z^_`a-z{|}~]{1,32}):(?P<value>[0-9]{1,10})")
 # The order of SDP lines (RFC 8866 §5): each line's type must not come before the
-# previous line's. Types in _ONCE may appear at most once in their part.
-_SESSION_ORDER = "vosiuepcbtrzka"
-_SESSION_ONCE = set("vosiuczk")
-_MEDIA_ORDER = "micbka"
-_MEDIA_ONCE = set("mick")
+# previous line's. Types in _ONCE may appear at most once in their part. Only
+# the fields a WebRTC description uses (JSEP, RFC 8829 §5.2) are allowed, each
+# checked below: information, URI, email and phone lines (i=, u=, e=, p=),
+# repeat times and time zones (r=, z=) and the obsolete key line (k=) never
+# appear in a browser's offer or OpenAI's answer, and are refused.
+_SESSION_ORDER = "voscbta"
+_SESSION_ONCE = set("vosc")
+_MEDIA_ORDER = "mcba"
+_MEDIA_ONCE = set("mc")
 # a=fmtp:<format> <parameters> (RFC 8866 §6.15): a format of the section, then
 # its parameters, which can't be empty.
 _FMTP = re.compile(r"(?P<format>[!-~]+) (?P<parameters>[!-~](?:[ -~]*[!-~])?)")
@@ -924,8 +928,8 @@ def safety_identifier(user_id: Any) -> str:
 
 # OpenAI answered without creating a call: the request was malformed, refused
 # or rate-limited. A 5xx (or a gateway's) may come after the call was created.
-# httpcore's trace steps that only open the connection to OpenAI.
-_CONNECTING_STEPS = {"connect_tcp", "start_tls", "retry"}
+# httpcore's trace steps that put the request on the wire.
+_SENDING_STEPS = {"send_request_headers", "send_request_body"}
 
 
 def _surely_refused(status_code: int) -> bool:
@@ -1017,11 +1021,14 @@ class VoiceAgentClient:
                 on_sending()
 
         async def trace(event: str, info: dict) -> None:
-            # httpcore names each step `<module>.<step>.<started|complete|failed>`.
-            # Opening the connection (TCP, TLS, directly or through a proxy) sends
-            # nothing of the request; any other step may.
-            step = event.split(".")[-2] if event.count(".") >= 2 else event
-            if step not in _CONNECTING_STEPS:
+            # httpcore names each step `<module>.<step>.<started|complete|failed>`;
+            # a step's start carries the request it is for. Only sending a
+            # request's headers or body can reach OpenAI. Through an HTTPS proxy
+            # the tunnel is opened by sending the proxy a CONNECT request, traced
+            # the same way: that one reaches only the proxy.
+            *_, step, phase = ["", "", *event.split(".")]
+            method = getattr(info.get("request"), "method", None)
+            if phase == "started" and step in _SENDING_STEPS and method != b"CONNECT":
                 sent()
 
         try:

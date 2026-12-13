@@ -347,6 +347,9 @@ async def start_voice_call(
         # The request itself was cancelled: nobody will get the call either.
         gone.cancel()
         await _abandon(opening, agent)
+        # Its clean-up (a hangup, a released slot) uses this request's database
+        # session: it ends before the request's dependencies are torn down.
+        await asyncio.wait({opening})
         raise
     if gone.done():
         # The browser left: the same clean-up, then a 499 nobody reads ("client closed request").

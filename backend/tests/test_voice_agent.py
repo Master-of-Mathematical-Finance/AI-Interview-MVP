@@ -854,6 +854,8 @@ class StallingTransport(httpx.AsyncBaseTransport):
         ("connection.connect_tcp.started", False),  # still connecting: nothing sent
         ("connection.start_tls.started", False),
         ("http_proxy.start_tls.complete", False),  # through a proxy
+        ("http11.response_closed.started", False),  # tearing down the proxy's tunnel
+        ("http11.send_request_headers.complete", False),  # only a step's start counts
         ("http11.send_request_headers.started", True),  # the request is going out
         ("http2.send_request_body.started", True),
     ],
@@ -882,6 +884,97 @@ def test_a_request_cancelled_before_anything_was_sent_frees_its_slot(
 
     asyncio.run(cancelled_request())
     assert len(repo.voice_calls) == (1 if slot_kept else 0)
+
+
+def test_a_cancelled_request_releases_its_slot_before_its_database_session_is_closed(
+    repo: FakeRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The release runs on the request's repository: the request waits for it
+    before its dependencies (the database session) are torn down."""
+    stalling = StallingTransport("connection.connect_tcp.started")
+    client = make_client(repo, stalling)
+    session_id = start(client)
+    events: list[str] = []
+
+    async def request_scoped_repository():
+        try:
+            yield repo
+        finally:
+            events.append("session closed")
+
+    client.app.dependency_overrides[get_repository] = request_scoped_repository
+    release = repo.release_voice_call
+
+    async def slow_release(**kwargs) -> None:
+        await asyncio.sleep(0.05)  # a database round trip
+        await release(**kwargs)
+        events.append("released")
+
+    monkeypatch.setattr(repo, "release_voice_call", slow_release)
+
+    async def cancelled_request() -> None:
+        transport = httpx.ASGITransport(app=client.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
+            request = asyncio.create_task(
+                http.post(
+                    f"/api/v1/sessions/{session_id}/voice-call",
+                    content=OFFER.encode(),
+                    headers={"Content-Type": "application/sdp"},
+                )
+            )
+            await asyncio.wait_for(stalling.reached.wait(), 5)
+            request.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await request
+        await asyncio.sleep(0.1)  # anything left running finishes
+
+    asyncio.run(cancelled_request())
+    assert events == ["released", "session closed"]
+    assert repo.voice_calls == {}
+
+
+@pytest.mark.parametrize("through", ["proxy", "origin"])
+def test_a_request_cancelled_over_a_real_connection_keeps_its_slot_only_once_sent(
+    repo: FakeRepository, through: str
+) -> None:
+    """A real httpx transport against a local server that hears the request
+    start, then stalls: an HTTPS proxy still setting up the tunnel (it has the
+    CONNECT; nothing went to OpenAI), or the origin itself (it has the POST)."""
+
+    async def scenario() -> None:
+        heard = asyncio.Event()
+
+        async def stall(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            await reader.readuntil(b"\r\n\r\n")
+            heard.set()
+            await asyncio.Event().wait()
+
+        server = await asyncio.start_server(stall, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        if through == "proxy":
+            transport = httpx.AsyncHTTPTransport(proxy=f"http://127.0.0.1:{port}")
+            client = make_client(repo, transport)  # https://api.openai.com, tunnelled
+        else:
+            transport = httpx.AsyncHTTPTransport()
+            client = make_client(repo, transport, openai_base_url=f"http://127.0.0.1:{port}/v1")
+        session_id = start(client)
+        asgi = httpx.ASGITransport(app=client.app)
+        async with httpx.AsyncClient(transport=asgi, base_url="http://test") as http:
+            request = asyncio.create_task(
+                http.post(
+                    f"/api/v1/sessions/{session_id}/voice-call",
+                    content=OFFER.encode(),
+                    headers={"Content-Type": "application/sdp"},
+                )
+            )
+            await asyncio.wait_for(heard.wait(), 5)
+            request.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await request
+        server.close()
+
+    asyncio.run(scenario())
+    assert len(repo.voice_calls) == (0 if through == "proxy" else 1)
 
 
 class StalledBody(httpx.AsyncByteStream):
@@ -1572,6 +1665,56 @@ def test_a_structurally_broken_browser_offer_is_400_without_calling_openai(
     assert call(client, start(client), offer).status_code == 400
     assert sent == []
     assert repo.voice_calls == {}  # no reservation used
+
+
+def outside_profile(description: str, after: str, line: str) -> str:
+    """The description with `line` added after the first line matching `after`."""
+    changed, count = re.subn(
+        rf"({after}[^\r]*\r\n)", lambda m: m[1] + line + "\r\n", description, count=1
+    )
+    assert count == 1
+    return changed
+
+
+# Fields RFC 8866 allows but a WebRTC description never uses, each where it may go.
+OUTSIDE_PROFILE = {
+    "repeat times": ("t=", "r=7d 1h 0 25h"),
+    "time zones": ("t=", "z=2882844526 -1h"),
+    "session key": ("t=", "k=prompt"),
+    "session information": ("s=", "i=An interview"),
+    "URI": ("s=", "u=http://example.com/"),
+    "email": ("s=", "e=someone@example.com"),
+    "phone": ("s=", "p=+1 617 555-6011"),
+    "media information": ("m=audio", "i=Audio"),
+    "media key": ("m=audio", "k=prompt"),
+}
+
+
+@pytest.mark.parametrize("name", OUTSIDE_PROFILE)
+def test_an_offer_with_a_field_outside_webrtc_is_400_without_calling_openai(
+    repo: FakeRepository, name: str
+) -> None:
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
+    offer = outside_profile(BROWSER_OFFER, *OUTSIDE_PROFILE[name])
+    assert call(client, start(client), offer).status_code == 400
+    assert sent == []
+    assert repo.voice_calls == {}
+
+
+@pytest.mark.parametrize("name", OUTSIDE_PROFILE)
+def test_an_answer_with_a_field_outside_webrtc_is_502_and_hung_up(
+    repo: FakeRepository, name: str
+) -> None:
+    sent: list[httpx.Request] = []
+    answer = outside_profile(BROWSER_ANSWER, *OUTSIDE_PROFILE[name])
+    client = make_client(repo, openai_answers(answer, sent))
+    assert call(client, start(client), BROWSER_OFFER).status_code == 502
+    assert [r.url.path for r in sent] == [
+        "/v1/realtime/calls",
+        "/v1/realtime/calls/rtc_13/hangup",
+    ]
+    assert len(repo.voice_calls) == 1
 
 
 @pytest.mark.parametrize(
