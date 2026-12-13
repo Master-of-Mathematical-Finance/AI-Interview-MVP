@@ -731,6 +731,37 @@ def test_a_browser_that_leaves_while_the_answer_streams_in_gets_its_call_hung_up
     assert len(repo.voice_calls) == 1  # the call may have opened: its slot stays used
 
 
+def test_a_browser_that_leaves_while_a_refused_calls_slot_is_given_back_still_gets_it_back(
+    repo: FakeRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """OpenAI refused the call (400), so its slot is released; the browser
+    leaves during that release, which still ends before the request does."""
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent, lambda request: httpx.Response(400)))
+    session_id = start(client)
+    releasing = asyncio.Event()
+    release = repo.release_voice_call
+
+    async def slow_release(**kwargs) -> None:
+        releasing.set()  # the browser leaves now
+        await asyncio.sleep(0.05)  # a database round trip
+        await release(**kwargs)
+
+    monkeypatch.setattr(repo, "release_voice_call", slow_release)
+
+    async def leaving_browser() -> None:
+        run, _ = asgi_post_then_leave(
+            client.app, f"/api/v1/sessions/{session_id}/voice-call", OFFER.encode(), releasing
+        )
+        await asyncio.wait_for(run, 5)
+        # Released by the time the request is over (its database session closes then).
+        assert repo.voice_calls == {}
+
+    asyncio.run(leaving_browser())
+    assert [r.url.path for r in sent] == ["/v1/realtime/calls"]
+    assert repo.voice_calls == {}  # reusable
+
+
 def test_a_browser_that_leaves_once_the_call_is_open_gets_it_hung_up(
     repo: FakeRepository, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1803,6 +1834,44 @@ def test_an_answer_with_a_header_extension_the_browser_didnt_offer_is_502_and_hu
         "/v1/realtime/calls/rtc_13/hangup",
     ]
     assert len(repo.voice_calls) == 1  # a call was opened: its slot stays used
+
+
+ONE_WAY_LEVEL = "a=extmap:1 urn:ietf:params:rtp-hdrext:ssrc-audio-level\r\n"
+
+
+def one_way_level(description: str, direction: str) -> str:
+    changed = description.replace(
+        ONE_WAY_LEVEL, f"a=extmap:1/{direction} urn:ietf:params:rtp-hdrext:ssrc-audio-level\r\n"
+    )
+    assert changed != description
+    return changed
+
+
+@pytest.mark.parametrize(
+    ("offered", "answered", "status"),
+    [
+        ("sendonly", "sendonly", 502),  # both would only send it
+        ("recvonly", "recvonly", 502),
+        ("inactive", "sendrecv", 502),
+        ("sendonly", "recvonly", 201),  # the reverse
+        ("sendonly", "inactive", 201),
+        ("recvonly", "sendonly", 201),
+    ],
+)
+def test_an_answer_gives_a_header_extension_a_direction_that_fits_the_offers(
+    repo: FakeRepository, offered: str, answered: str, status: int
+) -> None:
+    sent: list[httpx.Request] = []
+    answer = one_way_level(BROWSER_ANSWER, answered)
+    client = make_client(repo, openai_answers(answer, sent))
+    offer = one_way_level(BROWSER_OFFER, offered)
+    assert call(client, start(client), offer).status_code == status
+    if status == 502:
+        assert [r.url.path for r in sent] == [
+            "/v1/realtime/calls",
+            "/v1/realtime/calls/rtc_13/hangup",
+        ]
+        assert len(repo.voice_calls) == 1  # a call was opened: its slot stays used
 
 
 def test_an_answer_may_use_fewer_header_extensions_than_offered(repo: FakeRepository) -> None:

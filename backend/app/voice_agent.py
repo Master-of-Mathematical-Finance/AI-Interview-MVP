@@ -313,7 +313,7 @@ _U32 = r"[0-9]{1,10}"
 _GRAMMAR = {
     # a=extmap:<id>[/<direction>] <URI> [<attributes>] (RFC 8285)
     "extmap": re.compile(
-        r"(?P<id>[0-9]{1,3})(?:/(?:sendrecv|sendonly|recvonly|inactive))?"
+        r"(?P<id>[0-9]{1,3})(?:/(?P<direction>sendrecv|sendonly|recvonly|inactive))?"
         rf" (?P<uri>[A-Za-z][A-Za-z0-9+.-]*:[!-~]+)(?: {_PRINTABLE})?"
     ),
     # a=ssrc:<ssrc> <attribute>[:<value>] (RFC 5576)
@@ -357,8 +357,8 @@ _REFUSED = {"crypto", "sctpmap", "rid", "simulcast"}
 
 def _check_attributes(scope: list[str], formats: tuple[str, ...] = ()) -> dict[int, str]:
     """Checks every attribute in one scope against its grammar and returns the
-    scope's RTP header extensions (id: URI)."""
-    extensions: dict[int, str] = {}
+    scope's RTP header extensions (id: URI and direction)."""
+    extensions: dict[int, tuple[str, str]] = {}
     for line in scope:
         if not line.startswith("a="):
             continue
@@ -381,8 +381,10 @@ def _check_attributes(scope: list[str], formats: tuple[str, ...] = ()) -> dict[i
         if name == "extmap":
             ext_id = int(groups["id"])
             _require(1 <= ext_id <= 255, "Bad a=extmap id")
+            # No direction is sendrecv (RFC 8285 §5).
+            mapping = (groups["uri"], groups["direction"] or "sendrecv")
             _require(
-                extensions.setdefault(ext_id, groups["uri"]) == groups["uri"],
+                extensions.setdefault(ext_id, mapping) == mapping,
                 "An a=extmap id is set twice",
             )
         if groups.get("ssrc") is not None:
@@ -412,8 +414,9 @@ class MediaSection:
     candidates: int = 0  # the section's ICE candidates for RTP (component 1)
     bundle_only: bool = False  # port 0, on its BUNDLE group's transport
     rtcp_mux: bool = False  # RTP and RTCP on one port (a=rtcp-mux)
-    # The RTP header extensions (URIs) mapped for it, at its own level or the session's.
-    extensions: frozenset[str] = frozenset()
+    # The RTP header extensions mapped for it (URI, direction), at its own level
+    # or the session's.
+    extensions: frozenset[tuple[str, str]] = frozenset()
 
 
 def _sdp_lines(sdp: str) -> list[str]:
@@ -868,6 +871,16 @@ def check_offer(sdp: str) -> list[MediaSection]:
     return sections
 
 
+# The directions an answer may give a header extension the offer gave each one
+# (RFC 8285 §6): the reverse of a one-way offer, or inactive.
+_EXTENSION_ANSWERS = {
+    "sendrecv": {"sendrecv", "sendonly", "recvonly", "inactive"},
+    "sendonly": {"recvonly", "inactive"},
+    "recvonly": {"sendonly", "inactive"},
+    "inactive": {"inactive"},
+}
+
+
 def check_answer(answer: str, offer: str) -> None:
     """OpenAI's answer must describe one voice call and fit the offer: the same
     media sections in the same order (JSEP: an answer can't add, drop or reorder
@@ -875,7 +888,8 @@ def check_answer(answer: str, offer: str) -> None:
     offered them as (an answer can't reuse a payload type for another codec), a DTLS role that
     complements the offer's (RFC 8842: never `actpass` in an answer), and one
     role for all the media it bundles, which share a single DTLS transport. It
-    must also use only RTP header extensions the offer gave for each section, and
+    must also use only RTP header extensions the offer gave for each section, in
+    a direction that fits the offer's, and
     give ICE candidates for every transport (the bundle, and each
     section outside it): the browser gets no candidates from OpenAI later, so
     without them the call can't connect."""
@@ -933,10 +947,17 @@ def check_answer(answer: str, offer: str) -> None:
                 all(offered_codecs[kind] == codec for kind, codec in theirs.codecs),
                 "The answer gave an offered payload type another codec",
             )
-        # An answer can only use header extensions offered for the section (RFC 8285 §6).
+        # An answer can only use header extensions offered for the section, in a
+        # direction that fits the offer's (RFC 8285 §6).
         _require(
-            theirs.extensions <= mine.extensions,
-            "The answer uses an RTP header extension the browser didn't offer",
+            all(
+                any(
+                    uri == offered and direction in _EXTENSION_ANSWERS[offered_direction]
+                    for offered, offered_direction in mine.extensions
+                )
+                for uri, direction in theirs.extensions
+            ),
+            "The answer uses an RTP header extension the browser didn't offer that way",
         )
 
 

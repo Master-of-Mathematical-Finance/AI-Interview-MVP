@@ -214,6 +214,25 @@ async def _regardless(work: Coroutine[Any, Any, None]) -> None:
         await asyncio.shield(_keep(asyncio.ensure_future(work)))
 
 
+async def _to_the_end(work: Coroutine[Any, Any, None]) -> None:
+    """Runs `work` in its own task to its end, even if this task is cancelled
+    meanwhile: then the cancellation goes on once it is done. The caller's
+    clean-up is over when this returns, so whoever awaits the caller can tear
+    down what `work` uses (a database session)."""
+    task = _keep(asyncio.ensure_future(work))
+    interrupted = False
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            interrupted = True
+        except Exception:
+            break  # it failed: raised below, unless this task is being cancelled
+    if interrupted:
+        raise asyncio.CancelledError
+    task.result()
+
+
 async def _give_back(reserving: asyncio.Future, repo: Repository) -> None:
     """Releases a reservation nobody will use, once it has been made."""
     reservation = await reserving
@@ -262,9 +281,10 @@ async def _open_voice_call(
             await _regardless(repo.release_voice_call(call_id=reservation_id))
         raise
     except VoiceAgentError as exc:
-        # Give the slot back only when no call can have started.
+        # Give the slot back only when no call can have started: to the end,
+        # even if the browser leaves (and this is cancelled) meanwhile.
         if not exc.call_may_exist:
-            await repo.release_voice_call(call_id=reservation_id)
+            await _to_the_end(repo.release_voice_call(call_id=reservation_id))
         raise HTTPException(
             status.HTTP_502_BAD_GATEWAY, detail="Could not start the voice interviewer"
         ) from exc
