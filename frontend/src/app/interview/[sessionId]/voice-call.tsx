@@ -42,6 +42,8 @@ interface Visit {
    * there (undefined until then). Between `at` and this, the move is uncertain.
    */
   shownBy?: number;
+  /** Passed over before any render showed it (moves batched into one render): never on screen. */
+  superseded?: boolean;
   question: number;
   /** The log's position at the visit's marker: turns from earlier visits are shown before it. */
   mark: number;
@@ -203,6 +205,9 @@ export function VoiceCallScreen({
   const askedFirst = useRef(false);
   const ended = useRef(false);
   const connected = useRef(false);
+  // The connection's audio is flowing (the server reported speech), even if
+  // `connect()` hasn't resolved yet: End can commit and drain it.
+  const flowing = useRef(false);
   const speakingRef = useRef(false);
   // The goodbye: when it began (a log mark), the fallback timer, the reply that
   // says it (the latest response begun since, so not the one that called the
@@ -299,13 +304,18 @@ export function VoiceCallScreen({
 
   // A visit is on screen once the render showing its question commits: a move
   // asked for is uncertain until then (a turn begun meanwhile is the candidate's
-  // to place). Any visit still waiting was passed over by this one, or is it.
+  // to place). Any earlier visit still waiting was passed over in the same
+  // render: it never appeared, so no turn can be placed in it.
   useLayoutEffect(() => {
     const visits = shown.current;
     const last = visits[visits.length - 1];
     if (!last || last.shownBy !== undefined || call.current !== last.question) return;
     const now = performance.now();
-    for (const v of visits) v.shownBy ??= now;
+    for (const v of visits) {
+      if (v.shownBy !== undefined) continue;
+      v.shownBy = now;
+      if (v !== last) v.superseded = true;
+    }
   }, [call]);
 
   /**
@@ -425,7 +435,7 @@ export function VoiceCallScreen({
     if (closing.current) clearTimeout(closing.current.timer);
     setPhase("ending");
     const voiceSession = voiceRef.current;
-    if (voiceSession && connected.current && drain) {
+    if (voiceSession && (connected.current || flowing.current) && drain) {
       voiceSession.mute(true);
       voiceSession.endTurn();
       // Speech the server heard just before End may not be reported yet (no
@@ -600,11 +610,15 @@ export function VoiceCallScreen({
       span = clock.span(audioStartMs, speechPadding.current);
     }
     lastTurnFrom.current = Math.max(lastTurnFrom.current, span.from);
-    const placed = placeTurn(
+    // Only visits that were (or may yet be) on screen: one passed over in a
+    // batched render never appeared.
+    const live = visits.flatMap((v, k) => (v.superseded ? [] : [k]));
+    const where = placeTurn(
       span,
-      visits.map((v) => v.at),
-      visits.map((v) => v.shownBy ?? Infinity),
+      live.map((k) => visits[k].at),
+      live.map((k) => visits[k].shownBy ?? Infinity),
     );
+    const placed = { ...where, visit: live[where.visit], visits: where.visits.map((i) => live[i]) };
     turnOrigin.current = { itemId, visits: placed.visits };
     // Nothing settles which visit the turn began in: the candidate says
     // (one choice per visit, so a question shown twice offers both attempts).
@@ -718,6 +732,10 @@ export function VoiceCallScreen({
       const at = performance.now();
       const mark = log.mark();
       const attempt = log.asked(next.current, questions[next.current]);
+      // The visit before, if no render has shown it yet, never will: this move
+      // is rendered together with it (a render isn't left half done between events).
+      const before = shown.current[shown.current.length - 1];
+      if (before && before.shownBy === undefined) before.superseded = true;
       shown.current.push({ at, question: next.current, mark, attempt, moves: moves.current });
     }
   };
@@ -824,6 +842,7 @@ export function VoiceCallScreen({
       },
       // Filed under the question on screen when the speech began.
       candidateTurn(id, audioStartMs) {
+        flowing.current = true;
         reserveTurn(id, audioStartMs);
         // Said during the wrap-up: the next reply answers it, not the goodbye.
         const c = closing.current;
@@ -980,6 +999,7 @@ export function VoiceCallScreen({
       // still coming up belongs to the question on screen, in its attempt.
       audioClock.current = new AudioClock(connectAt.current);
       lastTurnFrom.current = -Infinity;
+      flowing.current = false;
       forgetResponsesRef.current();
       {
         const at = callRef.current.current;
@@ -1031,6 +1051,7 @@ export function VoiceCallScreen({
       // A "Try again" wait would otherwise never end.
       retrySave.current?.();
       connected.current = false;
+      flowing.current = false;
       // The goodbye's fallback timer must not end the interview from a page that's gone.
       if (closing.current) clearTimeout(closing.current.timer);
       clearTimeout(deadline);

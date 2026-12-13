@@ -329,13 +329,19 @@ export function CallScreen({
       // After a drop, the voice call's saves go first: an older turn arriving
       // after this one would put the old answer back on a reload.
       if (!(await voiceSavesIn())) throw new Error("The voice call's answers aren't saved yet.");
+      // The question asked again and its answer, as a new attempt of their own:
+      // it replaces every earlier attempt at the question (one carried over from
+      // the voice call included), and says so explicitly to whoever reads the
+      // transcript (`answersFromTurns`, scoring).
+      const attempt = crypto.randomUUID();
       await api.saveTurns(session.id, [
         {
           speaker: "interviewer",
           content: plainText(question.title ? `${question.title}. ${question.prompt}` : question.prompt),
           question_id: question.id,
+          attempt_id: attempt,
         },
-        { speaker: "candidate", content: text, question_id: question.id },
+        { speaker: "candidate", content: text, question_id: question.id, attempt_id: attempt },
       ]);
     } catch {
       submitting.current = false;

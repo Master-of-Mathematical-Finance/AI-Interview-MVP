@@ -102,10 +102,13 @@ describe("InterviewCall", () => {
     await userEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
 
     await waitFor(() => expect(progress()).toHaveTextContent("Question 2 of 3"));
+    const attempt = expect.any(String); // a new attempt, named by both
     expect(api.saveTurns).toHaveBeenCalledWith("s1", [
-      { speaker: "interviewer", content: "Tell me about yourself.", question_id: "q1" },
-      { speaker: "candidate", content: "I lead with results.", question_id: "q1" },
+      { speaker: "interviewer", content: "Tell me about yourself.", question_id: "q1", attempt_id: attempt },
+      { speaker: "candidate", content: "I lead with results.", question_id: "q1", attempt_id: attempt },
     ]);
+    const [marker, answer] = vi.mocked(api.saveTurns).mock.calls[0][1];
+    expect(answer.attempt_id).toBe(marker.attempt_id);
     expect(within(rail()).getAllByRole("button")[0]).toHaveTextContent("I lead with results.");
     expect(within(rail()).getByRole("img", { name: "Answered" })).toBeInTheDocument();
     expect(screen.getByText("1/3")).toBeInTheDocument();
@@ -153,7 +156,7 @@ describe("InterviewCall", () => {
     await waitFor(() =>
       expect(api.saveTurns).toHaveBeenCalledWith("s1", [
         expect.objectContaining({ speaker: "interviewer" }),
-        { speaker: "candidate", content: "So um I built a pricing model. and it worked", question_id: "q1" },
+        expect.objectContaining({ speaker: "candidate", content: "So um I built a pricing model. and it worked", question_id: "q1" }),
       ]),
     );
   });
@@ -179,7 +182,7 @@ describe("InterviewCall", () => {
     await waitFor(() =>
       expect(api.saveTurns).toHaveBeenCalledWith("s1", [
         expect.objectContaining({ speaker: "interviewer" }),
-        { speaker: "candidate", content: "A spoken answer.", question_id: "q1" },
+        expect.objectContaining({ speaker: "candidate", content: "A spoken answer.", question_id: "q1" }),
       ]),
     );
     await waitFor(() => expect(progress()).toHaveTextContent("Question 2 of"));
