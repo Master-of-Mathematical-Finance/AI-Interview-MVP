@@ -147,6 +147,9 @@ def order_diff(diff: str) -> str:
     chunks = re.split(r"(?m)^(?=diff --git )", diff)
     head, files = (chunks[0], chunks[1:]) if not chunks[0].startswith("diff --git ") else ("", chunks)
 
+    # A file's block ends its last line, so a moved block can't run into the next
+    # block's header (the last one may lack a newline if the input did).
+    files = [chunk if chunk.endswith("\n") else chunk + "\n" for chunk in files]
     return head + "".join(sorted(files, key=lambda chunk: _file_rank(chunk_path(chunk))))
 
 
