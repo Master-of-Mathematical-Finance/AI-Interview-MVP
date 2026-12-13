@@ -1,11 +1,14 @@
+import asyncio
 import uuid
 
 import pytest
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.repository import DEFAULT_INTERVIEW_QUESTIONS, SqlRepository
 from app.schemas import TurnIn
-from tests.integration.conftest import make_user
+from tests.integration.conftest import DATABASE_URL, make_user
 
 
 @pytest.fixture
@@ -309,3 +312,132 @@ async def test_twenty_question_session_with_rich_feedback(
     assert stored.question_scores == [score]
     point = (await repo.get_progress(user_id=alice)).sessions[0]
     assert (point.question_count, point.answered_count) == (20, 2)
+
+
+# Saves named by batch are stored once; turns keep their attempt.
+
+
+async def test_a_batch_is_stored_once_and_turns_keep_their_attempt(
+    db: AsyncSession, repo: SqlRepository
+) -> None:
+    alice = await make_user(db, "alice@mail.utoronto.ca")
+    track = (await repo.list_tracks())[0]
+    session = await repo.create_session(user_id=alice, track_id=track.id, mode="voice")
+    attempt = uuid.uuid4()
+    batch = uuid.uuid4()
+    turns = [TurnIn(speaker="candidate", content="A.", attempt_id=attempt)]
+
+    assert not await repo.has_batch(session_id=session.id, batch_id=batch)
+    assert await repo.add_turns(session_id=session.id, turns=turns, batch_id=batch) == 1
+    assert await repo.has_batch(session_id=session.id, batch_id=batch)
+    assert await repo.add_turns(session_id=session.id, turns=turns, batch_id=batch) == 0
+    assert await repo.add_turns(session_id=session.id, turns=turns, batch_id=uuid.uuid4()) == 1
+    assert (
+        await repo.add_turns(
+            session_id=session.id, turns=[TurnIn(speaker="candidate", content="B.")]
+        )
+        == 1
+    )
+
+    transcript = await repo.get_transcript(session_id=session.id)
+    assert [(t.content, t.attempt_id) for t in transcript] == [
+        ("A.", attempt),
+        ("A.", attempt),
+        ("B.", None),
+    ]
+
+
+async def test_a_failed_save_does_not_record_its_batch(
+    db: AsyncSession, repo: SqlRepository
+) -> None:
+    alice = await make_user(db, "alice@mail.utoronto.ca")
+    track = (await repo.list_tracks())[0]
+    session = await repo.create_session(user_id=alice, track_id=track.id, mode="voice")
+    batch = uuid.uuid4()
+    bad = [TurnIn(speaker="candidate", content="A.", question_id=uuid.uuid4())]  # no such question
+
+    with pytest.raises(IntegrityError):
+        await repo.add_turns(session_id=session.id, turns=bad, batch_id=batch)
+    await db.rollback()
+
+    good = [TurnIn(speaker="candidate", content="A.")]
+    assert await repo.add_turns(session_id=session.id, turns=good, batch_id=batch) == 1
+    assert [t.content for t in await repo.get_transcript(session_id=session.id)] == ["A."]
+
+
+async def test_concurrent_saves_of_one_batch_store_it_once() -> None:
+    # Two requests on their own connections, as two API workers would run them.
+    assert DATABASE_URL
+    engine = create_async_engine(DATABASE_URL)
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    user_id = uuid.uuid4()
+    try:
+        async with maker() as setup:
+            await setup.execute(
+                text("insert into auth.users (id, email) values (:id, :email)"),
+                {"id": user_id, "email": f"{user_id}@mail.utoronto.ca"},
+            )
+            await setup.commit()
+            track = (await SqlRepository(setup).list_tracks())[0]
+            session = await SqlRepository(setup).create_session(
+                user_id=user_id, track_id=track.id, mode="voice"
+            )
+        batch = uuid.uuid4()
+        turns = [TurnIn(speaker="candidate", content=f"Turn {i}.") for i in range(3)]
+
+        claimed = asyncio.Event()
+        release = asyncio.Event()
+
+        async def first() -> int:
+            # Claims the batch and inserts its turns, then holds its transaction open.
+            async with maker() as db:
+                commit = db.commit
+
+                async def held_commit() -> None:
+                    claimed.set()
+                    await release.wait()
+                    await commit()
+
+                db.commit = held_commit  # type: ignore[method-assign]
+                return await SqlRepository(db).add_turns(
+                    session_id=session.id, turns=turns, batch_id=batch
+                )
+
+        async def second() -> int:
+            async with maker() as db:
+                return await SqlRepository(db).add_turns(
+                    session_id=session.id, turns=turns, batch_id=batch
+                )
+
+        saving = asyncio.create_task(first())
+        await asyncio.wait_for(claimed.wait(), 5)
+        retrying = asyncio.create_task(second())
+
+        async def waiting_on_a_lock() -> int:
+            async with maker() as db:
+                return await db.scalar(
+                    text(
+                        "select count(*) from pg_stat_activity "
+                        "where wait_event_type = 'Lock' and query like '%session_turn_batches%'"
+                    )
+                )
+
+        # The second save is blocked on the first's uncommitted batch row.
+        for _ in range(100):
+            if await waiting_on_a_lock():
+                break
+            await asyncio.sleep(0.05)
+        assert await waiting_on_a_lock() == 1
+        assert not retrying.done()
+        release.set()
+        counts = [await asyncio.wait_for(saving, 5), await asyncio.wait_for(retrying, 5)]
+
+        assert counts == [3, 0]
+        async with maker() as db:
+            transcript = await SqlRepository(db).get_transcript(session_id=session.id)
+        assert [t.content for t in transcript] == ["Turn 0.", "Turn 1.", "Turn 2."]
+    finally:
+        async with maker() as cleanup:
+            await cleanup.execute(text("delete from auth.users where id = :id"), {"id": user_id})
+            await cleanup.commit()
+        await engine.dispose()

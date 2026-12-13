@@ -33,6 +33,7 @@ class FakeRepository:
         self.questions: list[tuple[Question, set[str]]] = []  # question, track slugs
         self.sessions: dict[uuid.UUID, tuple[uuid.UUID, Session]] = {}  # id -> (owner, session)
         self.turns: dict[uuid.UUID, list[TurnIn]] = {}
+        self.batches: set[tuple[uuid.UUID, uuid.UUID]] = set()
         self.feedback: dict[uuid.UUID, Feedback] = {}
         self.reference_answers: dict[uuid.UUID, tuple[str | None, list[str]]] = {}
         self.session_questions: dict[uuid.UUID, list[uuid.UUID]] = {}
@@ -159,7 +160,16 @@ class FakeRepository:
         owner, session = self.sessions.get(session_id, (None, None))
         return session if owner == user_id else None
 
-    async def add_turns(self, *, session_id: uuid.UUID, turns: list[TurnIn]) -> int:
+    async def has_batch(self, *, session_id: uuid.UUID, batch_id: uuid.UUID) -> bool:
+        return (session_id, batch_id) in self.batches
+
+    async def add_turns(
+        self, *, session_id: uuid.UUID, turns: list[TurnIn], batch_id: uuid.UUID | None = None
+    ) -> int:
+        if batch_id is not None:
+            if (session_id, batch_id) in self.batches:
+                return 0
+            self.batches.add((session_id, batch_id))
         self.turns[session_id].extend(turns)
         return len(turns)
 
