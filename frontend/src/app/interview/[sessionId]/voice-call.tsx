@@ -5,7 +5,7 @@ import { useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { Orb, type OrbMode } from "@/components/interview/orb";
 import { Icon } from "@/components/ui/icons";
 import { topicName } from "@/lib/bank";
-import type { InterviewApi, InterviewSession, Voice } from "@/lib/interview/api";
+import type { InterviewApi, InterviewSession, TurnIn, Voice } from "@/lib/interview/api";
 import {
   goToQuestion,
   markFillers,
@@ -21,7 +21,8 @@ import type {
   VoiceSession,
   VoiceSessionFactory,
 } from "@/lib/interview/realtime-session";
-import { TranscriptLog, appMessages, toolResults, type MoveReason } from "@/lib/interview/voice-agent";
+import { nearestOnset } from "@/lib/interview/speech-onsets";
+import { TranscriptLog, appMessages, landedIn, toolResults, type MoveReason } from "@/lib/interview/voice-agent";
 
 import { QuestionRail, QuestionText, StarBoard } from "./call-parts";
 import { SaveRetry } from "./save-retry";
@@ -59,6 +60,31 @@ const CONNECT_TIMEOUT_MS = 45_000;
 const DRAIN_MS = 5_000;
 /** How long the final save may take before the line is closed anyway (it's retried after). */
 const FINAL_SAVE_MS = 5_000;
+/** How long one save request may take before it is abandoned; the next save checks whether it landed. */
+export const SAVE_TIMEOUT_MS = 10_000;
+/** How far (ms) a local speech onset may be from the server-reported start it is matched to. */
+const ONSET_MATCH_MS = 1_000;
+/** Local onsets kept for matching. */
+const ONSETS_KEPT = 50;
+
+class SaveTimeout extends Error {}
+
+/** Runs a request with a deadline: past it, the request is aborted and this rejects with `SaveTimeout`. */
+async function withDeadline<T>(request: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new SaveTimeout("The save timed out"));
+    }, SAVE_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([request(controller.signal), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /** What the read-aloud call needs to carry on when the voice call can't. */
 export interface Handoff {
@@ -186,6 +212,11 @@ export function VoiceCallScreen({
   // sealed: its speech has all been reported, so none can land after the marker.
   const audioEpoch = useRef(0);
   const shown = useRef<Visit[]>([]);
+  // Speech onsets on the browser's clock (performance.now()), from the microphone's level.
+  const onsets = useRef<number[]>([]);
+  // A save whose request timed out: it may have landed. Its lines stay marked
+  // saved until the next save checks.
+  const doubtful = useRef<{ turns: TurnIn[]; keys: string[] } | null>(null);
   // The spoken lines each reply added (by response id), so the goodbye is known by its own words.
   const responseItems = useRef(new Map<string, string[]>());
 
@@ -201,13 +232,26 @@ export function VoiceCallScreen({
    */
   const save = (question?: number, force = false): Promise<boolean> => {
     const run = saveQueue.current.then(async () => {
+      // A batch whose request timed out may have landed after all: find out
+      // before saving anything after it, so it is neither lost nor saved twice.
+      const unsure = doubtful.current;
+      if (unsure) {
+        try {
+          const saved = await withDeadline((signal) => api.turns(session.id, signal));
+          if (!landedIn(saved, unsure.turns)) log.unsave(unsure.keys);
+          doubtful.current = null;
+        } catch {
+          return false;
+        }
+      }
       const { turns, keys } = log.takeUnsaved(questions, question, { force });
       if (!turns.length) return true;
       try {
-        await api.saveTurns(session.id, turns);
+        await withDeadline((signal) => api.saveTurns(session.id, turns, signal));
         return true;
-      } catch {
-        log.unsave(keys);
+      } catch (error) {
+        if (error instanceof SaveTimeout) doubtful.current = { turns, keys };
+        else log.unsave(keys);
         return false;
       }
     });
@@ -252,8 +296,8 @@ export function VoiceCallScreen({
     releaseAll();
     await Promise.all(saves.current);
     await save(undefined, true);
-    if (log.hasUnsaved(questions, undefined, { force: true })) await save(undefined, true);
-    return !log.hasUnsaved(questions, undefined, { force: true });
+    if (doubtful.current || log.hasUnsaved(questions, undefined, { force: true })) await save(undefined, true);
+    return !doubtful.current && !log.hasUnsaved(questions, undefined, { force: true });
   };
 
   /**
@@ -401,27 +445,31 @@ export function VoiceCallScreen({
   };
 
   /**
-   * Files a turn under the visit on screen when its speech began, which the
-   * server reports `audioStartMs` into the call's audio. A turn from an earlier
-   * visit goes before the next visit's marker, so it stays with its attempt.
-   * Only if a newer attempt at the same question is already sealed (the turn
-   * was reported later than `SEAL_MS`) does it join the newest sealed attempt.
+   * Files a turn under the visit on screen when its speech began. The server
+   * reports that `audioStartMs` into the call's audio, a clock the screen can
+   * only estimate; the microphone's own onset nearest that estimate, on the
+   * screen's clock, places it exactly (the estimate is the fallback). A turn
+   * from an earlier visit goes before the next visit's marker, so it stays with
+   * its attempt. If a newer attempt at the same question is already sealed
+   * (the turn was reported later than `SEAL_MS`), the turn is still shown with
+   * its own attempt but never saved: saved after the newer attempt's marker, it
+   * would read back as part of the newer answer, and a superseded attempt isn't scored.
    */
   const reserveTurn = (itemId: string, audioStartMs?: number) => {
     const visits = shown.current;
     if (audioStartMs === undefined || !visits.length) return log.reserve(itemId, callRef.current.current);
-    const t = audioTime(audioStartMs);
+    const estimate = audioTime(audioStartMs);
+    const local = nearestOnset(onsets.current, estimate, ONSET_MATCH_MS);
+    // Each onset places one turn: a later turn can't take one already used.
+    if (local !== undefined) onsets.current = onsets.current.filter((at) => at !== local);
+    const t = local ?? estimate;
     let k = 0;
     while (k + 1 < visits.length && visits[k + 1].at <= t) k++;
     const question = visits[k].question;
-    for (let j = k + 1; j < visits.length; j++) {
-      if (visits[j].question !== question) continue;
-      if (visits[j].hold) break;
-      k = j;
-    }
+    const superseded = visits.slice(k + 1).some((v) => v.question === question && !v.hold);
     if (k === visits.length - 1) log.reserve(itemId, question);
-    else log.reserve(itemId, question, visits[k + 1].mark);
-    heardUntil(t);
+    else log.reserve(itemId, question, visits[k + 1].mark, { save: !superseded });
+    heardUntil(estimate);
   };
 
   /** Moves the screen to a question and records that it was asked. */
@@ -519,6 +567,9 @@ export function VoiceCallScreen({
         setCandidateSpeaking(speaking);
         if (audioMs !== undefined) heardUntil(audioTime(audioMs));
       },
+      speechOnset(at) {
+        onsets.current = [...onsets.current.slice(1 - ONSETS_KEPT), at];
+      },
       // Filed under the question on screen when the speech began.
       candidateTurn(id, audioStartMs) {
         reserveTurn(id, audioStartMs);
@@ -604,6 +655,7 @@ export function VoiceCallScreen({
       agentSpeaking: (s, interrupted) => eventsRef.current.agentSpeaking?.(s, interrupted),
       candidateSpeaking: (s, ms) => eventsRef.current.candidateSpeaking?.(s, ms),
       candidateTurn: (id, ms) => eventsRef.current.candidateTurn?.(id, ms),
+      speechOnset: (at) => eventsRef.current.speechOnset?.(at),
       transcriptFailed: (id) => eventsRef.current.transcriptFailed?.(id),
       candidateDraft: (id, t) => eventsRef.current.candidateDraft?.(id, t),
       responseStarted: (id) => eventsRef.current.responseStarted?.(id),

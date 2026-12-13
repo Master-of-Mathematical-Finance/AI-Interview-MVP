@@ -157,6 +157,11 @@ interface Line {
    * attempt may still be reported, and it must be saved before this marker.
    */
   held?: boolean;
+  /**
+   * Shown but never saved: a turn of a superseded attempt reported after the
+   * newer attempt was saved. Saved, it would read back as part of the newer one.
+   */
+  unsaved?: boolean;
 }
 
 function readItem(item: HistoryItem): { speaker: Line["speaker"]; text: string; pending: boolean } | null {
@@ -220,9 +225,10 @@ export class TranscriptLog {
    * transcript lands (or `drop`). With `before`, the turn belongs to an earlier
    * attempt and is ordered just before that line (the next attempt's marker).
    */
-  reserve(itemId: string, current: number, before?: number) {
+  reserve(itemId: string, current: number, before?: number, { save = true }: { save?: boolean } = {}) {
     if (this.lines.has(itemId)) return;
     this.lines.set(itemId, {
+      ...(save ? {} : { unsaved: true }),
       key: itemId,
       // Placed before the line at `before` (a `mark()`), after any placed there earlier.
       seq: before === undefined ? this.seq++ : before - 0.5 + ++this.placed * 1e-6,
@@ -281,6 +287,7 @@ export class TranscriptLog {
         key: item.itemId,
         seq: known?.seq ?? this.seq++,
         question: known?.question ?? current,
+        ...(known?.unsaved ? { unsaved: true } : {}),
         ...read,
         // A failed transcript keeps what was heard of it.
         text: read.text || (failed ? (known?.text ?? "") : ""),
@@ -374,6 +381,7 @@ export class TranscriptLog {
     const blocked = new Set<number>();
     for (const line of this.ordered()) {
       if (question !== undefined && line.question !== question) continue;
+      if (line.unsaved) continue;
       if (blocked.has(line.question)) continue;
       // Not saved past a turn awaiting its transcript, or a held marker; once
       // the call is over, a held marker is saved and a pending turn skipped.
@@ -405,6 +413,7 @@ export class TranscriptLog {
     const held = new Set<number>();
     return this.ordered().some((l) => {
       if (question !== undefined && l.question !== question) return false;
+      if (l.unsaved) return false;
       if (l.held && !force) held.add(l.question);
       if (held.has(l.question)) return false;
       return !l.pending && !!l.text && !this.saved.has(l.key) && !this.isVerbatimReading(l, questions);
@@ -425,6 +434,21 @@ export class TranscriptLog {
   private notify() {
     for (const listener of [...this.listeners]) listener();
   }
+}
+
+const sameTurn = (a: TurnIn, b: TurnIn) =>
+  a.speaker === b.speaker && a.content === b.content && (a.question_id ?? null) === (b.question_id ?? null);
+
+/**
+ * Whether a batch of turns is in a saved transcript, in order and together: a
+ * save whose request timed out may still have landed, and must not be sent twice.
+ */
+export function landedIn(saved: TurnIn[], batch: TurnIn[]): boolean {
+  if (!batch.length) return true;
+  for (let i = saved.length - batch.length; i >= 0; i--) {
+    if (batch.every((turn, j) => sameTurn(saved[i + j], turn))) return true;
+  }
+  return false;
 }
 
 /**

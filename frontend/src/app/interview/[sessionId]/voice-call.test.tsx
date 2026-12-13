@@ -9,6 +9,7 @@ import { answersFromTurns, toolResults } from "@/lib/interview/voice-agent";
 import { FakeVoice } from "@/test/fake-voice";
 
 import { InterviewCall } from "./interview-call";
+import { SAVE_TIMEOUT_MS } from "./voice-call";
 
 const router = { push: vi.fn(), replace: vi.fn() };
 vi.mock("next/navigation", () => ({ useRouter: () => router }));
@@ -98,7 +99,7 @@ describe("the voice-agent interview", () => {
         { speaker: "interviewer", content: CALL_QUESTIONS[0].prompt, question_id: "q1" },
         { speaker: "interviewer", content: "Hi. Tell me about a time you led a team.", question_id: "q1" },
         { speaker: "candidate", content: "I led a team of four on a trading project.", question_id: "q1" },
-      ]),
+      ], expect.any(AbortSignal)),
     );
   });
 
@@ -119,6 +120,7 @@ describe("the voice-agent interview", () => {
       expect(api.saveTurns).toHaveBeenCalledWith(
         "s1",
         expect.arrayContaining([{ speaker: "candidate", content: "So the answer is the median.", question_id: "q1" }]),
+        expect.any(AbortSignal),
       ),
     );
     // Not shown as an answer to the new question.
@@ -251,6 +253,7 @@ describe("the voice-agent interview", () => {
     expect(api.saveTurns).toHaveBeenCalledWith(
       "s1",
       expect.arrayContaining([{ speaker: "candidate", content: "A partial answer.", question_id: "q1" }]),
+      expect.any(AbortSignal),
     );
   });
 
@@ -337,7 +340,7 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     const { voice } = await connected({ api });
     act(() => voice.candidateSays("My last words."));
     await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
-    await waitFor(() => expect(api.saveTurns).toHaveBeenCalledWith("s1", expect.arrayContaining([expect.objectContaining({ content: "My last words." })])));
+    await waitFor(() => expect(api.saveTurns).toHaveBeenCalledWith("s1", expect.arrayContaining([expect.objectContaining({ content: "My last words." })]), expect.any(AbortSignal)));
     expect(voice.session.mute).toHaveBeenLastCalledWith(true);
     expect(voice.session.close).not.toHaveBeenCalled(); // the save is still in flight
     expect(api.complete).not.toHaveBeenCalled();
@@ -376,6 +379,7 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
       expect(api.saveTurns).toHaveBeenCalledWith(
         "s1",
         expect.arrayContaining([{ speaker: "candidate", content: "Still about question one.", question_id: "q1" }]),
+        expect.any(AbortSignal),
       ),
     );
     expect(progress()).toHaveTextContent("Question 2 of 3");
@@ -464,6 +468,65 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(api.complete).toHaveBeenCalledWith("s1"));
     expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "My answer." });
+  });
+
+  it("a save that never answers is abandoned after its deadline, so ending offers Try again and the retry saves once", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const api = fakeInterviewApi();
+      const save = api.saveTurns;
+      let hang = true;
+      api.saveTurns = vi.fn(async (id: string, turns: TurnIn[]) => {
+        if (hang) return new Promise<void>(() => {}); // never settles, never lands
+        return save(id, turns);
+      });
+      const { voice } = await connected({ api });
+      act(() => voice.candidateSays("My answer."));
+      await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+      // Each attempt gives up at its deadline; the drain, the final save and its retry take several.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12 * SAVE_TIMEOUT_MS);
+      });
+      expect(await screen.findByText(/couldn't be saved, so the interview can't be scored yet/)).toBeInTheDocument();
+      expect(api.complete).not.toHaveBeenCalled();
+
+      hang = false;
+      await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await waitFor(() => expect(api.complete).toHaveBeenCalledWith("s1"));
+      const saved = await api.turns("s1");
+      expect(saved.filter((t) => t.content === "My answer.")).toHaveLength(1);
+      expect(answersFromTurns(saved, CALL_QUESTIONS)).toEqual({ q1: "My answer." });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a save that landed but never answered isn't sent again: the next save checks first", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const api = fakeInterviewApi();
+      const save = api.saveTurns;
+      let lost = true;
+      api.saveTurns = vi.fn(async (id: string, turns: TurnIn[]) => {
+        await save(id, turns); // it lands
+        if (lost) return new Promise<void>(() => {}); // but the answer never comes
+      });
+      const { voice } = await connected({ api });
+      act(() => voice.candidateSays("My answer."));
+      await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(SAVE_TIMEOUT_MS + 100);
+      });
+      lost = false;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3 * SAVE_TIMEOUT_MS);
+      });
+      await waitFor(() => expect(api.complete).toHaveBeenCalledWith("s1"));
+      const saved = await api.turns("s1");
+      expect(saved.filter((t) => t.content === "My answer.")).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("after a drop whose saves failed, an edited answer waits for them, so a reload keeps the edit", async () => {
@@ -1148,7 +1211,7 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     }
   });
 
-  it("a turn reported after a newer attempt is sealed joins that attempt rather than landing after its marker", async () => {
+  it("a turn of an old attempt reported after the newer one is sealed is shown with its attempt but never saved", async () => {
     const clock = stubClock(1000);
     try {
       const { api, voice } = await connected();
@@ -1169,7 +1232,41 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
       act(() => voice.transcribed(stray, "Stray."));
       await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
       await waitFor(() => expect(api.complete).toHaveBeenCalled());
-      expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "Second try. Stray." });
+      const saved = await api.turns("s1");
+      expect(saved.map((t) => t.content)).not.toContain("Stray.");
+      // Read back, the answer is the newer attempt's alone.
+      expect(answersFromTurns(saved, CALL_QUESTIONS)).toEqual({ q1: "Second try." });
+    } finally {
+      clock.restore();
+    }
+  });
+
+  it("files a turn by the microphone's own onset when the audio clock's estimate is off", async () => {
+    const clock = stubClock(1000); // the estimate: the audio began at 1000; in fact it began at 900
+    try {
+      const { api, voice } = await connected();
+      act(() => voice.speechOnset(4950)); // heard 50 ms before a jump
+      clock.at(5000);
+      await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2 at 5000
+      clock.at(5600);
+      let before = "";
+      act(() => {
+        before = voice.candidateStarts(4050); // began at 4950; estimated 5050, after the jump
+      });
+      act(() => voice.transcribed(before, "Just before."));
+
+      clock.at(9000);
+      await userEvent.click(within(rail()).getAllByRole("button")[2]); // question 3 at 9000
+      act(() => voice.speechOnset(9020)); // heard 20 ms after it
+      clock.at(9600);
+      let after = "";
+      act(() => {
+        after = voice.candidateStarts(8120); // began at 9020; estimated 9120
+      });
+      act(() => voice.transcribed(after, "Just after."));
+      await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+      await waitFor(() => expect(api.complete).toHaveBeenCalled());
+      expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "Just before.", q5: "Just after." });
     } finally {
       clock.restore();
     }

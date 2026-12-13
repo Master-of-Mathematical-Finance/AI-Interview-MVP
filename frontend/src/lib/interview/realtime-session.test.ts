@@ -6,7 +6,11 @@ type Listener = (...args: unknown[]) => void;
 
 /** The SDK, recorded: what the wrapper builds and sends. */
 const sdk = vi.hoisted(() => ({
-  transports: [] as { baseUrl: string; useInsecureApiKey: boolean }[],
+  transports: [] as {
+    baseUrl: string;
+    useInsecureApiKey: boolean;
+    changePeerConnection: (pc: unknown) => unknown;
+  }[],
   agents: [] as { name: string; instructions: string; voice: string; tools: { name: string; parameters: unknown; execute: (a: unknown, context?: unknown, details?: unknown) => Promise<string> }[] }[],
   sessions: [] as {
     agent: unknown;
@@ -56,7 +60,7 @@ vi.mock("@openai/agents/realtime", () => {
     }
   }
   class OpenAIRealtimeWebRTC {
-    constructor(public opts: { baseUrl: string; useInsecureApiKey: boolean }) {
+    constructor(public opts: (typeof sdk.transports)[number]) {
       sdk.transports.push(opts);
     }
   }
@@ -77,6 +81,7 @@ function build() {
     candidateSpeaking: vi.fn(),
     candidateDraft: vi.fn(),
     candidateTurn: vi.fn(),
+    speechOnset: vi.fn(),
     transcriptFailed: vi.fn(),
     disconnected: vi.fn(),
     error: vi.fn(),
@@ -118,7 +123,9 @@ describe("realtimeVoiceSession", () => {
 
   it("opens the session with the server's model and config, tracing off, over WebRTC through our API", async () => {
     const { voice, session } = build();
-    expect(sdk.transports).toEqual([{ baseUrl: VOICE_SETUP.callUrl, useInsecureApiKey: true }]);
+    expect(sdk.transports).toEqual([
+      { baseUrl: VOICE_SETUP.callUrl, useInsecureApiKey: true, changePeerConnection: expect.any(Function) },
+    ]);
     expect(session.options).toEqual({
       model: "gpt-realtime-2.1",
       config: sessionConfig(VOICE_SETUP.session),
@@ -246,6 +253,47 @@ describe("realtimeVoiceSession", () => {
     session.listeners.transport_event({ type: "input_audio_buffer.speech_started", item_id: "u8" });
     expect(events.candidateTurn).toHaveBeenLastCalledWith("u8", undefined);
     expect(events.candidateSpeaking).toHaveBeenLastCalledWith(true, undefined);
+  });
+
+  it("meters the microphone the SDK opened for speech onsets, until the call closes", async () => {
+    let level = 0;
+    const context = {
+      createMediaStreamSource: vi.fn(() => ({ connect: vi.fn(), disconnect: vi.fn() })),
+      createAnalyser: () => ({ fftSize: 0, getFloatTimeDomainData: (data: Float32Array) => data.fill(level) }),
+      close: vi.fn(async () => {}),
+    };
+    vi.stubGlobal(
+      "AudioContext",
+      vi.fn(function () {
+        return context;
+      }),
+    );
+    vi.stubGlobal(
+      "MediaStream",
+      vi.fn(function (tracks: unknown[]) {
+        return { tracks };
+      }),
+    );
+    vi.useFakeTimers();
+    try {
+      const { voice, events } = build();
+      const track = { kind: "audio" };
+      const pc = { getSenders: () => [{ track: { kind: "video" } }, { track }] };
+      expect(sdk.transports[0].changePeerConnection(pc)).toBe(pc);
+      expect(context.createMediaStreamSource).toHaveBeenCalledWith({ tracks: [track] });
+      vi.advanceTimersByTime(300); // quiet
+      expect(events.speechOnset).not.toHaveBeenCalled();
+      level = 0.1;
+      vi.advanceTimersByTime(40); // speech
+      expect(events.speechOnset).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(200); // still the same speech
+      expect(events.speechOnset).toHaveBeenCalledTimes(1);
+      voice.close();
+      expect(context.close).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("reports where in the call's audio the candidate's speech began and ended", () => {

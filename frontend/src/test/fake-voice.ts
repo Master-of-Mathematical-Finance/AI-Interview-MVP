@@ -123,6 +123,11 @@ export class FakeVoice {
     return id;
   }
 
+  /** The microphone's level meter heard speech begin at `at` (performance.now()). */
+  speechOnset(at: number) {
+    this.events.speechOnset?.(at);
+  }
+
   /**
    * The turn is committed: its history item appears, without a transcript yet.
    * `audioEndMs` is where the server places the speech's end in the call's audio.

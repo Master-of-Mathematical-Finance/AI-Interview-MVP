@@ -142,8 +142,8 @@ export interface InterviewApi {
   question(id: string): Promise<BankQuestion | null>;
   createSession(input: NewSession): Promise<InterviewSession>;
   session(id: string): Promise<InterviewSession>;
-  saveTurns(sessionId: string, turns: TurnIn[]): Promise<void>;
-  turns(sessionId: string): Promise<TurnIn[]>;
+  saveTurns(sessionId: string, turns: TurnIn[], signal?: AbortSignal): Promise<void>;
+  turns(sessionId: string, signal?: AbortSignal): Promise<TurnIn[]>;
   speech(sessionId: string, questionId: string, voice: Voice, intro: SpeechIntro): Promise<Blob>;
   voiceAgent(sessionId: string, voice: Voice): Promise<VoiceAgentSetup>;
   complete(sessionId: string): Promise<Feedback>;
@@ -189,11 +189,11 @@ export const interviewApi: InterviewApi = {
       }),
     ),
   session: (id) => authedApiFetch<InterviewSession>(`/api/v1/sessions/${encodeURIComponent(id)}`),
-  async saveTurns(sessionId, turns) {
-    await authedApiFetch(`/api/v1/sessions/${encodeURIComponent(sessionId)}/turns`, post({ turns }));
+  async saveTurns(sessionId, turns, signal) {
+    await authedApiFetch(`/api/v1/sessions/${encodeURIComponent(sessionId)}/turns`, { ...post({ turns }), signal });
   },
-  turns: (sessionId) =>
-    authedApiFetch<TurnIn[]>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/turns`),
+  turns: (sessionId, signal) =>
+    authedApiFetch<TurnIn[]>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/turns`, { signal }),
   speech: (sessionId, questionId, voice, intro) =>
     authedBlob(`/api/v1/sessions/${encodeURIComponent(sessionId)}/speech`, {
       question_id: questionId,
