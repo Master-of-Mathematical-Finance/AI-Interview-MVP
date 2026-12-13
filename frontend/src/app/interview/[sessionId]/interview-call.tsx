@@ -135,6 +135,8 @@ export function CallScreen({
   // End was pressed: nothing can change the answers any more (scoring waits
   // only for the voice call's saves, so an edit now would never be saved first).
   const [ending, setEnding] = useState(false);
+  // An answer is being submitted (from the press, through stopping dictation and saving).
+  const submitting = useRef(false);
   // The voice call's answers couldn't all be saved: scoring waits for "Try again".
   const [unsaved, setUnsaved] = useState(false);
   const retry = useRef<(() => void) | null>(null);
@@ -235,7 +237,7 @@ export function CallScreen({
   }, [readAloud, questions.length]);
 
   const finish = async (state: CallState) => {
-    if (finishing.current) return;
+    if (finishing.current || submitting.current) return;
     finishing.current = true;
     setEnding(true);
     token.current++;
@@ -280,8 +282,8 @@ export function CallScreen({
   }, []);
 
   const advance = async (next: CallState) => {
-    // Ending: the answers stay as End found them.
-    if (finishing.current) return;
+    // Ending, or an answer being submitted: the answers stay as they are.
+    if (finishing.current || submitting.current) return;
     token.current++;
     speaker.stop();
     if (dictationRef.current.listening) await dictationRef.current.stop();
@@ -303,11 +305,18 @@ export function CallScreen({
   };
 
   const submit = async () => {
-    if (saving || finishing.current) return;
+    if (submitting.current || finishing.current) return;
+    // Held from the first moment (stopping dictation takes a while): End, a
+    // jump or Skip can't run until this answer is saved or given up.
+    submitting.current = true;
+    setSaving(true);
     let text = answerText;
     if (!typed && dictation.listening) text = await dictation.stop();
-    if (!text) return;
-    setSaving(true);
+    if (!text) {
+      submitting.current = false;
+      setSaving(false);
+      return;
+    }
     try {
       // After a drop, the voice call's saves go first: an older turn arriving
       // after this one would put the old answer back on a reload.
@@ -321,11 +330,13 @@ export function CallScreen({
         { speaker: "candidate", content: text, question_id: question.id },
       ]);
     } catch {
+      submitting.current = false;
       setSaving(false);
       setMode(typed ? "typing" : "paused");
       toast("Couldn't save that answer. Check your connection and try again.", "error");
       return;
     }
+    submitting.current = false;
     setSaving(false);
     delete draftsRef.current[call.current];
     await advance(submitAnswer(call, { text, typed }));

@@ -707,6 +707,30 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "Answer one." });
   });
 
+  it("hiding the call keeps what was heard of a turn whose transcript never comes, and saves it with its question", async () => {
+    const { api, voice, hide, show } = await connected();
+    let turn = "";
+    act(() => {
+      turn = voice.candidateStarts(); // on question 1
+    });
+    act(() => voice.heard(turn, "Half a thought"));
+    hide(); // the connection closes: the transcript never arrives
+    await waitFor(async () =>
+      expect((await api.turns("s1")).find((t) => t.content === "Half a thought")?.question_id).toBe("q1"),
+    );
+    show(); // a new connection
+    await waitFor(() => expect(voice.session.connect).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(voice.session.say).toHaveBeenCalledTimes(2));
+    await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2
+    act(() => voice.candidateSays("Two."));
+    await userEvent.click(within(rail()).getAllByRole("button")[0]); // back to question 1: nothing held
+    await waitFor(async () => expect((await api.turns("s1")).map((t) => t.content)).toContain("Two."));
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+    const saved = await api.turns("s1");
+    expect(saved.filter((t) => t.content === "Half a thought")).toHaveLength(1); // once
+  });
+
   it("after a drop, a save that keeps failing holds scoring until a retry saves everything", async () => {
     let online = false;
     const api = fakeInterviewApi();
@@ -1697,6 +1721,35 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
       await userEvent.click(within(placeChooser()).getByRole("button", { name: "Question 2" }));
       await waitFor(() => expect(saved()).toContain("Second."));
       expect(saved().indexOf("Which one.")).toBeLessThan(saved().indexOf("Second."));
+    } finally {
+      clock.restore();
+    }
+  });
+
+  it("speech reported without a place in the audio after a jump is the candidate's to place, and saved where they say", async () => {
+    const clock = stubClock(1000);
+    try {
+      const { api, voice } = await connected();
+      clock.at(2000);
+      act(() => voice.candidateSays("First thoughts.")); // on question 1, from 2000 at the earliest
+      clock.at(5000);
+      await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2 at 5000
+      clock.at(5400);
+      let late = "";
+      act(() => {
+        late = voice.candidateStartsUntimed(); // a delayed speech start, with no audio_start_ms
+      });
+      act(() => voice.transcribed(late, "And one more thing."));
+      const choices = within(placeChooser()).getAllByRole("button");
+      expect(choices.map((b) => b.textContent)).toEqual(["Question 1", "Question 2", "Leave it out"]);
+      await userEvent.click(choices[0]); // it was still about question 1
+      await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+      await waitFor(() => expect(api.complete).toHaveBeenCalled());
+      const saved = await api.turns("s1");
+      const turn = (content: string) => saved.find((t) => t.content === content);
+      expect(turn("And one more thing.")?.question_id).toBe("q1");
+      expect(turn("And one more thing.")?.attempt_id).toBe(turn("First thoughts.")?.attempt_id);
+      expect(answersFromTurns(saved, CALL_QUESTIONS)).toEqual({ q1: "First thoughts. And one more thing." });
     } finally {
       clock.restore();
     }

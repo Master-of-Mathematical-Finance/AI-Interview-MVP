@@ -67,6 +67,16 @@ export class AudioClock {
     this.floor = Math.max(this.floor, at);
   }
 
+  /**
+   * Where speech the server reported without a place in the audio may have
+   * begun: after the audio began and after `after` (the previous turn's
+   * earliest start: turns follow one another), and before the report arrived
+   * at `now`.
+   */
+  untimedSpan(now: number, after = -Infinity): Span {
+    return { from: Math.max(Math.min(this.floor, this.bound), after), at: now, to: now + DISPATCH_SLACK_MS };
+  }
+
   /** The latest the call's audio can have begun, on the browser's clock. */
   epoch(): number {
     return this.bound;

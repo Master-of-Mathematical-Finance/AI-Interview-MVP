@@ -231,6 +231,8 @@ export function VoiceCallScreen({
   // When this connection began, and when it was about to apply the server's
   // answer: its audio began no earlier than either.
   const connectAt = useRef(0);
+  // The earliest the latest turn can have begun: a later turn began after it.
+  const lastTurnFrom = useRef(-Infinity);
   // How much audio before the speech itself a reported speech start includes.
   const speechPadding = useRef(speechPaddingMs());
   const answerAt = useRef<number | undefined>(undefined);
@@ -315,6 +317,16 @@ export function VoiceCallScreen({
       void saveLater(question).finally(() => late.current.delete(question));
     });
   };
+
+  /** A connection closed mid-call: keep what was heard of its turns, and save it where it belongs. */
+  const connectionClosedRef = useRef(() => {});
+  useEffect(() => {
+    connectionClosedRef.current = () => {
+      log.connectionClosed();
+      saveLeftBehind();
+      void saveLater(callRef.current.current);
+    };
+  });
 
   /**
    * Saves everything; while some of it can't be saved, shows "Try again" and
@@ -519,11 +531,20 @@ export function VoiceCallScreen({
   const reserveTurn = (itemId: string, audioStartMs?: number) => {
     const visits = shown.current;
     turnVisit.current = visits.length ? visits.length - 1 : null;
-    if (audioStartMs === undefined || !visits.length) return log.reserve(itemId, callRef.current.current);
+    if (!visits.length) return log.reserve(itemId, callRef.current.current);
     const clock = audioClock.current;
-    clock.report(performance.now(), audioStartMs);
+    // Without a place in the audio, the turn began some time after the one
+    // before it began and before this report: if a move lies between, the
+    // candidate says which question it was for.
+    let span;
+    if (audioStartMs === undefined) span = clock.untimedSpan(performance.now(), lastTurnFrom.current);
+    else {
+      clock.report(performance.now(), audioStartMs);
+      span = clock.span(audioStartMs, speechPadding.current);
+    }
+    lastTurnFrom.current = Math.max(lastTurnFrom.current, span.from);
     const placed = placeTurn(
-      clock.span(audioStartMs, speechPadding.current),
+      span,
       visits.map((v) => v.at),
     );
     turnVisit.current = placed.visits[0];
@@ -801,6 +822,7 @@ export function VoiceCallScreen({
       const at = callRef.current.current;
       known(); // a new session: it starts from the screen as it is
       audioClock.current = new AudioClock(connectAt.current, performance.now());
+      lastTurnFrom.current = -Infinity;
       if (answerAt.current !== undefined) audioClock.current.answered(answerAt.current);
       const mark = log.mark();
       // The first connect asks question 1 (its first attempt); a reconnect carries on with the one on screen.
@@ -831,8 +853,11 @@ export function VoiceCallScreen({
       clearTimeout(deadline);
       clearInterval(tick);
       document.body.classList.remove("in-call");
+      const departing = voiceRef.current;
       voiceRef.current?.close();
       voiceRef.current = null;
+      // Hidden (or gone) mid-call: this connection's turns get no transcript now.
+      if (departing && !ended.current) connectionClosedRef.current();
     };
   }, [api, connect, count, log, questions, session.id, voice]);
 

@@ -405,6 +405,28 @@ export class TranscriptLog {
     this.notify();
   }
 
+  /**
+   * The connection closed under its turns (the screen was hidden, or the call
+   * will reconnect): no transcript comes for them now. What was heard of each
+   * becomes its final text, under the question and attempt it began in; a turn
+   * with nothing heard is let go (it holds no save back, and asks nothing).
+   */
+  connectionClosed() {
+    for (const line of this.lines.values()) {
+      if (!line.pending) continue;
+      const text = line.text || line.interim;
+      this.failed.add(line.key);
+      this.lines.set(line.key, {
+        ...line,
+        pending: false,
+        text,
+        interim: "",
+        ...(!text && line.choices ? { choices: [] } : {}),
+      });
+    }
+    this.notify();
+  }
+
   /** Reads the SDK's latest history; new lines belong to `current` (its current attempt). */
   observe(history: HistoryItem[], current: number) {
     for (const item of history) {

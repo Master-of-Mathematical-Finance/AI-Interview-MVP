@@ -20,6 +20,8 @@ export class FakeVoice {
   answerAt: number | null = null;
   /** Called while connecting, before the connection is up (say, to move a stubbed clock on). */
   whileConnecting: (() => void) | null = null;
+  /** When the call's audio began, on the browser's clock (as the latest connect began). */
+  private epoch = 0;
   /** Hold typed answers' history items until `releaseTyped` (else they show up at once). */
   holdTyped = false;
   private heldTyped: HistoryItem[] = [];
@@ -30,6 +32,7 @@ export class FakeVoice {
 
   session = {
     connect: vi.fn(async () => {
+      this.epoch = performance.now();
       if (this.connectWaitsFor) await this.connectWaitsFor;
       this.whileConnecting?.();
       if (this.connectError) throw this.connectError;
@@ -148,9 +151,20 @@ export class FakeVoice {
    * the turn is committed (`candidateStops`), the transcript later still.
    */
   candidateStarts(audioStartMs?: number): string {
+    // As the server reports it: by default the speech began just now, on the
+    // call's audio clock (which began as the call connected).
+    const at = audioStartMs ?? Math.max(0, Math.round(performance.now() - this.epoch));
     const id = this.id();
-    this.events.candidateTurn?.(id, audioStartMs);
-    this.events.candidateSpeaking?.(true, audioStartMs);
+    this.events.candidateTurn?.(id, at);
+    this.events.candidateSpeaking?.(true, at);
+    return id;
+  }
+
+  /** Speech the server reports without a place in the call's audio (no `audio_start_ms`). */
+  candidateStartsUntimed(): string {
+    const id = this.id();
+    this.events.candidateTurn?.(id, undefined);
+    this.events.candidateSpeaking?.(true, undefined);
     return id;
   }
 

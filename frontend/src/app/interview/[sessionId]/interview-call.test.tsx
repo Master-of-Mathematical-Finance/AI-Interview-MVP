@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -156,6 +156,34 @@ describe("InterviewCall", () => {
         { speaker: "candidate", content: "So um I built a pricing model. and it worked", question_id: "q1" },
       ]),
     );
+  });
+
+  it("holds End and the question list from the moment Submit is pressed, while dictation is still stopping", async () => {
+    // Stopping recognition waits for the browser's onend, held here.
+    class HeldRecognition extends FakeRecognition {
+      stop = vi.fn();
+    }
+    const { api } = await renderCall({ recognition: HeldRecognition });
+    await userEvent.click(screen.getByRole("button", { name: /Unmute/ }));
+    FakeRecognition.last!.say("A spoken answer.");
+    await userEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
+    expect(FakeRecognition.last!.stop).toHaveBeenCalled(); // still stopping
+
+    const end = screen.getByRole("button", { name: /End interview/ });
+    expect(end).toBeDisabled();
+    fireEvent.click(end); // forced through: nothing happens
+    fireEvent.click(within(rail()).getAllByRole("button")[2]);
+    expect(progress()).toHaveTextContent("Question 1 of");
+
+    act(() => FakeRecognition.last!.onend?.()); // the browser finishes stopping
+    await waitFor(() =>
+      expect(api.saveTurns).toHaveBeenCalledWith("s1", [
+        expect.objectContaining({ speaker: "interviewer" }),
+        { speaker: "candidate", content: "A spoken answer.", question_id: "q1" },
+      ]),
+    );
+    await waitFor(() => expect(progress()).toHaveTextContent("Question 2 of"));
+    expect(api.complete).not.toHaveBeenCalled();
   });
 
   it("switches to typing when the microphone is blocked", async () => {

@@ -60,29 +60,14 @@ async function connectedSession() {
   return sockets[0];
 }
 
-describe("the session the SDK opens", () => {
-  afterEach(() => {
-    voice?.close();
-    voice = null;
-    sockets.length = 0;
-    tokens.length = 0;
-  });
-
-  it("connects with the token the setup hands out, fetched when the call starts", async () => {
-    await connectedSession();
-    expect(tokens).toEqual(["jwt-test"]);
-  });
-
-  it("sends exactly the config the server opens the call with in its session.update", async () => {
-    const socket = await connectedSession();
-    const updates = socket.sent.filter((e) => e.type === "session.update");
-    expect(updates).toHaveLength(1);
-
-    // The server's config, plus only what the SDK adds: audio formats, the
-    // default speed, and the two interview tools.
-    const server = VOICE_SETUP.session;
-    const pcm = { type: "audio/pcm", rate: 24000 };
-    expect(updates[0].session).toEqual({
+/**
+ * The session.update the SDK must send: the server's config, plus only what the
+ * SDK adds (audio formats, the default speed, and the two interview tools).
+ */
+function expectedSession() {
+  const server = VOICE_SETUP.session;
+  const pcm = { type: "audio/pcm", rate: 24000 };
+  return {
       ...server,
       audio: {
         input: { ...server.audio?.input, format: pcm },
@@ -114,7 +99,28 @@ describe("the session the SDK opens", () => {
           },
         },
       ],
-    });
+    };
+}
+
+describe("the session the SDK opens", () => {
+  afterEach(() => {
+    voice?.close();
+    voice = null;
+    sockets.length = 0;
+    tokens.length = 0;
+  });
+
+  it("connects with the token the setup hands out, fetched when the call starts", async () => {
+    await connectedSession();
+    expect(tokens).toEqual(["jwt-test"]);
+  });
+
+  it("sends exactly the config the server opens the call with in its session.update", async () => {
+    const socket = await connectedSession();
+    const updates = socket.sent.filter((e) => e.type === "session.update");
+    expect(updates).toHaveLength(1);
+
+    expect(updates[0].session).toEqual(expectedSession());
   });
 
   it("never sends the config again: a whole call (messages, typing, interrupting, a tool call) sends one session.update", async () => {
@@ -255,7 +261,33 @@ describe("the WebRTC call the browser opens", () => {
     expect(init?.headers).toMatchObject({ "Content-Type": "application/sdp", Authorization: "Bearer jwt-test" });
     expect(peer.remote).toEqual({ type: "answer", sdp: "v=0\r\n(the answer)" });
     expect(peer.tracks).toEqual([track]);
-    expect(peer.channel.sent.map((e) => e.type)).toContain("session.update");
+    // Over the data channel, exactly the config the server opens the call with, once.
+    const updates = () => peer.channel.sent.filter((e) => e.type === "session.update");
+    expect(updates()).toHaveLength(1);
+    expect(updates()[0].session).toEqual(expectedSession());
+
+    // A whole call's worth of traffic, a tool call included, never sends it again.
+    voice.say("[Interview app] The candidate moved to question 2.", () => {});
+    voice.sendText("3.5", "typed_1");
+    const toolCall = {
+      id: "fc1",
+      type: "function_call",
+      name: NEXT_QUESTION_TOOL.name,
+      call_id: "c1",
+      arguments: '{"reason":"answered"}',
+      status: "completed",
+    };
+    peer.channel.receive({ type: "response.output_item.done", event_id: "e2", response_id: "r1", output_index: 0, item: toolCall });
+    peer.channel.receive({ type: "response.done", event_id: "e3", response: { id: "r1", status: "completed", output: [toolCall] } });
+    await vi.waitFor(() =>
+      expect(peer.channel.sent).toContainEqual(
+        expect.objectContaining({
+          type: "conversation.item.create",
+          item: expect.objectContaining({ type: "function_call_output", call_id: "c1", output: "next" }),
+        }),
+      ),
+    );
+    expect(updates()).toHaveLength(1);
     voice.close();
   });
 });
