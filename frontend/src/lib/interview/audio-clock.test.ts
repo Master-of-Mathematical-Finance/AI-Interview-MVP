@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { AudioClock, placeTurn } from "./audio-clock";
+import { AudioClock, DEFAULT_SPEECH_PADDING_MS, placeTurn, speechPaddingMs } from "./audio-clock";
 
 describe("AudioClock", () => {
   it("bounds when the audio began: no later than any report allows, no earlier than connecting began", () => {
@@ -19,6 +19,14 @@ describe("AudioClock", () => {
     expect(clock.span(4000)).toEqual({ from: 4870, at: 4900, to: 4950 });
     clock.answered(400); // an earlier time proves less: the bound stays
     expect(clock.span(4000).from).toBe(4870);
+  });
+
+  it("reaches later by the server's speech padding: the reported start includes audio before the speech", () => {
+    const clock = new AudioClock(795, 805);
+    expect(clock.span(4100, 300)).toEqual({ from: 4895, at: 4905, to: 5255 });
+    expect(speechPaddingMs({ prefix_padding_ms: 500 })).toBe(500);
+    expect(speechPaddingMs({})).toBe(DEFAULT_SPEECH_PADDING_MS);
+    expect(speechPaddingMs(null)).toBe(DEFAULT_SPEECH_PADDING_MS);
   });
 
   it("is never narrowed by guesswork: however late speech is reported, its true start lies in its span", () => {

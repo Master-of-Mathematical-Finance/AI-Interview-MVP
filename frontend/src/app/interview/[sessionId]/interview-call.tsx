@@ -132,6 +132,9 @@ export function CallScreen({
   const audioCache = useRef(new Map<string, Blob>());
   const startedAt = useRef(0);
   const finishing = useRef(false);
+  // End was pressed: nothing can change the answers any more (scoring waits
+  // only for the voice call's saves, so an edit now would never be saved first).
+  const [ending, setEnding] = useState(false);
   // The voice call's answers couldn't all be saved: scoring waits for "Try again".
   const [unsaved, setUnsaved] = useState(false);
   const retry = useRef<(() => void) | null>(null);
@@ -234,6 +237,7 @@ export function CallScreen({
   const finish = async (state: CallState) => {
     if (finishing.current) return;
     finishing.current = true;
+    setEnding(true);
     token.current++;
     speaker.stop();
     await dictationRef.current.stop();
@@ -241,6 +245,7 @@ export function CallScreen({
     // If it is shown again, the ending resumes there.
     const away = () => {
       finishing.current = false;
+      setEnding(false);
       abandoned.current = state;
       setUnsaved(false);
     };
@@ -275,6 +280,8 @@ export function CallScreen({
   }, []);
 
   const advance = async (next: CallState) => {
+    // Ending: the answers stay as End found them.
+    if (finishing.current) return;
     token.current++;
     speaker.stop();
     if (dictationRef.current.listening) await dictationRef.current.stop();
@@ -296,7 +303,7 @@ export function CallScreen({
   };
 
   const submit = async () => {
-    if (saving) return;
+    if (saving || finishing.current) return;
     let text = answerText;
     if (!typed && dictation.listening) text = await dictation.stop();
     if (!text) return;
@@ -340,8 +347,10 @@ export function CallScreen({
     setMode("listening");
   };
 
+  // Saving an answer, or ending: the controls that change the answers wait.
+  const busy = saving || ending;
   const orbMode: OrbMode = saving ? "thinking" : mode === "asking" ? "speaking" : mode === "listening" ? "listening" : "idle";
-  const canSubmit = mode !== "asking" && !saving && answerText.length > 0;
+  const canSubmit = mode !== "asking" && !busy && answerText.length > 0;
   const answered = Boolean(call.answers[call.current]);
   const meta = [topicName(question.topic), question.firm, question.round].filter(Boolean);
 
@@ -353,7 +362,7 @@ export function CallScreen({
         elapsed={elapsed}
         label={label}
         answerText={(i) => call.answers[i]?.text ?? ""}
-        disabled={saving}
+        disabled={busy}
         onPick={(i) => {
           // What was typed here and not sent waits for the candidate's return.
           if (typed && typedText.trim()) draftsRef.current[call.current] = typedText;
@@ -405,7 +414,7 @@ export function CallScreen({
                     : "Voice isn't available, so type your answer here. Write maths in LaTeX, e.g. $E[X] = \\mu$."
                 }
                 value={typedText}
-                disabled={saving}
+                disabled={busy}
                 onChange={(e) => {
                   setTypedText(e.target.value);
                   if (mode === "ready" || mode === "paused") setMode("typing");
@@ -442,7 +451,7 @@ export function CallScreen({
               type="button"
               className={`call__mic${dictation.listening ? " is-recording" : ""}`}
               title={dictation.listening ? "Mute when you're done" : "Unmute and answer"}
-              disabled={!recognition || saving}
+              disabled={!recognition || busy}
               onClick={() => void toggleMic()}
             >
               <svg className="i i--mic" aria-hidden="true">
@@ -465,7 +474,7 @@ export function CallScreen({
             <button
               type="button"
               className="btn btn--ghost btn--sm call__skip"
-              disabled={saving}
+              disabled={busy}
               onClick={() => void readAloud(call.current, "none")}
             >
               <Icon name="volume" /> Read aloud
@@ -473,12 +482,12 @@ export function CallScreen({
             <button
               type="button"
               className="btn btn--ghost btn--sm call__skip"
-              disabled={saving}
+              disabled={busy}
               onClick={() => void advance(skipQuestion(call))}
             >
               <Icon name="skip" /> Skip
             </button>
-            <button type="button" className="call__end" disabled={saving} onClick={() => void finish(call)}>
+            <button type="button" className="call__end" disabled={busy} onClick={() => void finish(call)}>
               <Icon name="logout" />
               End interview
             </button>

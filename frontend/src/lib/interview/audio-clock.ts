@@ -14,6 +14,17 @@
 
 /** How much later than its estimate a turn may lie (ms): timers and event dispatch on the browser's side. */
 const DISPATCH_SLACK_MS = 50;
+/**
+ * The audio the server keeps before detected speech, when the session doesn't
+ * set it (ms): the Realtime API's default `prefix_padding_ms`. A reported
+ * speech start includes that padding, so speech itself may begin this much later.
+ */
+export const DEFAULT_SPEECH_PADDING_MS = 300;
+
+/** How much audio before detected speech a turn's reported start includes, for this turn detection. */
+export function speechPaddingMs(turnDetection?: { prefix_padding_ms?: number } | null): number {
+  return turnDetection?.prefix_padding_ms ?? DEFAULT_SPEECH_PADDING_MS;
+}
 
 /** Where a turn may have begun on the browser's clock: from `from` to `to`, at `at` at the latest the reports allow. */
 export interface Span {
@@ -61,10 +72,14 @@ export class AudioClock {
     return this.bound;
   }
 
-  /** Where speech reported at `audioMs` may have begun on the browser's clock. */
-  span(audioMs: number): Span {
+  /**
+   * Where speech reported at `audioMs` may have begun on the browser's clock.
+   * `paddingMs`: audio the report keeps before the speech itself (the speech
+   * began up to that much later than the reported start).
+   */
+  span(audioMs: number, paddingMs = 0): Span {
     const at = this.bound + audioMs;
-    return { from: Math.min(this.floor, this.bound) + audioMs, at, to: at + DISPATCH_SLACK_MS };
+    return { from: Math.min(this.floor, this.bound) + audioMs, at, to: at + paddingMs + DISPATCH_SLACK_MS };
   }
 }
 

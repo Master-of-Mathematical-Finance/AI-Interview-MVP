@@ -21,7 +21,7 @@ import type {
   VoiceSession,
   VoiceSessionFactory,
 } from "@/lib/interview/realtime-session";
-import { AudioClock, placeTurn } from "@/lib/interview/audio-clock";
+import { AudioClock, placeTurn, speechPaddingMs } from "@/lib/interview/audio-clock";
 import { TranscriptLog, appMessages, toolResults, type MoveReason } from "@/lib/interview/voice-agent";
 
 import { PlaceAnswer, QuestionRail, QuestionText, StarBoard } from "./call-parts";
@@ -231,6 +231,8 @@ export function VoiceCallScreen({
   // When this connection began, and when it was about to apply the server's
   // answer: its audio began no earlier than either.
   const connectAt = useRef(0);
+  // How much audio before the speech itself a reported speech start includes.
+  const speechPadding = useRef(speechPaddingMs());
   const answerAt = useRef<number | undefined>(undefined);
   const shown = useRef<Visit[]>([]);
   // A batch whose save failed or timed out (it may have landed): it is sent
@@ -521,7 +523,7 @@ export function VoiceCallScreen({
     const clock = audioClock.current;
     clock.report(performance.now(), audioStartMs);
     const placed = placeTurn(
-      clock.span(audioStartMs),
+      clock.span(audioStartMs, speechPadding.current),
       visits.map((v) => v.at),
     );
     turnVisit.current = placed.visits[0];
@@ -667,10 +669,11 @@ export function VoiceCallScreen({
         const ended = endedTurnVisit.current;
         endedTurnVisit.current = null;
         const earlier = ended !== null && ended < shown.current.length - 1 ? shown.current[ended].moves : undefined;
-        responseMoves.current.set(id, earlier === undefined ? serverMoves.current : Math.min(earlier, serverMoves.current));
         // The server begins a reply from the screen as it last heard of it: a move
-        // it hasn't been told of yet doesn't own the reply.
-        const heard = serverMoves.current;
+        // it hasn't been told of yet doesn't own the reply. A reply to an earlier
+        // visit's turn belongs to that visit: its tools and its lines alike.
+        const heard = earlier === undefined ? serverMoves.current : Math.min(earlier, serverMoves.current);
+        responseMoves.current.set(id, heard);
         const visits = shown.current;
         let k = visits.length - 1;
         while (k > 0 && visits[k].moves > heard) k--;
@@ -780,6 +783,7 @@ export function VoiceCallScreen({
       const setup = await api.voiceAgent(session.id, voice);
       if (cancelled || ended.current) return;
       answerAt.current = undefined;
+      speechPadding.current = speechPaddingMs(setup.session.audio?.input?.turn_detection);
       connectAt.current = performance.now();
       const voiceSession = connect(setup, stableHandlers, stableEvents);
       voiceRef.current = voiceSession;

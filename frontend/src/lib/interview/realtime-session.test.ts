@@ -262,16 +262,18 @@ describe("realtimeVoiceSession", () => {
       voice.say("[Interview app] question 3", second);
       session.listeners.transport_event({ type: "conversation.item.added", item: { id: items()[1].id } });
       expect(second).toHaveBeenCalledTimes(1);
-      const replies = session.sent.filter((e) => (e as { type: string }).type === "response.create").length;
+      const replies = session.requested;
+      expect(replies).toBe(2); // each message asked for its reply once
       vi.advanceTimersByTime(APP_MESSAGE_ACK_MS * APP_MESSAGE_TRIES);
       // The older jump isn't sent again, asks for no reply, and doesn't fail the call.
       expect(items().map((i) => i.content[0].text)).toEqual(["[Interview app] question 2", "[Interview app] question 3"]);
-      expect(session.sent.filter((e) => (e as { type: string }).type === "response.create")).toHaveLength(replies);
+      expect(session.requested).toBe(replies);
       expect(events.error).not.toHaveBeenCalled();
       // Superseded before either is confirmed: only the newer one is sent again.
       voice.say("[Interview app] question 4", vi.fn());
       voice.say("[Interview app] question 5", vi.fn());
       vi.advanceTimersByTime(APP_MESSAGE_ACK_MS);
+      expect(session.requested).toBe(replies + 3); // the two new messages, and the newer one's resend
       expect(items().map((i) => i.content[0].text).slice(2)).toEqual([
         "[Interview app] question 4",
         "[Interview app] question 5",

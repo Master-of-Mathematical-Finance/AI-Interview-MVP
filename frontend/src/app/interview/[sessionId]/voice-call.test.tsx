@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { Activity } from "react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -917,6 +917,42 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     );
   });
 
+  it("after a drop, End freezes the answers: nothing can be edited, submitted or moved while it waits for the voice saves", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const api = fakeInterviewApi();
+    const save = api.saveTurns;
+    api.saveTurns = vi.fn(async (id: string, turns: TurnIn[], options?: SaveOptions) => {
+      await gate; // the voice call's saves are held
+      return save(id, turns, options);
+    });
+    const { voice } = await connected({ api });
+    act(() => voice.candidateSays("Half an answer."));
+    act(() => voice.events.disconnected?.());
+    await screen.findByText(/Switched to read-aloud mode/);
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+
+    // Every control that could change an answer waits, and forcing one through does nothing.
+    const box = screen.getByRole("textbox", { name: "Your answer" });
+    expect(box).toBeDisabled();
+    const submit = screen.getByRole("button", { name: /Submit answer/ });
+    expect(submit).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Skip/ })).toBeDisabled();
+    within(rail())
+      .getAllByRole("button")
+      .slice(1) // every question but the one on screen
+      .forEach((b) => expect(b).toHaveAttribute("aria-disabled", "true"));
+    fireEvent.change(box, { target: { value: "An edit made while ending." } });
+    fireEvent.click(submit);
+    fireEvent.click(within(rail()).getAllByRole("button")[1]);
+
+    act(() => release());
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+    const saved = vi.mocked(api.saveTurns).mock.calls.flatMap(([, turns]) => turns.map((t) => t.content));
+    expect(saved).not.toContain("An edit made while ending.");
+    expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "Half an answer." });
+  });
+
   it("after a drop, the question list waits while a submitted answer waits for the voice call's saves", async () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
@@ -1382,8 +1418,8 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     expect(screen.getByText("Wrapping up…")).toBeInTheDocument();
   });
 
-  it("a reply to speech begun before a jump can't move the screen, even once the server has the jump", async () => {
-    const { voice } = await connected();
+  it("a reply to speech begun before a jump can't move the screen, even once the server has the jump, and its words stay with that visit", async () => {
+    const { api, voice } = await connected();
     let id = "";
     act(() => {
       id = voice.candidateStarts(); // on question 1
@@ -1399,6 +1435,8 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     });
     expect(result).toBe(toolResults.stale(1, CALL_QUESTIONS[1], 3));
     expect(progress()).toHaveTextContent("Question 2 of 3");
+    // Its spoken follow-up answers question 1, and is saved there.
+    act(() => voice.agentSays("Why three point five?", "resp_turn"));
 
     // A reply to speech begun on question 2 is acted on.
     act(() => voice.candidateSays("My answer to two."));
@@ -1407,6 +1445,11 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
       result = await voice.handlers.nextQuestion("answered", { responseId: "resp_two" });
     });
     expect(progress()).toHaveTextContent("Question 3 of 3");
+    await waitFor(async () =>
+      expect((await api.turns("s1")).map((t) => t.content)).toContain("Why three point five?"),
+    );
+    const followUp = (await api.turns("s1")).find((t) => t.content === "Why three point five?");
+    expect(followUp?.question_id).toBe(CALL_QUESTIONS[0].id);
   });
 
   it("Ask again makes the interrupted reply's tool calls stale", async () => {
@@ -1654,6 +1697,33 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
       await userEvent.click(within(placeChooser()).getByRole("button", { name: "Question 2" }));
       await waitFor(() => expect(saved()).toContain("Second."));
       expect(saved().indexOf("Which one.")).toBeLessThan(saved().indexOf("Second."));
+    } finally {
+      clock.restore();
+    }
+  });
+
+  it("speech the server pads to before a jump, though it began after, is the candidate's to place", async () => {
+    const clock = stubClock(700); // connecting began at 700
+    try {
+      const voice = new FakeVoice();
+      voice.answerAt = 795; // the audio began between 795 and 805: tight bounds
+      const { api } = await connected({ voice: Object.assign(voice, { whileConnecting: () => clock.at(805) }) });
+      clock.at(5000);
+      await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2 at 5000
+      clock.at(5250);
+      let turn = "";
+      act(() => {
+        // Reported from 4100 of the audio (about 4900, before the jump): the
+        // server's padding; the speech itself began 300 ms later, after it.
+        turn = voice.candidateStarts(4100);
+      });
+      act(() => voice.transcribed(turn, "About question two."));
+      const choices = within(placeChooser()).getAllByRole("button");
+      expect(choices.map((b) => b.textContent)).toEqual(["Question 1", "Question 2", "Leave it out"]);
+      await userEvent.click(choices[1]);
+      await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+      await waitFor(() => expect(api.complete).toHaveBeenCalled());
+      expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q2: "About question two." });
     } finally {
       clock.restore();
     }
