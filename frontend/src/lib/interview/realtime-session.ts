@@ -264,7 +264,23 @@ function openSession(
   session.on("audio_start", () => events.agentSpeaking?.(true));
   session.on("audio_stopped", () => events.agentSpeaking?.(false));
   session.on("audio_interrupted", () => events.agentSpeaking?.(false, true));
-  session.on("error", (e) => events.error?.(voiceError(e)));
+  // A reply under way (created, not yet done), and whether one is still owed:
+  // a reply asked for while another was under way is refused by the server
+  // (`conversation_already_has_active_response`), so it is asked for again once
+  // that one is done. Otherwise an app message (a skip, a jump, "ask again")
+  // would be in the conversation but never answered.
+  let responding = false;
+  let owed = false;
+  const requestReply = () => {
+    owed = false;
+    if (session.transport.requestResponse) session.transport.requestResponse();
+    else session.transport.sendEvent({ type: "response.create" });
+  };
+  session.on("error", (e) => {
+    const error = voiceError(e);
+    if (error.code === "conversation_already_has_active_response") owed = true;
+    events.error?.(error);
+  });
   let speaking = false;
   // App messages the server hasn't confirmed yet, by item id.
   const unconfirmed = new Map<string, () => void>();
@@ -284,7 +300,11 @@ function openSession(
       speaking = false;
       const endMs = (event as { audio_end_ms?: number }).audio_end_ms;
       events.candidateSpeaking?.(false, typeof endMs === "number" ? endMs : undefined);
+    } else if (event.type === "response.done") {
+      responding = false;
+      if (owed) requestReply();
     } else if (event.type === "response.created") {
+      responding = true;
       const responseId = (event as { response?: { id?: string } }).response?.id;
       if (responseId) events.responseStarted?.(responseId);
     } else if (event.type === "response.output_item.added") {
@@ -332,8 +352,9 @@ function openSession(
         type: "conversation.item.create",
         item: { id: itemId, type: "message", role: "system", content: [{ type: "input_text", text: appMessage }] },
       });
-      if (session.transport.requestResponse) session.transport.requestResponse();
-      else session.transport.sendEvent({ type: "response.create" });
+      // Asked for once the reply under way is done, if one is.
+      if (responding) owed = true;
+      else requestReply();
     },
     sendText(text) {
       session.sendMessage(text);

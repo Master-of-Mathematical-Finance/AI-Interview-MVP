@@ -358,12 +358,13 @@ export function VoiceCallScreen({
         voiceSession.endTurn();
       }
       await log.settled(undefined, DRAIN_MS);
-      log.keepInterim();
+      // Save what is complete while the line is open. A turn still being
+      // transcribed isn't saved yet: its final transcript may land during this save.
       await Promise.race([flush(), delay(FINAL_SAVE_MS)]);
     }
     voiceSession?.close();
     // No transcript comes after this: keep what was heard of the turns still
-    // being transcribed, under the questions they answered.
+    // being transcribed (their best version now), under the questions they answered.
     log.keepInterim();
     await complete();
   };

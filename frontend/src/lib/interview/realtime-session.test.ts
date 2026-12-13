@@ -157,6 +157,37 @@ describe("realtimeVoiceSession", () => {
     expect(session.requested).toBe(2);
   });
 
+  it("asks for an app message's reply once the reply under way is done", () => {
+    const { voice, session } = build();
+    session.listeners.transport_event({ type: "response.created", response: { id: "resp_1" } });
+    voice.say("[Interview app] skipped");
+    expect(session.requested).toBe(0); // the server would refuse it now
+    session.listeners.transport_event({ type: "response.done", response: { id: "resp_1" } });
+    expect(session.requested).toBe(1);
+    session.listeners.transport_event({ type: "response.done", response: { id: "resp_2" } });
+    expect(session.requested).toBe(1); // asked for once
+  });
+
+  it("asks again for a reply the server refused because another was under way", () => {
+    const { voice, session } = build();
+    voice.say("[Interview app] jumped"); // the candidate's speech started a reply the app hasn't heard of yet
+    expect(session.requested).toBe(1);
+    session.listeners.transport_event({ type: "response.created", response: { id: "resp_auto" } });
+    session.listeners.error({
+      type: "error",
+      error: {
+        type: "error",
+        error: { type: "invalid_request_error", code: "conversation_already_has_active_response", message: "busy" },
+      },
+    });
+    expect(session.requested).toBe(1);
+    session.listeners.transport_event({ type: "response.done", response: { id: "resp_auto" } });
+    expect(session.requested).toBe(2); // the app message gets its reply
+    session.listeners.transport_event({ type: "response.created", response: { id: "resp_app" } });
+    session.listeners.transport_event({ type: "response.done", response: { id: "resp_app" } });
+    expect(session.requested).toBe(2);
+  });
+
   it("tells when the server has an app message, once, or assumes so after a while", () => {
     vi.useFakeTimers();
     try {

@@ -92,6 +92,8 @@ const CONNECTED_EVENT_LAG_MS = 50;
 const CALIBRATED_SLACK_MS = 60;
 /** How late the meter may hear an onset after the speech began (ms). */
 const METER_LAG_MS = 50;
+/** How long before the meter's onset the speech may have begun: its lag plus one reading (ms). */
+const ONSET_UNCERTAINTY_MS = METER_LAG_MS + METER_INTERVAL_MS;
 /** Calibration samples kept (the latest ones). */
 const SAMPLES_KEPT = 15;
 /**
@@ -101,7 +103,7 @@ const SAMPLES_KEPT = 15;
  */
 const AGREEING_SAMPLES = 3;
 /** How far apart (ms) matches that agree may lie: the meter's interval plus its lag. */
-const AGREE_MS = METER_INTERVAL_MS + METER_LAG_MS;
+const AGREE_MS = ONSET_UNCERTAINTY_MS;
 
 /** Where a turn may have begun on the browser's clock: from `from` to `to`, most likely at `at`. */
 export interface Span {
@@ -222,8 +224,14 @@ export function placeTurn(
   const last = visitAt(span.to);
   const inside = onsets.filter((o) => o >= span.from && o <= span.to).sort((a, b) => a - b);
   if (inside.length && (calibrated || first === last)) {
-    const visit = visitAt(inside[0]);
-    return { visit, onset: inside[0], unique: inside.length === 1, ambiguous: false, visits: [visit] };
+    const onset = inside[0];
+    // The meter hears speech up to its lag plus one reading after it began (and
+    // not before the span starts): if that window holds a move, the onset alone
+    // can't say which side the turn began on, and the candidate does.
+    const from = visitAt(Math.max(span.from, onset - ONSET_UNCERTAINTY_MS));
+    const visit = visitAt(onset);
+    const visits = Array.from({ length: visit - from + 1 }, (_, i) => from + i);
+    return { visit, onset, unique: inside.length === 1, ambiguous: visits.length > 1, visits };
   }
   // How much of the span each visit holds; ties go to the earlier visit.
   let visit = first;

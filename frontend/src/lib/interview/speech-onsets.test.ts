@@ -72,13 +72,23 @@ describe("placeTurn", () => {
   const starts = [0, 5000, 9000]; // three visits
 
   it("files the turn by the first onset in its span", () => {
-    expect(placeTurn([3000, 5120, 5040, 6000], { from: 4100, at: 5100, to: 5150 }, starts)).toEqual({
+    expect(placeTurn([3000, 5120, 5080, 6000], { from: 4100, at: 5100, to: 5150 }, starts)).toEqual({
       visit: 1,
-      onset: 5040,
+      onset: 5080,
       unique: false, // two onsets in the span: not a clean measurement
       ambiguous: false,
       visits: [1],
     });
+  });
+
+  it("an onset heard just after a move may be speech that began before it: the candidate places the turn", () => {
+    // Speech began at 4995; the meter's reading at 5010 caught it.
+    const placed = placeTurn([5010], { from: 4950, at: 5010, to: 5070 }, starts);
+    expect(placed).toEqual({ visit: 1, onset: 5010, unique: true, ambiguous: true, visits: [0, 1] });
+    // 70 ms or more after the move, it can only have begun after it.
+    expect(placeTurn([5070], { from: 5010, at: 5070, to: 5130 }, starts)).toMatchObject({ visit: 1, ambiguous: false });
+    // The window doesn't reach back before the span: there the turn can't have begun.
+    expect(placeTurn([5010], { from: 5005, at: 5010, to: 5070 }, starts)).toMatchObject({ visit: 1, ambiguous: false });
   });
 
   it("files by the onset when the estimate alone would cross a move", () => {
