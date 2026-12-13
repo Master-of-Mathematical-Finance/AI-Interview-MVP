@@ -157,6 +157,45 @@ describe("TranscriptLog", () => {
     ]);
   });
 
+  it("holds later lines of each question an unplaced turn could belong to until it is placed", () => {
+    const log = new TranscriptLog();
+    const first = log.asked(0, Q[0]);
+    log.observe([user("u1", "Opening words.")], 0);
+    const before = log.mark();
+    const second = log.asked(1, Q[1]);
+    // Begun near the jump: it could be either visit's.
+    log.reserveUnplaced("u2", [
+      { question: 0, attempt: first, seq: log.slot(before) },
+      { question: 1, attempt: second, seq: log.slot() },
+    ]);
+    log.observe([user("u1", "Opening words."), user("u2", "The start of my answer."), user("u3", "And the rest of it.")], 1);
+    // The rest of the answer, in the same attempt, waits for the turn before it.
+    const held = withoutAttempts(log.takeUnsaved(Q).turns);
+    expect(held.map((t) => t.content)).not.toContain("And the rest of it.");
+    expect(held.map((t) => t.content)).not.toContain("The start of my answer.");
+    log.place("u2", 1);
+    expect(withoutAttempts(log.takeUnsaved(Q).turns).filter((t) => t.speaker === "candidate")).toEqual([
+      { speaker: "candidate", content: "The start of my answer.", question_id: "b" },
+      { speaker: "candidate", content: "And the rest of it.", question_id: "b" },
+    ]);
+  });
+
+  it("a turn left out holds nothing back", () => {
+    const log = new TranscriptLog();
+    const first = log.asked(0, Q[0]);
+    const before = log.mark();
+    const second = log.asked(1, Q[1]);
+    log.reserveUnplaced("u1", [
+      { question: 0, attempt: first, seq: log.slot(before) },
+      { question: 1, attempt: second, seq: log.slot() },
+    ]);
+    log.observe([user("u1", "A cough."), user("u2", "My answer.")], 1);
+    log.leaveOut("u1");
+    const saved = withoutAttempts(log.takeUnsaved(Q).turns).map((t) => t.content);
+    expect(saved).toContain("My answer.");
+    expect(saved).not.toContain("A cough.");
+  });
+
   it("ignores app messages and tool calls", () => {
     const log = new TranscriptLog();
     log.observe([appNote, { itemId: "t1", type: "function_call", status: "completed" }, user("u1", "Hello")], 0);
@@ -431,7 +470,11 @@ describe("TranscriptLog: turns the candidate places", () => {
     expect(log.unplaced()).toEqual([]);
     expect(log.candidateText(0)).toBe("About the die. And a six.");
     const { turns } = log.takeUnsaved(Q);
-    expect(turns).toEqual([{ speaker: "candidate", content: "And a six.", question_id: "a", attempt_id: first }]);
+    // Question 2's marker waited behind the unplaced turn; it follows it now.
+    expect(turns).toEqual([
+      { speaker: "candidate", content: "And a six.", question_id: "a", attempt_id: first },
+      expect.objectContaining({ speaker: "interviewer", question_id: "b" }),
+    ]);
     log.observe([user("u0", "About the die."), user("u1", "And a six.")], 1); // a later history read keeps it there
     expect(log.candidateText(0)).toBe("About the die. And a six.");
   });

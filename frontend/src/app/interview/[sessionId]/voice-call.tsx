@@ -21,7 +21,7 @@ import type {
   VoiceSession,
   VoiceSessionFactory,
 } from "@/lib/interview/realtime-session";
-import { AudioClock, placeTurn } from "@/lib/interview/speech-onsets";
+import { AudioClock, placeTurn } from "@/lib/interview/audio-clock";
 import { TranscriptLog, appMessages, toolResults, type MoveReason } from "@/lib/interview/voice-agent";
 
 import { PlaceAnswer, QuestionRail, QuestionText, StarBoard } from "./call-parts";
@@ -62,8 +62,6 @@ export const endTiming = { graceMs: 1000 };
 const FINAL_SAVE_MS = 5_000;
 /** How long one save request may take before it is abandoned (and its batch sent again, under the same id). */
 export const SAVE_TIMEOUT_MS = 10_000;
-/** Local onsets kept for matching. */
-const ONSETS_KEPT = 50;
 
 /** Runs a request with a deadline: past it, the request is aborted and this rejects. */
 async function withDeadline<T>(request: (signal: AbortSignal) => Promise<T>): Promise<T> {
@@ -233,14 +231,18 @@ export function VoiceCallScreen({
   // When this connection's media transport came up (the audio began no earlier).
   const transportAt = useRef<number | undefined>(undefined);
   const shown = useRef<Visit[]>([]);
-  // Speech onsets on the browser's clock (performance.now()), from the microphone's level.
-  const onsets = useRef<number[]>([]);
   // A batch whose save failed or timed out (it may have landed): it is sent
   // again, unchanged and under the same id, before anything newer, so the server
   // stores it once.
   const unsent = useRef<{ turns: TurnIn[]; batchId: string } | null>(null);
   // The spoken lines each reply added (by response id), so the goodbye is known by its own words.
   const responseItems = useRef(new Map<string, string[]>());
+  // The visit (an index into `shown`) of the candidate turn under way, the
+  // earliest it could be; and the earliest visit of the turns that ended since
+  // the last reply began. The server replies to a turn once it ends: a reply to
+  // speech begun on an earlier visit answers that visit, not the one on screen.
+  const turnVisit = useRef<number | null>(null);
+  const endedTurnVisit = useRef<number | null>(null);
   // Each response's visit (an index into `shown`): the latest one the server knew
   // of when the response began.
   const responseVisits = useRef(new Map<string, number>());
@@ -503,30 +505,25 @@ export function VoiceCallScreen({
   /**
    * Files a turn under the visit on screen when its speech began. The server
    * reports that `audioStartMs` into the call's audio, a clock the screen can
-   * only estimate: the microphone's own onset in the span it maps to, on the
-   * screen's clock, places it (`placeTurn`); when a span crosses a move with
-   * nothing to settle it, the candidate is asked which question it answered. A turn from an
+   * only bound (`AudioClock`): a span inside one visit places the turn there
+   * (`placeTurn`); when it crosses a move, the candidate is asked which
+   * question it answered. A turn from an
    * earlier visit keeps that visit's attempt, so however late it is reported
    * it is saved, and read back, with its own attempt; on screen it goes before
    * the next visit's marker.
    */
   const reserveTurn = (itemId: string, audioStartMs?: number) => {
     const visits = shown.current;
+    turnVisit.current = visits.length ? visits.length - 1 : null;
     if (audioStartMs === undefined || !visits.length) return log.reserve(itemId, callRef.current.current);
     const clock = audioClock.current;
     clock.report(performance.now(), audioStartMs);
     const placed = placeTurn(
-      onsets.current,
       clock.span(audioStartMs),
       visits.map((v) => v.at),
     );
-    if (placed.onset !== undefined) {
-      // Each onset places one turn: a later turn can't take one already used.
-      onsets.current = onsets.current.filter((at) => at !== placed.onset);
-      // The only onset near the turn: a measurement of the audio clock.
-      if (placed.unique) clock.learn(placed.onset, audioStartMs);
-    }
-    // Nothing heard settles which visit the turn began in: the candidate says
+    turnVisit.current = placed.visits[0];
+    // Nothing settles which visit the turn began in: the candidate says
     // (one choice per visit, so a question shown twice offers both attempts).
     if (placed.visits.length > 1) {
       log.reserveUnplaced(
@@ -629,13 +626,16 @@ export function VoiceCallScreen({
       },
       candidateSpeaking(speaking, audioMs) {
         setCandidateSpeaking(speaking);
+        // A turn ended: the server's reply to it begins next.
+        const k = turnVisit.current;
+        if (!speaking && k !== null) {
+          endedTurnVisit.current = Math.min(endedTurnVisit.current ?? k, k);
+          turnVisit.current = null;
+        }
         if (audioMs !== undefined) audioClock.current.report(performance.now(), audioMs);
       },
       transportConnected(at) {
         transportAt.current = at;
-      },
-      speechOnset(at) {
-        onsets.current = [...onsets.current.slice(1 - ONSETS_KEPT), at];
       },
       // Filed under the question on screen when the speech began.
       candidateTurn(id, audioStartMs) {
@@ -660,7 +660,12 @@ export function VoiceCallScreen({
         rerender();
       },
       responseStarted(id) {
-        responseMoves.current.set(id, serverMoves.current);
+        // A reply to a turn begun on an earlier visit answers that visit: its
+        // tool calls are stale, whatever the server has heard since.
+        const ended = endedTurnVisit.current;
+        endedTurnVisit.current = null;
+        const earlier = ended !== null && ended < shown.current.length - 1 ? shown.current[ended].moves : undefined;
+        responseMoves.current.set(id, earlier === undefined ? serverMoves.current : Math.min(earlier, serverMoves.current));
         // The server begins a reply from the screen as it last heard of it: a move
         // it hasn't been told of yet doesn't own the reply.
         const heard = serverMoves.current;
@@ -756,7 +761,6 @@ export function VoiceCallScreen({
       agentSpeaking: (s, interrupted) => eventsRef.current.agentSpeaking?.(s, interrupted),
       candidateSpeaking: (s, ms) => eventsRef.current.candidateSpeaking?.(s, ms),
       candidateTurn: (id, ms) => eventsRef.current.candidateTurn?.(id, ms),
-      speechOnset: (at) => eventsRef.current.speechOnset?.(at),
       transportConnected: (at) => eventsRef.current.transportConnected?.(at),
       transcriptFailed: (id) => eventsRef.current.transcriptFailed?.(id),
       candidateDraft: (id, t) => eventsRef.current.candidateDraft?.(id, t),
@@ -797,6 +801,8 @@ export function VoiceCallScreen({
       shown.current = [
         { at: performance.now(), question: at, mark, attempt: log.attemptOf(at), moves: moves.current },
       ];
+      turnVisit.current = null;
+      endedTurnVisit.current = null;
       if (started.current) {
         tell(appMessages.resumed(at, questions[at], count));
       } else {

@@ -1382,6 +1382,33 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     expect(screen.getByText("Wrapping up…")).toBeInTheDocument();
   });
 
+  it("a reply to speech begun before a jump can't move the screen, even once the server has the jump", async () => {
+    const { voice } = await connected();
+    let id = "";
+    act(() => {
+      id = voice.candidateStarts(); // on question 1
+    });
+    await userEvent.click(within(rail()).getAllByRole("button")[1]); // jump to question 2, mid-sentence
+    act(() => voice.responds("resp_jump")); // the reply to the jump message
+    act(() => voice.confirmAppMessages()); // the server has the jump
+    act(() => voice.transcribed(id, "So the answer is three point five.")); // the old turn ends
+    act(() => voice.responds("resp_turn")); // the server's reply to that turn
+    let result = "";
+    await act(async () => {
+      result = await voice.handlers.nextQuestion("answered", { responseId: "resp_turn" });
+    });
+    expect(result).toBe(toolResults.stale(1, CALL_QUESTIONS[1], 3));
+    expect(progress()).toHaveTextContent("Question 2 of 3");
+
+    // A reply to speech begun on question 2 is acted on.
+    act(() => voice.candidateSays("My answer to two."));
+    act(() => voice.responds("resp_two"));
+    await act(async () => {
+      result = await voice.handlers.nextQuestion("answered", { responseId: "resp_two" });
+    });
+    expect(progress()).toHaveTextContent("Question 3 of 3");
+  });
+
   it("Ask again makes the interrupted reply's tool calls stale", async () => {
     const { voice } = await connected();
     act(() => voice.responds("resp_cut"));
@@ -1569,50 +1596,9 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     return { at: (t: number) => void (now = t), restore: () => spy.mockRestore() };
   }
 
-  it("once the microphone has calibrated the audio clock, files turns without an onset on either side of a jump", async () => {
-    const clock = stubClock(1000); // connected at 1000; the audio in fact began at 900
-    try {
-      const { api, voice } = await connected();
-      calibrate(voice, clock);
-      clock.at(5000);
-      await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2 at 5000
-      clock.at(5600); // reported after the jump; the meter missed both
-      const ids: string[] = [];
-      act(() => {
-        ids.push(voice.candidateStarts(4000)); // began at 4900
-        // Began at 5200: even if the meter heard the calibrating turns late, after the jump.
-        ids.push(voice.candidateStarts(4300));
-      });
-      act(() => ["Before.", "After."].forEach((text, i) => voice.transcribed(ids[i], text)));
-      await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
-      await waitFor(() => expect(api.complete).toHaveBeenCalled());
-      expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "One. Two. Three. Before.", q2: "After." });
-    } finally {
-      clock.restore();
-    }
-  });
-
   const placeChooser = () => screen.getByRole("group", { name: "Which question was this answer for?" });
 
-  /**
-   * Three answers on question 1 the meter hears, each 900 ms after the audio
-   * clock says it began: they agree, so they calibrate the clock (the audio
-   * began at 900). Ends at 4500.
-   */
-  const calibrate = (voice: FakeVoice, clock: ReturnType<typeof stubClock>) => {
-    ["One.", "Two.", "Three."].forEach((text, i) => {
-      const audioMs = 2000 + i * 600;
-      act(() => voice.speechOnset(900 + audioMs));
-      clock.at(1300 + audioMs);
-      let id = "";
-      act(() => {
-        id = voice.candidateStarts(audioMs);
-      });
-      act(() => voice.transcribed(id, text));
-    });
-  };
-
-  it("before calibration, speech the meter missed just after a jump is the candidate's to place, and scoring waits", async () => {
+  it("speech that began just after a jump, whose bounds cross it, is the candidate's to place, and scoring waits", async () => {
     const clock = stubClock(1000); // the SDK connected at 1000; the audio in fact began at 900
     try {
       const voice = new FakeVoice();
@@ -1623,7 +1609,7 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
       clock.at(5600);
       let after = "";
       act(() => {
-        after = voice.candidateStarts(4120); // began at 5020; no onset heard
+        after = voice.candidateStarts(4120); // began at 5020
       });
       act(() => voice.transcribed(after, "About question two."));
       expect(placeChooser()).toHaveTextContent("About question two.");
@@ -1639,7 +1625,7 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     }
   });
 
-  it("speech the meter missed whose span mostly lies after a jump, though it began before, goes where the candidate says", async () => {
+  it("speech whose span mostly lies after a jump, though it began before, goes where the candidate says", async () => {
     const clock = stubClock(1000); // the estimate: the audio began at 1000; in fact at 800
     try {
       const { api, voice } = await connected();
@@ -1648,7 +1634,7 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
       clock.at(5600);
       let before = "";
       act(() => {
-        before = voice.candidateStarts(4150); // began at 4950; estimated 5150, after the jump; no onset heard
+        before = voice.candidateStarts(4150); // began at 4950; estimated 5150, after the jump
       });
       act(() => voice.transcribed(before, "Just before."));
       const choices = within(placeChooser()).getAllByRole("button");
@@ -1724,39 +1710,6 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     }
   });
 
-  it("one false match doesn't calibrate the clock: a missed onset just before a later jump is still the candidate's to place", async () => {
-    const clock = stubClock(1000); // in fact the audio began at 900
-    try {
-      const { api, voice } = await connected();
-      // The meter misses the first answer's start (2900) and catches a cough 200 ms later.
-      act(() => voice.speechOnset(3100));
-      clock.at(3300);
-      let first = "";
-      act(() => {
-        first = voice.candidateStarts(2000);
-      });
-      act(() => voice.transcribed(first, "Hello."));
-      clock.at(5000);
-      await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2 at 5000
-      clock.at(5600);
-      let before = "";
-      act(() => {
-        before = voice.candidateStarts(4050); // began at 4950, 50 ms before the jump; the meter missed it
-      });
-      act(() => voice.transcribed(before, "Just before."));
-      // Calibrated by the cough, its span would lie wholly after the jump.
-      const choices = within(placeChooser()).getAllByRole("button");
-      expect(choices.map((b) => b.textContent)).toEqual(["Question 1", "Question 2", "Leave it out"]);
-      expect(screen.queryByLabelText("Your answer so far")).not.toBeInTheDocument();
-      await userEvent.click(choices[0]);
-      await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
-      await waitFor(() => expect(api.complete).toHaveBeenCalled());
-      expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "Hello. Just before." });
-    } finally {
-      clock.restore();
-    }
-  });
-
   it("End with a turn left unplaced says so, and leaving it out ends the interview without it", async () => {
     const clock = stubClock(1000); // in fact the audio began at 800
     try {
@@ -1815,51 +1768,7 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     }
   });
 
-  it("before calibration, a cough the meter heard just after a jump doesn't place a turn whose own onset it missed", async () => {
-    const clock = stubClock(1000); // in fact the audio began at 800
-    try {
-      const { api, voice } = await connected();
-      clock.at(5000);
-      await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2 at 5000
-      act(() => voice.speechOnset(5140)); // a cough on the new question; the turn's own start (4950) was missed
-      clock.at(5600);
-      let before = "";
-      act(() => {
-        before = voice.candidateStarts(4150); // began at 4950; estimated 5150
-      });
-      act(() => voice.transcribed(before, "Just before."));
-      const choices = within(placeChooser()).getAllByRole("button");
-      expect(choices.map((b) => b.textContent)).toEqual(["Question 1", "Question 2", "Leave it out"]);
-      await userEvent.click(choices[0]);
-      await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
-      await waitFor(() => expect(api.complete).toHaveBeenCalled());
-      expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "Just before." });
-    } finally {
-      clock.restore();
-    }
-  });
-
-  it("before calibration, onsets on both sides of a jump don't decide either: the candidate does", async () => {
-    const clock = stubClock(1000); // in fact the audio began at 800
-    try {
-      const { voice } = await connected();
-      act(() => voice.speechOnset(4950)); // the turn's own onset
-      clock.at(5000);
-      await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2 at 5000
-      act(() => voice.speechOnset(5140)); // a cough on the new question
-      clock.at(5600);
-      let before = "";
-      act(() => {
-        before = voice.candidateStarts(4150); // began at 4950; estimated 5150
-      });
-      act(() => voice.transcribed(before, "Just before."));
-      expect(placeChooser()).toHaveTextContent("Just before.");
-    } finally {
-      clock.restore();
-    }
-  });
-
-  it("calibrates the audio clock from the server's reports when the audio began before the call connected", async () => {
+  it("bounds the audio clock by the server's reports when the audio began before the call connected", async () => {
     const clock = stubClock(1000); // connected at 1000, but the audio began at 0
     try {
       const { api, voice } = await connected();
@@ -1961,8 +1870,6 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
       await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2
       clock.at(6000);
       await userEvent.click(within(rail()).getAllByRole("button")[0]); // back to question 1
-      act(() => voice.speechOnset(2000)); // the meter heard both turns begin
-      act(() => voice.speechOnset(6400));
       clock.at(6450); // reported promptly: its span lies after the move
       let later = "";
       act(() => {
@@ -1982,67 +1889,6 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
       const saved = await api.turns("s1");
       expect(saved.map((t) => t.content)).toContain("First try."); // the scorer reads every word said
       expect(answersFromTurns(saved, CALL_QUESTIONS)).toEqual({ q1: "Second try." });
-    } finally {
-      clock.restore();
-    }
-  });
-
-  it("once calibrated, a turn whose span crosses a jump is the candidate's to place, even with an onset in it", async () => {
-    const clock = stubClock(1000); // the estimate: the audio began at 1000; in fact it began at 900
-    try {
-      const { api, voice } = await connected();
-      calibrate(voice, clock);
-      act(() => voice.speechOnset(4950)); // heard 50 ms before a jump: its own start, or a cough
-      clock.at(5000);
-      await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2 at 5000
-      clock.at(5600);
-      let before = "";
-      act(() => {
-        before = voice.candidateStarts(4050); // began at 4950; its span crosses the jump
-      });
-      act(() => voice.transcribed(before, "Just before."));
-      expect(within(placeChooser()).getAllByRole("button").map((b) => b.textContent)).toEqual(
-        expect.arrayContaining(["Question 1", "Question 2"]),
-      );
-      await userEvent.click(within(placeChooser()).getByRole("button", { name: "Question 1" }));
-
-      clock.at(9000);
-      await userEvent.click(within(rail()).getAllByRole("button")[2]); // question 3 at 9000
-      clock.at(9600);
-      let after = "";
-      act(() => {
-        after = voice.candidateStarts(8300); // began at 9200: its span lies after the jump
-      });
-      act(() => voice.transcribed(after, "Just after."));
-      expect(screen.queryByRole("group", { name: "Which question was this answer for?" })).not.toBeInTheDocument();
-      await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
-      await waitFor(() => expect(api.complete).toHaveBeenCalled());
-      expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "One. Two. Three. Just before.", q5: "Just after." });
-    } finally {
-      clock.restore();
-    }
-  });
-
-  it("once calibrated, speech that began just before a jump but was heard just after it is the candidate's to place", async () => {
-    const clock = stubClock(1000); // in fact the audio began at 900
-    try {
-      const { api, voice } = await connected();
-      calibrate(voice, clock);
-      clock.at(5000);
-      await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2 at 5000
-      act(() => voice.speechOnset(5010)); // began at 4995; the meter's next reading caught it
-      clock.at(5600);
-      let id = "";
-      act(() => {
-        id = voice.candidateStarts(4095); // began at 4995
-      });
-      act(() => voice.transcribed(id, "Just before."));
-      const choices = within(placeChooser()).getAllByRole("button");
-      expect(choices.map((b) => b.textContent)).toEqual(["Question 1", "Question 2", "Leave it out"]);
-      await userEvent.click(choices[0]);
-      await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
-      await waitFor(() => expect(api.complete).toHaveBeenCalled());
-      expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "One. Two. Three. Just before." });
     } finally {
       clock.restore();
     }

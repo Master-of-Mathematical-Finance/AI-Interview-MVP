@@ -514,8 +514,15 @@ export class TranscriptLog {
     const keys: string[] = [];
     const blocked = new Set<number>();
     for (const line of this.ordered()) {
-      // An unplaced turn waits for the candidate; it holds nothing up meanwhile.
-      if (line.choices) continue;
+      // An unplaced turn waits for the candidate. Until it is placed (or left
+      // out), later lines of every question it could belong to wait too: saved
+      // before it, they would read back ahead of it (`answersFromTurns` joins
+      // an attempt's turns in the order they were saved). Once the call is
+      // over (`force`), nothing more is waited for.
+      if (line.choices) {
+        if (!force) line.choices.forEach((choice) => blocked.add(choice.question));
+        continue;
+      }
       if (question !== undefined && line.question !== question) continue;
       if (blocked.has(line.question)) continue;
       if (line.pending) {

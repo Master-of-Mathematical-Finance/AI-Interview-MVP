@@ -15,7 +15,6 @@ import {
 import { z } from "zod";
 
 import type { VoiceAgentSetup } from "./api";
-import { watchSpeech } from "./speech-onsets";
 import {
   END_INTERVIEW_TOOL,
   NEXT_QUESTION_TOOL,
@@ -58,8 +57,6 @@ export interface VoiceEvents {
    * on screen when they started talking.
    */
   candidateTurn(itemId: string, audioStartMs?: number): void;
-  /** The microphone's level rose into speech at `at` (performance.now()): a local onset. */
-  speechOnset(at: number): void;
   /**
    * The call's media transport connected at `at` (performance.now()): no audio
    * reached the server before then, so the call's audio clock began no earlier.
@@ -84,9 +81,11 @@ export interface VoiceSession {
   connect(): Promise<void>;
   /**
    * Tells the agent something as the app (a system message) and lets it respond.
-   * `received` runs once the server has the message (its `conversation.item.added`),
-   * or after `APP_MESSAGE_ACK_MS` if that never comes: server events that arrive
-   * before it were sent before the server knew of the message.
+   * `received` runs once the server has the message (its `conversation.item.added`):
+   * server events that arrive before it were sent before the server knew of
+   * the message. Never assumed: unconfirmed after `APP_MESSAGE_ACK_MS`, the
+   * message is sent again (as a new item); after `APP_MESSAGE_TRIES` sends the
+   * call can't be steered, and it ends with a fatal error (`app_message_unconfirmed`).
    */
   say(appMessage: string, received?: () => void): void;
   /**
@@ -108,8 +107,10 @@ export type VoiceSessionFactory = (
   events: Partial<VoiceEvents>,
 ) => VoiceSession;
 
-/** How long `say` waits for the server to confirm a message before assuming it has it. */
+/** How long `say` waits for the server to confirm a message before sending it again. */
 export const APP_MESSAGE_ACK_MS = 3000;
+/** How many times `say` sends a message the server doesn't confirm. */
+export const APP_MESSAGE_TRIES = 3;
 
 /** Whether this browser can run the live voice call at all. */
 export function voiceCallSupported(): boolean {
@@ -167,7 +168,7 @@ function ourServerWebRtc(setup: VoiceAgentSetup, onConnection?: (pc: RTCPeerConn
     baseUrl: setup.callUrl,
     useInsecureApiKey: true,
     // The SDK opens the microphone and adds it to the connection: hand the connection on
-    // (its microphone is metered, and its state shows when audio can first flow).
+    // (its state shows when audio can first flow).
     changePeerConnection(peerConnection) {
       onConnection?.(peerConnection);
       return peerConnection;
@@ -184,14 +185,7 @@ export function createRealtimeVoiceSession(
   transport: (setup: VoiceAgentSetup, onConnection?: (pc: RTCPeerConnection) => void) => RealtimeTransportLayer = ourServerWebRtc,
 ): VoiceSessionFactory {
   return (setup, handlers, events) => {
-    // The microphone is metered for speech onsets on the browser's clock, until the call closes.
-    let stopMeter = () => {};
     const watch = (pc: RTCPeerConnection) => {
-      const track = pc.getSenders().find((sender) => sender.track?.kind === "audio")?.track;
-      if (track) {
-        stopMeter();
-        stopMeter = watchSpeech(track, (at) => events.speechOnset?.(at));
-      }
       // Audio flows only once ICE and DTLS are up ("connected"): the call's audio began no earlier.
       const connected = () => {
         if (pc.connectionState !== "connected") return;
@@ -201,14 +195,7 @@ export function createRealtimeVoiceSession(
       pc.addEventListener("connectionstatechange", connected);
       connected();
     };
-    const session = openSession(setup, handlers, events, transport(setup, watch));
-    return {
-      ...session,
-      close() {
-        stopMeter();
-        session.close();
-      },
-    };
+    return openSession(setup, handlers, events, transport(setup, watch));
   };
 }
 
@@ -290,7 +277,7 @@ function openSession(
   let said = 0;
   session.on("transport_event", (event) => {
     const id = (event as { item_id?: string }).item_id;
-    if (event.type === "conversation.item.added") {
+    if (event.type === "conversation.item.added" || event.type === "conversation.item.created") {
       const itemId = (event as { item?: { id?: string } }).item?.id;
       if (itemId) unconfirmed.get(itemId)?.();
     } else if (event.type === "input_audio_buffer.speech_started") {
@@ -340,24 +327,38 @@ function openSession(
       });
     },
     say(appMessage, received) {
-      // Our own item id, so the server's confirmation can be recognised.
-      const itemId = `app_${++said}_${Math.random().toString(36).slice(2, 10)}`;
-      if (received) {
-        const confirm = () => {
-          if (!unconfirmed.delete(itemId)) return;
-          clearTimeout(timer);
-          received();
-        };
-        const timer = setTimeout(confirm, APP_MESSAGE_ACK_MS);
-        unconfirmed.set(itemId, confirm);
-      }
-      session.transport.sendEvent({
-        type: "conversation.item.create",
-        item: { id: itemId, type: "message", role: "system", content: [{ type: "input_text", text: appMessage }] },
-      });
-      // Asked for once the reply under way is done, if one is.
-      if (responding) owed = true;
-      else requestReply();
+      let tries = 0;
+      const send = () => {
+        tries += 1;
+        // Our own item id, so the server's confirmation can be recognised.
+        const itemId = `app_${++said}_${Math.random().toString(36).slice(2, 10)}`;
+        if (received) {
+          const timer = setTimeout(() => {
+            if (!unconfirmed.delete(itemId) || closed) return;
+            // Not confirmed: the server may not have it. Sent again, until it does.
+            if (tries < APP_MESSAGE_TRIES) send();
+            else
+              events.error?.({
+                code: "app_message_unconfirmed",
+                message: "The voice agent didn't confirm the app's message",
+                fatal: true,
+              });
+          }, APP_MESSAGE_ACK_MS);
+          unconfirmed.set(itemId, () => {
+            if (!unconfirmed.delete(itemId)) return;
+            clearTimeout(timer);
+            received();
+          });
+        }
+        session.transport.sendEvent({
+          type: "conversation.item.create",
+          item: { id: itemId, type: "message", role: "system", content: [{ type: "input_text", text: appMessage }] },
+        });
+        // Asked for once the reply under way is done, if one is.
+        if (responding) owed = true;
+        else requestReply();
+      };
+      send();
     },
     sendText(text, itemId) {
       session.transport.sendEvent({

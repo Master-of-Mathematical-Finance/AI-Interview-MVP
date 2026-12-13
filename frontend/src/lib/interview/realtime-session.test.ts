@@ -68,7 +68,7 @@ vi.mock("@openai/agents/realtime", () => {
   return { OpenAIRealtimeWebRTC, RealtimeAgent, RealtimeSession, tool };
 });
 
-import { APP_MESSAGE_ACK_MS, realtimeVoiceSession, voiceCallSupported } from "./realtime-session";
+import { APP_MESSAGE_ACK_MS, APP_MESSAGE_TRIES, realtimeVoiceSession, voiceCallSupported } from "./realtime-session";
 import { sessionConfig } from "./voice-agent";
 
 function build() {
@@ -81,7 +81,6 @@ function build() {
     candidateSpeaking: vi.fn(),
     candidateDraft: vi.fn(),
     candidateTurn: vi.fn(),
-    speechOnset: vi.fn(),
     transportConnected: vi.fn(),
     transcriptFailed: vi.fn(),
     disconnected: vi.fn(),
@@ -188,7 +187,7 @@ describe("realtimeVoiceSession", () => {
     expect(session.requested).toBe(2);
   });
 
-  it("tells when the server has an app message, once, or assumes so after a while", () => {
+  it("tells when the server has an app message, once, and never assumes it", () => {
     vi.useFakeTimers();
     try {
       const { voice, session } = build();
@@ -201,13 +200,48 @@ describe("realtimeVoiceSession", () => {
       session.listeners.transport_event({ type: "conversation.item.added", item: { id } });
       vi.advanceTimersByTime(APP_MESSAGE_ACK_MS);
       expect(received).toHaveBeenCalledTimes(1);
+      // Some API versions name the confirmation conversation.item.created.
+      const created = vi.fn();
+      voice.say("[Interview app] again", created);
+      const again = (
+        session.sent.filter((e) => (e as { type: string }).type === "conversation.item.create").at(-1) as {
+          item: { id: string };
+        }
+      ).item.id;
+      session.listeners.transport_event({ type: "conversation.item.created", item: { id: again } });
+      expect(created).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
+  it("sends an unconfirmed app message again, and reports a fatal error if it is never confirmed", () => {
+    vi.useFakeTimers();
+    try {
+      const { voice, session, events } = build();
       const unconfirmed = vi.fn();
+      const items = () =>
+        session.sent
+          .filter((e) => (e as { type: string }).type === "conversation.item.create")
+          .map((e) => (e as { item: { id: string; content: { text: string }[] } }).item);
       voice.say("[Interview app] lost", unconfirmed);
-      vi.advanceTimersByTime(APP_MESSAGE_ACK_MS - 1);
+      vi.advanceTimersByTime(APP_MESSAGE_ACK_MS);
+      expect(unconfirmed).not.toHaveBeenCalled(); // never assumed
+      expect(items()).toHaveLength(2); // sent again, as a new item
+      expect(items()[1].content[0].text).toBe("[Interview app] lost");
+      expect(items()[1].id).not.toBe(items()[0].id);
+      // A late confirmation of the first doesn't count; the second's does.
+      session.listeners.transport_event({ type: "conversation.item.added", item: { id: items()[0].id } });
       expect(unconfirmed).not.toHaveBeenCalled();
-      vi.advanceTimersByTime(1);
+      session.listeners.transport_event({ type: "conversation.item.added", item: { id: items()[1].id } });
       expect(unconfirmed).toHaveBeenCalledTimes(1);
+
+      const lost = vi.fn();
+      voice.say("[Interview app] gone", lost);
+      vi.advanceTimersByTime(APP_MESSAGE_ACK_MS * APP_MESSAGE_TRIES);
+      expect(lost).not.toHaveBeenCalled();
+      expect(items().filter((i) => i.content[0].text === "[Interview app] gone")).toHaveLength(APP_MESSAGE_TRIES);
+      expect(events.error).toHaveBeenCalledWith(expect.objectContaining({ code: "app_message_unconfirmed", fatal: true }));
     } finally {
       vi.useRealTimers();
     }
@@ -291,52 +325,6 @@ describe("realtimeVoiceSession", () => {
     session.listeners.transport_event({ type: "input_audio_buffer.speech_started", item_id: "u8" });
     expect(events.candidateTurn).toHaveBeenLastCalledWith("u8", undefined);
     expect(events.candidateSpeaking).toHaveBeenLastCalledWith(true, undefined);
-  });
-
-  it("meters the microphone the SDK opened for speech onsets, until the call closes", async () => {
-    let level = 0;
-    const context = {
-      createMediaStreamSource: vi.fn(() => ({ connect: vi.fn(), disconnect: vi.fn() })),
-      createAnalyser: () => ({ fftSize: 0, getFloatTimeDomainData: (data: Float32Array) => data.fill(level) }),
-      close: vi.fn(async () => {}),
-    };
-    vi.stubGlobal(
-      "AudioContext",
-      vi.fn(function () {
-        return context;
-      }),
-    );
-    vi.stubGlobal(
-      "MediaStream",
-      vi.fn(function (tracks: unknown[]) {
-        return { tracks };
-      }),
-    );
-    vi.useFakeTimers();
-    try {
-      const { voice, events } = build();
-      const track = { kind: "audio" };
-      const pc = {
-        getSenders: () => [{ track: { kind: "video" } }, { track }],
-        connectionState: "new",
-        addEventListener: vi.fn(),
-        removeEventListener: vi.fn(),
-      };
-      expect(sdk.transports[0].changePeerConnection(pc)).toBe(pc);
-      expect(context.createMediaStreamSource).toHaveBeenCalledWith({ tracks: [track] });
-      vi.advanceTimersByTime(300); // quiet
-      expect(events.speechOnset).not.toHaveBeenCalled();
-      level = 0.1;
-      vi.advanceTimersByTime(40); // speech
-      expect(events.speechOnset).toHaveBeenCalledTimes(1);
-      vi.advanceTimersByTime(200); // still the same speech
-      expect(events.speechOnset).toHaveBeenCalledTimes(1);
-      voice.close();
-      expect(context.close).toHaveBeenCalled();
-    } finally {
-      vi.useRealTimers();
-      vi.unstubAllGlobals();
-    }
   });
 
   it("reports when the call's media transport connects, once", () => {
