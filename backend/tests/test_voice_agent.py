@@ -1155,6 +1155,14 @@ BROKEN_ATTRIBUTES = {
         r"a=max-message-size:[0-9]+",
         "a=max-message-size:big",
     ),
+    # One spelling per payload type, each listed once.
+    "payload type with a leading zero": (
+        r"(m=audio \d+ UDP/TLS/RTP/SAVPF 111)",
+        r"\1 011",
+    ),
+    "payload type listed twice": (r"(m=audio \d+ UDP/TLS/RTP/SAVPF 111)", r"\1 111"),
+    "attribute line without a name": (r"a=rtcp-mux\r\n", "a=rtcp-mux\r\na=\r\n"),
+    "attribute with an empty name and a value": (r"a=rtcp-mux\r\n", "a=rtcp-mux\r\na=:x\r\n"),
     # Bandwidth lines (b=), which Chromium reads as ints.
     "bandwidth that isn't a number": (r"(c=IN IP4 \S+\r\n)", r"\1b=AS:bogus\r\n"),
     "bandwidth without a type": (r"(c=IN IP4 \S+\r\n)", r"\1b=:30\r\n"),
@@ -1248,6 +1256,29 @@ def test_attributes_a_browser_ignores_are_allowed() -> None:
             1,
         )
     )
+
+
+def test_more_than_two_media_sections_are_refused_before_any_is_checked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import app.voice_agent as voice_agent
+
+    checked: list[list[str]] = []
+    real = voice_agent._check_section
+
+    def counting(session: list[str], section: list[str]):
+        checked.append(section)
+        return real(session, section)
+
+    monkeypatch.setattr(voice_agent, "_check_section", counting)
+    check_offer(OFFER)
+    assert len(checked) == 2
+    checked.clear()
+    with pytest.raises(InvalidOfferError):
+        check_offer(
+            sdp(AUDIO, DATA, *[DATA.replace("a=mid:1", f"a=mid:{i}") for i in range(2, 40)])
+        )
+    assert checked == []
 
 
 def test_bandwidth_lines_with_a_number_are_allowed() -> None:

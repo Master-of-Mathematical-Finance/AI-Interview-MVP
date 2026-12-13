@@ -215,7 +215,12 @@ _CALL_ID = re.compile(r"^/v1/realtime/calls/(rtc_[A-Za-z0-9_-]+)$")
 # accepts other scripts' digits, which `int` then rejects or misreads.
 _NUMBER = re.compile(r"[0-9]{1,10}")
 _PORT = re.compile(r"[0-9]{1,5}")
-_PAYLOAD_TYPE = re.compile(r"[0-9]{1,3}")
+# A payload type is a number written without leading zeros, so each has one
+# spelling: `011` and `11` would be two keys for one RTP payload type.
+_PT = r"(?:0|[1-9][0-9]{0,2})"
+_PAYLOAD_TYPE = re.compile(_PT)
+# An attribute's name (RFC 8866 §9: a token).
+_ATTRIBUTE_NAME = re.compile(r"[!#$%&'*+\-.0-9A-Z^_`a-z{|}~]+")
 _ORIGIN = re.compile(r"o=\S+ [0-9]{1,20} [0-9]{1,20} IN (?P<family>IP[46]) (?P<address>\S+)")
 # A host name (RFC 1123), as an origin or an mDNS ICE candidate (`<uuid>.local`) gives one.
 _HOSTNAME = re.compile(
@@ -244,7 +249,7 @@ _MEDIA_ONCE = set("mick")
 # its parameters, which can't be empty.
 _FMTP = re.compile(r"(?P<format>[!-~]+) (?P<parameters>[!-~](?:[ -~]*[!-~])?)")
 _RTPMAP = re.compile(
-    r"(?P<type>[0-9]{1,3}) (?P<name>[A-Za-z0-9._-]{1,64})"
+    rf"(?P<type>{_PT}) (?P<name>[A-Za-z0-9._-]{{1,64}})"
     r"/(?P<rate>[1-9][0-9]{0,9})(?:/(?P<channels>[1-9][0-9]{0,2}))?"
 )
 # The speech codecs a call can use, each with the only RTP mapping its spec allows:
@@ -315,7 +320,7 @@ _GRAMMAR = {
     ),
     "msid-semantic": re.compile(rf" ?{_PRINTABLE}"),
     # a=rtcp-fb:<payload type or *> <type> [<parameters>] (RFC 4585)
-    "rtcp-fb": re.compile(rf"(?P<format>[0-9]{{1,3}}|\*) [!-~]+(?: {_PRINTABLE})?"),
+    "rtcp-fb": re.compile(rf"(?P<format>{_PT}|\*) [!-~]+(?: {_PRINTABLE})?"),
     # a=rtcp:<port> [<nettype> <addrtype> <address>] (RFC 3605)
     "rtcp": re.compile(r"(?P<port>[0-9]{1,5})(?: IN IP[46] [!-~]+)?"),
     "rtcp-xr": re.compile(_PRINTABLE),
@@ -338,6 +343,7 @@ def _check_attributes(scope: list[str], formats: tuple[str, ...] = ()) -> dict[i
         if not line.startswith("a="):
             continue
         name, colon, value = line[2:].partition(":")
+        _require(_ATTRIBUTE_NAME.fullmatch(name) is not None, "An attribute has no name")
         _require(name not in _REFUSED, f"a={name} isn't allowed")
         if name in _FLAGS:
             _require(not colon, f"a={name} takes no value")
@@ -617,6 +623,7 @@ def _check_section(session: list[str], section: list[str]) -> MediaSection:
             all(_matches(_PAYLOAD_TYPE, f) and int(f) <= 127 for f in formats),
             "Audio formats must be RTP payload types",
         )
+        _require(len(set(formats)) == len(formats), "An audio format is listed twice")
         _require(_direction(session, section) == "sendrecv", "Audio must flow both ways")
         # WebRTC sends RTP and RTCP on one port (RFC 8834); a peer without it can't connect.
         _require("a=rtcp-mux" in section, "Audio must multiplex RTCP (a=rtcp-mux)")
@@ -705,6 +712,9 @@ def check_sdp(sdp: str) -> list[MediaSection]:
     _require(len(sdp.encode()) <= MAX_OFFER_BYTES, "The description is too big")
     _require(_sdp_lines(sdp)[:1] == ["v=0"], "Not a WebRTC session description")
     session, media = _sdp_sections(sdp)
+    # One audio section and at most one data channel: refused before any
+    # per-section work, so a description can't make that work multiply.
+    _require(1 <= len(media) <= 2, "Expected one audio stream and at most one data channel")
     _check_order(session, _SESSION_ORDER, _SESSION_ONCE, "session")
     _check_bandwidth(session, "session")
     _require("a=bundle-only" not in session, "a=bundle-only is only allowed in a media section")
