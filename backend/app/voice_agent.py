@@ -944,8 +944,9 @@ def check_answer(answer: str, offer: str) -> None:
     must also use only RTP header extensions the offer gave for each section, in
     a direction that fits the offer's, and
     give ICE candidates for every transport (the bundle, and each
-    section outside it): the browser gets no candidates from OpenAI later, so
-    without them the call can't connect."""
+    section outside it) that pair with the browser's own for that transport:
+    the browser gets no candidates from OpenAI later, so without them the call
+    can't connect."""
     offered = check_sdp(offer)
     answered = check_sdp(answer)
     _require(
@@ -980,11 +981,21 @@ def check_answer(answer: str, offer: str) -> None:
     # its candidates are the ones the browser uses for the whole group.
     tags = [s for s in answered if answered_bundle and s.mid == answered_bundle[0]]
     transports = tags + [s for s in answered if s not in bundled]
-    # Each needs a candidate the browser can pair with one of its own (any the
-    # offer gave, for any of its transports: the browser gathers the same ones).
-    offered_candidates = [c for s in offered for c in s.candidates]
+    # Each needs a candidate the browser can pair with one of its own candidates
+    # for that same transport: the offered section with the transport's mid (a
+    # bundle-only section has no transport of its own: it rides on the offered
+    # bundle's tag). Another transport's candidates may be of another family.
+    offered_by_mid = {s.mid: s for s in offered}
+    offered_tag = offered_by_mid.get(offered_bundle[0]) if offered_bundle else None
+
+    def browser_side(mid: str | None) -> list[tuple[str, str | None]]:
+        section = offered_by_mid[mid]
+        if section.bundle_only and offered_tag is not None:
+            section = offered_tag
+        return list(section.candidates)
+
     _require(
-        all(any(_pairs_with(c, offered_candidates) for c in s.candidates) for s in transports),
+        all(any(_pairs_with(c, browser_side(s.mid)) for c in s.candidates) for s in transports),
         "The answer gives no ICE candidates the browser can use for a transport",
     )
     for mine, theirs in zip(offered, answered, strict=True):
@@ -1053,7 +1064,7 @@ _hangups: set[asyncio.Task[None]] = set()
 @dataclass(frozen=True)
 class StartedCall:
     answer: str  # OpenAI's SDP answer, for the browser
-    call_id: str | None  # OpenAI's id for the call, if its `Location` named one we trust
+    call_id: str  # OpenAI's id for the call, from a `Location` we trust
 
 
 class VoiceAgentClient:
@@ -1197,7 +1208,13 @@ class VoiceAgentClient:
                     raise VoiceAgentError(
                         "OpenAI returned an unusable answer", call_may_exist=True
                     ) from exc
-                return StartedCall(answer=answer, call_id=self._call_id(location))
+                call_id = self._call_id(location)
+                if call_id is None:
+                    # A call we couldn't name could never be hung up (say, if the
+                    # interview ends before it is handed over): it isn't used.
+                    logger.warning("OpenAI opened a realtime call without naming it")
+                    raise VoiceAgentError("OpenAI didn't name the call", call_may_exist=True)
+                return StartedCall(answer=answer, call_id=call_id)
         except asyncio.CancelledError:
             # Cancelled once OpenAI may have opened the call (say, while its
             # answer streams in): end it if its id is known, then go on cancelling.

@@ -267,6 +267,43 @@ async def _until_disconnected(request: Request) -> None:
         pass
 
 
+class _HandOver(Response):
+    """OpenAI's answer, sent to the browser. The call is the browser's only once
+    the whole answer has been sent: if the browser is seen to leave before that,
+    or sending fails or is cancelled, the call is hung up (its slot stays used,
+    as for any call that was opened)."""
+
+    def __init__(self, started: StartedCall, agent: VoiceAgentClient, gone: asyncio.Future):
+        super().__init__(
+            content=started.answer,
+            status_code=status.HTTP_201_CREATED,
+            media_type="application/sdp",
+        )
+        self.call_id = started.call_id
+        self.agent = agent
+        self.gone = gone
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        delivered = False
+        try:
+            if not self.gone.done():
+                start = {
+                    "type": "http.response.start",
+                    "status": self.status_code,
+                    "headers": self.raw_headers,
+                }
+                await send(start)
+            if not self.gone.done():
+                await send({"type": "http.response.body", "body": self.body})
+                # A server drops what is sent once the client has gone, so a
+                # departure seen during the send means the answer didn't go.
+                delivered = not self.gone.done()
+        finally:
+            self.gone.cancel()
+            if not delivered:
+                await _to_the_end(self.agent.hang_up_regardless(self.call_id))
+
+
 async def _open_voice_call(
     repo: Repository,
     agent: VoiceAgentClient,
@@ -410,11 +447,9 @@ async def start_voice_call(
         await _abandon(opening, agent)
         await _wait_out(opening)
         return Response(status_code=499)
-    gone.cancel()
-    started = opening.result()
-    return Response(
-        content=started.answer, status_code=status.HTTP_201_CREATED, media_type="application/sdp"
-    )
+    # The browser still has to receive the answer, after this returns: the
+    # response keeps watching for it to leave until then.
+    return _HandOver(opening.result(), agent, gone)
 
 
 @router.post("/{session_id}/complete")

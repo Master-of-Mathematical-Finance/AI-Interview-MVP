@@ -1078,6 +1078,108 @@ def test_a_browser_that_leaves_mid_upload_reserves_nothing_and_calls_no_one(
     assert repo.voice_calls == {}
 
 
+def raw_call(app, path: str, offer: str, receive, send) -> None:
+    """Calls the ASGI app directly, as a server would, with `receive` and `send`."""
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.4"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode(),
+        "query_string": b"",
+        "root_path": "",
+        "headers": [
+            (b"host", b"test"),
+            (b"content-type", b"application/sdp"),
+            (b"content-length", str(len(offer.encode())).encode()),
+        ],
+        "client": ("127.0.0.1", 1234),
+        "server": ("test", 80),
+    }
+    return app(scope, receive, send)
+
+
+@pytest.mark.parametrize(
+    "failure", ["start fails", "body fails", "cancelled while sending", "browser leaves"]
+)
+def test_an_answer_the_browser_never_gets_is_hung_up_and_keeps_its_slot(
+    repo: FakeRepository, failure: str
+) -> None:
+    """The call is confirmed and the handler has returned; then sending the
+    answer fails, is cancelled, or the browser is seen to leave first."""
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(ANSWER, sent))
+    session_id = start(client)
+    path = f"/api/v1/sessions/{session_id}/voice-call"
+    messages: list[dict] = []
+
+    async def scenario() -> None:
+        left = asyncio.Event()
+        sending = asyncio.Event()
+        incoming = [{"type": "http.request", "body": OFFER.encode(), "more_body": False}]
+
+        async def receive() -> dict:
+            if incoming:
+                return incoming.pop(0)
+            await left.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message: dict) -> None:
+            messages.append(message)
+            sending.set()
+            kind = message["type"].rsplit(".", 1)[-1]
+            if failure == f"{kind} fails":
+                raise OSError("connection reset")
+            if kind == "start" and failure == "cancelled while sending":
+                await asyncio.Event().wait()
+            if kind == "start" and failure == "browser leaves":
+                left.set()
+                for _ in range(5):
+                    await asyncio.sleep(0)
+
+        task = asyncio.ensure_future(raw_call(client.app, path, OFFER, receive, send))
+        if failure == "cancelled while sending":
+            await sending.wait()
+            task.cancel()
+        with contextlib.suppress(OSError, asyncio.CancelledError):
+            await asyncio.wait_for(task, 5)
+
+    asyncio.run(scenario())
+    assert messages[0]["status"] == 201  # the call was confirmed
+    if failure == "browser leaves":
+        assert [m["type"] for m in messages] == ["http.response.start"]  # no answer sent
+    assert [r.url.path for r in sent] == [
+        "/v1/realtime/calls",
+        "/v1/realtime/calls/rtc_13/hangup",
+    ]
+    assert len(repo.voice_calls) == 1  # the call was opened: its slot stays used
+
+
+def test_an_answer_sent_whole_is_not_hung_up(repo: FakeRepository) -> None:
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(ANSWER, sent))
+    session_id = start(client)
+    path = f"/api/v1/sessions/{session_id}/voice-call"
+    messages: list[dict] = []
+    incoming = [{"type": "http.request", "body": OFFER.encode(), "more_body": False}]
+
+    async def receive() -> dict:
+        if incoming:
+            return incoming.pop(0)
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    async def send(message: dict) -> None:
+        messages.append(message)
+
+    asyncio.run(asyncio.wait_for(raw_call(client.app, path, OFFER, receive, send), 5))
+    assert messages[0]["status"] == 201
+    assert messages[1]["body"] == ANSWER.encode()
+    assert [r.url.path for r in sent] == ["/v1/realtime/calls"]
+
+
 def test_a_malformed_redirect_is_a_refusal_that_frees_the_slot(repo: FakeRepository) -> None:
     """A 3xx is classified before httpx reads its Location: a malformed one
     can't make it look like a call that may have started."""
@@ -1630,6 +1732,69 @@ def test_an_answer_needs_a_candidate_the_browser_can_pair_with(
             "/v1/realtime/calls/rtc_13/hangup",
         ]
         assert len(repo.voice_calls) == 1  # a call was opened: its slot stays used
+
+
+SERVER_UDP_V6 = "1 1 udp 2130706431 2001:db8::2 3478 typ host"
+
+
+def on_data_section(sdp: str, candidate: str) -> str:
+    """The description with `candidate` added to its data section."""
+    head, data = sdp.split("m=application", 1)
+    marker = "a=ice-options:trickle\r\n"
+    return head + "m=application" + data.replace(marker, f"{marker}a=candidate:{candidate}\r\n", 1)
+
+
+@pytest.mark.parametrize(
+    ("audio", "status"),
+    [(SERVER_UDP_V6, 502), (SERVER_CANDIDATE, 201)],
+    ids=["audio only on the data transport's family", "audio on its own transport's family"],
+)
+def test_unbundled_media_need_candidates_for_their_own_transport(
+    repo: FakeRepository, audio: str, status: int
+) -> None:
+    """Without a bundle each section has its own transport: the browser offers
+    IPv4 for audio and IPv6 for data, so an audio candidate on IPv6 pairs with
+    nothing on the audio transport, whatever the data transport has."""
+    offer = on_data_section(
+        with_candidates(BROWSER_OFFER.replace("a=group:BUNDLE 0 1\r\n", ""), UDP_V4), UDP_V6
+    )
+    answer = on_data_section(
+        BROWSER_ANSWER.replace("a=group:BUNDLE 0 1\r\n", "").replace(SERVER_CANDIDATE, audio),
+        SERVER_UDP_V6,
+    )
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(answer, sent), realtime_calls_per_session_hour=1)
+    session_id = start(client)
+    assert call(client, session_id, offer).status_code == status
+    if status == 502:
+        assert [r.url.path for r in sent] == [
+            "/v1/realtime/calls",
+            "/v1/realtime/calls/rtc_13/hangup",
+        ]
+        assert call(client, session_id, offer).status_code == 429  # the slot stays used
+
+
+@pytest.mark.parametrize(
+    "location",
+    [None, "http://[::1/x", "/v1/realtime/elsewhere/rtc_13"],
+    ids=["no Location", "malformed Location", "Location naming no call"],
+)
+def test_a_usable_answer_for_a_call_openai_didnt_name_is_502_and_keeps_the_slot(
+    repo: FakeRepository, location: str | None
+) -> None:
+    """A call with no id could never be hung up (say, once the interview ends),
+    so its answer isn't handed over, and the slot stays used: it may be open."""
+    sent: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        headers = {"Location": location} if location else {}
+        return httpx.Response(201, text=BROWSER_ANSWER, headers=headers)
+
+    client = make_client(repo, recording(sent, handler), realtime_calls_per_session_hour=1)
+    session_id = start(client)
+    assert call(client, session_id, BROWSER_OFFER).status_code == 502
+    assert [r.url.path for r in sent] == ["/v1/realtime/calls"]  # nothing to name
+    assert call(client, session_id, BROWSER_OFFER).status_code == 429
 
 
 def test_a_real_browser_offer_and_answer_pass() -> None:
