@@ -591,23 +591,34 @@ def second_fingerprint(description: str, value: str = OTHER_FINGERPRINT) -> str:
     return description.replace(line, f"{line}a=fingerprint:{value}\r\n", 1)
 
 
-def conflicting_session_fingerprints(description: str) -> str:
-    lines = f"a=fingerprint:{FINGERPRINT}\r\na=fingerprint:{OTHER_FINGERPRINT}\r\n"
+SHA384_FINGERPRINT = "sha-384 " + ":".join(["EF"] * 48)
+
+
+def conflicting_session_fingerprints(description: str, value: str = OTHER_FINGERPRINT) -> str:
+    lines = f"a=fingerprint:{FINGERPRINT}\r\na=fingerprint:{value}\r\n"
     return description.replace("t=0 0\r\n", "t=0 0\r\n" + lines, 1)
 
 
-def test_fingerprints_with_different_hashes_or_scopes_are_allowed() -> None:
-    sha384 = "sha-384 " + ":".join(["EF"] * 48)
-    check_offer(second_fingerprint(OFFER, sha384))
+def test_fingerprints_in_different_scopes_are_allowed() -> None:
     check_offer(OFFER.replace("t=0 0\r\n", f"t=0 0\r\na=fingerprint:{OTHER_FINGERPRINT}\r\n", 1))
 
 
-@pytest.mark.parametrize(
-    "change",
-    [second_fingerprint, conflicting_session_fingerprints],
-    ids=["in a media section", "at session level"],
-)
-def test_two_fingerprints_for_one_hash_in_an_offer_are_400_without_calling_openai(
+# Chromium allows one fingerprint per level, whatever their hashes.
+TWO_FINGERPRINTS = [
+    pytest.param(second_fingerprint, id="one hash in a media section"),
+    pytest.param(conflicting_session_fingerprints, id="one hash at session level"),
+    pytest.param(
+        lambda d: second_fingerprint(d, SHA384_FINGERPRINT), id="two hashes in a media section"
+    ),
+    pytest.param(
+        lambda d: conflicting_session_fingerprints(d, SHA384_FINGERPRINT),
+        id="two hashes at session level",
+    ),
+]
+
+
+@pytest.mark.parametrize("change", TWO_FINGERPRINTS)
+def test_two_fingerprints_at_one_level_in_an_offer_are_400_without_calling_openai(
     repo: FakeRepository, change
 ) -> None:
     sent: list[httpx.Request] = []
@@ -617,12 +628,8 @@ def test_two_fingerprints_for_one_hash_in_an_offer_are_400_without_calling_opena
     assert repo.voice_calls == {}
 
 
-@pytest.mark.parametrize(
-    "change",
-    [second_fingerprint, conflicting_session_fingerprints],
-    ids=["in a media section", "at session level"],
-)
-def test_two_fingerprints_for_one_hash_in_an_answer_are_502_and_hung_up(
+@pytest.mark.parametrize("change", TWO_FINGERPRINTS)
+def test_two_fingerprints_at_one_level_in_an_answer_are_502_and_hung_up(
     repo: FakeRepository, change
 ) -> None:
     sent: list[httpx.Request] = []
@@ -1677,17 +1684,7 @@ def test_a_voice_call_offer_is_accepted() -> None:
             AUDIO, DATA, header="o=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\n"
         )
     )
-    # Several fingerprints (one per hash) are allowed; each must be valid.
-    sha1 = "sha-1 " + ":".join(["CD"] * 20)
-    check_offer(
-        sdp(
-            AUDIO.replace(
-                f"a=fingerprint:{FINGERPRINT}",
-                f"a=fingerprint:{FINGERPRINT}\r\na=fingerprint:{sha1}",
-            ),
-            DATA,
-        )
-    )
+    # One fingerprint per level, and it must be valid.
     with pytest.raises(InvalidOfferError):
         check_offer(
             sdp(
@@ -2203,6 +2200,50 @@ def test_a_browser_answer_with_a_broken_structure_is_502_and_hung_up(
     assert call(client, start(client), BROWSER_OFFER).status_code == 502
     assert sent[-1].url.path.endswith("/realtime/calls/rtc_8/hangup")
     assert len(repo.voice_calls) == 1  # the call existed: its slot stays used
+
+
+def opus_only_on(payload_type: int) -> str:
+    """The browser's offer with Opus alone, on `payload_type`."""
+    others = "|".join(["63", "9", "0", "8", "13", "110", "126"])
+    offer = re.sub(rf"a=(rtpmap|fmtp|rtcp-fb):({others}) [^\r]*\r\n", "", BROWSER_OFFER)
+    offer = offer.replace(
+        "m=audio 9 UDP/TLS/RTP/SAVPF 111 63 9 0 8 13 110 126",
+        f"m=audio 9 UDP/TLS/RTP/SAVPF {payload_type}",
+    )
+    return offer.replace(":111 ", f":{payload_type} ")
+
+
+@pytest.mark.parametrize("payload_type", [111, 96, 20, 35])
+def test_opus_on_a_dynamic_or_unassigned_payload_type_is_accepted(payload_type: int) -> None:
+    check_offer(opus_only_on(payload_type))
+
+
+@pytest.mark.parametrize(
+    "payload_type",
+    [10, 11, 14, 5, 15, 1, 19, 26, 34],
+    ids=[
+        "L16 stereo",
+        "L16 mono",
+        "MPA",
+        "DVI4",
+        "G728",
+        "reserved 1",
+        "reserved 19",
+        "JPEG",
+        "H263",
+    ],
+)
+def test_opus_on_a_static_payload_type_is_400_before_reserving_or_calling_openai(
+    repo: FakeRepository, payload_type: int
+) -> None:
+    """RFC 3551 gives each static type its own codec (or none, for a reserved or
+    video one): Opus there isn't Opus, so it can't be the call's speech codec."""
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
+    response = call(client, start(client), opus_only_on(payload_type))
+    assert response.status_code == 400
+    assert sent == []
+    assert repo.voice_calls == {}
 
 
 @pytest.mark.parametrize(

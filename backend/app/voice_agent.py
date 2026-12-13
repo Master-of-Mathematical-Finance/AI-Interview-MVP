@@ -285,15 +285,29 @@ _FORBIDDEN = re.compile(r"[\x00-\x08\x0b-\x0c\x0e-\x1f\x7f\x85\u2028\u2029]|\r(?
 # RTP payload types below 35 are static or reserved: a description may use one
 # without an a=rtpmap (RFC 3551). Every other type means only what its a=rtpmap says.
 _STATIC_TYPES = 35
+# RFC 3551's static audio payload types (§6, Table 4), each with its one codec.
 _STATIC_CODECS = {
     0: "pcmu/8000/1",
     3: "gsm/8000/1",
     4: "g723/8000/1",
+    5: "dvi4/8000/1",
+    6: "dvi4/16000/1",
+    7: "lpc/8000/1",
     8: "pcma/8000/1",
     9: "g722/8000/1",
+    10: "l16/44100/2",
+    11: "l16/44100/1",
+    12: "qcelp/8000/1",
     13: "cn/8000/1",
+    14: "mpa/90000/1",
+    15: "g728/8000/1",
+    16: "dvi4/11025/1",
+    17: "dvi4/22050/1",
     18: "g729/8000/1",
 }
+# Static types that are no audio codec: reserved (1, 2, 19) or video (RFC 3551
+# §6, Table 5). None can be mapped to an audio codec.
+_NOT_AUDIO_TYPES = frozenset({1, 2, 19, 25, 26, 28, 31, 32, 33, 34})
 _ICE_UFRAG = re.compile(r"[A-Za-z0-9+/]{4,256}")
 _ICE_PWD = re.compile(r"[A-Za-z0-9+/]{22,256}")
 _FINGERPRINT = re.compile(r"(?P<hash>[A-Za-z0-9-]+) (?P<bytes>[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2})*)")
@@ -714,8 +728,11 @@ def _codecs(section: list[str], formats: tuple[str, ...]) -> tuple[tuple[str, st
             _SPEECH_CODECS.get(name, codec) == codec,
             "A speech codec has the wrong clock rate or channels",
         )
-        # A static payload type can only be mapped to its own codec (RFC 3551).
-        static = _STATIC_CODECS.get(int(match["type"]))
+        # A static payload type can only be mapped to its own codec (RFC 3551),
+        # and a reserved or video one to none.
+        number = int(match["type"])
+        _require(number not in _NOT_AUDIO_TYPES, "A static payload type isn't an audio codec")
+        static = _STATIC_CODECS.get(number)
         _require(static is None or static == codec, "A static payload type has another codec")
         _require(mapped.setdefault(match["type"], codec) == codec, "A payload type has two codecs")
     codecs = []
@@ -817,8 +834,8 @@ def _check_section(session: list[str], section: list[str]) -> MediaSection:
     _require(own or ufrag is not None, "Bad a=ice-ufrag")
     pwd = _attribute("ice-pwd", section, session, valid=lambda v: _matches(_ICE_PWD, v))
     _require(own or pwd is not None, "Bad a=ice-pwd")
-    # A description may list several fingerprints (one per hash, RFC 8122). Those
-    # at the first scope that has any apply; every one, in either scope, must be valid.
+    # A fingerprint in the media section overrides the session's; every one, in
+    # either scope, must be valid.
     media_prints = _attributes("fingerprint", section)
     session_prints = _attributes("fingerprint", session)
     _require(
@@ -826,10 +843,10 @@ def _check_section(session: list[str], section: list[str]) -> MediaSection:
         and all(_valid_fingerprint(f) for f in media_prints + session_prints),
         "Bad a=fingerprint",
     )
-    # One fingerprint per hash in each scope (RFC 8122 §5): two for one hash conflict.
+    # One fingerprint per scope: RFC 8122 allows one per hash, but Chromium
+    # refuses a second at the same level, whatever its hash.
     for prints in (media_prints, session_prints):
-        hashes = [f.split(" ", 1)[0].lower() for f in prints]
-        _require(len(set(hashes)) == len(hashes), "Two a=fingerprint lines use one hash")
+        _require(len(prints) <= 1, "Two a=fingerprint lines at one level")
     setup = _attribute("setup", section, session, valid=lambda v: v in _SETUP_ROLES)
     _require(own or setup is not None, "Missing or bad a=setup (the DTLS role)")
     # Candidates are optional (an offer made before ICE gathering has none), but
