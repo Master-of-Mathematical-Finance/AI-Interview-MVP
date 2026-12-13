@@ -24,6 +24,10 @@ import {
 } from "./voice-agent";
 
 /** Which model response asked for a tool (from `responseStarted`). */
+
+/** Marks the replies the app asks for (`response.create`): the server echoes it on `response.created`. */
+const APP_RESPONSE_KEY = "requested_by";
+const APP_RESPONSE = { metadata: { [APP_RESPONSE_KEY]: "interview_app" } };
 export interface ToolCall {
   responseId?: string;
 }
@@ -67,7 +71,7 @@ export interface VoiceEvents {
   /** A turn's words so far, as they are transcribed, before the line completes. */
   candidateDraft(itemId: string, text: string): void;
   /** The model began a response; tool calls name the response they came from. */
-  responseStarted(responseId: string): void;
+  responseStarted(responseId: string, requested?: boolean): void;
   /** A response added a message (a spoken line) to the conversation. */
   responseItem(responseId: string, itemId: string): void;
   /** A response's audio played to the end in the browser (`output_audio_buffer.stopped`). */
@@ -270,8 +274,8 @@ function openSession(
   let owed = false;
   const requestReply = () => {
     owed = false;
-    if (session.transport.requestResponse) session.transport.requestResponse();
-    else session.transport.sendEvent({ type: "response.create" });
+    if (session.transport.requestResponse) session.transport.requestResponse(APP_RESPONSE);
+    else session.transport.sendEvent({ type: "response.create", response: APP_RESPONSE });
   };
   session.on("error", (e) => {
     const error = voiceError(e);
@@ -304,8 +308,11 @@ function openSession(
       if (owed) requestReply();
     } else if (event.type === "response.created") {
       responding = true;
-      const responseId = (event as { response?: { id?: string } }).response?.id;
-      if (responseId) events.responseStarted?.(responseId);
+      const response = (event as { response?: { id?: string; metadata?: Record<string, unknown> | null } }).response;
+      // The app asked for it (an app message or a typed answer), or the server
+      // began it on its own, in reply to the candidate's speech.
+      const requested = response?.metadata?.[APP_RESPONSE_KEY] === APP_RESPONSE.metadata[APP_RESPONSE_KEY];
+      if (response?.id) events.responseStarted?.(response.id, requested);
     } else if (event.type === "response.output_item.added") {
       const { response_id: responseId, item } = event as { response_id?: string; item?: { id?: string; type?: string } };
       if (responseId && item?.id && item.type === "message") events.responseItem?.(responseId, item.id);

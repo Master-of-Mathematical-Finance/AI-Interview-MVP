@@ -415,7 +415,16 @@ export class TranscriptLog {
   drop(itemId: string) {
     this.failed.add(itemId);
     const line = this.lines.get(itemId);
-    if (line) this.lines.set(itemId, { ...line, pending: false, text: line.text || line.interim, interim: "" });
+    // An unplaced turn with nothing heard has nothing to place: it holds no save back.
+    const text = line ? line.text || line.interim : "";
+    if (line)
+      this.lines.set(itemId, {
+        ...line,
+        pending: false,
+        text,
+        interim: "",
+        ...(!text && line.choices ? { choices: [] } : {}),
+      });
     this.notify();
   }
 

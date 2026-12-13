@@ -815,12 +815,14 @@ export function VoiceCallScreen({
         log.interim(id, text, callRef.current.current);
         rerender();
       },
-      responseStarted(id) {
+      responseStarted(id, requested) {
         // A reply to a turn begun on an earlier visit answers that visit: its
         // tool calls are stale, whatever the server has heard since. Which visit
-        // that is may wait for the candidate to place the turn.
-        const turns = endedTurns.current;
-        endedTurns.current = [];
+        // that is may wait for the candidate to place the turn. A reply the app
+        // asked for (to a jump, a skip, a typed answer) answers the app, not the
+        // speech: the turns stay for the server's own reply to them.
+        const turns = requested ? [] : endedTurns.current;
+        if (!requested) endedTurns.current = [];
         unsettled.current.set(id, {
           turns,
           serverMoves: serverMoves.current,
@@ -923,7 +925,7 @@ export function VoiceCallScreen({
       answerApplied: (at) => events().answerApplied?.(at),
       transcriptFailed: (id) => events().transcriptFailed?.(id),
       candidateDraft: (id, t) => events().candidateDraft?.(id, t),
-      responseStarted: (id) => events().responseStarted?.(id),
+      responseStarted: (id, requested) => events().responseStarted?.(id, requested),
       responseAudioDone: (id) => events().responseAudioDone?.(id),
       responseItem: (r, i) => events().responseItem?.(r, i),
       disconnected: () => events().disconnected?.(),
@@ -985,6 +987,8 @@ export function VoiceCallScreen({
       clearTimeout(deadline);
       clearInterval(tick);
       document.body.classList.remove("in-call");
+      // Shown again, the call waits for its new connection: no control acts until it is up.
+      setPhase((p) => (p === "live" ? "connecting" : p));
       const departing = voiceRef.current;
       // Its replies' lines are filed; tool calls waiting on them are refused.
       forgetResponsesRef.current();
@@ -1034,8 +1038,8 @@ export function VoiceCallScreen({
   };
 
   const toggleMute = () => {
-    if (!voiceSession) return;
-    voiceSession.mute(!muted);
+    // Between connections too: the next one starts muted (or not) as set.
+    voiceRef.current?.mute(!muted);
     mutedRef.current = !muted;
     setMuted(!muted);
   };

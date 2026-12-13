@@ -206,9 +206,14 @@ export class FakeVoice {
     return { responseId };
   }
 
-  /** The model starts a response (tool calls name it). */
+  /** The model starts a response on its own, in reply to speech (tool calls name it). */
   responds(responseId: string) {
-    this.events.responseStarted?.(responseId);
+    this.events.responseStarted?.(responseId, false);
+  }
+
+  /** The model starts a response the app asked for (an app message or a typed answer). */
+  respondsToApp(responseId: string) {
+    this.events.responseStarted?.(responseId, true);
   }
 
   /** The candidate says a whole line. */

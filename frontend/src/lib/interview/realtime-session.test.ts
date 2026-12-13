@@ -24,6 +24,7 @@ const sdk = vi.hoisted(() => ({
     mute: ReturnType<typeof vi.fn>;
     close: ReturnType<typeof vi.fn>;
     requested: number;
+    requests: unknown[];
   }[],
 }));
 
@@ -39,6 +40,7 @@ vi.mock("@openai/agents/realtime", () => {
     transportListeners: Record<string, Listener> = {};
     sent: unknown[] = [];
     requested = 0;
+    requests: unknown[] = [];
     connect = vi.fn(async () => {});
     sendMessage = vi.fn();
     interrupt = vi.fn();
@@ -46,7 +48,10 @@ vi.mock("@openai/agents/realtime", () => {
     close = vi.fn();
     transport = {
       sendEvent: (e: unknown) => this.sent.push(e),
-      requestResponse: () => this.requested++,
+      requestResponse: (response?: unknown) => {
+        this.requested++;
+        this.requests.push(response);
+      },
       on: (name: string, fn: Listener) => (this.transportListeners[name] = fn),
     };
     constructor(
@@ -154,6 +159,11 @@ describe("realtimeVoiceSession", () => {
     const ids = (session.sent as { item: { id: string } }[]).map((e) => e.item.id);
     expect(ids.every((id) => id.length <= 32)).toBe(true);
     expect(session.requested).toBe(2);
+    // Each reply the app asks for is marked, so the server's echo tells it apart from a reply to speech.
+    expect(session.requests).toEqual([
+      { metadata: { requested_by: "interview_app" } },
+      { metadata: { requested_by: "interview_app" } },
+    ]);
   });
 
   it("asks for an app message's reply once the reply under way is done", () => {
@@ -328,7 +338,12 @@ describe("realtimeVoiceSession", () => {
     expect(events.history).toHaveBeenLastCalledWith(history);
 
     session.listeners.transport_event({ type: "response.created", response: { id: "resp_1" } });
-    expect(events.responseStarted).toHaveBeenCalledWith("resp_1");
+    expect(events.responseStarted).toHaveBeenLastCalledWith("resp_1", false); // the server's own, to speech
+    session.listeners.transport_event({
+      type: "response.created",
+      response: { id: "resp_2", metadata: { requested_by: "interview_app" } },
+    });
+    expect(events.responseStarted).toHaveBeenLastCalledWith("resp_2", true); // one the app asked for
 
     session.listeners.error({ type: "error", error: new Error("boom") });
     expect(events.error).toHaveBeenLastCalledWith({ message: "boom", fatal: true });

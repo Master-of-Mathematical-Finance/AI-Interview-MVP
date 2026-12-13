@@ -768,6 +768,27 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     expect(progress()).toHaveTextContent("Question 2 of 3");
   });
 
+  it("shown again, the call's controls wait for the new connection", async () => {
+    const { voice, hide, show } = await connected();
+    let up!: () => void;
+    voice.connectWaitsFor = new Promise<void>((resolve) => (up = resolve));
+    hide();
+    show(); // a new connection, still being negotiated
+    await waitFor(() => expect(voice.session.connect).toHaveBeenCalledTimes(2));
+    expect(screen.getByText(/Connecting to your interviewer/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Skip/ })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Ask again/ })).toBeDisabled();
+    const says = voice.session.say.mock.calls.length;
+    await userEvent.click(within(rail()).getAllByRole("button")[1]); // a jump: nothing to tell it to yet
+    expect(progress()).toHaveTextContent("Question 1 of 3");
+    expect(voice.session.say).toHaveBeenCalledTimes(says);
+
+    await act(async () => up());
+    await waitFor(() => expect(screen.getByRole("button", { name: /Skip/ })).toBeEnabled());
+    await userEvent.click(within(rail()).getAllByRole("button")[1]);
+    expect(progress()).toHaveTextContent("Question 2 of 3");
+  });
+
   it("after a drop, a save that keeps failing holds scoring until a retry saves everything", async () => {
     let online = false;
     const api = fakeInterviewApi();
@@ -1552,6 +1573,33 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     expect(screen.queryByText("Wrapping up…")).not.toBeInTheDocument();
   });
 
+  it("a reply the app asked for after a jump doesn't take the speech before it: the server's reply to that speech is stale", async () => {
+    const { api, voice } = await connected();
+    act(() => voice.candidateSays("My answer to one.")); // ended on question 1; its reply not begun yet
+    await userEvent.click(within(rail()).getAllByRole("button")[1]); // jump to question 2
+    act(() => voice.respondsToApp("resp_jump")); // the reply the jump message asked for
+    act(() => voice.agentSays("Let's look at question two.", "resp_jump"));
+    act(() => voice.responds("resp_old")); // the server's own reply to the speech on question 1
+    act(() => voice.agentSays("Good, that's right for one.", "resp_old"));
+
+    let result = "";
+    await act(async () => {
+      result = await voice.handlers.nextQuestion("answered", { responseId: "resp_old" });
+    });
+    expect(result).toBe(toolResults.stale(1, CALL_QUESTIONS[1], 3));
+    expect(progress()).toHaveTextContent("Question 2 of 3");
+    // The jump's own reply is the screen's: its tool acts.
+    await act(async () => {
+      result = await voice.handlers.nextQuestion("skipped", { responseId: "resp_jump" });
+    });
+    expect(progress()).toHaveTextContent("Question 3 of 3");
+    await waitFor(async () => {
+      const saved = await api.turns("s1");
+      expect(saved.find((t) => t.content === "Good, that's right for one.")?.question_id).toBe("q1");
+      expect(saved.find((t) => t.content === "Let's look at question two.")?.question_id).toBe("q2");
+    });
+  });
+
   it("Ask again makes the interrupted reply's tool calls stale", async () => {
     const { voice } = await connected();
     act(() => voice.responds("resp_cut"));
@@ -1908,6 +1956,29 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
       }
     },
   );
+
+  it("a turn near a jump whose transcript failed with nothing heard holds no later answer back", async () => {
+    const clock = stubClock(700); // connecting began at 700, connected at 1000; in fact the audio began at 800
+    try {
+      const { api, voice } = await connectedBetween(clock, 1000);
+      clock.at(5000);
+      await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2 at 5000
+      clock.at(5600);
+      let turn = "";
+      act(() => {
+        turn = voice.candidateStarts(4150); // could be question 1 or 2
+      });
+      act(() => voice.transcriptionFails(turn)); // nothing heard
+      clock.at(6000);
+      act(() => voice.candidateSays("My answer to two."));
+      clock.at(7000);
+      await userEvent.click(within(rail()).getAllByRole("button")[2]); // leaves question 2: it is saved
+      const saved = () => vi.mocked(api.saveTurns).mock.calls.flatMap(([, turns]) => turns.map((t) => t.content));
+      await waitFor(() => expect(saved()).toContain("My answer to two."));
+    } finally {
+      clock.restore();
+    }
+  });
 
   it("speech reported without a place in the audio after a jump is the candidate's to place, and saved where they say", async () => {
     const clock = stubClock(1000);
