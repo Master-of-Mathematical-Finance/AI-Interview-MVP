@@ -537,12 +537,14 @@ def _unsigned(value: str, bits: int) -> bool:
 
 
 def _unspecified(address: str) -> bool:
-    """`0.0.0.0` or `::`: fine as a placeholder (`c=`, `raddr`), never as a
-    candidate's own address, which the peer must be able to send to."""
+    """`0.0.0.0`, `::` or the limited broadcast `255.255.255.255`: fine as a
+    placeholder (`c=`, `raddr`), never as a candidate's own address, which the
+    peer must be able to send to (and can't, to an unspecified or broadcast one)."""
     try:
-        return ipaddress.ip_address(address).is_unspecified
+        ip = ipaddress.ip_address(address)
     except ValueError:
         return False
+    return ip.is_unspecified or ip == ipaddress.IPv4Address("255.255.255.255")
 
 
 def _valid_candidate_port(transport: str, port: str, extensions: dict[str, str]) -> bool:
@@ -675,6 +677,12 @@ def _check_section(session: list[str], section: list[str]) -> MediaSection:
             _matches(_PORT, sctp_port) and 0 < int(sctp_port or 0) <= 65535,
             "The data channel has no SCTP port",
         )
+    # Header extensions are declared at one level only (RFC 8285 §5): Chromium
+    # refuses a description that maps them at both.
+    _require(
+        not (_attributes("extmap", session) and _attributes("extmap", section)),
+        "a=extmap is declared at both session and media level",
+    )
     # Header extension ids set at the session level apply here too: one URI per id.
     session_extensions = _check_attributes(session)
     extensions = _check_attributes(section, formats)
@@ -976,6 +984,11 @@ class VoiceAgentClient:
                             logger.warning(
                                 "OpenAI realtime call failed with status %s", response.status_code
                             )
+                            # A failure that may have opened the call: if OpenAI
+                            # named it, end it (the slot stays used either way).
+                            if not _surely_refused(response.status_code):
+                                location = response.headers.get("location")
+                                await self._hang_up_at(client, location)
                             raise VoiceAgentError(
                                 f"OpenAI returned {response.status_code}",
                                 call_may_exist=not _surely_refused(response.status_code),

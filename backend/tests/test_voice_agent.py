@@ -429,6 +429,41 @@ def test_an_openai_failure_is_502_without_leaking_the_key(repo: FakeRepository, 
     assert API_KEY not in response.text
 
 
+@pytest.mark.parametrize("status", [500, 503])
+def test_a_server_error_naming_a_call_hangs_it_up_and_keeps_the_slot(
+    repo: FakeRepository, status: int
+) -> None:
+    """A 5xx may come after OpenAI opened the call: if it names one, end it."""
+    sent: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/hangup"):
+            return httpx.Response(200)
+        return httpx.Response(
+            status, text="upstream", headers={"Location": "/v1/realtime/calls/rtc_13"}
+        )
+
+    client = make_client(repo, recording(sent, handler))
+    assert call(client, start(client)).status_code == 502
+    assert [r.url.path for r in sent] == [
+        "/v1/realtime/calls",
+        "/v1/realtime/calls/rtc_13/hangup",
+    ]
+    assert len(repo.voice_calls) == 1
+
+
+def test_a_refusal_naming_a_call_is_not_hung_up(repo: FakeRepository) -> None:
+    """A 4xx means OpenAI opened nothing: no hangup, whatever it names."""
+    sent: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, text="bad", headers={"Location": "/v1/realtime/calls/rtc_13"})
+
+    client = make_client(repo, recording(sent, handler))
+    assert call(client, start(client)).status_code == 502
+    assert [r.url.path for r in sent] == ["/v1/realtime/calls"]
+
+
 @pytest.mark.parametrize(
     "answer",
     [
@@ -1353,6 +1388,12 @@ BROKEN_ATTRIBUTES = {
         r"a=extmap-allow-mixed\r\n",
         "a=extmap-allow-mixed\r\na=extmap:1 urn:ietf:params:rtp-hdrext:toffset\r\n",
     ),
+    # Chromium takes header extensions from one level only: both is refused,
+    # even when the two levels agree.
+    "extmap at session and media level, agreeing": (
+        r"(?s)a=extmap-allow-mixed\r\n(?=.*?(a=extmap:1 \S+\r\n))",
+        r"a=extmap-allow-mixed\r\n\1",
+    ),
     "ssrc past 32 bits": (r"a=ssrc:[0-9]+ cname", "a=ssrc:4294967296 cname"),
     "ssrc without an attribute": (r"a=ssrc:([0-9]+) cname:\S+", r"a=ssrc:\1"),
     "msid with three ids": (r"a=msid:- ", "a=msid:- a "),
@@ -1429,6 +1470,7 @@ def test_an_answer_with_a_broken_browser_attribute_is_502_and_hung_up(
 BAD_CANDIDATES = {
     "unspecified IPv4 address": "1 1 udp 2130706431 0.0.0.0 3478 typ host",
     "unspecified IPv6 address": "1 1 udp 2130706431 :: 3478 typ host",
+    "limited broadcast address": "1 1 udp 2130706431 255.255.255.255 3478 typ host",
     "generation that isn't a number": f"{SERVER_CANDIDATE} generation bogus",
     "generation past 32 bits": f"{SERVER_CANDIDATE} generation 4294967296",
     "network-id past 16 bits": f"{SERVER_CANDIDATE} network-id 65536",
@@ -1519,6 +1561,21 @@ def test_an_unbundled_offer_with_a_section_missing_its_mid_is_400_without_callin
     assert call(client, start(client), offer).status_code == 400
     assert sent == []
     assert repo.voice_calls == {}  # no reservation used
+
+
+def test_header_extensions_declared_only_at_session_level_are_allowed() -> None:
+    media_level = re.findall(r"a=extmap:\d+ \S+\r\n", BROWSER_OFFER)
+    assert media_level
+    offer = BROWSER_OFFER
+    for line in media_level:
+        offer = offer.replace(line, "")
+    check_offer(
+        offer.replace(
+            "a=extmap-allow-mixed\r\n",
+            "a=extmap-allow-mixed\r\n" + "".join(dict.fromkeys(media_level)),
+            1,
+        )
+    )
 
 
 def test_attributes_a_browser_ignores_are_allowed() -> None:
