@@ -917,6 +917,38 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     );
   });
 
+  it("after a drop, the question list waits while a submitted answer waits for the voice call's saves", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const api = fakeInterviewApi();
+    const save = api.saveTurns;
+    let n = 0;
+    api.saveTurns = vi.fn(async (id: string, turns: TurnIn[], options?: SaveOptions) => {
+      if (++n === 1) await gate; // the voice call's save is held
+      return save(id, turns, options);
+    });
+    const { voice } = await connected({ api });
+    act(() => voice.candidateSays("Half an answer."));
+    act(() => voice.events.disconnected?.());
+    await screen.findByText(/Switched to read-aloud mode/);
+
+    const box = screen.getByRole("textbox", { name: "Your answer" });
+    await userEvent.clear(box);
+    await userEvent.type(box, "My answer to one.");
+    await userEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
+    // A jump while it waits doesn't move the screen out from under the submission.
+    const third = within(rail()).getAllByRole("button")[2];
+    expect(third).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(third);
+    expect(progress()).toHaveTextContent("Question 1 of 3");
+
+    act(() => release());
+    await waitFor(() => expect(progress()).toHaveTextContent("Question 2 of 3")); // the submission moves on
+    expect(screen.getByRole("textbox", { name: "Your answer" })).toHaveValue("");
+    expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "My answer to one." });
+    expect(within(rail()).getAllByRole("button")[2]).not.toHaveAttribute("aria-disabled");
+  });
+
   it("an answer transcribed after the candidate jumped away still reaches scoring after a drop", async () => {
     const { api, voice } = await connected();
     let id = "";
@@ -1955,30 +1987,34 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     }
   });
 
-  it("once calibrated, files a turn by the microphone's own onset on either side of a jump", async () => {
+  it("once calibrated, a turn whose span crosses a jump is the candidate's to place, even with an onset in it", async () => {
     const clock = stubClock(1000); // the estimate: the audio began at 1000; in fact it began at 900
     try {
       const { api, voice } = await connected();
       calibrate(voice, clock);
-      act(() => voice.speechOnset(4950)); // heard 50 ms before a jump
+      act(() => voice.speechOnset(4950)); // heard 50 ms before a jump: its own start, or a cough
       clock.at(5000);
       await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2 at 5000
       clock.at(5600);
       let before = "";
       act(() => {
-        before = voice.candidateStarts(4050); // began at 4950; its span (4890-5010) crosses the jump
+        before = voice.candidateStarts(4050); // began at 4950; its span crosses the jump
       });
       act(() => voice.transcribed(before, "Just before."));
+      expect(within(placeChooser()).getAllByRole("button").map((b) => b.textContent)).toEqual(
+        expect.arrayContaining(["Question 1", "Question 2"]),
+      );
+      await userEvent.click(within(placeChooser()).getByRole("button", { name: "Question 1" }));
 
       clock.at(9000);
       await userEvent.click(within(rail()).getAllByRole("button")[2]); // question 3 at 9000
-      act(() => voice.speechOnset(9075)); // heard 75 ms after it: it can only have begun after
       clock.at(9600);
       let after = "";
       act(() => {
-        after = voice.candidateStarts(8120); // estimated 9020; its span (8960-9080) crosses the jump
+        after = voice.candidateStarts(8300); // began at 9200: its span lies after the jump
       });
       act(() => voice.transcribed(after, "Just after."));
+      expect(screen.queryByRole("group", { name: "Which question was this answer for?" })).not.toBeInTheDocument();
       await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
       await waitFor(() => expect(api.complete).toHaveBeenCalled());
       expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "One. Two. Three. Just before.", q5: "Just after." });
@@ -2160,6 +2196,24 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     const questionOf = (text: string) => saved.find((t) => t.content === text)?.question_id;
     expect(questionOf("Good, so the expectation is three point five.")).toBe("q1");
     expect(questionOf("Question two, then.")).toBe("q2");
+  });
+
+  it("an interviewer line the server named before a jump, but that reached the history after it, stays with the question before", async () => {
+    const { api, voice } = await connected();
+    act(() => voice.responds("resp_q1"));
+    let id = "";
+    act(() => {
+      id = voice.agentLineAnnounced("resp_q1");
+    });
+    await userEvent.click(within(rail()).getAllByRole("button")[1]); // jump to question 2
+    act(() => voice.agentLineShows(id, "Right, and what is the variance?"));
+    act(() => voice.agentStops());
+    act(() => voice.candidateSays("Answer two."));
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+    const saved = await api.turns("s1");
+    expect(saved.find((t) => t.content === "Right, and what is the variance?")?.question_id).toBe("q1");
+    expect(saved.find((t) => t.content === "Answer two.")?.question_id).toBe("q2");
   });
 
   it("a fatal SDK error hands over to the read-aloud call; a harmless one is ignored", async () => {

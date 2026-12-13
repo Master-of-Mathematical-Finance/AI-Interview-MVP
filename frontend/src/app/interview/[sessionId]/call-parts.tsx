@@ -81,6 +81,7 @@ export function QuestionRail({
   label,
   answerText,
   onPick,
+  disabled = false,
 }: {
   questions: BankQuestion[];
   call: CallState;
@@ -89,6 +90,8 @@ export function QuestionRail({
   /** What the candidate has said for a question so far. */
   answerText: (index: number) => string;
   onPick: (index: number) => void;
+  /** While an answer is being saved: the screen can't move until it is in. */
+  disabled?: boolean;
 }) {
   return (
     <aside className="call__rail">
@@ -104,6 +107,9 @@ export function QuestionRail({
           const answer = answerText(i).replace(/\s+/g, " ");
           const snippet = answer.length > 110 ? `${answer.slice(0, 110)}…` : answer;
           const now = i === call.current;
+          const pick = () => {
+            if (!now && !disabled) onPick(i);
+          };
           return (
             <li
               key={q.id}
@@ -111,12 +117,13 @@ export function QuestionRail({
               role="button"
               tabIndex={0}
               aria-current={now}
-              title={now ? "Current question" : "Go to this question"}
-              onClick={() => !now && onPick(i)}
+              aria-disabled={disabled && !now ? true : undefined}
+              title={now ? "Current question" : disabled ? "Saving your answer…" : "Go to this question"}
+              onClick={pick}
               onKeyDown={(e) => {
                 if (e.key !== "Enter" && e.key !== " ") return;
                 e.preventDefault();
-                if (!now) onPick(i);
+                pick();
               }}
             >
               <div className="qlist__top">

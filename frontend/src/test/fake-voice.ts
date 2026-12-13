@@ -100,6 +100,19 @@ export class FakeVoice {
     return itemId;
   }
 
+  /** The server names a response's new line (`response.output_item.added`); the history doesn't have it yet. */
+  agentLineAnnounced(responseId: string): string {
+    const itemId = this.id();
+    this.events.responseItem?.(responseId, itemId);
+    return itemId;
+  }
+
+  /** A line announced earlier shows up in the history, complete. */
+  agentLineShows(itemId: string, text: string) {
+    this.events.agentSpeaking?.(true);
+    this.push({ itemId, type: "message", role: "assistant", status: "completed", content: [{ type: "output_audio", transcript: text }] });
+  }
+
   agentLineDone(itemId: string, text: string) {
     this.update(itemId, (i) => ({ ...i, status: "completed", content: [{ type: "output_audio", transcript: text }] }));
   }

@@ -204,24 +204,19 @@ export interface Placement {
 
 /**
  * Places a turn among visits (`starts`: when each went on screen, in order).
- * A local onset in the turn's span decides: the turn began at the first one
- * (a later one is the same turn going on after a pause, or other speech the
- * server merged into it). With no onset, the turn goes to the visit that holds
- * most of its span, the likeliest place for its start; a span that crosses a
- * move is then ambiguous: nothing heard settles which visit it began in, so
- * the caller asks the candidate (`visits` lists the ones it could be).
+ * A span inside one visit places the turn there; a local onset in it measures
+ * the audio clock (the turn began at the first one: a later one is the same
+ * turn going on after a pause, or other speech the server merged into it).
  *
- * Before the clock is calibrated a span is wide, so an onset in it may not be
- * the turn's own (the meter can miss the turn's start and catch a cough just
- * after a move): then a span that crosses a move is ambiguous whatever onsets
- * it holds. Calibrated, the span is tight and its onset decides.
+ * A span that crosses a move is ambiguous, whatever onsets it holds: the meter
+ * can miss the turn's start and catch a cough, or a later word, on the other
+ * side of the move, so an onset there can't be told from the turn's own. The
+ * turn goes to the visit that holds most of its span, the likeliest place for
+ * its start, and the caller asks the candidate (`visits` lists the ones it
+ * could be). Calibration keeps this rare: it narrows spans to the meter's
+ * resolution, so few cross a move.
  */
-export function placeTurn(
-  onsets: readonly number[],
-  span: Span,
-  starts: readonly number[],
-  { calibrated = true }: { calibrated?: boolean } = {},
-): Placement {
+export function placeTurn(onsets: readonly number[], span: Span, starts: readonly number[]): Placement {
   const visitAt = (t: number) => {
     let k = 0;
     while (k + 1 < starts.length && starts[k + 1] <= t) k++;
@@ -230,15 +225,8 @@ export function placeTurn(
   const first = visitAt(span.from);
   const last = visitAt(span.to);
   const inside = onsets.filter((o) => o >= span.from && o <= span.to).sort((a, b) => a - b);
-  if (inside.length && (calibrated || first === last)) {
-    const onset = inside[0];
-    // The meter hears speech up to its lag plus one reading after it began (and
-    // not before the span starts): if that window holds a move, the onset alone
-    // can't say which side the turn began on, and the candidate does.
-    const from = visitAt(Math.max(span.from, onset - ONSET_UNCERTAINTY_MS));
-    const visit = visitAt(onset);
-    const visits = Array.from({ length: visit - from + 1 }, (_, i) => from + i);
-    return { visit, onset, unique: inside.length === 1, ambiguous: visits.length > 1, visits };
+  if (inside.length && first === last) {
+    return { visit: first, onset: inside[0], unique: inside.length === 1, ambiguous: false, visits: [first] };
   }
   // How much of the span each visit holds; ties go to the earlier visit.
   let visit = first;

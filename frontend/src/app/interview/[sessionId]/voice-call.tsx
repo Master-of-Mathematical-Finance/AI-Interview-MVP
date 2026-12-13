@@ -519,7 +519,6 @@ export function VoiceCallScreen({
       onsets.current,
       clock.span(audioStartMs),
       visits.map((v) => v.at),
-      { calibrated: clock.calibrated },
     );
     if (placed.onset !== undefined) {
       // Each onset places one turn: a later turn can't take one already used.
@@ -681,12 +680,13 @@ export function VoiceCallScreen({
       responseItem(responseId, itemId) {
         const items = responseItems.current.get(responseId) ?? [];
         responseItems.current.set(responseId, [...items, itemId]);
-        // A reply begun before the screen moved belongs to the visit it began in,
-        // however late its line shows up: shown before the next visit's marker.
+        // A reply belongs to the visit it began in, however late its line shows
+        // up in the history (the screen may move first): it is filed there as
+        // soon as its id is known, before the next visit's marker if there is one.
         const k = responseVisits.current.get(responseId);
         const visits = shown.current;
-        if (k !== undefined && k >= 0 && k < visits.length - 1) {
-          log.reserve(itemId, visits[k].question, visits[k + 1].mark, visits[k].attempt, "interviewer");
+        if (k !== undefined && k >= 0 && k < visits.length) {
+          log.reserve(itemId, visits[k].question, visits[k + 1]?.mark, visits[k].attempt, "interviewer");
         }
         checkClosed();
       },

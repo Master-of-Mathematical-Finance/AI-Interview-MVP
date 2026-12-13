@@ -87,7 +87,7 @@ describe("placeTurn", () => {
   const starts = [0, 5000, 9000]; // three visits
 
   it("files the turn by the first onset in its span", () => {
-    expect(placeTurn([3000, 5120, 5080, 6000], { from: 4100, at: 5100, to: 5150 }, starts)).toEqual({
+    expect(placeTurn([3000, 5120, 5080, 6000], { from: 5050, at: 5100, to: 5150 }, starts)).toEqual({
       visit: 1,
       onset: 5080,
       unique: false, // two onsets in the span: not a clean measurement
@@ -96,32 +96,35 @@ describe("placeTurn", () => {
     });
   });
 
-  it("an onset heard just after a move may be speech that began before it: the candidate places the turn", () => {
-    // Speech began at 4995; the meter's reading at 5010 caught it.
+  it("an onset doesn't decide a span that crosses a move: it may not be the turn's own", () => {
+    // Speech began at 4995 and the meter caught it at 5010; or the meter missed
+    // it and caught a cough. Nothing tells the two apart: the candidate places it.
     const placed = placeTurn([5010], { from: 4950, at: 5010, to: 5070 }, starts);
-    expect(placed).toEqual({ visit: 1, onset: 5010, unique: true, ambiguous: true, visits: [0, 1] });
-    // 70 ms or more after the move, it can only have begun after it.
-    expect(placeTurn([5070], { from: 5010, at: 5070, to: 5130 }, starts)).toMatchObject({ visit: 1, ambiguous: false });
-    // The window doesn't reach back before the span: there the turn can't have begun.
-    expect(placeTurn([5010], { from: 5005, at: 5010, to: 5070 }, starts)).toMatchObject({ visit: 1, ambiguous: false });
-  });
-
-  it("files by the onset when the estimate alone would cross a move", () => {
-    const placed = placeTurn([4950], { from: 4050, at: 5050, to: 5100 }, starts);
-    expect(placed).toEqual({ visit: 0, onset: 4950, unique: true, ambiguous: false, visits: [0] });
-  });
-
-  it("before calibration, an onset doesn't decide a span that crosses a move", () => {
-    const cough = placeTurn([5140], { from: 4150, at: 5150, to: 5200 }, starts, { calibrated: false });
-    expect(cough).toEqual({ visit: 0, onset: undefined, unique: false, ambiguous: true, visits: [0, 1] });
-    // Inside one visit, it still places (and measures) the turn.
-    const clean = placeTurn([6000], { from: 5600, at: 6100, to: 6150 }, starts, { calibrated: false });
+    expect(placed).toEqual({ visit: 1, onset: undefined, unique: false, ambiguous: true, visits: [0, 1] });
+    const before = placeTurn([4950], { from: 4050, at: 5050, to: 5100 }, starts);
+    expect(before).toEqual({ visit: 0, onset: undefined, unique: false, ambiguous: true, visits: [0, 1] });
+    const both = placeTurn([5020, 4980], { from: 4950, at: 5015, to: 5075 }, starts);
+    expect(both).toMatchObject({ onset: undefined, ambiguous: true, visits: [0, 1] });
+    // Inside one visit, it places (and measures) the turn.
+    const clean = placeTurn([6000], { from: 5600, at: 6100, to: 6150 }, starts);
     expect(clean).toEqual({ visit: 1, onset: 6000, unique: true, ambiguous: false, visits: [1] });
   });
 
-  it("with onsets on both sides of a move, the turn began at the first", () => {
-    const placed = placeTurn([5020, 4980], { from: 4950, at: 5015, to: 5075 }, starts);
-    expect(placed).toEqual({ visit: 0, onset: 4980, unique: false, ambiguous: false, visits: [0] });
+  it("once calibrated, speech the meter missed just before a jump, with a cough just after it, is the candidate's to place", () => {
+    // The audio began at 800, and the meter heard each calibrating turn on time.
+    const clock = new AudioClock(1000);
+    clock.report(1300, 400);
+    clock.learn(1600, 800);
+    clock.learn(2600, 1800);
+    clock.learn(3600, 2800);
+    expect(clock.calibrated).toBe(true);
+    // The candidate began at 4990 (the server reports it 60 ms late, at 4250 ms
+    // of audio), the jump came at 5000, and the meter caught only a cough at 5080.
+    const span = clock.span(4250);
+    expect(span.from).toBeLessThanOrEqual(4990);
+    expect(span.to).toBeGreaterThanOrEqual(5080);
+    const placed = placeTurn([5080], span, starts);
+    expect(placed).toMatchObject({ onset: undefined, ambiguous: true, visits: [0, 1] });
   });
 
   it("with no onset, a span that crosses a move is ambiguous between the visits it touches", () => {

@@ -353,6 +353,7 @@ export function CallScreen({
         elapsed={elapsed}
         label={label}
         answerText={(i) => call.answers[i]?.text ?? ""}
+        disabled={saving}
         onPick={(i) => {
           // What was typed here and not sent waits for the candidate's return.
           if (typed && typedText.trim()) draftsRef.current[call.current] = typedText;

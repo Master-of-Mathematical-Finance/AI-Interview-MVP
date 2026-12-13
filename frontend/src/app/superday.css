@@ -2014,6 +2014,7 @@ a.card:hover, .qcard:hover, .emp-chip:hover, .firm-card:hover {
 .qlist__item { padding: 10px 10px 11px; border-radius: 12px; transition: background .2s; }
 .qlist__item.is-now { background: var(--surface); box-shadow: var(--shadow-sm), 0 0 0 1px var(--line); }
 .call .qlist__item { cursor: pointer; }
+.call .qlist__item[aria-disabled="true"] { cursor: progress; }
 .call .qlist__item:not(.is-now):hover { background: color-mix(in srgb, var(--ink) 5%, transparent); }
 .call .qlist__item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .qlist__item.is-pending .qlist__q { color: var(--ink-3); }
