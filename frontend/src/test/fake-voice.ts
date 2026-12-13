@@ -1,7 +1,7 @@
 import { vi } from "vitest";
 
 import type { VoiceAgentSetup } from "@/lib/interview/api";
-import type { VoiceEvents, VoiceHandlers, VoiceSession, VoiceSessionFactory } from "@/lib/interview/realtime-session";
+import type { ToolCall, VoiceEvents, VoiceHandlers, VoiceSession, VoiceSessionFactory } from "@/lib/interview/realtime-session";
 import type { HistoryItem } from "@/lib/interview/voice-agent";
 
 /**
@@ -56,7 +56,11 @@ export class FakeVoice {
 
   factory: VoiceSessionFactory = (setup, handlers, events) => {
     this.setup = setup;
-    this.handlers = handlers;
+    // A tool call always comes from a response: one a test doesn't name is a fresh one.
+    this.handlers = {
+      nextQuestion: (reason, call) => handlers.nextQuestion(reason, call ?? this.freshResponse()),
+      endInterview: (call) => handlers.endInterview(call ?? this.freshResponse()),
+    };
     this.events = events;
     return this.session;
   };
@@ -193,6 +197,13 @@ export class FakeVoice {
   /** Part of a turn's transcript arrives (the SDK passes the text so far). */
   heard(id: string, textSoFar: string) {
     this.events.candidateDraft?.(id, textSoFar);
+  }
+
+  /** A response the model starts now, for a tool call a test makes without naming one. */
+  private freshResponse(): ToolCall {
+    const responseId = `tool_response_${(this.n += 1)}`;
+    this.responds(responseId);
+    return { responseId };
   }
 
   /** The model starts a response (tool calls name it). */

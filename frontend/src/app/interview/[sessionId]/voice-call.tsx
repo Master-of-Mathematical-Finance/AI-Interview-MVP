@@ -46,6 +46,24 @@ interface Visit {
   moves: number;
 }
 
+/** A candidate turn and the visits (indices into the shown visits) it may have begun in: one, once placed. */
+interface TurnOrigin {
+  itemId: string;
+  visits: number[];
+}
+
+/** A response whose visit waits on turns the candidate hasn't placed yet. */
+interface UnsettledResponse {
+  /** The turns it replies to. */
+  turns: TurnOrigin[];
+  /** The moves the server knew of when it began. */
+  serverMoves: number;
+  /** The latest visit when it began. */
+  latest: number;
+  /** Tool calls waiting for it to settle. */
+  waiting: (() => void)[];
+}
+
 /** How long to wait for the goodbye before ending anyway. */
 const CLOSING_TIMEOUT_MS = 15_000;
 /** How long the microphone prompt and the connection may take before falling back. */
@@ -243,15 +261,22 @@ export function VoiceCallScreen({
   const unsent = useRef<{ turns: TurnIn[]; batchId: string } | null>(null);
   // The spoken lines each reply added (by response id), so the goodbye is known by its own words.
   const responseItems = useRef(new Map<string, string[]>());
-  // The visit (an index into `shown`) of the candidate turn under way, the
-  // earliest it could be; and the earliest visit of the turns that ended since
-  // the last reply began. The server replies to a turn once it ends: a reply to
-  // speech begun on an earlier visit answers that visit, not the one on screen.
-  const turnVisit = useRef<number | null>(null);
-  const endedTurnVisit = useRef<number | null>(null);
+  // The candidate turn under way, with the visits (indices into `shown`) it may
+  // have begun in; and the turns that ended since the last reply began. The
+  // server replies to a turn once it ends: a reply to speech begun on an earlier
+  // visit answers that visit, not the one on screen.
+  const turnOrigin = useRef<TurnOrigin | null>(null);
+  const endedTurns = useRef<TurnOrigin[]>([]);
+  // The visit the candidate placed an ambiguous turn in (null: left out).
+  const placements = useRef(new Map<string, number | null>());
   // Each response's visit (an index into `shown`): the latest one the server knew
   // of when the response began.
   const responseVisits = useRef(new Map<string, number>());
+  // Responses to a turn the candidate hasn't placed yet: until they do, nothing
+  // says which visit the reply answers, so its lines are held and its tool calls wait.
+  const unsettled = useRef(new Map<string, UnsettledResponse>());
+  // The visits each ambiguous turn may have begun in, in the order the candidate is offered them.
+  const unplacedVisits = useRef(new Map<string, number[]>());
 
   const setCallState = (next: CallState) => {
     callRef.current = next;
@@ -320,6 +345,7 @@ export function VoiceCallScreen({
 
   /** A connection closed mid-call: keep what was heard of its turns, and save it where it belongs. */
   const connectionClosedRef = useRef(() => {});
+  const forgetResponsesRef = useRef(() => {});
   useEffect(() => {
     connectionClosedRef.current = () => {
       log.connectionClosed();
@@ -530,7 +556,7 @@ export function VoiceCallScreen({
    */
   const reserveTurn = (itemId: string, audioStartMs?: number) => {
     const visits = shown.current;
-    turnVisit.current = visits.length ? visits.length - 1 : null;
+    turnOrigin.current = visits.length ? { itemId, visits: [visits.length - 1] } : null;
     if (!visits.length) return log.reserve(itemId, callRef.current.current);
     const clock = audioClock.current;
     // Without a place in the audio, the turn began some time after the one
@@ -547,10 +573,11 @@ export function VoiceCallScreen({
       span,
       visits.map((v) => v.at),
     );
-    turnVisit.current = placed.visits[0];
+    turnOrigin.current = { itemId, visits: placed.visits };
     // Nothing settles which visit the turn began in: the candidate says
     // (one choice per visit, so a question shown twice offers both attempts).
     if (placed.visits.length > 1) {
+      unplacedVisits.current.set(itemId, placed.visits);
       log.reserveUnplaced(
         itemId,
         placed.visits.map((k) => ({
@@ -568,10 +595,78 @@ export function VoiceCallScreen({
 
   /** The candidate says which question a turn answered, or leaves it out (`null`). */
   const placeAnswer = (itemId: string, choice: number | null) => {
+    const origin = [turnOrigin.current, ...endedTurns.current].find((t) => t?.itemId === itemId);
+    const visits = origin?.visits ?? unplacedVisits.current.get(itemId);
+    if (visits) placements.current.set(itemId, choice === null ? null : (visits[choice] ?? null));
     if (choice === null) log.leaveOut(itemId);
     else log.place(itemId, choice);
+    // The replies to it know now which visit they answer.
+    for (const id of [...unsettled.current.keys()]) settleResponse(id);
     rerender();
     saveLeftBehind();
+  };
+
+  /** Files a reply's line under the visit the reply answers, before the next visit's marker if there is one. */
+  const fileReply = (responseId: string, itemId: string) => {
+    const k = responseVisits.current.get(responseId);
+    const visits = shown.current;
+    if (k !== undefined && k >= 0 && k < visits.length) {
+      log.file(itemId, visits[k].question, visits[k + 1]?.mark, visits[k].attempt, "interviewer");
+    }
+  };
+
+  /** Holds a reply's line, unsaved, among the visits its response may answer, until it settles. */
+  const holdReply = (origin: UnsettledResponse, itemId: string) => {
+    const visits = shown.current;
+    const from = Math.min(origin.latest, ...origin.turns.flatMap((t) => t.visits));
+    const choices = visits.slice(Math.max(0, from), origin.latest + 1).map((v, i, all) => ({
+      question: v.question,
+      attempt: v.attempt,
+      seq: log.slot(all[i + 1]?.mark ?? visits[origin.latest + 1]?.mark),
+    }));
+    if (choices.length) log.reserveUnplaced(itemId, choices, "interviewer");
+  };
+
+  /**
+   * Works out which visit a response answers once every turn it replies to is
+   * placed: the earliest visit among them (a reply to speech begun on an earlier
+   * visit answers that visit). Its held lines are filed there and its waiting
+   * tool calls go on. `giveUp` (the connection is gone): turns still unplaced
+   * count from their earliest visit, and its tool calls are refused.
+   */
+  const settleResponse = (id: string, giveUp = false) => {
+    const origin = unsettled.current.get(id);
+    if (!origin) return;
+    const resolved = origin.turns.map((t) => {
+      if (t.visits.length === 1) return t.visits[0];
+      if (placements.current.has(t.itemId)) return placements.current.get(t.itemId) ?? null;
+      return giveUp ? t.visits[0] : undefined;
+    });
+    if (resolved.some((v) => v === undefined)) return;
+    unsettled.current.delete(id);
+    const visits = shown.current;
+    const known = resolved.filter((v): v is number => typeof v === "number");
+    const ended = known.length ? Math.min(...known) : null;
+    const earlier = ended !== null && ended < origin.latest ? visits[ended]?.moves : undefined;
+    // The server begins a reply from the screen as it last heard of it: a move
+    // it hasn't been told of yet doesn't own the reply. A reply to an earlier
+    // visit's turn belongs to that visit: its tools and its lines alike.
+    const heard = earlier === undefined ? origin.serverMoves : Math.min(earlier, origin.serverMoves);
+    if (!giveUp) responseMoves.current.set(id, heard);
+    let k = Math.min(origin.latest, visits.length - 1);
+    while (k > 0 && visits[k].moves > heard) k--;
+    responseVisits.current.set(id, k);
+    for (const itemId of responseItems.current.get(id) ?? []) fileReply(id, itemId);
+    origin.waiting.forEach((go) => go());
+  };
+
+  /** A connection let go: its replies still unsettled are filed as best they can be; their tool calls are refused. */
+  const forgetResponses = () => {
+    for (const id of [...unsettled.current.keys()]) settleResponse(id, true);
+    turnOrigin.current = null;
+    endedTurns.current = [];
+    placements.current.clear();
+    unplacedVisits.current.clear();
   };
 
   /** Moves the screen to a question and records that it was asked: a new attempt at it. */
@@ -588,16 +683,32 @@ export function VoiceCallScreen({
     }
   };
 
-  /** Whether a tool call comes from a response that began before the screen last moved. */
+  /**
+   * Whether a tool call comes from a response that began before the screen last
+   * moved. One that names no response this call has seen begin can't be placed
+   * against the screen: it is refused too.
+   */
   const isStale = (call?: ToolCall) => {
     const at = call?.responseId === undefined ? undefined : responseMoves.current.get(call.responseId);
-    return at !== undefined && at !== moves.current;
+    return at === undefined || at !== moves.current;
+  };
+
+  /** Resolves once the response a tool call came from knows which visit it answers (at once, mostly). */
+  const responseSettled = (call?: ToolCall): Promise<void> | null => {
+    const origin = call?.responseId === undefined ? undefined : unsettled.current.get(call.responseId);
+    return origin ? new Promise((go) => origin.waiting.push(go)) : null;
   };
 
   // The tools the agent calls, and what it hears back.
   const handlers: VoiceHandlers = {
     async nextQuestion(reason: MoveReason, call?: ToolCall) {
       if (ended.current || closing.current) return toolResults.over();
+      // A reply to a turn the candidate is still placing: decided once they have.
+      const settling = responseSettled(call);
+      if (settling) {
+        await settling;
+        return handlersRef.current.nextQuestion(reason, call);
+      }
       const state = callRef.current;
       if (isStale(call)) return toolResults.stale(state.current, questions[state.current], count);
       const from = state.current;
@@ -615,6 +726,11 @@ export function VoiceCallScreen({
     },
     async endInterview(call?: ToolCall) {
       if (ended.current || closing.current) return toolResults.ended();
+      const settling = responseSettled(call);
+      if (settling) {
+        await settling;
+        return handlersRef.current.endInterview(call);
+      }
       const at = callRef.current.current;
       if (isStale(call)) return toolResults.stale(at, questions[at], count);
       saveLater(at);
@@ -630,6 +746,7 @@ export function VoiceCallScreen({
   const onFinishRef = useRef(onFinish);
   useEffect(() => {
     handlersRef.current = handlers;
+    forgetResponsesRef.current = forgetResponses;
     fallbackRef.current = fallback;
     finishRef.current = finish;
     completeRef.current = complete;
@@ -652,10 +769,10 @@ export function VoiceCallScreen({
       candidateSpeaking(speaking, audioMs) {
         setCandidateSpeaking(speaking);
         // A turn ended: the server's reply to it begins next.
-        const k = turnVisit.current;
-        if (!speaking && k !== null) {
-          endedTurnVisit.current = Math.min(endedTurnVisit.current ?? k, k);
-          turnVisit.current = null;
+        const turn = turnOrigin.current;
+        if (!speaking && turn !== null) {
+          endedTurns.current.push(turn);
+          turnOrigin.current = null;
         }
         if (audioMs !== undefined) audioClock.current.report(performance.now(), audioMs);
       },
@@ -686,19 +803,17 @@ export function VoiceCallScreen({
       },
       responseStarted(id) {
         // A reply to a turn begun on an earlier visit answers that visit: its
-        // tool calls are stale, whatever the server has heard since.
-        const ended = endedTurnVisit.current;
-        endedTurnVisit.current = null;
-        const earlier = ended !== null && ended < shown.current.length - 1 ? shown.current[ended].moves : undefined;
-        // The server begins a reply from the screen as it last heard of it: a move
-        // it hasn't been told of yet doesn't own the reply. A reply to an earlier
-        // visit's turn belongs to that visit: its tools and its lines alike.
-        const heard = earlier === undefined ? serverMoves.current : Math.min(earlier, serverMoves.current);
-        responseMoves.current.set(id, heard);
-        const visits = shown.current;
-        let k = visits.length - 1;
-        while (k > 0 && visits[k].moves > heard) k--;
-        responseVisits.current.set(id, k);
+        // tool calls are stale, whatever the server has heard since. Which visit
+        // that is may wait for the candidate to place the turn.
+        const turns = endedTurns.current;
+        endedTurns.current = [];
+        unsettled.current.set(id, {
+          turns,
+          serverMoves: serverMoves.current,
+          latest: shown.current.length - 1,
+          waiting: [],
+        });
+        settleResponse(id);
         const c = closing.current;
         // Begun before the server knew the interview is over: neither the goodbye nor a reply to watch.
         if (c && !c.confirmed) return;
@@ -713,12 +828,11 @@ export function VoiceCallScreen({
         responseItems.current.set(responseId, [...items, itemId]);
         // A reply belongs to the visit it began in, however late its line shows
         // up in the history (the screen may move first): it is filed there as
-        // soon as its id is known, before the next visit's marker if there is one.
-        const k = responseVisits.current.get(responseId);
-        const visits = shown.current;
-        if (k !== undefined && k >= 0 && k < visits.length) {
-          log.reserve(itemId, visits[k].question, visits[k + 1]?.mark, visits[k].attempt, "interviewer");
-        }
+        // soon as its id is known, before the next visit's marker if there is
+        // one. Until that visit is known, it is held among the ones it could be.
+        const origin = unsettled.current.get(responseId);
+        if (origin) holdReply(origin, itemId);
+        else fileReply(responseId, itemId);
         checkClosed();
       },
       responseAudioDone(id) {
@@ -777,24 +891,29 @@ export function VoiceCallScreen({
     if (!startedAt.current) startedAt.current = Date.now();
     document.body.classList.add("in-call");
     const tick = setInterval(() => setElapsed((Date.now() - startedAt.current) / 1000), 500);
-    // Stable wrappers: the SDK keeps these, the latest render's logic runs.
+    // Stable wrappers: the SDK keeps these, the latest render's logic runs. Only
+    // while this connection is the call's: once it is let go (the page hidden or
+    // gone), whatever it still reports or asks is ignored, so it can't touch the
+    // screen or the connection that replaces it.
     const stableHandlers: VoiceHandlers = {
-      nextQuestion: (reason, call) => handlersRef.current.nextQuestion(reason, call),
-      endInterview: (call) => handlersRef.current.endInterview(call),
+      nextQuestion: async (reason, call) =>
+        cancelled ? toolResults.over() : handlersRef.current.nextQuestion(reason, call),
+      endInterview: async (call) => (cancelled ? toolResults.ended() : handlersRef.current.endInterview(call)),
     };
+    const events = () => (cancelled ? {} : eventsRef.current);
     const stableEvents: Partial<VoiceEvents> = {
-      history: (items) => eventsRef.current.history?.(items),
-      agentSpeaking: (s, interrupted) => eventsRef.current.agentSpeaking?.(s, interrupted),
-      candidateSpeaking: (s, ms) => eventsRef.current.candidateSpeaking?.(s, ms),
-      candidateTurn: (id, ms) => eventsRef.current.candidateTurn?.(id, ms),
-      answerApplied: (at) => eventsRef.current.answerApplied?.(at),
-      transcriptFailed: (id) => eventsRef.current.transcriptFailed?.(id),
-      candidateDraft: (id, t) => eventsRef.current.candidateDraft?.(id, t),
-      responseStarted: (id) => eventsRef.current.responseStarted?.(id),
-      responseAudioDone: (id) => eventsRef.current.responseAudioDone?.(id),
-      responseItem: (r, i) => eventsRef.current.responseItem?.(r, i),
-      disconnected: () => eventsRef.current.disconnected?.(),
-      error: (e) => eventsRef.current.error?.(e),
+      history: (items) => events().history?.(items),
+      agentSpeaking: (s, interrupted) => events().agentSpeaking?.(s, interrupted),
+      candidateSpeaking: (s, ms) => events().candidateSpeaking?.(s, ms),
+      candidateTurn: (id, ms) => events().candidateTurn?.(id, ms),
+      answerApplied: (at) => events().answerApplied?.(at),
+      transcriptFailed: (id) => events().transcriptFailed?.(id),
+      candidateDraft: (id, t) => events().candidateDraft?.(id, t),
+      responseStarted: (id) => events().responseStarted?.(id),
+      responseAudioDone: (id) => events().responseAudioDone?.(id),
+      responseItem: (r, i) => events().responseItem?.(r, i),
+      disconnected: () => events().disconnected?.(),
+      error: (e) => events().error?.(e),
     };
     // An unanswered microphone prompt or a stalled connection must not hang the screen.
     const deadline = setTimeout(() => {
@@ -830,8 +949,7 @@ export function VoiceCallScreen({
       shown.current = [
         { at: performance.now(), question: at, mark, attempt: log.attemptOf(at), moves: moves.current },
       ];
-      turnVisit.current = null;
-      endedTurnVisit.current = null;
+      forgetResponsesRef.current();
       if (started.current) {
         tell(appMessages.resumed(at, questions[at], count));
       } else {
@@ -854,6 +972,8 @@ export function VoiceCallScreen({
       clearInterval(tick);
       document.body.classList.remove("in-call");
       const departing = voiceRef.current;
+      // Its replies' lines are filed; tool calls waiting on them are refused.
+      forgetResponsesRef.current();
       voiceRef.current?.close();
       voiceRef.current = null;
       // Hidden (or gone) mid-call: this connection's turns get no transcript now.

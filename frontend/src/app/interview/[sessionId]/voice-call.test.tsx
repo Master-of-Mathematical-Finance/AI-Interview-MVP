@@ -731,6 +731,43 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     expect(saved.filter((t) => t.content === "Half a thought")).toHaveLength(1); // once
   });
 
+  it("a connection let go when the call was hidden can't touch the call that replaces it", async () => {
+    const { voice, hide, show } = await connected();
+    const old = { handlers: voice.handlers, events: voice.events };
+    act(() => old.events.responseStarted?.("resp_old")); // a reply under way on the old connection
+    hide();
+    show(); // a new connection
+    await waitFor(() => expect(voice.session.connect).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(voice.session.say).toHaveBeenCalledTimes(2));
+    const closes = voice.session.close.mock.calls.length;
+
+    // The old connection's queued tool call and late errors arrive now.
+    let result = "";
+    await act(async () => {
+      result = await old.handlers.nextQuestion("answered", { responseId: "resp_old" });
+    });
+    expect(result).toBe(toolResults.over());
+    await act(async () => {
+      result = await old.handlers.endInterview({ responseId: "resp_old" });
+    });
+    act(() => {
+      old.events.error?.({ code: "session_expired", message: "Too long", fatal: true });
+      old.events.disconnected?.();
+      old.events.candidateSpeaking?.(true);
+    });
+
+    expect(progress()).toHaveTextContent("Question 1 of 3");
+    expect(screen.queryByText("Wrapping up…")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Switched to read-aloud mode/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Listening/)).not.toBeInTheDocument();
+    expect(voice.session.close).toHaveBeenCalledTimes(closes); // the new connection stays up
+    // The new connection's own tools still work.
+    await act(async () => {
+      await voice.handlers.nextQuestion("answered");
+    });
+    expect(progress()).toHaveTextContent("Question 2 of 3");
+  });
+
   it("after a drop, a save that keeps failing holds scoring until a retry saves everything", async () => {
     let online = false;
     const api = fakeInterviewApi();
@@ -1394,6 +1431,25 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     await waitFor(() => expect(box()).toHaveValue("Typed on two")); // kept on the read-aloud screen too
   });
 
+  it("after a drop, Skip keeps the edits to a carried-over answer for the candidate's return", async () => {
+    const { voice } = await connected();
+    act(() => {
+      const id = voice.candidateStarts();
+      voice.heard(id, "Spoken before the drop");
+    });
+    act(() => voice.events.disconnected?.());
+    await screen.findByText(/Switched to read-aloud mode/);
+    const box = () => screen.getByRole("textbox", { name: "Your answer" });
+    expect(box()).toHaveValue("Spoken before the drop");
+    await userEvent.type(box(), ", and edited after");
+
+    await userEvent.click(screen.getByRole("button", { name: /Skip/ }));
+    expect(progress()).toHaveTextContent("Question 2 of 3");
+    expect(box()).toHaveValue("");
+    await userEvent.click(within(rail()).getAllByRole("button")[0]);
+    await waitFor(() => expect(box()).toHaveValue("Spoken before the drop, and edited after"));
+  });
+
   it("the agent's tools do nothing once the interview is ending", async () => {
     const { api, voice } = await connected();
     let id = "";
@@ -1474,6 +1530,26 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     );
     const followUp = (await api.turns("s1")).find((t) => t.content === "Why three point five?");
     expect(followUp?.question_id).toBe(CALL_QUESTIONS[0].id);
+  });
+
+  it("a tool call from no response the call has seen begin leaves the screen as it is", async () => {
+    const { voice } = await connected();
+    act(() => voice.candidateSays("My answer to one."));
+    let result = "";
+    await act(async () => {
+      result = await voice.handlers.nextQuestion("answered", { responseId: "resp_unknown" });
+    });
+    expect(result).toBe(toolResults.stale(0, CALL_QUESTIONS[0], 3));
+    await act(async () => {
+      result = await voice.handlers.nextQuestion("answered", {}); // no response named at all
+    });
+    expect(result).toBe(toolResults.stale(0, CALL_QUESTIONS[0], 3));
+    await act(async () => {
+      result = await voice.handlers.endInterview({ responseId: "resp_unknown" });
+    });
+    expect(result).toMatch(/^Ignored:/);
+    expect(progress()).toHaveTextContent("Question 1 of 3");
+    expect(screen.queryByText("Wrapping up…")).not.toBeInTheDocument();
   });
 
   it("Ask again makes the interrupted reply's tool calls stale", async () => {
@@ -1725,6 +1801,53 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
       clock.restore();
     }
   });
+
+  it.each([
+    { chosen: "Question 2", screen: "Question 3 of 3", question: "q2" },
+    { chosen: "Question 1", screen: "Question 2 of 3", question: "q1" },
+  ])(
+    "a reply to a turn the candidate places in $chosen follows them: its follow-up is saved there and its tool acts on it",
+    async ({ chosen, screen: after, question }) => {
+      const clock = stubClock(700); // connecting began at 700, connected at 1000; in fact the audio began at 800
+      try {
+        const { api, voice } = await connectedBetween(clock, 1000);
+        clock.at(5000);
+        await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2 at 5000
+        clock.at(5600);
+        let turn = "";
+        act(() => {
+          turn = voice.candidateStarts(4150); // could be question 1 or 2
+        });
+        act(() => voice.transcribed(turn, "Three point five, because of symmetry."));
+        act(() => voice.responds("resp_amb")); // the reply to that turn
+        act(() => voice.agentSays("Why does symmetry apply here?", "resp_amb"));
+        let result: string | undefined;
+        let call!: Promise<string>;
+        act(() => {
+          call = voice.handlers.nextQuestion("answered", { responseId: "resp_amb" });
+          void call.then((r) => (result = r));
+        });
+        await new Promise((r) => setTimeout(r, 20));
+        expect(result).toBeUndefined(); // decided once the candidate says which question it was
+        expect(progress()).toHaveTextContent("Question 2 of 3");
+        const saved = () => vi.mocked(api.saveTurns).mock.calls.flatMap(([, turns]) => turns.map((t) => t.content));
+        expect(saved()).not.toContain("Why does symmetry apply here?"); // held, under no question yet
+
+        await userEvent.click(within(placeChooser()).getByRole("button", { name: chosen }));
+        await act(async () => void (await call));
+        expect(progress()).toHaveTextContent(after);
+        if (question === "q2") expect(result).toBe(toolResults.next(2, CALL_QUESTIONS[2], 3));
+        else expect(result).toBe(toolResults.stale(1, CALL_QUESTIONS[1], 3));
+        await waitFor(async () =>
+          expect((await api.turns("s1")).find((t) => t.content === "Why does symmetry apply here?")?.question_id).toBe(
+            question,
+          ),
+        );
+      } finally {
+        clock.restore();
+      }
+    },
+  );
 
   it("speech reported without a place in the audio after a jump is the candidate's to place, and saved where they say", async () => {
     const clock = stubClock(1000);

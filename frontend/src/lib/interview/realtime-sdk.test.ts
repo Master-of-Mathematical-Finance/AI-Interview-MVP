@@ -241,11 +241,8 @@ describe("the WebRTC call the browser opens", () => {
       mediaDevices: { getUserMedia: vi.fn(async () => ({ getAudioTracks: () => [track] })) },
     });
 
-    const voice = realtimeVoiceSession(
-      VOICE_SETUP,
-      { nextQuestion: vi.fn(async () => "next"), endInterview: vi.fn(async () => "ended") },
-      {},
-    );
+    const nextQuestion = vi.fn(async () => "next");
+    const voice = realtimeVoiceSession(VOICE_SETUP, { nextQuestion, endInterview: vi.fn(async () => "ended") }, {});
     const connecting = voice.connect();
     await vi.waitFor(() => expect(FakePeerConnection.last?.channel.sent.length).toBeGreaterThan(0));
     const peer = FakePeerConnection.last!;
@@ -287,6 +284,9 @@ describe("the WebRTC call the browser opens", () => {
         }),
       ),
     );
+    // The tool learns which response called it, from the SDK itself: stale calls are told apart by it.
+    expect(nextQuestion).toHaveBeenCalledTimes(1);
+    expect(nextQuestion).toHaveBeenCalledWith("answered", { responseId: "r1" });
     expect(updates()).toHaveLength(1);
     voice.close();
   });

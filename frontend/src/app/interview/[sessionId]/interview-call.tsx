@@ -281,6 +281,14 @@ export function CallScreen({
     void finishRef.current(state);
   }, []);
 
+  /** Leaves the question on screen for another (a jump or Skip): what was typed there and not sent waits for the candidate's return. */
+  const leave = (next: CallState) => {
+    if (finishing.current || submitting.current) return;
+    if (typed && typedText.trim()) draftsRef.current[call.current] = typedText;
+    else delete draftsRef.current[call.current];
+    void advance(next);
+  };
+
   const advance = async (next: CallState) => {
     // Ending, or an answer being submitted: the answers stay as they are.
     if (finishing.current || submitting.current) return;
@@ -374,12 +382,7 @@ export function CallScreen({
         label={label}
         answerText={(i) => call.answers[i]?.text ?? ""}
         disabled={busy}
-        onPick={(i) => {
-          // What was typed here and not sent waits for the candidate's return.
-          if (typed && typedText.trim()) draftsRef.current[call.current] = typedText;
-          else delete draftsRef.current[call.current];
-          void advance(goToQuestion(call, i));
-        }}
+        onPick={(i) => leave(goToQuestion(call, i))}
       />
 
       <div className="call__stage">
@@ -494,7 +497,7 @@ export function CallScreen({
               type="button"
               className="btn btn--ghost btn--sm call__skip"
               disabled={busy}
-              onClick={() => void advance(skipQuestion(call))}
+              onClick={() => leave(skipQuestion(call))}
             >
               <Icon name="skip" /> Skip
             </button>

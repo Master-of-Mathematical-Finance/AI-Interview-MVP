@@ -308,7 +308,7 @@ export class TranscriptLog {
    * began in: it is filed under none of `choices` until the candidate picks
    * one (`place`). It waits for its transcript like any turn.
    */
-  reserveUnplaced(itemId: string, choices: TurnChoice[]) {
+  reserveUnplaced(itemId: string, choices: TurnChoice[], speaker: Line["speaker"] = "candidate") {
     if (this.lines.has(itemId)) return;
     const [first] = choices;
     this.lines.set(itemId, {
@@ -316,7 +316,7 @@ export class TranscriptLog {
       seq: first.seq,
       question: first.question,
       attempt: first.attempt,
-      speaker: "candidate",
+      speaker,
       text: "",
       pending: true,
       interim: "",
@@ -325,10 +325,28 @@ export class TranscriptLog {
     this.notify();
   }
 
-  /** Turns with words that wait for the candidate to place them, oldest first. */
+  /**
+   * Files a line held among choices (`reserveUnplaced`), or one not seen yet,
+   * under `question` as `reserve` would. A line already filed stays where it is.
+   */
+  file(itemId: string, question: number, before?: number, attempt?: string, speaker: Line["speaker"] = "interviewer") {
+    const line = this.lines.get(itemId);
+    if (!line) return this.reserve(itemId, question, before, attempt, speaker);
+    if (!line.choices) return;
+    this.lines.set(itemId, {
+      ...line,
+      question,
+      attempt: attempt ?? this.attemptOf(question),
+      seq: this.slot(before),
+      choices: undefined,
+    });
+    this.notify();
+  }
+
+  /** The candidate's turns with words that wait for them to place them, oldest first. */
   unplaced(): UnplacedTurn[] {
     return this.ordered()
-      .filter((l) => l.choices?.length && (l.text || l.interim))
+      .filter((l) => l.speaker === "candidate" && l.choices?.length && (l.text || l.interim))
       .map((l) => ({ key: l.key, text: l.text || l.interim, choices: labelled(l.choices!) }));
   }
 
