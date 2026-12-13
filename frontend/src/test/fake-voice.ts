@@ -16,8 +16,10 @@ export class FakeVoice {
   connectError: Error | null = null;
   /** The connection settles when this does (never, for an unanswered microphone prompt). */
   connectWaitsFor: Promise<void> | null = null;
-  /** When the media transport connects while connecting (performance.now()), if it is reported. */
-  transportAt: number | null = null;
+  /** When the answer is applied while connecting (performance.now()), if it is reported. */
+  answerAt: number | null = null;
+  /** Called while connecting, before the connection is up (say, to move a stubbed clock on). */
+  whileConnecting: (() => void) | null = null;
   /** Hold typed answers' history items until `releaseTyped` (else they show up at once). */
   holdTyped = false;
   private heldTyped: HistoryItem[] = [];
@@ -29,8 +31,9 @@ export class FakeVoice {
   session = {
     connect: vi.fn(async () => {
       if (this.connectWaitsFor) await this.connectWaitsFor;
+      this.whileConnecting?.();
       if (this.connectError) throw this.connectError;
-      if (this.transportAt !== null) this.events.transportConnected?.(this.transportAt);
+      if (this.answerAt !== null) this.events.answerApplied?.(this.answerAt);
     }),
     say: vi.fn<VoiceSession["say"]>((_message, received) => {
       if (!received) return;

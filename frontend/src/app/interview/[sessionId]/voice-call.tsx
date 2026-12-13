@@ -227,9 +227,11 @@ export function VoiceCallScreen({
   // (`AudioClock` maps that onto the screen's clock). Each visit is an attempt
   // at its question: a turn is saved with its visit's attempt, so it reads back
   // with it however late it was reported.
-  const audioClock = useRef(new AudioClock(0));
-  // When this connection's media transport came up (the audio began no earlier).
-  const transportAt = useRef<number | undefined>(undefined);
+  const audioClock = useRef(new AudioClock(0, 0));
+  // When this connection began, and when it was about to apply the server's
+  // answer: its audio began no earlier than either.
+  const connectAt = useRef(0);
+  const answerAt = useRef<number | undefined>(undefined);
   const shown = useRef<Visit[]>([]);
   // A batch whose save failed or timed out (it may have landed): it is sent
   // again, unchanged and under the same id, before anything newer, so the server
@@ -334,8 +336,8 @@ export function VoiceCallScreen({
     // The call is over: lines still waiting for a transcript never get one.
     await Promise.all(saves.current);
     await save(undefined, true);
-    if (unsent.current || log.hasUnsaved(questions)) await save(undefined, true);
-    return !unsent.current && !log.hasUnsaved(questions);
+    if (unsent.current || log.hasUnsaved(questions, undefined, { force: true })) await save(undefined, true);
+    return !unsent.current && !log.hasUnsaved(questions, undefined, { force: true });
   };
 
   // The screen went away while a failed final save waited for "Try again":
@@ -634,8 +636,8 @@ export function VoiceCallScreen({
         }
         if (audioMs !== undefined) audioClock.current.report(performance.now(), audioMs);
       },
-      transportConnected(at) {
-        transportAt.current = at;
+      answerApplied(at) {
+        answerAt.current = at;
       },
       // Filed under the question on screen when the speech began.
       candidateTurn(id, audioStartMs) {
@@ -761,7 +763,7 @@ export function VoiceCallScreen({
       agentSpeaking: (s, interrupted) => eventsRef.current.agentSpeaking?.(s, interrupted),
       candidateSpeaking: (s, ms) => eventsRef.current.candidateSpeaking?.(s, ms),
       candidateTurn: (id, ms) => eventsRef.current.candidateTurn?.(id, ms),
-      transportConnected: (at) => eventsRef.current.transportConnected?.(at),
+      answerApplied: (at) => eventsRef.current.answerApplied?.(at),
       transcriptFailed: (id) => eventsRef.current.transcriptFailed?.(id),
       candidateDraft: (id, t) => eventsRef.current.candidateDraft?.(id, t),
       responseStarted: (id) => eventsRef.current.responseStarted?.(id),
@@ -777,7 +779,8 @@ export function VoiceCallScreen({
     (async () => {
       const setup = await api.voiceAgent(session.id, voice);
       if (cancelled || ended.current) return;
-      transportAt.current = undefined;
+      answerAt.current = undefined;
+      connectAt.current = performance.now();
       const voiceSession = connect(setup, stableHandlers, stableEvents);
       voiceRef.current = voiceSession;
       // Muted before a reconnect: the new microphone track starts muted too (before the offer is made).
@@ -793,8 +796,8 @@ export function VoiceCallScreen({
       setPhase("live");
       const at = callRef.current.current;
       known(); // a new session: it starts from the screen as it is
-      audioClock.current = new AudioClock(performance.now());
-      if (transportAt.current !== undefined) audioClock.current.connected(transportAt.current);
+      audioClock.current = new AudioClock(connectAt.current, performance.now());
+      if (answerAt.current !== undefined) audioClock.current.answered(answerAt.current);
       const mark = log.mark();
       // The first connect asks question 1 (its first attempt); a reconnect carries on with the one on screen.
       if (!started.current) log.asked(0, questions[0]);

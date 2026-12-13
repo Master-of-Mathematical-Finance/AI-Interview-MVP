@@ -1596,13 +1596,20 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     return { at: (t: number) => void (now = t), restore: () => spy.mockRestore() };
   }
 
+  /** Connects while the stubbed clock moves on to `upAt`: the connection comes up then. */
+  async function connectedBetween(clock: ReturnType<typeof stubClock>, upAt: number) {
+    const voice = new FakeVoice();
+    voice.whileConnecting = () => clock.at(upAt);
+    return connected({ voice });
+  }
+
   const placeChooser = () => screen.getByRole("group", { name: "Which question was this answer for?" });
 
   it("speech that began just after a jump, whose bounds cross it, is the candidate's to place, and scoring waits", async () => {
-    const clock = stubClock(1000); // the SDK connected at 1000; the audio in fact began at 900
+    const clock = stubClock(850); // connecting began at 850; the audio in fact began at 900
     try {
       const voice = new FakeVoice();
-      voice.transportAt = 920; // the transport came up just after the audio began
+      voice.answerAt = 870; // the answer was applied just before the audio began
       const { api } = await connected({ voice });
       clock.at(5000);
       await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2 at 5000
@@ -1625,10 +1632,56 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     }
   });
 
-  it("speech whose span mostly lies after a jump, though it began before, goes where the candidate says", async () => {
-    const clock = stubClock(1000); // the estimate: the audio began at 1000; in fact at 800
+  it("leaving a question held behind an unplaced turn keeps the chooser usable, and saving resumes once it is placed", async () => {
+    const clock = stubClock(700); // connecting began at 700, connected at 1000; the estimate: the audio began at 1000; in fact at 800
     try {
-      const { api, voice } = await connected();
+      const { api, voice } = await connectedBetween(clock, 1000);
+      clock.at(5000);
+      await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2 at 5000
+      clock.at(5600);
+      let unplaced = "";
+      act(() => {
+        unplaced = voice.candidateStarts(4150); // could be question 1 or 2
+      });
+      act(() => voice.transcribed(unplaced, "Which one."));
+      clock.at(6000);
+      act(() => voice.candidateSays("Second.")); // question 2, held behind the unplaced turn
+      clock.at(7000);
+      await userEvent.click(within(rail()).getAllByRole("button")[2]); // leaves question 2
+      await new Promise((r) => setTimeout(r, 20)); // timers still run: no save loop holds the page
+      const saved = () => vi.mocked(api.saveTurns).mock.calls.flatMap(([, turns]) => turns.map((t) => t.content));
+      expect(saved()).not.toContain("Second."); // still held
+      await userEvent.click(within(placeChooser()).getByRole("button", { name: "Question 2" }));
+      await waitFor(() => expect(saved()).toContain("Second."));
+      expect(saved().indexOf("Which one.")).toBeLessThan(saved().indexOf("Second."));
+    } finally {
+      clock.restore();
+    }
+  });
+
+  it("a turn reported 2 s late, with no answer time, is the candidate's to place rather than filed after the jump", async () => {
+    const clock = stubClock(0); // connecting began at 0, and so did the audio; connected at 2000
+    try {
+      const { voice } = await connectedBetween(clock, 2000);
+      clock.at(5000);
+      await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2 at 5000
+      clock.at(6500);
+      let turn = "";
+      act(() => {
+        turn = voice.candidateStarts(4500); // began at 4500, on question 1; reported 2 s late
+      });
+      act(() => voice.transcribed(turn, "Before the jump."));
+      const choices = within(placeChooser()).getAllByRole("button");
+      expect(choices.map((b) => b.textContent)).toEqual(["Question 1", "Question 2", "Leave it out"]);
+    } finally {
+      clock.restore();
+    }
+  });
+
+  it("speech whose span mostly lies after a jump, though it began before, goes where the candidate says", async () => {
+    const clock = stubClock(700); // connecting began at 700, connected at 1000; the estimate: the audio began at 1000; in fact at 800
+    try {
+      const { api, voice } = await connectedBetween(clock, 1000);
       clock.at(5000);
       await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2 at 5000
       clock.at(5600);
@@ -1650,9 +1703,9 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
   });
 
   it("a turn that could belong to either visit of a question shown twice goes to the visit the candidate picks", async () => {
-    const clock = stubClock(1000); // in fact the audio began at 800
+    const clock = stubClock(700); // connecting began at 700, connected at 1000; in fact the audio began at 800
     try {
-      const { api, voice } = await connected();
+      const { api, voice } = await connectedBetween(clock, 1000);
       clock.at(5000);
       await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2 at 5000
       clock.at(5150);
@@ -1682,9 +1735,9 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
   });
 
   it("a drop with a turn waiting to be placed hands over once the candidate places it", async () => {
-    const clock = stubClock(1000); // in fact the audio began at 800
+    const clock = stubClock(700); // connecting began at 700, connected at 1000; in fact the audio began at 800
     try {
-      const { api, voice } = await connected();
+      const { api, voice } = await connectedBetween(clock, 1000);
       act(() => voice.candidateSays("Answer one."));
       clock.at(5000);
       await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2 at 5000
@@ -1711,9 +1764,9 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
   });
 
   it("End with a turn left unplaced says so, and leaving it out ends the interview without it", async () => {
-    const clock = stubClock(1000); // in fact the audio began at 800
+    const clock = stubClock(700); // connecting began at 700, connected at 1000; in fact the audio began at 800
     try {
-      const { api, voice } = await connected();
+      const { api, voice } = await connectedBetween(clock, 1000);
       act(() => voice.candidateSays("Answer one."));
       clock.at(5000);
       await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2 at 5000
@@ -1738,9 +1791,9 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
   });
 
   it("a drop with a turn left unplaced says so, and leaving it out hands over without it", async () => {
-    const clock = stubClock(1000); // in fact the audio began at 800
+    const clock = stubClock(700); // connecting began at 700, connected at 1000; in fact the audio began at 800
     try {
-      const { api, voice } = await connected();
+      const { api, voice } = await connectedBetween(clock, 1000);
       clock.at(5000);
       await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2 at 5000
       clock.at(5600);
@@ -1864,7 +1917,7 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     const clock = stubClock(1000);
     try {
       const voice = new FakeVoice();
-      voice.transportAt = 990; // the audio began no earlier than this
+      voice.answerAt = 990; // the audio began no earlier than this
       const { api } = await connected({ voice });
       clock.at(3000);
       await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2

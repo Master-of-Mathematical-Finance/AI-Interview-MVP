@@ -3,7 +3,7 @@
  *
  * The server reports each turn's start in ms of the call's audio, a clock the
  * browser can only bound: the audio began no earlier than the media transport
- * connected (nothing reached the server before), and no later than any report
+ * could flow (the browser applied the server's answer), and no later than any report
  * allows (audio reported now was heard no later than now). `AudioClock` keeps
  * those bounds; a turn's start lies between them, on the browser's clock
  * (`performance.now()`), the one the screen moves on. `placeTurn` files a turn
@@ -12,10 +12,6 @@
  * is wrong would file a turn under the wrong question without asking.
  */
 
-/** Without the transport's connection: how much earlier than its estimate speech may have begun (ms). */
-const UNKNOWN_START_SLACK_MS = 1_000;
-/** How much earlier than the transport's "connected" event the first audio may have been sent (ms): the event is dispatched a little late. */
-const CONNECTED_EVENT_LAG_MS = 50;
 /** How much later than its estimate a turn may lie (ms): timers and event dispatch on the browser's side. */
 const DISPATCH_SLACK_MS = 50;
 
@@ -29,16 +25,25 @@ export interface Span {
 /**
  * The call's audio clock (ms since its audio began, as the server reports
  * turns) mapped onto the browser's (`performance.now()`), as two bounds on when
- * the audio began: no later than `now - audioMs` for every report that arrived
- * at `now`, and no earlier than the transport connected.
+ * the audio began. Both are proved, never estimated: no later than
+ * the connection was up or than `now - audioMs` for any report that arrived at
+ * `now`, and no earlier than a
+ * time read before any audio could flow (when connecting began, or when the
+ * browser was about to apply the server's answer, before which it has no one
+ * to send audio to). No allowance for a late event or a late report is assumed.
  */
 export class AudioClock {
   private bound: number;
-  private floor?: number;
+  private floor: number;
 
-  /** `start`: when the call connected (its audio began then or earlier). */
-  constructor(start: number) {
-    this.bound = start;
+  /**
+   * `earliest`: read before any audio could flow (when connecting began).
+   * `connected`: read once the SDK's connection was up (its data channel opens
+   * only after the media transport, so the audio began then or earlier).
+   */
+  constructor(earliest: number, connected: number) {
+    this.floor = earliest;
+    this.bound = connected;
   }
 
   /** The server reported audio at `audioMs`, and the report arrived at `now`. */
@@ -46,9 +51,9 @@ export class AudioClock {
     this.bound = Math.min(this.bound, now - audioMs);
   }
 
-  /** The media transport connected at `at`: the audio began no earlier. */
-  connected(at: number) {
-    this.floor = at - CONNECTED_EVENT_LAG_MS;
+  /** Read at `at`, before the browser applied the server's answer: no audio flowed before. */
+  answered(at: number) {
+    this.floor = Math.max(this.floor, at);
   }
 
   /** The latest the call's audio can have begun, on the browser's clock. */
@@ -59,8 +64,7 @@ export class AudioClock {
   /** Where speech reported at `audioMs` may have begun on the browser's clock. */
   span(audioMs: number): Span {
     const at = this.bound + audioMs;
-    const earliest = this.floor === undefined ? this.bound - UNKNOWN_START_SLACK_MS : Math.min(this.floor, this.bound);
-    return { from: earliest + audioMs, at, to: at + DISPATCH_SLACK_MS };
+    return { from: Math.min(this.floor, this.bound) + audioMs, at, to: at + DISPATCH_SLACK_MS };
   }
 }
 

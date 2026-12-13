@@ -81,7 +81,7 @@ function build() {
     candidateSpeaking: vi.fn(),
     candidateDraft: vi.fn(),
     candidateTurn: vi.fn(),
-    transportConnected: vi.fn(),
+    answerApplied: vi.fn(),
     transcriptFailed: vi.fn(),
     disconnected: vi.fn(),
     error: vi.fn(),
@@ -247,6 +247,41 @@ describe("realtimeVoiceSession", () => {
     }
   });
 
+  it("never sends a superseded app message again: a newer jump confirmed first stands", () => {
+    vi.useFakeTimers();
+    try {
+      const { voice, session, events } = build();
+      const items = () =>
+        session.sent
+          .filter((e) => (e as { type: string }).type === "conversation.item.create")
+          .map((e) => (e as { item: { id: string; content: { text: string }[] } }).item);
+      const first = vi.fn();
+      const second = vi.fn();
+      voice.say("[Interview app] question 2", first); // its confirmation is withheld
+      vi.advanceTimersByTime(APP_MESSAGE_ACK_MS / 2);
+      voice.say("[Interview app] question 3", second);
+      session.listeners.transport_event({ type: "conversation.item.added", item: { id: items()[1].id } });
+      expect(second).toHaveBeenCalledTimes(1);
+      const replies = session.sent.filter((e) => (e as { type: string }).type === "response.create").length;
+      vi.advanceTimersByTime(APP_MESSAGE_ACK_MS * APP_MESSAGE_TRIES);
+      // The older jump isn't sent again, asks for no reply, and doesn't fail the call.
+      expect(items().map((i) => i.content[0].text)).toEqual(["[Interview app] question 2", "[Interview app] question 3"]);
+      expect(session.sent.filter((e) => (e as { type: string }).type === "response.create")).toHaveLength(replies);
+      expect(events.error).not.toHaveBeenCalled();
+      // Superseded before either is confirmed: only the newer one is sent again.
+      voice.say("[Interview app] question 4", vi.fn());
+      voice.say("[Interview app] question 5", vi.fn());
+      vi.advanceTimersByTime(APP_MESSAGE_ACK_MS);
+      expect(items().map((i) => i.content[0].text).slice(2)).toEqual([
+        "[Interview app] question 4",
+        "[Interview app] question 5",
+        "[Interview app] question 5",
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("passes typed answers, interrupts, mute and close through", () => {
     const { voice, session } = build();
     voice.sendText("3.5", "typed_1_abc");
@@ -327,22 +362,25 @@ describe("realtimeVoiceSession", () => {
     expect(events.candidateSpeaking).toHaveBeenLastCalledWith(true, undefined);
   });
 
-  it("reports when the call's media transport connects, once", () => {
+  it("reports the time just before the server's answer is applied, once, whatever the connection's events do", async () => {
     const { events } = build();
-    const listeners: (() => void)[] = [];
+    const applied: RTCSessionDescriptionInit[] = [];
     const pc = {
       getSenders: () => [],
-      connectionState: "connecting",
-      addEventListener: vi.fn((_: string, listener: () => void) => listeners.push(listener)),
+      connectionState: "new",
+      addEventListener: vi.fn(),
       removeEventListener: vi.fn(),
+      setRemoteDescription: vi.fn(async (d: RTCSessionDescriptionInit) => void applied.push(d)),
     };
     sdk.transports[0].changePeerConnection(pc);
-    expect(events.transportConnected).not.toHaveBeenCalled();
-    vi.spyOn(performance, "now").mockReturnValue(1234);
-    pc.connectionState = "connected";
-    listeners.forEach((l) => l());
-    expect(events.transportConnected).toHaveBeenCalledExactlyOnceWith(1234);
-    expect(pc.removeEventListener).toHaveBeenCalledWith("connectionstatechange", listeners[0]);
+    expect(pc.addEventListener).not.toHaveBeenCalled(); // a state-change event may come any time later
+    const now = vi.spyOn(performance, "now").mockReturnValue(1234);
+    await pc.setRemoteDescription({ type: "answer", sdp: "v=0" });
+    expect(events.answerApplied).toHaveBeenCalledExactlyOnceWith(1234);
+    expect(applied).toEqual([{ type: "answer", sdp: "v=0" }]); // still applied
+    now.mockReturnValue(5000);
+    await pc.setRemoteDescription({ type: "answer", sdp: "v=0" }); // renegotiation proves nothing new
+    expect(events.answerApplied).toHaveBeenCalledTimes(1);
     vi.restoreAllMocks();
   });
 

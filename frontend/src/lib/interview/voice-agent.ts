@@ -512,6 +512,41 @@ export class TranscriptLog {
   ): { turns: TurnIn[]; keys: string[] } {
     const turns: TurnIn[] = [];
     const keys: string[] = [];
+    for (const line of this.ready(question, force)) {
+      this.saved.add(line.key);
+      // Only the app's own marker may carry the exact question text: a saved
+      // transcript treats it as the start of a fresh attempt (`answersFromTurns`).
+      // The interviewer reading the question out word for word adds nothing to it.
+      if (this.isVerbatimReading(line, questions)) continue;
+      keys.push(line.key);
+      turns.push({
+        speaker: line.speaker,
+        content: line.text,
+        question_id: questions[line.question]?.id ?? null,
+        attempt_id: line.attempt,
+      });
+    }
+    return { turns, keys };
+  }
+
+  /**
+   * Whether `takeUnsaved`, with the same arguments, would save anything now.
+   * Lines held back (behind a line awaiting its transcript, or a turn awaiting
+   * its question) don't count: saving can't take them until that changes, so
+   * a save that took nothing isn't tried again until it does.
+   */
+  hasUnsaved(questions: BankQuestion[], question?: number, { force = false }: { force?: boolean } = {}): boolean {
+    return this.ready(question, force).some((line) => !this.isVerbatimReading(line, questions));
+  }
+
+  /**
+   * The complete lines not yet saved that may be saved now, in order. Each
+   * question's lines are taken in the order they began, and not past one that
+   * still awaits its transcript; with `force` (the call is over) lines that
+   * will never complete are skipped instead.
+   */
+  private ready(question: number | undefined, force: boolean): Line[] {
+    const ready: Line[] = [];
     const blocked = new Set<number>();
     for (const line of this.ordered()) {
       // An unplaced turn waits for the candidate. Until it is placed (or left
@@ -530,33 +565,9 @@ export class TranscriptLog {
         continue;
       }
       if (!line.text || this.saved.has(line.key)) continue;
-      this.saved.add(line.key);
-      // Only the app's own marker may carry the exact question text: a saved
-      // transcript treats it as the start of a fresh attempt (`answersFromTurns`).
-      // The interviewer reading the question out word for word adds nothing to it.
-      if (this.isVerbatimReading(line, questions)) continue;
-      keys.push(line.key);
-      turns.push({
-        speaker: line.speaker,
-        content: line.text,
-        question_id: questions[line.question]?.id ?? null,
-        attempt_id: line.attempt,
-      });
+      ready.push(line);
     }
-    return { turns, keys };
-  }
-
-  /** Whether complete lines (of one question, or of any) are still waiting to be saved. */
-  hasUnsaved(questions: BankQuestion[], question?: number): boolean {
-    return this.ordered().some(
-      (l) =>
-        (question === undefined || l.question === question) &&
-        !l.choices &&
-        !l.pending &&
-        l.text &&
-        !this.saved.has(l.key) &&
-        !this.isVerbatimReading(l, questions),
-    );
+    return ready;
   }
 
   /** A question's lines in its current attempt, in order. */

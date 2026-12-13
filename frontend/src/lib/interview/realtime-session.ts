@@ -58,10 +58,10 @@ export interface VoiceEvents {
    */
   candidateTurn(itemId: string, audioStartMs?: number): void;
   /**
-   * The call's media transport connected at `at` (performance.now()): no audio
-   * reached the server before then, so the call's audio clock began no earlier.
+   * The browser is about to apply the server's answer (read just before): no
+   * audio can flow before it has one, so the call's audio clock began no earlier.
    */
-  transportConnected(at: number): void;
+  answerApplied(at: number): void;
   /** A turn's transcript will never arrive (transcription failed). */
   transcriptFailed(itemId: string): void;
   /** A turn's words so far, as they are transcribed, before the line completes. */
@@ -86,6 +86,9 @@ export interface VoiceSession {
    * the message. Never assumed: unconfirmed after `APP_MESSAGE_ACK_MS`, the
    * message is sent again (as a new item); after `APP_MESSAGE_TRIES` sends the
    * call can't be steered, and it ends with a fatal error (`app_message_unconfirmed`).
+   * Each message tells the agent the screen as it is now, so a newer one
+   * supersedes it: once another has been said, an unconfirmed one is never
+   * sent again (sent late, it would steer the agent back to an older screen).
    */
   say(appMessage: string, received?: () => void): void;
   /**
@@ -168,7 +171,7 @@ function ourServerWebRtc(setup: VoiceAgentSetup, onConnection?: (pc: RTCPeerConn
     baseUrl: setup.callUrl,
     useInsecureApiKey: true,
     // The SDK opens the microphone and adds it to the connection: hand the connection on
-    // (its state shows when audio can first flow).
+    // (applying the answer shows when audio can first flow).
     changePeerConnection(peerConnection) {
       onConnection?.(peerConnection);
       return peerConnection;
@@ -186,14 +189,18 @@ export function createRealtimeVoiceSession(
 ): VoiceSessionFactory {
   return (setup, handlers, events) => {
     const watch = (pc: RTCPeerConnection) => {
-      // Audio flows only once ICE and DTLS are up ("connected"): the call's audio began no earlier.
-      const connected = () => {
-        if (pc.connectionState !== "connected") return;
-        pc.removeEventListener("connectionstatechange", connected);
-        events.transportConnected?.(performance.now());
-      };
-      pc.addEventListener("connectionstatechange", connected);
-      connected();
+      // No audio flows before the answer is applied: the time read just before
+      // is a bound on when the call's audio began that needs no allowance for
+      // a late event (a state-change event can be dispatched any time later).
+      const apply = pc.setRemoteDescription.bind(pc);
+      let reported = false;
+      pc.setRemoteDescription = ((description: RTCSessionDescriptionInit) => {
+        if (!reported && description?.type === "answer") {
+          reported = true;
+          events.answerApplied?.(performance.now());
+        }
+        return apply(description);
+      }) as RTCPeerConnection["setRemoteDescription"];
     };
     return openSession(setup, handlers, events, transport(setup, watch));
   };
@@ -275,6 +282,8 @@ function openSession(
   // App messages the server hasn't confirmed yet, by item id.
   const unconfirmed = new Map<string, () => void>();
   let said = 0;
+  // How many app messages have been said: only the latest is ever sent again.
+  let messages = 0;
   session.on("transport_event", (event) => {
     const id = (event as { item_id?: string }).item_id;
     if (event.type === "conversation.item.added" || event.type === "conversation.item.created") {
@@ -328,13 +337,18 @@ function openSession(
     },
     say(appMessage, received) {
       let tries = 0;
+      const message = ++messages;
       const send = () => {
         tries += 1;
         // Our own item id, so the server's confirmation can be recognised.
         const itemId = `app_${++said}_${Math.random().toString(36).slice(2, 10)}`;
         if (received) {
           const timer = setTimeout(() => {
-            if (!unconfirmed.delete(itemId) || closed) return;
+            if (closed || !unconfirmed.has(itemId)) return;
+            // Superseded by a newer message: never sent again. (Its confirmation
+            // may still come, and is still told.)
+            if (message !== messages) return;
+            unconfirmed.delete(itemId);
             // Not confirmed: the server may not have it. Sent again, until it does.
             if (tries < APP_MESSAGE_TRIES) send();
             else

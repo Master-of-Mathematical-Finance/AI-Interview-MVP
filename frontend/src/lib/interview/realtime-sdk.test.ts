@@ -117,16 +117,40 @@ describe("the session the SDK opens", () => {
     });
   });
 
-  it("every session.update it sends keeps the server's voice, instructions and turn detection", async () => {
+  it("never sends the config again: a whole call (messages, typing, interrupting, a tool call) sends one session.update", async () => {
     const socket = await connectedSession();
-    for (const update of socket.sent.filter((e) => e.type === "session.update")) {
-      const session = update.session as typeof VOICE_SETUP.session;
-      if (session.instructions !== undefined) expect(session.instructions).toBe(VOICE_SETUP.session.instructions);
-      if (session.audio?.output?.voice !== undefined) expect(session.audio.output.voice).toBe("marin");
-      if (session.audio?.input?.turn_detection !== undefined) {
-        expect(session.audio.input.turn_detection).toEqual(VOICE_SETUP.session.audio?.input?.turn_detection);
-      }
-    }
+    const call = voice!;
+    const fromServer = (event: Record<string, unknown>) =>
+      socket.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(event) }));
+    call.say("[Interview app] The candidate moved to question 2.", () => {});
+    call.sendText("3.5", "typed_1");
+    call.interrupt();
+    call.endTurn();
+    const toolCall = {
+      id: "fc1",
+      type: "function_call",
+      name: NEXT_QUESTION_TOOL.name,
+      call_id: "c1",
+      arguments: '{"reason":"answered"}',
+      status: "completed",
+    };
+    fromServer({ type: "response.output_item.done", event_id: "e1", response_id: "r1", output_index: 0, item: toolCall });
+    fromServer({ type: "response.done", event_id: "e2", response: { id: "r1", status: "completed", output: [toolCall] } });
+    // The tool ran and its output went back: the whole path a call takes was exercised.
+    await vi.waitFor(() =>
+      expect(socket.sent).toContainEqual(
+        expect.objectContaining({
+          type: "conversation.item.create",
+          item: expect.objectContaining({ type: "function_call_output", call_id: "c1", output: "next" }),
+        }),
+      ),
+    );
+    const updates = socket.sent.filter((e) => e.type === "session.update");
+    expect(updates).toHaveLength(1); // the one checked above, exactly as the server configured it
+    const session = updates[0].session as typeof VOICE_SETUP.session;
+    expect(session.instructions).toBe(VOICE_SETUP.session.instructions);
+    expect(session.audio?.output?.voice).toBe("marin");
+    expect(session.audio?.input?.turn_detection).toEqual(VOICE_SETUP.session.audio?.input?.turn_detection);
   });
 });
 
