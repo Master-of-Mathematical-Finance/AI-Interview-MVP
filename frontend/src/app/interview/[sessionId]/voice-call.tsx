@@ -42,6 +42,8 @@ interface Visit {
   mark: number;
   /** The visit's attempt at its question: its turns are saved with it. */
   attempt: string;
+  /** The move count when it went on screen: a reply begun once the server knew of that move belongs to it. */
+  moves: number;
 }
 
 /** How long to wait for the goodbye before ending anyway. */
@@ -239,7 +241,8 @@ export function VoiceCallScreen({
   const unsent = useRef<{ turns: TurnIn[]; batchId: string } | null>(null);
   // The spoken lines each reply added (by response id), so the goodbye is known by its own words.
   const responseItems = useRef(new Map<string, string[]>());
-  // Each response's visit (an index into `shown`) when it began.
+  // Each response's visit (an index into `shown`): the latest one the server knew
+  // of when the response began.
   const responseVisits = useRef(new Map<string, number>());
 
   const setCallState = (next: CallState) => {
@@ -560,7 +563,7 @@ export function VoiceCallScreen({
       const at = performance.now();
       const mark = log.mark();
       const attempt = log.asked(next.current, questions[next.current]);
-      shown.current.push({ at, question: next.current, mark, attempt });
+      shown.current.push({ at, question: next.current, mark, attempt, moves: moves.current });
     }
   };
 
@@ -659,7 +662,13 @@ export function VoiceCallScreen({
       },
       responseStarted(id) {
         responseMoves.current.set(id, serverMoves.current);
-        responseVisits.current.set(id, shown.current.length - 1);
+        // The server begins a reply from the screen as it last heard of it: a move
+        // it hasn't been told of yet doesn't own the reply.
+        const heard = serverMoves.current;
+        const visits = shown.current;
+        let k = visits.length - 1;
+        while (k > 0 && visits[k].moves > heard) k--;
+        responseVisits.current.set(id, k);
         const c = closing.current;
         // Begun before the server knew the interview is over: neither the goodbye nor a reply to watch.
         if (c && !c.confirmed) return;
@@ -785,7 +794,9 @@ export function VoiceCallScreen({
       const mark = log.mark();
       // The first connect asks question 1 (its first attempt); a reconnect carries on with the one on screen.
       if (!started.current) log.asked(0, questions[0]);
-      shown.current = [{ at: performance.now(), question: at, mark, attempt: log.attemptOf(at) }];
+      shown.current = [
+        { at: performance.now(), question: at, mark, attempt: log.attemptOf(at), moves: moves.current },
+      ];
       if (started.current) {
         tell(appMessages.resumed(at, questions[at], count));
       } else {

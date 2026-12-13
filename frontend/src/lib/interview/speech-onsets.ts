@@ -174,10 +174,17 @@ export class AudioClock {
     return agreed.length % 2 ? agreed[mid] : (agreed[mid - 1] + agreed[mid]) / 2;
   }
 
-  /** Where speech reported at `audioMs` may have begun on the browser's clock. */
+  /**
+   * Where speech reported at `audioMs` may have begun on the browser's clock.
+   * Calibrated, the clock follows the meter, which hears speech only after it
+   * began (by up to `ONSET_UNCERTAINTY_MS`): matches that are all late agree on
+   * a late clock, so the turn may have begun that much earlier than its estimate.
+   */
   span(audioMs: number): Span {
     const at = this.epoch() + audioMs;
-    if (this.calibrated) return { from: at - CALIBRATED_SLACK_MS, at, to: at + CALIBRATED_SLACK_MS };
+    if (this.calibrated) {
+      return { from: at - CALIBRATED_SLACK_MS - ONSET_UNCERTAINTY_MS, at, to: at + CALIBRATED_SLACK_MS };
+    }
     const earliest = this.floor === undefined ? this.bound - UNCALIBRATED_SLACK_MS : Math.min(this.floor, this.bound);
     return { from: earliest + audioMs, at, to: at + METER_LAG_MS };
   }

@@ -42,7 +42,22 @@ describe("AudioClock", () => {
     clock.learn(4830, 4000);
     expect(clock.calibrated).toBe(true);
     expect(clock.epoch()).toBe(810); // the outlier is left out
-    expect(clock.span(4000)).toEqual({ from: 4750, at: 4810, to: 4870 });
+    // The meter hears speech up to 70 ms late, so the clock may run that late.
+    expect(clock.span(4000)).toEqual({ from: 4680, at: 4810, to: 4870 });
+  });
+
+  it("calibrated by matches the meter heard late, a turn just before a move can still have begun before it", () => {
+    // The audio began at 800; the meter heard each calibrating turn 65 ms late.
+    const clock = new AudioClock(1000);
+    clock.report(1300, 400);
+    clock.learn(1665, 800);
+    clock.learn(2665, 1800);
+    clock.learn(3665, 2800);
+    expect(clock.epoch()).toBe(865);
+    // The candidate began speaking at 4998 and jumped at 5000; the meter missed the onset.
+    const span = clock.span(4198);
+    expect(span.from).toBeLessThanOrEqual(4998);
+    expect(placeTurn([], span, [0, 5000, 9000])).toMatchObject({ ambiguous: true, visits: [0, 1] });
   });
 
   it("isn't calibrated by one false match, however many turns follow unmatched", () => {

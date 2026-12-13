@@ -218,10 +218,15 @@ export function CallScreen({
     [api, questions, session.id, speaker, voice, yourTurn],
   );
 
-  // The interviewer opens with the first question (or the one the voice call stopped at).
-  const firstRead = useRef(initial?.current ?? 0);
+  // An ending cut short because the screen was hidden (Next.js keeps a route's
+  // state while it is away): it resumes when the screen is shown again.
+  const abandoned = useRef<CallState | null>(null);
+  // The interviewer opens with the first question (or the one the voice call
+  // stopped at), and reads the current one again when the screen is shown again.
+  const reading = useRef(initial?.current ?? 0);
   useEffect(() => {
-    const index = firstRead.current;
+    if (finishing.current || abandoned.current) return;
+    const index = reading.current;
     const t = setTimeout(() => void readAloud(index, index ? "none" : introFor(0, questions.length)), 0);
     return () => clearTimeout(t);
   }, [readAloud, questions.length]);
@@ -232,17 +237,24 @@ export function CallScreen({
     token.current++;
     speaker.stop();
     await dictationRef.current.stop();
+    // Hidden or left while waiting: nothing is scored from a screen that is away.
+    // If it is shown again, the ending resumes there.
+    const away = () => {
+      finishing.current = false;
+      abandoned.current = state;
+      setUnsaved(false);
+    };
     // Scoring reads the saved transcript: everything must be in first.
     while (!(await voiceSavesIn())) {
-      if (gone.current) return;
+      if (gone.current) return away();
       setUnsaved(true);
       await new Promise<void>((resolve) => (retry.current = resolve));
       retry.current = null;
-      if (gone.current) return;
+      if (gone.current) return away();
       setUnsaved(false);
     }
     // Left the page while the saves were in flight: they are in, but nothing is scored.
-    if (gone.current) return;
+    if (gone.current) return away();
     const answers: Record<string, string> = {};
     state.answers.forEach((a, i) => {
       if (a) answers[questions[i].id] = a.text;
@@ -250,11 +262,24 @@ export function CallScreen({
     onFinish({ answers, spoke, seconds: elapsed });
   };
 
+  const finishRef = useRef(finish);
+  useEffect(() => {
+    finishRef.current = finish;
+  });
+  // Shown again after an ending was cut short: it goes on (End was pressed).
+  useEffect(() => {
+    const state = abandoned.current;
+    if (!state) return;
+    abandoned.current = null;
+    void finishRef.current(state);
+  }, []);
+
   const advance = async (next: CallState) => {
     token.current++;
     speaker.stop();
     if (dictationRef.current.listening) await dictationRef.current.stop();
     setCall(next);
+    reading.current = next.current;
     if (next.finished) {
       await finish(next);
       return;
