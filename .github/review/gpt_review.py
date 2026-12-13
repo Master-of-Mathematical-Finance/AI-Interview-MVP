@@ -101,17 +101,43 @@ _QUOTED = r'"(?:[^"\\]|\\.)*"'
 _DIFF_HEADER = re.compile(rf'diff --git (?:{_QUOTED}|a/.*?) (?P<b>{_QUOTED}|b/.*)$')
 
 
+def _unquote(path: str) -> str:
+    """A path as git wrote it, with its C-quoting (if any) undone."""
+    if path.startswith('"') and path.endswith('"') and len(path) > 1:
+        return codecs.escape_decode(path[1:-1].encode("utf-8"))[0].decode("utf-8", "replace")
+    return path
+
+
 def diff_path(header: str) -> str:
     """The changed file's path (its `b/` side) from a `diff --git` line, with
-    git's C-quoting undone."""
+    git's C-quoting undone. Unquoted, the old and new paths of a file that kept
+    its name are the same, so the line splits exactly in the middle, even when
+    the name holds " b/"; a rename is read from its `rename to` line
+    (`chunk_path`)."""
+    rest = header[len("diff --git ") :] if header.startswith("diff --git ") else header
+    half = (len(rest) - 1) // 2
+    if len(rest) % 2 == 1 and rest[half] == " ":
+        a, b = rest[:half], rest[half + 1 :]
+        if a.startswith("a/") and b.startswith("b/") and a[2:] == b[2:]:
+            return b[2:]
     match = _DIFF_HEADER.match(header)
     if not match:
         return header
-    b = match["b"]
-    if b.startswith('"'):
-        raw = codecs.escape_decode(b[1:-1].encode("utf-8"))[0]
-        b = raw.decode("utf-8", "replace")
-    return b[2:]
+    return _unquote(match["b"])[2:]
+
+
+def chunk_path(chunk: str) -> str:
+    """The path one file's part of the diff changes: the `rename to` or `copy
+    to` target when git gives one (unambiguous, unlike the header), else the
+    header's `b/` side."""
+    lines = chunk.split("\n")
+    for line in lines[1:]:
+        if line.startswith(("--- ", "+++ ", "@@", "Binary files ")):
+            break
+        for prefix in ("rename to ", "copy to "):
+            if line.startswith(prefix):
+                return _unquote(line[len(prefix) :])
+    return diff_path(lines[0])
 
 
 def order_diff(diff: str) -> str:
@@ -121,10 +147,7 @@ def order_diff(diff: str) -> str:
     chunks = re.split(r"(?m)^(?=diff --git )", diff)
     head, files = (chunks[0], chunks[1:]) if not chunks[0].startswith("diff --git ") else ("", chunks)
 
-    def path(chunk: str) -> str:
-        return diff_path(chunk.split("\n", 1)[0])
-
-    return head + "".join(sorted(files, key=lambda chunk: _file_rank(path(chunk))))
+    return head + "".join(sorted(files, key=lambda chunk: _file_rank(chunk_path(chunk))))
 
 
 def truncate_diff(diff: str, limit: int = MAX_DIFF_CHARS) -> str:

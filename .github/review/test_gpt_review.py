@@ -229,6 +229,27 @@ class OrderDiff(unittest.TestCase):
         for header, path in cases.items():
             self.assertEqual(g.diff_path(header), path, header)
 
+    def test_a_name_holding_b_slash_that_kept_its_name(self):
+        self.assertEqual(g.diff_path("diff --git a/legacy b/x.py b/legacy b/x.py"), "legacy b/x.py")
+
+    def test_a_rename_is_read_from_its_rename_to_line(self):
+        rename = (
+            "diff --git a/legacy b/tests/helper.py b/src/helper.py\n"
+            "similarity index 90%\n"
+            "rename from legacy b/tests/helper.py\n"
+            "rename to src/helper.py\n"
+            "--- a/legacy b/tests/helper.py\n"
+            "+++ b/src/helper.py\n"
+            "@@ -1 +1 @@\n-old\n+new\n"
+        )
+        self.assertEqual(g.chunk_path(rename), "src/helper.py")
+        ordered = g.order_diff(file_diff("tests/test_a.py") + rename)
+        self.assertTrue(ordered.startswith(rename))
+        quoted = 'diff --git "a/t\\tx" "b/caf\\303\\251.py"\nrename from "t\\tx"\nrename to "caf\\303\\251.py"\n'
+        self.assertEqual(g.chunk_path(quoted), "café.py")
+        copy = "diff --git a/a.py b/tests/test_b.py\nsimilarity index 100%\ncopy from a.py\ncopy to tests/test_b.py\n"
+        self.assertEqual(g.chunk_path(copy), "tests/test_b.py")
+
     def test_a_git_quoted_test_file_goes_after_source(self):
         quoted = (
             'diff --git "a/frontend/caf\\303\\251.test.ts" "b/frontend/caf\\303\\251.test.ts"\n'
