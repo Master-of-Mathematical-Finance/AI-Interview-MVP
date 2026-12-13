@@ -84,8 +84,10 @@ export function watchSpeech(track: MediaStreamTrack, onOnset: (at: number) => vo
   };
 }
 
-/** Before any onset has calibrated the audio clock: how much earlier than its estimate speech may have begun (ms). */
+/** Before any onset has calibrated the audio clock, and with no lower bound: how much earlier than its estimate speech may have begun (ms). */
 const UNCALIBRATED_SLACK_MS = 1_000;
+/** How much earlier than the transport's "connected" event the first audio may have been sent (ms): the event is dispatched a little late. */
+const CONNECTED_EVENT_LAG_MS = 50;
 /** Once calibrated: how far either side of its estimate a turn's onset may lie (ms). */
 const CALIBRATED_SLACK_MS = 60;
 /** How late the meter may hear an onset after the speech began (ms). */
@@ -105,12 +107,15 @@ export interface Span {
  * turns) mapped onto the browser's (`performance.now()`). Until the meter has
  * matched a turn, it is known only as an upper bound: audio reported now was
  * heard no later than now, so the audio began no later than now - audioMs, and
- * a turn began no later than its estimate. Each turn matched to exactly one
- * local onset is a measurement of the offset; the median of those calibrates
- * the clock to within the meter's resolution.
+ * a turn began no later than its estimate. No audio reached the server before
+ * the media transport connected, so the audio began no earlier than that
+ * (`connected`): between the two bounds lies the true start. Each turn matched
+ * to exactly one local onset is a measurement of the offset; the median of
+ * those calibrates the clock to within the meter's resolution.
  */
 export class AudioClock {
   private bound: number;
+  private floor?: number;
   private samples: number[] = [];
 
   /** `start`: when the call connected (its audio began then or earlier). */
@@ -121,6 +126,11 @@ export class AudioClock {
   /** The server reported audio at `audioMs`, and the report arrived at `now`. */
   report(now: number, audioMs: number) {
     this.bound = Math.min(this.bound, now - audioMs);
+  }
+
+  /** The media transport connected at `at`: the audio began no earlier. */
+  connected(at: number) {
+    this.floor = at - CONNECTED_EVENT_LAG_MS;
   }
 
   /** A turn that began at `audioMs` was heard locally at `onset`. */
@@ -143,9 +153,9 @@ export class AudioClock {
   /** Where speech reported at `audioMs` may have begun on the browser's clock. */
   span(audioMs: number): Span {
     const at = this.epoch() + audioMs;
-    return this.calibrated
-      ? { from: at - CALIBRATED_SLACK_MS, at, to: at + CALIBRATED_SLACK_MS }
-      : { from: at - UNCALIBRATED_SLACK_MS, at, to: at + METER_LAG_MS };
+    if (this.calibrated) return { from: at - CALIBRATED_SLACK_MS, at, to: at + CALIBRATED_SLACK_MS };
+    const earliest = this.floor === undefined ? this.bound - UNCALIBRATED_SLACK_MS : Math.min(this.floor, this.bound);
+    return { from: earliest + audioMs, at, to: at + METER_LAG_MS };
   }
 }
 
@@ -155,18 +165,17 @@ export interface Placement {
   onset?: number;
   /** The onset was the only one in the span: a clean measurement of the audio clock. */
   unique: boolean;
-  /** The span covers more than one visit and no onset settles it. */
+  /** No onset in the span, and the span crosses a move: filed by where most of it lies. */
   ambiguous: boolean;
 }
 
 /**
  * Places a turn among visits (`starts`: when each went on screen, in order).
- * Local onsets inside the turn's span decide: the turn takes the one nearest its
- * estimate. When the onsets in the span (or, with none, the span itself) lie in
- * more than one visit, the turn is ambiguous and goes to the earliest of them:
- * speech that may have begun before the candidate moved on is filed with the
- * question they were on, where it most likely belongs (a candidate answering a
- * new question starts after it is on screen).
+ * A local onset in the turn's span decides: the turn began at the first one
+ * (a later one is the same turn going on after a pause, or other speech the
+ * server merged into it). With no onset, the turn goes to the visit that holds
+ * most of its span, the likeliest place for its start; a span that crosses a
+ * move is then marked ambiguous.
  */
 export function placeTurn(onsets: readonly number[], span: Span, starts: readonly number[]): Placement {
   const visitAt = (t: number) => {
@@ -174,10 +183,19 @@ export function placeTurn(onsets: readonly number[], span: Span, starts: readonl
     while (k + 1 < starts.length && starts[k + 1] <= t) k++;
     return k;
   };
-  const inside = onsets.filter((o) => o >= span.from && o <= span.to);
-  let onset: number | undefined;
-  for (const o of inside) if (onset === undefined || Math.abs(o - span.at) < Math.abs(onset - span.at)) onset = o;
-  const visits = inside.length ? inside.map(visitAt) : [visitAt(span.from), visitAt(span.to)];
-  const earliest = Math.min(...visits);
-  return { visit: earliest, onset, unique: inside.length === 1, ambiguous: earliest !== Math.max(...visits) };
+  const inside = onsets.filter((o) => o >= span.from && o <= span.to).sort((a, b) => a - b);
+  if (inside.length) return { visit: visitAt(inside[0]), onset: inside[0], unique: inside.length === 1, ambiguous: false };
+  // How much of the span each visit holds; ties go to the earlier visit.
+  const first = visitAt(span.from);
+  const last = visitAt(span.to);
+  let visit = first;
+  let most = -1;
+  for (let k = first; k <= last; k++) {
+    const held = Math.min(span.to, starts[k + 1] ?? Infinity) - Math.max(span.from, starts[k]);
+    if (held > most) {
+      most = held;
+      visit = k;
+    }
+  }
+  return { visit, onset: undefined, unique: false, ambiguous: first !== last };
 }

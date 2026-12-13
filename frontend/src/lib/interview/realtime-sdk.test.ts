@@ -173,6 +173,13 @@ describe("the WebRTC call the browser opens", () => {
     getSenders() {
       return this.tracks.map((track) => ({ track }));
     }
+    listeners: (() => void)[] = [];
+    addEventListener(_type: string, listener: () => void) {
+      this.listeners.push(listener);
+    }
+    removeEventListener(_type: string, listener: () => void) {
+      this.listeners = this.listeners.filter((l) => l !== listener);
+    }
     async createOffer() {
       return { type: "offer", sdp: "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\n(the browser's offer)" };
     }

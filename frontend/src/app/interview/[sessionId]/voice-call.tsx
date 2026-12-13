@@ -87,6 +87,8 @@ export interface Handoff {
   saved: Promise<boolean>;
   /** Tries again to save what couldn't be; resolves `true` once everything is saved. */
   retrySave: () => Promise<boolean>;
+  /** The candidate said something in the voice call, in any attempt (it is saved and scored). */
+  spoke: boolean;
 }
 
 function statusMessage(phase: Phase, s: { muted: boolean; agent: boolean; candidate: boolean }): React.ReactNode {
@@ -171,6 +173,8 @@ export function VoiceCallScreen({
     cut: Set<string>;
     played: boolean;
     heard: boolean;
+    /** Candidate turns begun during the wrap-up. */
+    turns: number;
     reply?: string;
   } | null>(null);
   const saves = useRef(new Set<Promise<void>>());
@@ -199,6 +203,8 @@ export function VoiceCallScreen({
   // at its question: a turn is saved with its visit's attempt, so it reads back
   // with it however late it was reported.
   const audioClock = useRef(new AudioClock(0));
+  // When this connection's media transport came up (the audio began no earlier).
+  const transportAt = useRef<number | undefined>(undefined);
   const shown = useRef<Visit[]>([]);
   // Speech onsets on the browser's clock (performance.now()), from the microphone's level.
   const onsets = useRef<number[]>([]);
@@ -347,6 +353,7 @@ export function VoiceCallScreen({
       cut: new Set(),
       played: false,
       heard: false,
+      turns: 0,
     };
     setPhase("closing");
   };
@@ -397,6 +404,7 @@ export function VoiceCallScreen({
       draft,
       saved: flush(),
       retrySave: flush,
+      spoke: log.spoke(),
     });
   };
 
@@ -521,6 +529,9 @@ export function VoiceCallScreen({
         setCandidateSpeaking(speaking);
         if (audioMs !== undefined) audioClock.current.report(performance.now(), audioMs);
       },
+      transportConnected(at) {
+        transportAt.current = at;
+      },
       speechOnset(at) {
         onsets.current = [...onsets.current.slice(1 - ONSETS_KEPT), at];
       },
@@ -531,6 +542,7 @@ export function VoiceCallScreen({
         const c = closing.current;
         if (c) {
           c.heard = true;
+          c.turns += 1;
           c.goodbye = undefined;
           // A reply begun before this turn answered what came before it: not this turn.
           c.reply = undefined;
@@ -563,8 +575,11 @@ export function VoiceCallScreen({
         if (c?.heard && id === c.reply && !c.cut.has(id)) {
           // The candidate has had their answer: now ask for the goodbye itself.
           c.reply = undefined;
+          // Only a reply begun after the server has this request is the goodbye,
+          // unless the candidate spoke again meanwhile: then the next reply answers them.
+          const turns = c.turns;
           voiceRef.current?.say(appMessages.wrapUp(), () => {
-            if (closing.current === c) c.heard = false;
+            if (closing.current === c && c.turns === turns) c.heard = false;
           });
           return;
         }
@@ -615,6 +630,7 @@ export function VoiceCallScreen({
       candidateSpeaking: (s, ms) => eventsRef.current.candidateSpeaking?.(s, ms),
       candidateTurn: (id, ms) => eventsRef.current.candidateTurn?.(id, ms),
       speechOnset: (at) => eventsRef.current.speechOnset?.(at),
+      transportConnected: (at) => eventsRef.current.transportConnected?.(at),
       transcriptFailed: (id) => eventsRef.current.transcriptFailed?.(id),
       candidateDraft: (id, t) => eventsRef.current.candidateDraft?.(id, t),
       responseStarted: (id) => eventsRef.current.responseStarted?.(id),
@@ -630,6 +646,7 @@ export function VoiceCallScreen({
     (async () => {
       const setup = await api.voiceAgent(session.id, voice);
       if (cancelled || ended.current) return;
+      transportAt.current = undefined;
       const voiceSession = connect(setup, stableHandlers, stableEvents);
       voiceRef.current = voiceSession;
       await voiceSession.connect();
@@ -644,6 +661,7 @@ export function VoiceCallScreen({
       const at = callRef.current.current;
       known(); // a new session: it starts from the screen as it is
       audioClock.current = new AudioClock(performance.now());
+      if (transportAt.current !== undefined) audioClock.current.connected(transportAt.current);
       const mark = log.mark();
       // The first connect asks question 1 (its first attempt); a reconnect carries on with the one on screen.
       if (!started.current) log.asked(0, questions[0]);

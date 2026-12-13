@@ -722,6 +722,26 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     expect(router.replace).not.toHaveBeenCalled();
   });
 
+  it("after a drop on an unanswered revisit, ending still scores the earlier answer", async () => {
+    const { api, voice } = await connected();
+    let first = "";
+    act(() => {
+      first = voice.candidateStarts(); // spoken, not transcribed yet
+    });
+    await act(async () => {
+      await voice.handlers.nextQuestion("skipped"); // skipped before its transcript arrived
+    });
+    act(() => voice.transcribed(first, "First try.")); // lands after the skip: saved with the first attempt
+    await userEvent.click(within(rail()).getAllByRole("button")[0]); // back to question 1, says nothing
+    act(() => voice.events.disconnected?.());
+    await screen.findByText(/Switched to read-aloud mode/);
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    await waitFor(() => expect(api.complete).toHaveBeenCalledWith("s1"));
+    expect(router.replace).not.toHaveBeenCalledWith("/interview");
+    const saved = await api.turns("s1");
+    expect(saved.filter((t) => t.speaker === "candidate").map((t) => t.content)).toEqual(["First try."]);
+  });
+
   it("ending right after a drop saves and scores speech that was still being transcribed", async () => {
     const { api, voice } = await connected();
     act(() => {
@@ -1183,6 +1203,28 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     }
   });
 
+  it("before calibration, speech just after a jump that the meter missed goes to the new question", async () => {
+    const clock = stubClock(1000); // the SDK connected at 1000; the audio in fact began at 900
+    try {
+      const voice = new FakeVoice();
+      voice.transportAt = 920; // the transport came up just after the audio began
+      const { api } = await connected({ voice });
+      clock.at(5000);
+      await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2 at 5000
+      clock.at(5600);
+      let after = "";
+      act(() => {
+        after = voice.candidateStarts(4120); // began at 5020; no onset heard
+      });
+      act(() => voice.transcribed(after, "About question two."));
+      await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+      await waitFor(() => expect(api.complete).toHaveBeenCalled());
+      expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q2: "About question two." });
+    } finally {
+      clock.restore();
+    }
+  });
+
   it("speech that began just before a jump stays with the earlier question when the clock is off and the meter missed it", async () => {
     const clock = stubClock(1000); // the estimate: the audio began at 1000; in fact at 800
     try {
@@ -1423,6 +1465,28 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     act(() => voice.transcribed(more, "And when do I get it?"));
     act(() => voice.agentReplies("resp_answer2", "Right after this call."));
     await waitFor(() => expect(lastSaid(voice)).toMatch(/^\[Interview app\] The interview is over\. Close it now/));
+  });
+
+  it("a turn begun while the wrap-up request is on its way keeps the next reply from counting as the goodbye", async () => {
+    const { api, voice } = await connected();
+    act(() => voice.candidateSays("My answer."));
+    await act(async () => {
+      await voice.handlers.endInterview();
+    });
+    act(() => voice.candidateSays("Wait, how is it scored?")); // during the wrap-up
+    voice.holdAppMessages = true; // the wrap-up request is on its way
+    act(() => voice.agentReplies("resp_answer", "You'll see the feedback next."));
+    expect(lastSaid(voice)).toMatch(/^\[Interview app\] The interview is over\. Close it now/);
+    const requests = vi.mocked(voice.session.say).mock.calls.length;
+    act(() => voice.candidateSays("And when?")); // before the server has the request
+    act(() => voice.confirmAppMessages());
+    voice.holdAppMessages = false;
+    act(() => voice.agentReplies("resp_when", "Right after this call.")); // answers the new turn
+    await new Promise((r) => setTimeout(r, 20));
+    expect(api.complete).not.toHaveBeenCalled(); // not taken for the goodbye
+    expect(vi.mocked(voice.session.say).mock.calls.length).toBe(requests + 1); // the app asks for it again
+    act(() => voice.agentReplies("resp_bye", "Thanks for your time, good luck."));
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
   });
 
   it("the goodbye ends the call only once its own words are in, not an earlier reply's", async () => {

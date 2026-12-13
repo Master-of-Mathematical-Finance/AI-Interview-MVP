@@ -41,15 +41,22 @@ describe("AudioClock", () => {
     expect(clock.epoch()).toBe(810);
     expect(clock.span(4000)).toEqual({ from: 4750, at: 4810, to: 4870 });
   });
+
+  it("takes the transport's connection as the earliest the audio can have begun", () => {
+    const clock = new AudioClock(1000);
+    clock.connected(870); // audio can't have reached the server before 870 (less the event's lag)
+    clock.report(1300, 400);
+    expect(clock.span(4000)).toEqual({ from: 4820, at: 4900, to: 4950 });
+  });
 });
 
 describe("placeTurn", () => {
   const starts = [0, 5000, 9000]; // three visits
 
-  it("takes the onset nearest the estimate and files the turn by it", () => {
-    expect(placeTurn([3000, 5040, 5120, 6000], { from: 4100, at: 5100, to: 5150 }, starts)).toEqual({
+  it("files the turn by the first onset in its span", () => {
+    expect(placeTurn([3000, 5120, 5040, 6000], { from: 4100, at: 5100, to: 5150 }, starts)).toEqual({
       visit: 1,
-      onset: 5120,
+      onset: 5040,
       unique: false, // two onsets in the span: not a clean measurement
       ambiguous: false,
     });
@@ -60,9 +67,20 @@ describe("placeTurn", () => {
     expect(placed).toEqual({ visit: 0, onset: 4950, unique: true, ambiguous: false });
   });
 
-  it("with no onset, files a span that crosses a move under the earlier visit, as ambiguous", () => {
+  it("with onsets on both sides of a move, the turn began at the first", () => {
+    const placed = placeTurn([5020, 4980], { from: 4950, at: 5015, to: 5075 }, starts);
+    expect(placed).toEqual({ visit: 0, onset: 4980, unique: false, ambiguous: false });
+  });
+
+  it("with no onset, files a span that crosses a move where most of it lies, as ambiguous", () => {
     expect(placeTurn([], { from: 4950, at: 5010, to: 5070 }, starts)).toEqual({
-      visit: 0,
+      visit: 1, // 70 ms after the move, 50 before
+      onset: undefined,
+      unique: false,
+      ambiguous: true,
+    });
+    expect(placeTurn([], { from: 4900, at: 4990, to: 5040 }, starts)).toEqual({
+      visit: 0, // 100 ms before, 40 after
       onset: undefined,
       unique: false,
       ambiguous: true,
@@ -73,10 +91,5 @@ describe("placeTurn", () => {
       unique: false,
       ambiguous: false,
     });
-  });
-
-  it("with onsets on both sides of a move, files the turn under the earlier visit, as ambiguous", () => {
-    const placed = placeTurn([4980, 5020], { from: 4950, at: 5015, to: 5075 }, starts);
-    expect(placed).toEqual({ visit: 0, onset: 5020, unique: false, ambiguous: true });
   });
 });

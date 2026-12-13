@@ -16,6 +16,8 @@ export class FakeVoice {
   connectError: Error | null = null;
   /** The connection settles when this does (never, for an unanswered microphone prompt). */
   connectWaitsFor: Promise<void> | null = null;
+  /** When the media transport connects while connecting (performance.now()), if it is reported. */
+  transportAt: number | null = null;
   /** Hold the server's confirmation of app messages until `confirmAppMessages` (else it is immediate). */
   holdAppMessages = false;
   private unconfirmed: (() => void)[] = [];
@@ -25,6 +27,7 @@ export class FakeVoice {
     connect: vi.fn(async () => {
       if (this.connectWaitsFor) await this.connectWaitsFor;
       if (this.connectError) throw this.connectError;
+      if (this.transportAt !== null) this.events.transportConnected?.(this.transportAt);
     }),
     say: vi.fn<VoiceSession["say"]>((_message, received) => {
       if (!received) return;

@@ -60,6 +60,11 @@ export interface VoiceEvents {
   candidateTurn(itemId: string, audioStartMs?: number): void;
   /** The microphone's level rose into speech at `at` (performance.now()): a local onset. */
   speechOnset(at: number): void;
+  /**
+   * The call's media transport connected at `at` (performance.now()): no audio
+   * reached the server before then, so the call's audio clock began no earlier.
+   */
+  transportConnected(at: number): void;
   /** A turn's transcript will never arrive (transcription failed). */
   transcriptFailed(itemId: string): void;
   /** A turn's words so far, as they are transcribed, before the line completes. */
@@ -154,14 +159,14 @@ export function voiceError(event: unknown): VoiceError {
  * the call. `useInsecureApiKey` only lifts the SDK's check that the bearer is an
  * OpenAI ephemeral key (`ek_…`); no OpenAI key of any kind is in the browser.
  */
-function ourServerWebRtc(setup: VoiceAgentSetup, onMicrophone?: (track: MediaStreamTrack) => void): RealtimeTransportLayer {
+function ourServerWebRtc(setup: VoiceAgentSetup, onConnection?: (pc: RTCPeerConnection) => void): RealtimeTransportLayer {
   return new OpenAIRealtimeWebRTC({
     baseUrl: setup.callUrl,
     useInsecureApiKey: true,
-    // The SDK opens the microphone and adds it to the connection: hand its track on (to be metered).
+    // The SDK opens the microphone and adds it to the connection: hand the connection on
+    // (its microphone is metered, and its state shows when audio can first flow).
     changePeerConnection(peerConnection) {
-      const track = peerConnection.getSenders().find((sender) => sender.track?.kind === "audio")?.track;
-      if (track) onMicrophone?.(track);
+      onConnection?.(peerConnection);
       return peerConnection;
     },
   });
@@ -173,16 +178,27 @@ function ourServerWebRtc(setup: VoiceAgentSetup, onMicrophone?: (track: MediaStr
  * WebSocket one).
  */
 export function createRealtimeVoiceSession(
-  transport: (setup: VoiceAgentSetup, onMicrophone?: (track: MediaStreamTrack) => void) => RealtimeTransportLayer = ourServerWebRtc,
+  transport: (setup: VoiceAgentSetup, onConnection?: (pc: RTCPeerConnection) => void) => RealtimeTransportLayer = ourServerWebRtc,
 ): VoiceSessionFactory {
   return (setup, handlers, events) => {
     // The microphone is metered for speech onsets on the browser's clock, until the call closes.
     let stopMeter = () => {};
-    const meter = (track: MediaStreamTrack) => {
-      stopMeter();
-      stopMeter = watchSpeech(track, (at) => events.speechOnset?.(at));
+    const watch = (pc: RTCPeerConnection) => {
+      const track = pc.getSenders().find((sender) => sender.track?.kind === "audio")?.track;
+      if (track) {
+        stopMeter();
+        stopMeter = watchSpeech(track, (at) => events.speechOnset?.(at));
+      }
+      // Audio flows only once ICE and DTLS are up ("connected"): the call's audio began no earlier.
+      const connected = () => {
+        if (pc.connectionState !== "connected") return;
+        pc.removeEventListener("connectionstatechange", connected);
+        events.transportConnected?.(performance.now());
+      };
+      pc.addEventListener("connectionstatechange", connected);
+      connected();
     };
-    const session = openSession(setup, handlers, events, transport(setup, meter));
+    const session = openSession(setup, handlers, events, transport(setup, watch));
     return {
       ...session,
       close() {

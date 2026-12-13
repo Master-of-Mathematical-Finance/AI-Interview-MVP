@@ -92,6 +92,7 @@ export function CallScreen({
   draft,
   pending,
   retrySave,
+  spoke,
 }: {
   session: InterviewSession;
   label: string;
@@ -110,6 +111,8 @@ export function CallScreen({
   pending?: Promise<boolean>;
   /** Tries the voice call's failed saves again; resolves `true` once everything is saved. */
   retrySave?: () => Promise<boolean>;
+  /** The candidate spoke in the voice call before it dropped (in any attempt). */
+  spoke?: boolean;
 }) {
   const toast = useToast();
   const questions = session.questions;
@@ -227,7 +230,7 @@ export function CallScreen({
     state.answers.forEach((a, i) => {
       if (a) answers[questions[i].id] = a.text;
     });
-    onFinish({ answers, seconds: elapsed });
+    onFinish({ answers, spoke, seconds: elapsed });
   };
 
   const advance = async (next: CallState) => {
@@ -471,6 +474,7 @@ export function InterviewCall({
     draft?: string;
     pending?: Promise<boolean>;
     retrySave?: () => Promise<boolean>;
+    spoke?: boolean;
   } | null>(null);
   const agent = useMemo(
     () => (voiceSession !== undefined ? voiceSession : voiceCallSupported() ? realtimeVoiceSession : null),
@@ -546,9 +550,9 @@ export function InterviewCall({
           api={api}
           connect={agent}
           onFinish={onFinish}
-          onFallback={({ state, startedAt, reason, draft, saved, retrySave }) => {
+          onFallback={({ state, startedAt, reason, draft, saved, retrySave, spoke }) => {
             toast(`${reason} Switched to read-aloud mode.`, "error");
-            setClassic({ initial: state, startedAt, draft, pending: saved, retrySave });
+            setClassic({ initial: state, startedAt, draft, pending: saved, retrySave, spoke });
           }}
         />
       </div>
@@ -563,6 +567,7 @@ export function InterviewCall({
           draft={classic?.draft}
           pending={classic?.pending}
           retrySave={classic?.retrySave}
+          spoke={classic?.spoke}
           session={session}
           label={label}
           voice={voice}

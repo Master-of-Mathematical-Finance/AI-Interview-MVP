@@ -82,6 +82,7 @@ function build() {
     candidateDraft: vi.fn(),
     candidateTurn: vi.fn(),
     speechOnset: vi.fn(),
+    transportConnected: vi.fn(),
     transcriptFailed: vi.fn(),
     disconnected: vi.fn(),
     error: vi.fn(),
@@ -278,7 +279,12 @@ describe("realtimeVoiceSession", () => {
     try {
       const { voice, events } = build();
       const track = { kind: "audio" };
-      const pc = { getSenders: () => [{ track: { kind: "video" } }, { track }] };
+      const pc = {
+        getSenders: () => [{ track: { kind: "video" } }, { track }],
+        connectionState: "new",
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      };
       expect(sdk.transports[0].changePeerConnection(pc)).toBe(pc);
       expect(context.createMediaStreamSource).toHaveBeenCalledWith({ tracks: [track] });
       vi.advanceTimersByTime(300); // quiet
@@ -294,6 +300,25 @@ describe("realtimeVoiceSession", () => {
       vi.useRealTimers();
       vi.unstubAllGlobals();
     }
+  });
+
+  it("reports when the call's media transport connects, once", () => {
+    const { events } = build();
+    const listeners: (() => void)[] = [];
+    const pc = {
+      getSenders: () => [],
+      connectionState: "connecting",
+      addEventListener: vi.fn((_: string, listener: () => void) => listeners.push(listener)),
+      removeEventListener: vi.fn(),
+    };
+    sdk.transports[0].changePeerConnection(pc);
+    expect(events.transportConnected).not.toHaveBeenCalled();
+    vi.spyOn(performance, "now").mockReturnValue(1234);
+    pc.connectionState = "connected";
+    listeners.forEach((l) => l());
+    expect(events.transportConnected).toHaveBeenCalledExactlyOnceWith(1234);
+    expect(pc.removeEventListener).toHaveBeenCalledWith("connectionstatechange", listeners[0]);
+    vi.restoreAllMocks();
   });
 
   it("reports where in the call's audio the candidate's speech began and ended", () => {
