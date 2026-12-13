@@ -5,8 +5,8 @@
  * browser can only estimate (from when reports arrive), so a turn that began
  * just before the candidate moved on can look as if it began just after. A
  * level meter on the microphone gives the onset on `performance.now()`, the
- * clock the screen moves on: each server turn is matched to the local onset
- * nearest its estimate, and filed by that.
+ * clock the screen moves on. The matches calibrate the audio clock
+ * (`AudioClock`), and each turn is filed by its onset (`placeTurn`).
  */
 
 /** Microphone level (RMS of samples in -1..1) above which speech starts, and below which it stops. */
@@ -84,12 +84,100 @@ export function watchSpeech(track: MediaStreamTrack, onOnset: (at: number) => vo
   };
 }
 
-/** The onset nearest `estimate`, if one lies within `withinMs` of it. */
-export function nearestOnset(onsets: readonly number[], estimate: number, withinMs: number): number | undefined {
-  let best: number | undefined;
-  for (const onset of onsets) {
-    const off = Math.abs(onset - estimate);
-    if (off <= withinMs && (best === undefined || off < Math.abs(best - estimate))) best = onset;
+/** Before any onset has calibrated the audio clock: how much earlier than its estimate speech may have begun (ms). */
+const UNCALIBRATED_SLACK_MS = 1_000;
+/** Once calibrated: how far either side of its estimate a turn's onset may lie (ms). */
+const CALIBRATED_SLACK_MS = 60;
+/** How late the meter may hear an onset after the speech began (ms). */
+const METER_LAG_MS = 50;
+/** Calibration samples kept (the latest ones). */
+const SAMPLES_KEPT = 15;
+
+/** Where a turn may have begun on the browser's clock: from `from` to `to`, most likely at `at`. */
+export interface Span {
+  from: number;
+  at: number;
+  to: number;
+}
+
+/**
+ * The call's audio clock (ms since its audio began, as the server reports
+ * turns) mapped onto the browser's (`performance.now()`). Until the meter has
+ * matched a turn, it is known only as an upper bound: audio reported now was
+ * heard no later than now, so the audio began no later than now - audioMs, and
+ * a turn began no later than its estimate. Each turn matched to exactly one
+ * local onset is a measurement of the offset; the median of those calibrates
+ * the clock to within the meter's resolution.
+ */
+export class AudioClock {
+  private bound: number;
+  private samples: number[] = [];
+
+  /** `start`: when the call connected (its audio began then or earlier). */
+  constructor(start: number) {
+    this.bound = start;
   }
-  return best;
+
+  /** The server reported audio at `audioMs`, and the report arrived at `now`. */
+  report(now: number, audioMs: number) {
+    this.bound = Math.min(this.bound, now - audioMs);
+  }
+
+  /** A turn that began at `audioMs` was heard locally at `onset`. */
+  learn(onset: number, audioMs: number) {
+    this.samples = [...this.samples.slice(1 - SAMPLES_KEPT), onset - audioMs];
+  }
+
+  get calibrated(): boolean {
+    return this.samples.length > 0;
+  }
+
+  /** When the call's audio began, on the browser's clock (best estimate). */
+  epoch(): number {
+    if (!this.samples.length) return this.bound;
+    const sorted = [...this.samples].sort((a, b) => a - b);
+    const mid = sorted.length >> 1;
+    return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  }
+
+  /** Where speech reported at `audioMs` may have begun on the browser's clock. */
+  span(audioMs: number): Span {
+    const at = this.epoch() + audioMs;
+    return this.calibrated
+      ? { from: at - CALIBRATED_SLACK_MS, at, to: at + CALIBRATED_SLACK_MS }
+      : { from: at - UNCALIBRATED_SLACK_MS, at, to: at + METER_LAG_MS };
+  }
+}
+
+/** Where a turn goes: the visit it belongs to, and the local onset it used (if any). */
+export interface Placement {
+  visit: number;
+  onset?: number;
+  /** The onset was the only one in the span: a clean measurement of the audio clock. */
+  unique: boolean;
+  /** The span covers more than one visit and no onset settles it. */
+  ambiguous: boolean;
+}
+
+/**
+ * Places a turn among visits (`starts`: when each went on screen, in order).
+ * Local onsets inside the turn's span decide: the turn takes the one nearest its
+ * estimate. When the onsets in the span (or, with none, the span itself) lie in
+ * more than one visit, the turn is ambiguous and goes to the earliest of them:
+ * speech that may have begun before the candidate moved on is filed with the
+ * question they were on, where it most likely belongs (a candidate answering a
+ * new question starts after it is on screen).
+ */
+export function placeTurn(onsets: readonly number[], span: Span, starts: readonly number[]): Placement {
+  const visitAt = (t: number) => {
+    let k = 0;
+    while (k + 1 < starts.length && starts[k + 1] <= t) k++;
+    return k;
+  };
+  const inside = onsets.filter((o) => o >= span.from && o <= span.to);
+  let onset: number | undefined;
+  for (const o of inside) if (onset === undefined || Math.abs(o - span.at) < Math.abs(onset - span.at)) onset = o;
+  const visits = inside.length ? inside.map(visitAt) : [visitAt(span.from), visitAt(span.to)];
+  const earliest = Math.min(...visits);
+  return { visit: earliest, onset, unique: inside.length === 1, ambiguous: earliest !== Math.max(...visits) };
 }

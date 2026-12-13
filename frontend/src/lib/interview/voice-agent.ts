@@ -296,6 +296,11 @@ export class TranscriptLog {
     this.notify();
   }
 
+  /** Whether the candidate said anything, in any attempt at any question. */
+  spoke(): boolean {
+    return [...this.lines.values()].some((line) => line.speaker === "candidate" && !!line.text);
+  }
+
   /** The candidate's words for one question in its current attempt, oldest first. */
   candidateText(index: number): string {
     return this.current(index)

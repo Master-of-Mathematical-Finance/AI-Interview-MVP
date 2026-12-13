@@ -73,6 +73,8 @@ function statusMessage(mode: Mode, answered: boolean): React.ReactNode {
 export interface CallResult {
   /** Each answer, by question id. */
   answers: Record<string, string>;
+  /** The candidate said something, in any attempt (a revisit can leave `answers` empty). */
+  spoke?: boolean;
   seconds: number;
 }
 
@@ -513,7 +515,7 @@ export function InterviewCall({
   }, [api, sessionId, score]);
 
   const onFinish = (result: CallResult) => {
-    if (!Object.keys(result.answers).length) {
+    if (!Object.keys(result.answers).length && !result.spoke) {
       router.replace("/interview");
       return;
     }
