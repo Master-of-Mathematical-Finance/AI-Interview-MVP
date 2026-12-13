@@ -1,5 +1,3 @@
-import asyncio
-import contextlib
 import random
 import re
 import uuid
@@ -26,7 +24,6 @@ from app.speech import SpeechClientDep, SpeechError, SpeechUnavailableError, spo
 from app.voice_agent import (
     MAX_OFFER_BYTES,
     InvalidOfferError,
-    VoiceAgentClient,
     VoiceAgentClientDep,
     VoiceAgentError,
     VoiceAgentUnavailableError,
@@ -267,7 +264,7 @@ async def start_voice_call(
         # Unknown whether the interview is still on (the read failed, or the
         # request was cancelled during it): the call can't be handed over, so it
         # is hung up (its slot stays used), even while being cancelled.
-        await _hang_up_regardless(agent, started.call_id)
+        await agent.hang_up_regardless(started.call_id)
         raise
     if not active:
         await agent.hang_up(started.call_id)
@@ -275,23 +272,6 @@ async def start_voice_call(
     return Response(
         content=started.answer, status_code=status.HTTP_201_CREATED, media_type="application/sdp"
     )
-
-
-# How long a hangup may hold up a request that is failing or being cancelled.
-HANG_UP_SECONDS = 5.0
-# Hangups still running after the request that started them was cancelled.
-_hangups: set[asyncio.Task[None]] = set()
-
-
-async def _hang_up_regardless(agent: VoiceAgentClient, call_id: str | None) -> None:
-    """Hangs up the call in its own task, shielded from the request's cancellation
-    and bounded in time, so a cancelled or failing request still ends the call."""
-    task = asyncio.create_task(asyncio.wait_for(agent.hang_up(call_id), HANG_UP_SECONDS))
-    _hangups.add(task)
-    task.add_done_callback(_hangups.discard)
-    task.add_done_callback(lambda t: t.cancelled() or t.exception())  # never "unretrieved"
-    with contextlib.suppress(Exception):
-        await asyncio.shield(task)
 
 
 @router.post("/{session_id}/complete")

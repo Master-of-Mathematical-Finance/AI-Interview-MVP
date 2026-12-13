@@ -25,6 +25,7 @@ from app.voice_agent import (
     VoiceAgentClient,
     check_answer,
     check_offer,
+    check_sdp,
     get_voice_agent_client,
     interviewer_instructions,
     quoted,
@@ -417,9 +418,6 @@ def test_without_an_openai_key_is_503(repo: FakeRepository, endpoint) -> None:
         lambda r: httpx.Response(201, text=ANSWER[: len(ANSWER) // 3]),  # truncated
         lambda r: httpx.Response(201, text=ANSWER.replace("m=audio 3478", "m=audio 0")),
         lambda r: httpx.Response(201, text=sdp(VIDEO)),
-        # Well-formed, but not an answer to this offer.
-        lambda r: httpx.Response(201, text=sdp(AUDIO)),  # drops the data channel
-        lambda r: httpx.Response(201, text=sdp(DATA, AUDIO)),  # reordered
         lambda r: httpx.Response(201, text=ANSWER.replace("a=mid:0", "a=mid:7")),
         lambda r: httpx.Response(201, text=ANSWER.replace("SAVPF 111", "SAVPF 96")),
     ],
@@ -436,9 +434,8 @@ def test_an_openai_failure_is_502_without_leaking_the_key(repo: FakeRepository, 
     [
         ANSWER[: len(ANSWER) // 3],
         ANSWER.replace("m=audio 3478", "m=audio 0"),
-        sdp(AUDIO.replace("m=audio 9", "m=audio 3478")),  # valid alone, not for this offer
     ],
-    ids=["truncated", "rejected audio", "audio only for an audio and data offer"],
+    ids=["truncated", "rejected audio"],
 )
 def test_an_unusable_answer_hangs_up_the_call(repo: FakeRepository, answer: str) -> None:
     sent: list[httpx.Request] = []
@@ -455,6 +452,127 @@ def test_an_unusable_answer_hangs_up_the_call(repo: FakeRepository, answer: str)
         "/realtime/calls/rtc_9/hangup",
     ]
     assert sent[1].headers["authorization"] == f"Bearer {API_KEY}"
+
+
+# OpenAI's answer split into its session part and its two media sections, to
+# make answers that are valid on their own but don't fit the offer.
+ANSWER_HEAD = ANSWER[: ANSWER.index("m=audio")]
+ANSWER_AUDIO = ANSWER[ANSWER.index("m=audio") : ANSWER.index("m=application")]
+ANSWER_DATA = ANSWER[ANSWER.index("m=application") :]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [ANSWER_HEAD + ANSWER_AUDIO, ANSWER_HEAD + ANSWER_DATA + ANSWER_AUDIO],
+    ids=["drops the data channel", "reordered"],
+)
+def test_an_answer_whose_media_dont_match_the_offer_is_502_hung_up_and_keeps_its_slot(
+    repo: FakeRepository, answer: str
+) -> None:
+    check_sdp(answer)  # a valid description: only its fit with the offer is wrong
+    with pytest.raises(InvalidOfferError, match="media sections don't match the offer"):
+        check_answer(answer, OFFER)
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(answer, sent))
+    response = call(client, start(client))
+    assert response.status_code == 502
+    assert API_KEY not in response.text
+    assert [r.url.path for r in sent] == [
+        "/v1/realtime/calls",
+        "/v1/realtime/calls/rtc_13/hangup",
+    ]
+    assert len(repo.voice_calls) == 1
+
+
+def bad_session_connection(description: str) -> str:
+    """The description with a malformed session-level c= line, while every
+    media section keeps its own valid one."""
+    assert description.count("t=0 0\r\n") == 1
+    return description.replace("t=0 0\r\n", "c=IN IP4 999.0.0.1\r\nt=0 0\r\n")
+
+
+def test_a_valid_session_level_connection_line_is_allowed() -> None:
+    check_offer(OFFER.replace("t=0 0\r\n", "c=IN IP4 0.0.0.0\r\nt=0 0\r\n"))
+
+
+def test_a_malformed_session_connection_line_in_an_offer_is_400_without_calling_openai(
+    repo: FakeRepository,
+) -> None:
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
+    assert call(client, start(client), bad_session_connection(OFFER)).status_code == 400
+    assert sent == []
+    assert repo.voice_calls == {}
+
+
+def test_a_malformed_session_connection_line_in_an_answer_is_502_and_hung_up(
+    repo: FakeRepository,
+) -> None:
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(bad_session_connection(ANSWER), sent))
+    assert call(client, start(client)).status_code == 502
+    assert [r.url.path for r in sent] == [
+        "/v1/realtime/calls",
+        "/v1/realtime/calls/rtc_13/hangup",
+    ]
+    assert len(repo.voice_calls) == 1
+
+
+class StalledBody(httpx.AsyncByteStream):
+    """An answer body that never arrives: the headers came, the body hangs."""
+
+    def __init__(self, started: asyncio.Event):
+        self.started = started
+
+    async def __aiter__(self):
+        self.started.set()
+        await asyncio.Event().wait()
+        yield b""  # pragma: no cover
+
+
+def test_a_request_cancelled_while_the_answer_streams_in_hangs_up_and_keeps_its_slot(
+    repo: FakeRepository,
+) -> None:
+    sent: list[httpx.Request] = []
+    streaming = asyncio.Event()
+    hung_up = asyncio.Event()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        if request.url.path.endswith("/hangup"):
+            hung_up.set()
+            return httpx.Response(200)
+        return httpx.Response(
+            201,
+            headers={"Location": "/v1/realtime/calls/rtc_13"},
+            stream=StalledBody(streaming),
+        )
+
+    client = make_client(repo, handler)
+    session_id = start(client)
+
+    async def cancelled_request() -> None:
+        transport = httpx.ASGITransport(app=client.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
+            request = asyncio.create_task(
+                http.post(
+                    f"/api/v1/sessions/{session_id}/voice-call",
+                    content=OFFER.encode(),
+                    headers={"Content-Type": "application/sdp"},
+                )
+            )
+            await streaming.wait()
+            request.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await request
+        await asyncio.wait_for(hung_up.wait(), 5)
+
+    asyncio.run(cancelled_request())
+    assert [r.url.path for r in sent] == [
+        "/v1/realtime/calls",
+        "/v1/realtime/calls/rtc_13/hangup",
+    ]
+    assert len(repo.voice_calls) == 1  # the call may have opened: its slot stays used
 
 
 def test_a_malformed_location_is_502_keeps_the_slot_and_skips_the_hangup(

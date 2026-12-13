@@ -16,6 +16,8 @@ tools it names, ``next_question`` and ``end_interview``, are defined in the brow
 start with ``[Interview app]``.
 """
 
+import asyncio
+import contextlib
 import hashlib
 import ipaddress
 import json
@@ -751,6 +753,11 @@ def check_sdp(sdp: str) -> list[MediaSection]:
     for section in media:
         _check_order(section, _MEDIA_ORDER, _MEDIA_ONCE, "media section")
         _check_bandwidth(section, "media section")
+    # A session-level connection line is checked even where every section has its own.
+    _require(
+        all(_valid_connection(line) for line in session if line.startswith("c=")),
+        "Bad session-level c= line",
+    )
     origins = [line for line in session if line.startswith("o=")]
     _require(len(origins) == 1 and _valid_origin(origins[0]), "Bad o= line")
     # A session name is required; with none to give, it is a single space (RFC 8866 §5.3).
@@ -901,6 +908,12 @@ async def _read_at_most(response: httpx.Response, limit: int) -> bytes | None:
     return bytes(body)
 
 
+# How long a hangup may hold up a request that is failing or being cancelled.
+HANG_UP_SECONDS = 5.0
+# Hangups still running after the request that started them was cancelled.
+_hangups: set[asyncio.Task[None]] = set()
+
+
 @dataclass(frozen=True)
 class StartedCall:
     answer: str  # OpenAI's SDP answer, for the browser
@@ -947,46 +960,67 @@ class VoiceAgentClient:
             "OpenAI-Safety-Identifier": safety_identifier(user_id),
         }
         form = {"sdp": (None, offer_sdp), "session": (None, json.dumps(session))}
-        async with self._client() as client:
-            location: str | None = None
-            try:
-                async with client.stream(
-                    "POST", "/realtime/calls", files=form, headers=headers
-                ) as response:
-                    if not 200 <= response.status_code < 300:
-                        logger.warning(
-                            "OpenAI realtime call failed with status %s", response.status_code
+        location: str | None = None
+        try:
+            async with self._client() as client:
+                try:
+                    async with client.stream(
+                        "POST", "/realtime/calls", files=form, headers=headers
+                    ) as response:
+                        if not 200 <= response.status_code < 300:
+                            logger.warning(
+                                "OpenAI realtime call failed with status %s", response.status_code
+                            )
+                            raise VoiceAgentError(
+                                f"OpenAI returned {response.status_code}",
+                                call_may_exist=not _surely_refused(response.status_code),
+                            )
+                        location = response.headers.get("location")
+                        encoding = (
+                            response.headers.get("content-encoding", "identity").strip().lower()
                         )
-                        raise VoiceAgentError(
-                            f"OpenAI returned {response.status_code}",
-                            call_may_exist=not _surely_refused(response.status_code),
+                        # Compressed despite asking: never inflated (it could be any size).
+                        body = (
+                            await _read_at_most(response, MAX_OFFER_BYTES)
+                            if encoding in ("", "identity")
+                            else None
                         )
-                    location = response.headers.get("location")
-                    encoding = response.headers.get("content-encoding", "identity").strip().lower()
-                    # Compressed despite asking: never inflated (it could be any size).
-                    body = (
-                        await _read_at_most(response, MAX_OFFER_BYTES)
-                        if encoding in ("", "identity")
-                        else None
-                    )
-            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
-                # Never reached OpenAI: no call.
-                raise VoiceAgentError("Could not reach OpenAI") from exc
-            except httpx.HTTPError as exc:
-                # Sent, but no (whole) answer came back: a call may have started.
-                await self._hang_up_at(client, location)
-                raise VoiceAgentError("No answer from OpenAI", call_may_exist=True) from exc
-            try:
-                if body is None:
-                    raise InvalidOfferError("The answer is too big")
-                answer = body.decode()
-                check_answer(answer, offer_sdp)
-            except (InvalidOfferError, UnicodeDecodeError) as exc:
-                await self._hang_up_at(client, location)
-                raise VoiceAgentError(
-                    "OpenAI returned an unusable answer", call_may_exist=True
-                ) from exc
-            return StartedCall(answer=answer, call_id=self._call_id(location))
+                except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
+                    # Never reached OpenAI: no call.
+                    raise VoiceAgentError("Could not reach OpenAI") from exc
+                except httpx.HTTPError as exc:
+                    # Sent, but no (whole) answer came back: a call may have started.
+                    await self._hang_up_at(client, location)
+                    raise VoiceAgentError("No answer from OpenAI", call_may_exist=True) from exc
+                try:
+                    if body is None:
+                        raise InvalidOfferError("The answer is too big")
+                    answer = body.decode()
+                    check_answer(answer, offer_sdp)
+                except (InvalidOfferError, UnicodeDecodeError) as exc:
+                    await self._hang_up_at(client, location)
+                    raise VoiceAgentError(
+                        "OpenAI returned an unusable answer", call_may_exist=True
+                    ) from exc
+                return StartedCall(answer=answer, call_id=self._call_id(location))
+        except asyncio.CancelledError:
+            # Cancelled once OpenAI may have opened the call (say, while its
+            # answer streams in): end it if its id is known, then go on cancelling.
+            await self.hang_up_regardless(self._call_id(location))
+            raise
+
+    async def hang_up_regardless(self, call_id: str | None) -> None:
+        """Hangs up the call in its own task, shielded from the caller's
+        cancellation and bounded in time (`HANG_UP_SECONDS`), so a request that
+        is failing or being cancelled still ends the call."""
+        if not call_id:
+            return
+        task = asyncio.create_task(asyncio.wait_for(self.hang_up(call_id), HANG_UP_SECONDS))
+        _hangups.add(task)
+        task.add_done_callback(_hangups.discard)
+        task.add_done_callback(lambda t: t.cancelled() or t.exception())  # never "unretrieved"
+        with contextlib.suppress(Exception):
+            await asyncio.shield(task)
 
     async def hang_up(self, call_id: str | None) -> None:
         """Best effort: ends a call that was opened but must not go on. Without an
