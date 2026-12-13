@@ -46,7 +46,11 @@ export interface VoiceEvents {
   history(items: HistoryItem[]): void;
   /** The interviewer's audio started or stopped; `interrupted` when the candidate cut it off. */
   agentSpeaking(speaking: boolean, interrupted?: boolean): void;
-  candidateSpeaking(speaking: boolean): void;
+  /**
+   * The candidate started or stopped speaking. `audioMs` is where in the call's
+   * audio the server placed the start or end (its `audio_start_ms` / `audio_end_ms`).
+   */
+  candidateSpeaking(speaking: boolean, audioMs?: number): void;
   /**
    * The candidate began a turn (speech detected). Arrives before the turn's
    * history item and transcript, so the turn can be filed under the question
@@ -232,10 +236,11 @@ function openSession(
       // When the speech began, in ms of the call's audio (the server's `audio_start_ms`).
       const startMs = (event as { audio_start_ms?: number }).audio_start_ms;
       if (id) events.candidateTurn?.(id, typeof startMs === "number" ? startMs : undefined);
-      events.candidateSpeaking?.(true);
+      events.candidateSpeaking?.(true, typeof startMs === "number" ? startMs : undefined);
     } else if (event.type === "input_audio_buffer.speech_stopped") {
       speaking = false;
-      events.candidateSpeaking?.(false);
+      const endMs = (event as { audio_end_ms?: number }).audio_end_ms;
+      events.candidateSpeaking?.(false, typeof endMs === "number" ? endMs : undefined);
     } else if (event.type === "response.created") {
       const responseId = (event as { response?: { id?: string } }).response?.id;
       if (responseId) events.responseStarted?.(responseId);

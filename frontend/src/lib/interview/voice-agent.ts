@@ -152,6 +152,11 @@ interface Line {
   pending: boolean;
   /** What has been transcribed so far of a turn still pending. */
   interim: string;
+  /**
+   * A new attempt's marker that can't be saved yet: a turn from the earlier
+   * attempt may still be reported, and it must be saved before this marker.
+   */
+  held?: boolean;
 }
 
 function readItem(item: HistoryItem): { speaker: Line["speaker"]; text: string; pending: boolean } | null {
@@ -188,11 +193,24 @@ export class TranscriptLog {
   private failed = new Set<string>();
   private listeners = new Set<() => void>();
 
-  /** Records the official question text when a question is put on screen. */
-  asked(index: number, question: BankQuestion) {
+  /**
+   * Records the official question text when a question is put on screen, and
+   * returns the marker's key. With `held`, the marker (and the question's lines
+   * after it) isn't saved until `release`d, or the call is over.
+   */
+  asked(index: number, question: BankQuestion, { held = false }: { held?: boolean } = {}): string {
     const key = `asked:${index}:${this.seq}`;
     const text = askedText(question);
-    this.lines.set(key, { key, seq: this.seq++, question: index, speaker: "interviewer", text, pending: false, interim: "" });
+    this.lines.set(key, { key, seq: this.seq++, question: index, speaker: "interviewer", text, pending: false, interim: "", held });
+    this.notify();
+    return key;
+  }
+
+  /** A held marker can be saved now: the attempt before it is sealed. */
+  release(key: string) {
+    const line = this.lines.get(key);
+    if (!line?.held) return;
+    this.lines.set(key, { ...line, held: false });
     this.notify();
   }
 
@@ -357,7 +375,9 @@ export class TranscriptLog {
     for (const line of this.ordered()) {
       if (question !== undefined && line.question !== question) continue;
       if (blocked.has(line.question)) continue;
-      if (line.pending) {
+      // Not saved past a turn awaiting its transcript, or a held marker; once
+      // the call is over, a held marker is saved and a pending turn skipped.
+      if (line.pending || (line.held && !force)) {
         if (!force) blocked.add(line.question);
         continue;
       }
@@ -377,16 +397,18 @@ export class TranscriptLog {
     for (const key of keys) this.saved.delete(key);
   }
 
-  /** Whether complete lines (of one question, or of any) are still waiting to be saved. */
-  hasUnsaved(questions: BankQuestion[], question?: number): boolean {
-    return this.ordered().some(
-      (l) =>
-        (question === undefined || l.question === question) &&
-        !l.pending &&
-        l.text &&
-        !this.saved.has(l.key) &&
-        !this.isVerbatimReading(l, questions),
-    );
+  /**
+   * Whether complete lines (of one question, or of any) are still waiting to be
+   * saved. Lines held back (a held marker and what follows it) only count with `force`.
+   */
+  hasUnsaved(questions: BankQuestion[], question?: number, { force = false }: { force?: boolean } = {}): boolean {
+    const held = new Set<number>();
+    return this.ordered().some((l) => {
+      if (question !== undefined && l.question !== question) return false;
+      if (l.held && !force) held.add(l.question);
+      if (held.has(l.question)) return false;
+      return !l.pending && !!l.text && !this.saved.has(l.key) && !this.isVerbatimReading(l, questions);
+    });
   }
 
   private isVerbatimReading(line: Line, questions: BankQuestion[]): boolean {

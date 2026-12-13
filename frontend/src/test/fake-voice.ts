@@ -119,13 +119,16 @@ export class FakeVoice {
   candidateStarts(audioStartMs?: number): string {
     const id = this.id();
     this.events.candidateTurn?.(id, audioStartMs);
-    this.events.candidateSpeaking?.(true);
+    this.events.candidateSpeaking?.(true, audioStartMs);
     return id;
   }
 
-  /** The turn is committed: its history item appears, without a transcript yet. */
-  candidateStops(id: string) {
-    this.events.candidateSpeaking?.(false);
+  /**
+   * The turn is committed: its history item appears, without a transcript yet.
+   * `audioEndMs` is where the server places the speech's end in the call's audio.
+   */
+  candidateStops(id: string, audioEndMs?: number) {
+    this.events.candidateSpeaking?.(false, audioEndMs);
     if (this.history.some((i) => i.itemId === id)) return;
     this.push({ itemId: id, type: "message", role: "user", status: "completed", content: [{ type: "input_audio", transcript: null }] });
   }

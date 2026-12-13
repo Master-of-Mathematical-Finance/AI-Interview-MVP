@@ -29,12 +29,27 @@ import type { CallResult } from "./interview-call";
 
 type Phase = "connecting" | "live" | "closing" | "ending";
 
+/** Seconds since a `Date.now()` time (read when the call ends, never during render). */
+const secondsSince = (start: number) => (Date.now() - start) / 1000;
+const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+interface Visit {
+  /** When the question went on screen (performance.now()). */
+  at: number;
+  question: number;
+  /** The log's position at the visit's marker: turns from earlier visits go before it. */
+  mark: number;
+  /** A revisit's marker, held until the question's earlier visit is sealed. */
+  hold?: { key: string; sealAt: number; timer: ReturnType<typeof setTimeout> };
+}
+
 /**
- * Speech counts as begun before the latest move only if it clearly was: by more
- * than this (ms). It covers the VAD's padding before the onset and the error of
- * the audio-clock estimate; nearer the move, a turn goes with the question on screen.
+ * How long a revisit's marker waits for turns from the question's earlier
+ * visit to be reported (ms). The server reports speech in the order it was
+ * spoken, so any later report seals the visit sooner; this bounds the wait
+ * when nothing more is said.
  */
-const MOVE_MARGIN_MS = 750;
+const SEAL_MS = 3000;
 
 /** How long to wait for the goodbye before ending anyway. */
 const CLOSING_TIMEOUT_MS = 15_000;
@@ -42,6 +57,8 @@ const CLOSING_TIMEOUT_MS = 15_000;
 const CONNECT_TIMEOUT_MS = 45_000;
 /** How long to keep the line open after the end for what was said to be transcribed. */
 const DRAIN_MS = 5_000;
+/** How long the final save may take before the line is closed anyway (it's retried after). */
+const FINAL_SAVE_MS = 5_000;
 
 /** What the read-aloud call needs to carry on when the voice call can't. */
 export interface Handoff {
@@ -165,8 +182,10 @@ export function VoiceCallScreen({
   // marker's place in the log. A turn belongs to the visit on screen when its
   // speech began, which the server reports in ms of the call's audio; that audio
   // began at `audioEpoch` or earlier (an upper bound, tightened by each report).
+  // A revisit's marker is held (not saved) until the question's earlier visit is
+  // sealed: its speech has all been reported, so none can land after the marker.
   const audioEpoch = useRef(0);
-  const shown = useRef<{ at: number; question: number; mark: number }[]>([]);
+  const shown = useRef<Visit[]>([]);
   // The spoken lines each reply added (by response id), so the goodbye is known by its own words.
   const responseItems = useRef(new Map<string, string[]>());
 
@@ -228,17 +247,21 @@ export function VoiceCallScreen({
 
   /** Saves everything said so far (one retry). Resolves `false` if some of it couldn't be saved. */
   const flush = async (): Promise<boolean> => {
+    // The call is over: no more speech will be reported, and lines still
+    // waiting for a transcript never get one.
+    releaseAll();
     await Promise.all(saves.current);
-    // The call is over: lines still waiting for a transcript never get one.
     await save(undefined, true);
-    if (log.hasUnsaved(questions)) await save(undefined, true);
-    return !log.hasUnsaved(questions);
+    if (log.hasUnsaved(questions, undefined, { force: true })) await save(undefined, true);
+    return !log.hasUnsaved(questions, undefined, { force: true });
   };
 
   /**
    * Ends the interview and hands the answers on for scoring. Stops listening
-   * first but keeps the line open (briefly) so what the candidate had just
-   * said is still transcribed and saved; `drain: false` when the line is gone.
+   * first but keeps the line open (briefly, with the microphone muted) so what
+   * the candidate had just said is still transcribed, and saves it all before
+   * closing; `drain: false` when the line is gone. A save that fails or stalls
+   * is retried after the line is closed ("Try again"), before scoring.
    */
   const finish = async ({ drain = true } = {}) => {
     if (ended.current) return;
@@ -250,6 +273,8 @@ export function VoiceCallScreen({
       voiceSession.mute(true);
       voiceSession.endTurn();
       await log.settled(undefined, DRAIN_MS);
+      log.keepInterim();
+      await Promise.race([flush(), delay(FINAL_SAVE_MS)]);
     }
     voiceSession?.close();
     // No transcript comes after this: keep what was heard of the turns still
@@ -261,7 +286,7 @@ export function VoiceCallScreen({
       const text = log.candidateText(i);
       if (text) answers[q.id] = text;
     });
-    const result = { answers, seconds: (Date.now() - startedAt.current) / 1000 };
+    const result = { answers, seconds: secondsSince(startedAt.current) };
     // Left the page meanwhile: what was said is saved, but scoring (and leaving
     // for the summary) waits until the screen is shown again, if it ever is.
     if (disposed.current) {
@@ -347,22 +372,56 @@ export function VoiceCallScreen({
   };
 
   /**
-   * Files a turn whose speech began `audioStartMs` into the call's audio under
-   * the visit on screen then. Only speech that clearly began before the latest
-   * move (by `MOVE_MARGIN_MS`) goes to an earlier visit, placed before the next
-   * visit's marker so it stays with that attempt; else the question on screen.
+   * Maps a point in the call's audio (ms, as the server reports it) onto the
+   * screen's clock. Reported now, that audio was heard no later than now, so the
+   * audio began no later than now - audioMs: each report tightens the estimate.
+   */
+  const audioTime = (audioMs: number) => {
+    audioEpoch.current = Math.min(audioEpoch.current, performance.now() - audioMs);
+    return audioEpoch.current + audioMs;
+  };
+
+  /** A held marker can be saved: its question's earlier visit is sealed. */
+  const release = (visit: Visit) => {
+    if (!visit.hold) return;
+    clearTimeout(visit.hold.timer);
+    log.release(visit.hold.key);
+    visit.hold = undefined;
+    saveLater(visit.question);
+  };
+
+  const releaseAll = () => shown.current.forEach(release);
+
+  /**
+   * Speech up to `t` (screen clock) has been reported. Reports come in the order
+   * the speech was spoken, so a visit that ended by then has no turn left to report.
+   */
+  const heardUntil = (t: number) => {
+    for (const visit of shown.current) if (visit.hold && visit.hold.sealAt <= t) release(visit);
+  };
+
+  /**
+   * Files a turn under the visit on screen when its speech began, which the
+   * server reports `audioStartMs` into the call's audio. A turn from an earlier
+   * visit goes before the next visit's marker, so it stays with its attempt.
+   * Only if a newer attempt at the same question is already sealed (the turn
+   * was reported later than `SEAL_MS`) does it join the newest sealed attempt.
    */
   const reserveTurn = (itemId: string, audioStartMs?: number) => {
     const visits = shown.current;
-    const latest = visits.at(-1);
-    if (audioStartMs === undefined || !latest) return log.reserve(itemId, callRef.current.current);
-    // The speech was reported now, so the audio began no later than now - audioStartMs.
-    audioEpoch.current = Math.min(audioEpoch.current, performance.now() - audioStartMs);
-    const t = audioEpoch.current + audioStartMs;
-    if (t >= latest.at - MOVE_MARGIN_MS) return log.reserve(itemId, callRef.current.current);
+    if (audioStartMs === undefined || !visits.length) return log.reserve(itemId, callRef.current.current);
+    const t = audioTime(audioStartMs);
     let k = 0;
     while (k + 1 < visits.length && visits[k + 1].at <= t) k++;
-    log.reserve(itemId, visits[k].question, visits[k + 1].mark);
+    const question = visits[k].question;
+    for (let j = k + 1; j < visits.length; j++) {
+      if (visits[j].question !== question) continue;
+      if (visits[j].hold) break;
+      k = j;
+    }
+    if (k === visits.length - 1) log.reserve(itemId, question);
+    else log.reserve(itemId, question, visits[k + 1].mark);
+    heardUntil(t);
   };
 
   /** Moves the screen to a question and records that it was asked. */
@@ -372,8 +431,22 @@ export function VoiceCallScreen({
     setCallState(next);
     saveLater(from);
     if (!next.finished && next.current !== from) {
-      shown.current.push({ at: performance.now(), question: next.current, mark: log.mark() });
-      log.asked(next.current, questions[next.current]);
+      const visits = shown.current;
+      const at = performance.now();
+      const mark = log.mark();
+      // Back to a question: its earlier visit ended when the screen next moved.
+      const before = visits.findLastIndex((v) => v.question === next.current);
+      if (before === -1 || before + 1 >= visits.length) {
+        visits.push({ at, question: next.current, mark });
+        log.asked(next.current, questions[next.current]);
+      } else {
+        const visit: Visit = { at, question: next.current, mark };
+        const sealAt = visits[before + 1].at;
+        const key = log.asked(next.current, questions[next.current], { held: true });
+        const timer = setTimeout(() => release(visit), SEAL_MS);
+        visit.hold = { key, sealAt, timer };
+        visits.push(visit);
+      }
     }
   };
 
@@ -415,11 +488,13 @@ export function VoiceCallScreen({
   const eventsRef = useRef<Partial<VoiceEvents>>({});
   const fallbackRef = useRef(fallback);
   const finishRef = useRef(finish);
+  const releaseRef = useRef(releaseAll);
   const onFinishRef = useRef(onFinish);
   useEffect(() => {
     handlersRef.current = handlers;
     fallbackRef.current = fallback;
     finishRef.current = finish;
+    releaseRef.current = releaseAll;
     onFinishRef.current = onFinish;
     eventsRef.current = {
       history(items) {
@@ -440,7 +515,10 @@ export function VoiceCallScreen({
         setAgentSpeaking(speaking);
         checkClosed();
       },
-      candidateSpeaking: (speaking) => setCandidateSpeaking(speaking),
+      candidateSpeaking(speaking, audioMs) {
+        setCandidateSpeaking(speaking);
+        if (audioMs !== undefined) heardUntil(audioTime(audioMs));
+      },
       // Filed under the question on screen when the speech began.
       candidateTurn(id, audioStartMs) {
         reserveTurn(id, audioStartMs);
@@ -524,7 +602,7 @@ export function VoiceCallScreen({
     const stableEvents: Partial<VoiceEvents> = {
       history: (items) => eventsRef.current.history?.(items),
       agentSpeaking: (s, interrupted) => eventsRef.current.agentSpeaking?.(s, interrupted),
-      candidateSpeaking: (s) => eventsRef.current.candidateSpeaking?.(s),
+      candidateSpeaking: (s, ms) => eventsRef.current.candidateSpeaking?.(s, ms),
       candidateTurn: (id, ms) => eventsRef.current.candidateTurn?.(id, ms),
       transcriptFailed: (id) => eventsRef.current.transcriptFailed?.(id),
       candidateDraft: (id, t) => eventsRef.current.candidateDraft?.(id, t),
@@ -554,6 +632,7 @@ export function VoiceCallScreen({
       setPhase("live");
       const at = callRef.current.current;
       known(); // a new session: it starts from the screen as it is
+      releaseRef.current(); // and the old one reports nothing more
       audioEpoch.current = performance.now();
       shown.current = [{ at: audioEpoch.current, question: at, mark: log.mark() }];
       if (started.current) {
@@ -575,6 +654,8 @@ export function VoiceCallScreen({
       if (closing.current) clearTimeout(closing.current.timer);
       clearTimeout(deadline);
       clearInterval(tick);
+      // The line is closed: no more speech is reported, so held markers can be saved.
+      releaseRef.current();
       document.body.classList.remove("in-call");
       voiceRef.current?.close();
       voiceRef.current = null;

@@ -199,7 +199,7 @@ describe("realtimeVoiceSession", () => {
     expect(events.responseAudioDone).toHaveBeenLastCalledWith("resp_9");
 
     session.listeners.transport_event({ type: "input_audio_buffer.speech_started" });
-    expect(events.candidateSpeaking).toHaveBeenLastCalledWith(true);
+    expect(events.candidateSpeaking).toHaveBeenLastCalledWith(true, undefined);
     session.listeners.transport_event({ type: "conversation.item.input_audio_transcription.delta", item_id: "u1", delta: "Three " });
     session.listeners.transport_event({ type: "conversation.item.input_audio_transcription.delta", item_id: "u1", delta: "point five" });
     // Each turn's draft is reported with its item id, so it stays with its turn.
@@ -245,7 +245,17 @@ describe("realtimeVoiceSession", () => {
     expect(events.candidateTurn).toHaveBeenCalledWith("u7", 10);
     session.listeners.transport_event({ type: "input_audio_buffer.speech_started", item_id: "u8" });
     expect(events.candidateTurn).toHaveBeenLastCalledWith("u8", undefined);
-    expect(events.candidateSpeaking).toHaveBeenLastCalledWith(true);
+    expect(events.candidateSpeaking).toHaveBeenLastCalledWith(true, undefined);
+  });
+
+  it("reports where in the call's audio the candidate's speech began and ended", () => {
+    const { session, events } = build();
+    session.listeners.transport_event({ type: "input_audio_buffer.speech_started", item_id: "u7", audio_start_ms: 10 });
+    expect(events.candidateSpeaking).toHaveBeenLastCalledWith(true, 10);
+    session.listeners.transport_event({ type: "input_audio_buffer.speech_stopped", item_id: "u7", audio_end_ms: 900 });
+    expect(events.candidateSpeaking).toHaveBeenLastCalledWith(false, 900);
+    session.listeners.transport_event({ type: "input_audio_buffer.speech_stopped", item_id: "u8" });
+    expect(events.candidateSpeaking).toHaveBeenLastCalledWith(false, undefined);
   });
 
   it("reports the spoken lines each response adds, not its tool calls", () => {

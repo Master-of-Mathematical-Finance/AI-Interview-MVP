@@ -326,6 +326,30 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     expect(vi.mocked(api.saveTurns).mock.invocationCallOrder[saved]).toBeLessThan(vi.mocked(api.complete).mock.invocationCallOrder[0]);
   });
 
+  it("End saves the last answers while the line is still open (muted), then closes and scores", async () => {
+    const api = fakeInterviewApi();
+    const save = api.saveTurns;
+    let finishSave = () => {};
+    api.saveTurns = vi.fn(async (id: string, turns: TurnIn[]) => {
+      if (turns.some((t) => t.content === "My last words.")) await new Promise<void>((r) => (finishSave = r));
+      return save(id, turns);
+    });
+    const { voice } = await connected({ api });
+    act(() => voice.candidateSays("My last words."));
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    await waitFor(() => expect(api.saveTurns).toHaveBeenCalledWith("s1", expect.arrayContaining([expect.objectContaining({ content: "My last words." })])));
+    expect(voice.session.mute).toHaveBeenLastCalledWith(true);
+    expect(voice.session.close).not.toHaveBeenCalled(); // the save is still in flight
+    expect(api.complete).not.toHaveBeenCalled();
+
+    act(() => finishSave());
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+    const saved = savedCandidate(api, "My last words.");
+    const order = (fn: unknown, i = 0) => vi.mocked(fn as () => void).mock.invocationCallOrder[i];
+    expect(order(voice.session.close)).toBeGreaterThan(order(api.saveTurns, saved));
+    expect(order(api.complete)).toBeGreaterThan(order(voice.session.close));
+  });
+
   it("End stops waiting for a transcript that failed", async () => {
     const { api, voice } = await connected();
     let id = "";
@@ -1007,7 +1031,7 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     return { at: (t: number) => void (now = t), restore: () => spy.mockRestore() };
   }
 
-  it("files a turn by when its speech began: before a jump, clearly, or else with the question on screen", async () => {
+  it("files a turn under the visit on screen when its speech began, on either side of a jump", async () => {
     const clock = stubClock(1000); // the call's audio begins when it connects, at 1000
     try {
       const { api, voice } = await connected();
@@ -1018,14 +1042,17 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
       clock.at(5600); // all reported after the jump
       act(() => {
         ids.push(voice.candidateStarts(2000)); // began at 3000: well before the jump
-        ids.push(voice.candidateStarts(3700)); // began at 4700: too near to tell, so the screen's
-        ids.push(voice.candidateStarts(4100)); // began at 5100: after the jump
+        ids.push(voice.candidateStarts(3990)); // began at 4990: just before it
+        ids.push(voice.candidateStarts(4010)); // began at 5010: just after it
       });
-      act(() => ["Before.", "Near.", "After."].forEach((text, i) => voice.transcribed(ids[i], text)));
+      act(() => ["Before.", "Just before.", "Just after."].forEach((text, i) => voice.transcribed(ids[i], text)));
       act(() => voice.confirmAppMessages());
       await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
       await waitFor(() => expect(api.complete).toHaveBeenCalled());
-      expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "Before.", q2: "Near. After." });
+      expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({
+        q1: "Before. Just before.",
+        q2: "Just after.",
+      });
     } finally {
       clock.restore();
     }
@@ -1083,6 +1110,66 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
         "Second try.",
       ]);
       expect(answersFromTurns(saved, CALL_QUESTIONS)).toEqual({ q1: "Second try." });
+    } finally {
+      clock.restore();
+    }
+  });
+
+  it("a newer attempt isn't saved until the earlier one's speech is all reported, so a reload keeps them apart", async () => {
+    const clock = stubClock(1000);
+    try {
+      const { api, voice } = await connected();
+      const q1 = async () => (await api.turns("s1")).filter((t) => t.question_id === "q1").map((t) => t.content);
+      clock.at(3000);
+      await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2
+      clock.at(6000);
+      await userEvent.click(within(rail()).getAllByRole("button")[0]); // back to question 1: a new attempt
+      act(() => voice.candidateSays("Second try.")); // no start time: the question on screen
+      clock.at(7000);
+      await userEvent.click(within(rail()).getAllByRole("button")[1]); // leaves it: its lines would be saved
+      await new Promise((r) => setTimeout(r, 20));
+      // The new attempt's marker (and its answer) wait: a turn from the first visit may still come.
+      expect(await q1()).toEqual([CALL_QUESTIONS[0].prompt]);
+
+      clock.at(7400);
+      let early = "";
+      act(() => {
+        early = voice.candidateStarts(1000); // began at 2000, during the first visit, reported only now
+      });
+      act(() => voice.transcribed(early, "First try."));
+      act(() => voice.candidateStops(early, 6200)); // a report from after the return seals the first visit
+      await waitFor(async () =>
+        expect(await q1()).toEqual([CALL_QUESTIONS[0].prompt, "First try.", CALL_QUESTIONS[0].prompt, "Second try."]),
+      );
+      // Read back, the first attempt's words stay with it: the answer is the newer attempt's.
+      expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "Second try." });
+    } finally {
+      clock.restore();
+    }
+  });
+
+  it("a turn reported after a newer attempt is sealed joins that attempt rather than landing after its marker", async () => {
+    const clock = stubClock(1000);
+    try {
+      const { api, voice } = await connected();
+      clock.at(3000);
+      await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2
+      clock.at(6000);
+      await userEvent.click(within(rail()).getAllByRole("button")[0]); // back to question 1
+      clock.at(6600);
+      let later = "";
+      act(() => {
+        later = voice.candidateStarts(5400); // began at 6400, on the new attempt: the first visit is sealed
+      });
+      act(() => voice.transcribed(later, "Second try."));
+      let stray = "";
+      act(() => {
+        stray = voice.candidateStarts(1000); // out of order: began at 2000, reported after the seal
+      });
+      act(() => voice.transcribed(stray, "Stray."));
+      await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+      await waitFor(() => expect(api.complete).toHaveBeenCalled());
+      expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "Second try. Stray." });
     } finally {
       clock.restore();
     }
