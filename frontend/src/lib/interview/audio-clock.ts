@@ -37,24 +37,21 @@ export interface Span {
  * The call's audio clock (ms since its audio began, as the server reports
  * turns) mapped onto the browser's (`performance.now()`), as two bounds on when
  * the audio began. Both are proved, never estimated: no later than
- * the connection was up or than `now - audioMs` for any report that arrived at
- * `now`, and no earlier than a
+ * `now - audioMs` for any report that arrived at `now`, and no earlier than a
  * time read before any audio could flow (when connecting began, or when the
  * browser was about to apply the server's answer, before which it has no one
- * to send audio to). No allowance for a late event or a late report is assumed.
+ * to send audio to). The connection being up proves nothing: its data channel
+ * can open before the server has the first microphone packet. No allowance for
+ * a late event or a late report is assumed.
  */
 export class AudioClock {
-  private bound: number;
+  // No later bound until a report: every turn comes with one (`report` before `span`).
+  private bound = Infinity;
   private floor: number;
 
-  /**
-   * `earliest`: read before any audio could flow (when connecting began).
-   * `connected`: read once the SDK's connection was up (its data channel opens
-   * only after the media transport, so the audio began then or earlier).
-   */
-  constructor(earliest: number, connected: number) {
+  /** `earliest`: read before any audio could flow (when connecting began). */
+  constructor(earliest: number) {
     this.floor = earliest;
-    this.bound = connected;
   }
 
   /** The server reported audio at `audioMs`, and the report arrived at `now`. */

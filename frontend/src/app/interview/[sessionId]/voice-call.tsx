@@ -245,7 +245,7 @@ export function VoiceCallScreen({
   // (`AudioClock` maps that onto the screen's clock). Each visit is an attempt
   // at its question: a turn is saved with its visit's attempt, so it reads back
   // with it however late it was reported.
-  const audioClock = useRef(new AudioClock(0, 0));
+  const audioClock = useRef(new AudioClock(0));
   // When this connection began, and when it was about to apply the server's
   // answer: its audio began no earlier than either.
   const connectAt = useRef(0);
@@ -346,6 +346,7 @@ export function VoiceCallScreen({
   /** A connection closed mid-call: keep what was heard of its turns, and save it where it belongs. */
   const connectionClosedRef = useRef(() => {});
   const forgetResponsesRef = useRef(() => {});
+  const settleResponsesRef = useRef<(giveUp?: boolean) => void>(() => {});
   useEffect(() => {
     connectionClosedRef.current = () => {
       log.connectionClosed();
@@ -373,7 +374,9 @@ export function VoiceCallScreen({
 
   /** Saves everything said so far (one retry). Resolves `false` if some of it couldn't be saved. */
   const flush = async (): Promise<boolean> => {
-    // The call is over: lines still waiting for a transcript never get one.
+    // The call is over: every reply is filed, even one whose turn was never placed.
+    settleResponsesRef.current(true);
+    // Lines still waiting for a transcript never get one.
     await Promise.all(saves.current);
     await save(undefined, true);
     if (unsent.current || log.hasUnsaved(questions, undefined, { force: true })) await save(undefined, true);
@@ -601,7 +604,7 @@ export function VoiceCallScreen({
     if (choice === null) log.leaveOut(itemId);
     else log.place(itemId, choice);
     // The replies to it know now which visit they answer.
-    for (const id of [...unsettled.current.keys()]) settleResponse(id);
+    settleResponses();
     rerender();
     saveLeftBehind();
   };
@@ -631,16 +634,18 @@ export function VoiceCallScreen({
    * Works out which visit a response answers once every turn it replies to is
    * placed: the earliest visit among them (a reply to speech begun on an earlier
    * visit answers that visit). Its held lines are filed there and its waiting
-   * tool calls go on. `giveUp` (the connection is gone): turns still unplaced
-   * count from their earliest visit, and its tool calls are refused.
+   * tool calls go on. `giveUp` (the connection is gone, or the call is over):
+   * turns still unplaced say nothing of it, and its tool calls are refused.
    */
   const settleResponse = (id: string, giveUp = false) => {
     const origin = unsettled.current.get(id);
     if (!origin) return;
+    // A turn that will never be placed (no words came of it, or the call is
+    // over) says nothing of where the reply goes; nor does one left out.
     const resolved = origin.turns.map((t) => {
       if (t.visits.length === 1) return t.visits[0];
       if (placements.current.has(t.itemId)) return placements.current.get(t.itemId) ?? null;
-      return giveUp ? t.visits[0] : undefined;
+      return giveUp || !log.needsPlacing(t.itemId) ? null : undefined;
     });
     if (resolved.some((v) => v === undefined)) return;
     unsettled.current.delete(id);
@@ -660,9 +665,14 @@ export function VoiceCallScreen({
     origin.waiting.forEach((go) => go());
   };
 
+  /** Settles the responses whose turns are all placed now, or that can't wait any longer (`giveUp`). */
+  const settleResponses = (giveUp = false) => {
+    for (const id of [...unsettled.current.keys()]) settleResponse(id, giveUp);
+  };
+
   /** A connection let go: its replies still unsettled are filed as best they can be; their tool calls are refused. */
   const forgetResponses = () => {
-    for (const id of [...unsettled.current.keys()]) settleResponse(id, true);
+    settleResponses(true);
     turnOrigin.current = null;
     endedTurns.current = [];
     placements.current.clear();
@@ -747,6 +757,7 @@ export function VoiceCallScreen({
   useEffect(() => {
     handlersRef.current = handlers;
     forgetResponsesRef.current = forgetResponses;
+    settleResponsesRef.current = settleResponses;
     fallbackRef.current = fallback;
     finishRef.current = finish;
     completeRef.current = complete;
@@ -754,6 +765,8 @@ export function VoiceCallScreen({
     eventsRef.current = {
       history(items) {
         log.observe(items, callRef.current.current);
+        // A turn whose transcript came back empty will never be placed: its replies go on.
+        settleResponses();
         saveLeftBehind();
         rerender();
         checkClosed();
@@ -795,6 +808,7 @@ export function VoiceCallScreen({
       },
       transcriptFailed(id) {
         log.drop(id);
+        settleResponses();
         saveLeftBehind();
       },
       candidateDraft(id, text) {
@@ -940,7 +954,7 @@ export function VoiceCallScreen({
       setPhase("live");
       const at = callRef.current.current;
       known(); // a new session: it starts from the screen as it is
-      audioClock.current = new AudioClock(connectAt.current, performance.now());
+      audioClock.current = new AudioClock(connectAt.current);
       lastTurnFrom.current = -Infinity;
       if (answerAt.current !== undefined) audioClock.current.answered(answerAt.current);
       const mark = log.mark();

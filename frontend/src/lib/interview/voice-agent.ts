@@ -343,6 +343,16 @@ export class TranscriptLog {
     this.notify();
   }
 
+  /**
+   * Whether a turn still waits for the candidate to place it: it is unplaced and
+   * has words, or may yet (its transcript is still to come). A turn placed, left
+   * out, or whose transcript failed with nothing heard never will be.
+   */
+  needsPlacing(itemId: string): boolean {
+    const line = this.lines.get(itemId);
+    return !!line?.choices?.length && line.speaker === "candidate" && (line.pending || !!line.text || !!line.interim);
+  }
+
   /** The candidate's turns with words that wait for them to place them, oldest first. */
   unplaced(): UnplacedTurn[] {
     return this.ordered()

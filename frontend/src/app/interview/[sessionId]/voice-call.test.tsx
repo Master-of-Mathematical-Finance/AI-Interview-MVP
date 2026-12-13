@@ -1775,6 +1775,29 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     }
   });
 
+  it("speech just after a jump is the candidate's to place when the connection came up before the microphone's audio", async () => {
+    const clock = stubClock(700); // connecting began at 700, the connection was up at 1000; the audio began at 1500
+    try {
+      const { api, voice } = await connectedBetween(clock, 1000);
+      clock.at(5000);
+      await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2 at 5000
+      clock.at(5400);
+      let turn = "";
+      act(() => {
+        turn = voice.candidateStarts(3600); // began at 5100, on question 2
+      });
+      act(() => voice.transcribed(turn, "About question two."));
+      // Nothing proves the audio began by the time the connection was up: it may be question 1 or 2.
+      expect(placeChooser()).toHaveTextContent("About question two.");
+      await userEvent.click(within(placeChooser()).getByRole("button", { name: "Question 2" }));
+      await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+      await waitFor(() => expect(api.complete).toHaveBeenCalled());
+      expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q2: "About question two." });
+    } finally {
+      clock.restore();
+    }
+  });
+
   it("leaving a question held behind an unplaced turn keeps the chooser usable, and saving resumes once it is placed", async () => {
     const clock = stubClock(700); // connecting began at 700, connected at 1000; the estimate: the audio began at 1000; in fact at 800
     try {
@@ -1842,6 +1865,43 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
           expect((await api.turns("s1")).find((t) => t.content === "Why does symmetry apply here?")?.question_id).toBe(
             question,
           ),
+        );
+      } finally {
+        clock.restore();
+      }
+    },
+  );
+
+  it.each(["End", "a drop"])(
+    "on %s, a reply to a turn whose transcript failed with nothing heard is still saved",
+    async (ending) => {
+      const clock = stubClock(700); // connecting began at 700, connected at 1000; in fact the audio began at 800
+      try {
+        const { api, voice } = await connectedBetween(clock, 1000);
+        act(() => voice.candidateSays("An answer to one.")); // something to score
+        act(() => voice.responds("resp_one")); // the reply to it
+        clock.at(5000);
+        await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2 at 5000
+        clock.at(5600);
+        let turn = "";
+        act(() => {
+          turn = voice.candidateStarts(4150); // could be question 1 or 2
+        });
+        act(() => voice.candidateStops(turn));
+        act(() => voice.responds("resp_amb")); // the reply to that turn
+        act(() => voice.agentSays("Could you say that again?", "resp_amb"));
+        act(() => voice.transcriptionFails(turn)); // nothing heard: there is nothing to place
+        expect(screen.queryByRole("group", { name: "Which question was this answer for?" })).not.toBeInTheDocument();
+
+        if (ending === "End") {
+          await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+          await waitFor(() => expect(api.complete).toHaveBeenCalled());
+        } else {
+          act(() => voice.events.disconnected?.());
+          await screen.findByText(/Switched to read-aloud mode/);
+        }
+        await waitFor(async () =>
+          expect((await api.turns("s1")).find((t) => t.content === "Could you say that again?")?.question_id).toBe("q2"),
         );
       } finally {
         clock.restore();
@@ -2098,6 +2158,8 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     const clock = stubClock(1000);
     try {
       const { api, voice } = await connected();
+      clock.at(1100);
+      act(() => voice.events.candidateSpeaking?.(false, 100)); // a report: the audio began by 1000
       clock.at(3000);
       await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2
       clock.at(6000);
