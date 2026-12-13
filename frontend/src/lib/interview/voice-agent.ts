@@ -255,16 +255,41 @@ export class TranscriptLog {
    * to an earlier attempt: it keeps that attempt (saved with it, it reads back
    * with it) and is shown just before the line at `before` (the next attempt's marker).
    */
-  reserve(itemId: string, current: number, before?: number, attempt?: string) {
+  reserve(
+    itemId: string,
+    current: number,
+    before?: number,
+    attempt?: string,
+    speaker: Line["speaker"] = "candidate",
+  ) {
     if (this.lines.has(itemId)) return;
     this.lines.set(itemId, {
       key: itemId,
       seq: this.slot(before),
       question: current,
       attempt: attempt ?? this.attemptOf(current),
-      speaker: "candidate",
+      speaker,
       text: "",
       pending: true,
+      interim: "",
+    });
+    this.notify();
+  }
+
+  /**
+   * The candidate sent a typed answer: it is theirs on `question` (its current
+   * attempt) from now, whenever the server's copy of it shows up in the history.
+   */
+  typed(itemId: string, question: number, text: string) {
+    if (this.lines.has(itemId)) return;
+    this.lines.set(itemId, {
+      key: itemId,
+      seq: this.seq++,
+      question,
+      attempt: this.attemptOf(question),
+      speaker: "candidate",
+      text,
+      pending: false,
       interim: "",
     });
     this.notify();

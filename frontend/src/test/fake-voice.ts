@@ -18,6 +18,9 @@ export class FakeVoice {
   connectWaitsFor: Promise<void> | null = null;
   /** When the media transport connects while connecting (performance.now()), if it is reported. */
   transportAt: number | null = null;
+  /** Hold typed answers' history items until `releaseTyped` (else they show up at once). */
+  holdTyped = false;
+  private heldTyped: HistoryItem[] = [];
   /** Hold the server's confirmation of app messages until `confirmAppMessages` (else it is immediate). */
   holdAppMessages = false;
   private unconfirmed: (() => void)[] = [];
@@ -34,8 +37,10 @@ export class FakeVoice {
       if (this.holdAppMessages) this.unconfirmed.push(received);
       else received();
     }),
-    sendText: vi.fn<VoiceSession["sendText"]>((text) => {
-      this.push({ itemId: this.id(), type: "message", role: "user", status: "completed", content: [{ type: "input_text", text }] });
+    sendText: vi.fn<VoiceSession["sendText"]>((text, itemId) => {
+      const item: HistoryItem = { itemId, type: "message", role: "user", status: "completed", content: [{ type: "input_text", text }] };
+      if (this.holdTyped) this.heldTyped.push(item);
+      else this.push(item);
     }),
     interrupt: vi.fn(),
     endTurn: vi.fn(),
@@ -49,6 +54,13 @@ export class FakeVoice {
     this.events = events;
     return this.session;
   };
+
+  /** The held typed answers show up in the history now. */
+  releaseTyped() {
+    const held = this.heldTyped;
+    this.heldTyped = [];
+    held.forEach((item) => this.push(item));
+  }
 
   /** The server confirms the app messages it was sent (in order). */
   confirmAppMessages() {

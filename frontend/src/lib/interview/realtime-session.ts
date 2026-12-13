@@ -89,8 +89,11 @@ export interface VoiceSession {
    * before it were sent before the server knew of the message.
    */
   say(appMessage: string, received?: () => void): void;
-  /** The candidate's typed answer, as their own turn. */
-  sendText(text: string): void;
+  /**
+   * The candidate's typed answer, as their own turn, under `itemId` (so the app
+   * can file it before the server's copy shows up in the history).
+   */
+  sendText(text: string, itemId: string): void;
   /** Stops the interviewer mid-sentence. */
   interrupt(): void;
   /** If the candidate is mid-sentence, ends their turn now so it gets transcribed. */
@@ -356,8 +359,13 @@ function openSession(
       if (responding) owed = true;
       else requestReply();
     },
-    sendText(text) {
-      session.sendMessage(text);
+    sendText(text, itemId) {
+      session.transport.sendEvent({
+        type: "conversation.item.create",
+        item: { id: itemId, type: "message", role: "user", content: [{ type: "input_text", text }] },
+      });
+      if (responding) owed = true;
+      else requestReply();
     },
     interrupt() {
       session.interrupt();

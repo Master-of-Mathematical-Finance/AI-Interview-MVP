@@ -160,6 +160,7 @@ export function VoiceCallScreen({
   const [agentSpeaking, setAgentSpeaking] = useState(false);
   const [candidateSpeaking, setCandidateSpeaking] = useState(false);
   const [muted, setMuted] = useState(false);
+  const mutedRef = useRef(false);
   // The call dropped: the read-aloud call takes over once every turn is placed.
   const [dropped, setDropped] = useState(false);
   const [typing, setTyping] = useState(false);
@@ -238,6 +239,8 @@ export function VoiceCallScreen({
   const unsent = useRef<{ turns: TurnIn[]; batchId: string } | null>(null);
   // The spoken lines each reply added (by response id), so the goodbye is known by its own words.
   const responseItems = useRef(new Map<string, string[]>());
+  // Each response's visit (an index into `shown`) when it began.
+  const responseVisits = useRef(new Map<string, number>());
 
   const setCallState = (next: CallState) => {
     callRef.current = next;
@@ -358,9 +361,10 @@ export function VoiceCallScreen({
         voiceSession.endTurn();
       }
       await log.settled(undefined, DRAIN_MS);
-      // Save what is complete while the line is open. A turn still being
-      // transcribed isn't saved yet: its final transcript may land during this save.
-      await Promise.race([flush(), delay(FINAL_SAVE_MS)]);
+      // Save what is complete while the line is open, in order: nothing past a
+      // turn still being transcribed (its final transcript may land during this
+      // save, and must go before what was said after it).
+      await Promise.race([Promise.all(saves.current).then(() => save()), delay(FINAL_SAVE_MS)]);
     }
     voiceSession?.close();
     // No transcript comes after this: keep what was heard of the turns still
@@ -655,6 +659,7 @@ export function VoiceCallScreen({
       },
       responseStarted(id) {
         responseMoves.current.set(id, serverMoves.current);
+        responseVisits.current.set(id, shown.current.length - 1);
         const c = closing.current;
         // Begun before the server knew the interview is over: neither the goodbye nor a reply to watch.
         if (c && !c.confirmed) return;
@@ -667,6 +672,13 @@ export function VoiceCallScreen({
       responseItem(responseId, itemId) {
         const items = responseItems.current.get(responseId) ?? [];
         responseItems.current.set(responseId, [...items, itemId]);
+        // A reply begun before the screen moved belongs to the visit it began in,
+        // however late its line shows up: shown before the next visit's marker.
+        const k = responseVisits.current.get(responseId);
+        const visits = shown.current;
+        if (k !== undefined && k >= 0 && k < visits.length - 1) {
+          log.reserve(itemId, visits[k].question, visits[k + 1].mark, visits[k].attempt, "interviewer");
+        }
         checkClosed();
       },
       responseAudioDone(id) {
@@ -755,6 +767,8 @@ export function VoiceCallScreen({
       transportAt.current = undefined;
       const voiceSession = connect(setup, stableHandlers, stableEvents);
       voiceRef.current = voiceSession;
+      // Muted before a reconnect: the new microphone track starts muted too (before the offer is made).
+      if (mutedRef.current) voiceSession.mute(true);
       await voiceSession.connect();
       clearTimeout(deadline);
       // Ended (or fell back) while connecting: don't leave a call open.
@@ -839,17 +853,24 @@ export function VoiceCallScreen({
   const toggleMute = () => {
     if (!voiceSession) return;
     voiceSession.mute(!muted);
+    mutedRef.current = !muted;
     setMuted(!muted);
   };
 
   const typedText = typed[call.current] ?? "";
+  const typedSent = useRef(0);
   const setTypedText = (text: string) => setTyped((all) => ({ ...all, [callRef.current.current]: text }));
 
   const sendTyped = () => {
     const text = typedText.trim();
     if (!voiceSession || !live || !text) return;
-    voiceSession.sendText(text);
+    // Filed now, under the question and attempt on screen: the server's copy may
+    // only show up after a jump, or never (a drop), and it is the same answer.
+    const itemId = `typed_${++typedSent.current}_${crypto.randomUUID().slice(0, 8)}`;
+    log.typed(itemId, call.current, text);
+    voiceSession.sendText(text, itemId);
     setTypedText("");
+    rerender();
   };
 
   const endNow = () => {
@@ -865,12 +886,22 @@ export function VoiceCallScreen({
     phase === "connecting" ? "thinking" : agentSpeaking ? "speaking" : candidateSpeaking ? "listening" : "idle";
   const meta = [topicName(question.topic), question.firm, question.round].filter(Boolean);
   const toPlace = log.unplaced()[0];
+  // A question left behind is answered once its words are in, even if they
+  // landed after the move (the move only saw what was transcribed by then).
+  const railCall: CallState = {
+    ...call,
+    answers: call.answers.map((a, i) => {
+      if (i === call.current) return a;
+      const text = log.candidateText(i);
+      return text ? { text, typed: a?.typed ?? false } : a;
+    }),
+  };
 
   return (
     <section className="call" ref={stageRef} data-state={orbMode} data-voice="agent" aria-label="Mock interview">
       <QuestionRail
         questions={questions}
-        call={call}
+        call={railCall}
         elapsed={elapsed}
         label={label}
         answerText={(i) => log.candidateText(i)}

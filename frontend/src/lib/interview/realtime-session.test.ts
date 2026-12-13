@@ -215,11 +215,17 @@ describe("realtimeVoiceSession", () => {
 
   it("passes typed answers, interrupts, mute and close through", () => {
     const { voice, session } = build();
-    voice.sendText("3.5");
+    voice.sendText("3.5", "typed_1_abc");
     voice.interrupt();
     voice.mute(true);
     voice.close();
-    expect(session.sendMessage).toHaveBeenCalledWith("3.5");
+    expect(session.sent).toEqual([
+      {
+        type: "conversation.item.create",
+        item: { id: "typed_1_abc", type: "message", role: "user", content: [{ type: "input_text", text: "3.5" }] },
+      },
+    ]);
+    expect(session.requested).toBe(1); // and asks for the reply
     expect(session.interrupt).toHaveBeenCalled();
     expect(session.mute).toHaveBeenCalledWith(true);
     expect(session.close).toHaveBeenCalled();

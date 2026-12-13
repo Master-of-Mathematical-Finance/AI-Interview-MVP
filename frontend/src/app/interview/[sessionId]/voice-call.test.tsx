@@ -1,4 +1,5 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { Activity } from "react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -286,8 +287,91 @@ describe("the voice-agent interview", () => {
     await userEvent.click(screen.getByRole("button", { name: /Type instead/ }));
     await userEvent.type(screen.getByRole("textbox", { name: "Type your answer" }), "It is $3.5$");
     await userEvent.click(screen.getByRole("button", { name: /Send answer/ }));
-    expect(voice.session.sendText).toHaveBeenCalledWith("It is $3.5$");
+    expect(voice.session.sendText).toHaveBeenCalledWith("It is $3.5$", expect.stringMatching(/^typed_/));
     expect(screen.getByLabelText("Your answer so far")).toHaveTextContent("It is $3.5$");
+  });
+
+  it("a typed answer stays with the question it was sent on, however late the server's copy shows up", async () => {
+    const voice = new FakeVoice();
+    voice.holdTyped = true;
+    const { api } = await connected({ voice });
+    await userEvent.click(screen.getByRole("button", { name: /Type instead/ }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Type your answer" }), "Typed on one");
+    await userEvent.click(screen.getByRole("button", { name: /Send answer/ }));
+    await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2, before the history has it
+    act(() => voice.releaseTyped());
+    expect(screen.queryByLabelText("Your answer so far")).not.toBeInTheDocument(); // not question 2's
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+    expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "Typed on one" });
+  });
+
+  it("a typed answer the server never echoed before a drop is handed over and saved", async () => {
+    const voice = new FakeVoice();
+    voice.holdTyped = true;
+    const { api } = await connected({ voice });
+    await userEvent.click(screen.getByRole("button", { name: /Type instead/ }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Type your answer" }), "Typed, then the line dropped");
+    await userEvent.click(screen.getByRole("button", { name: /Send answer/ }));
+    act(() => voice.events.disconnected?.());
+    await screen.findByText(/Switched to read-aloud mode/);
+    await waitFor(() =>
+      expect(vi.mocked(api.saveTurns).mock.calls.flatMap(([, turns]) => turns)).toContainEqual(
+        turn("candidate", "Typed, then the line dropped", "q1"),
+      ),
+    );
+  });
+
+  it("a reply begun on a question is filed there, even if its first line shows up after a jump", async () => {
+    const { api, voice } = await connected();
+    act(() => voice.candidateSays("My answer."));
+    act(() => voice.responds("resp_old")); // the interviewer starts replying on question 1
+    await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2
+    act(() => voice.agentSays("Good, that's right.", "resp_old"));
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+    const saved = await api.turns("s1");
+    expect(saved.find((t) => t.content === "Good, that's right.")?.question_id).toBe("q1");
+  });
+
+  it("a question jumped away from before its transcript landed shows as answered once it lands", async () => {
+    const { voice } = await connected();
+    let id = "";
+    act(() => {
+      id = voice.candidateStarts();
+    });
+    await userEvent.click(within(rail()).getAllByRole("button")[1]); // jumps on before it is transcribed
+    const status = () => within(within(rail()).getAllByRole("button")[0]).getByRole("img");
+    expect(status()).toHaveAccessibleName("Skipped");
+    act(() => voice.transcribed(id, "Three point five."));
+    expect(status()).toHaveAccessibleName("Answered");
+    expect(screen.getByText("1/3")).toBeInTheDocument();
+  });
+
+  it("stays muted through a reconnect: the new microphone track is muted before it connects", async () => {
+    const api = fakeInterviewApi();
+    const voice = new FakeVoice();
+    const ui = (mode: "visible" | "hidden") => (
+      <ToastProvider>
+        <Activity mode={mode}>
+          <InterviewCall sessionId="s1" voice="cedar" api={api} speaker={fakeSpeaker()} recognition={null} voiceSession={voice.factory} />
+        </Activity>
+      </ToastProvider>
+    );
+    const { rerender } = render(ui("visible"));
+    await waitFor(() => expect(voice.session.say).toHaveBeenCalled());
+    await userEvent.click(screen.getByRole("button", { name: /^Mute/ }));
+    expect(voice.session.mute).toHaveBeenLastCalledWith(true);
+    const mutes = voice.session.mute.mock.calls.length;
+    rerender(ui("hidden"));
+    rerender(ui("visible"));
+    await waitFor(() => expect(voice.session.connect).toHaveBeenCalledTimes(2));
+    // The new session is muted, before it connects (the SDK mutes its new track before the offer).
+    expect(voice.session.mute.mock.calls.slice(mutes)).toEqual([[true]]);
+    expect(voice.session.mute.mock.invocationCallOrder.at(-1)!).toBeLessThan(
+      voice.session.connect.mock.invocationCallOrder[1],
+    );
+    expect(screen.getByRole("button", { name: /Unmute/ })).toBeInTheDocument();
   });
 
   it("End interview stops the call and scores what was said", async () => {
@@ -1260,6 +1344,45 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
       await waitFor(() => expect(api.complete).toHaveBeenCalled());
       const saved = (await api.turns("s1")).filter((t) => t.speaker === "candidate").map((t) => t.content);
       expect(saved).toEqual(["First part.", "Second part, in full."]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("End keeps an answer's parts in order when the earlier part's transcript lands during the last save", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      const api = fakeInterviewApi();
+      const save = api.saveTurns;
+      let held = false;
+      api.saveTurns = vi.fn(async (id: string, turns: TurnIn[], options?: SaveOptions) => {
+        if (!held) {
+          held = true;
+          await gate;
+        }
+        return save(id, turns, options);
+      });
+      const { voice } = await connected({ api });
+      act(() => voice.candidateSays("First part."));
+      let earlier = "";
+      act(() => {
+        earlier = voice.candidateStarts();
+        voice.heard(earlier, "Second");
+      });
+      act(() => voice.candidateSays("Third part.")); // said after, transcribed first
+      await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000); // the wait for the transcript times out
+      });
+      await waitFor(() => expect(api.saveTurns).toHaveBeenCalledTimes(1));
+      act(() => voice.transcribed(earlier, "Second part."));
+      await act(async () => release());
+      await waitFor(() => expect(api.complete).toHaveBeenCalled());
+      const saved = (await api.turns("s1")).filter((t) => t.speaker === "candidate").map((t) => t.content);
+      expect(saved).toEqual(["First part.", "Second part.", "Third part."]);
+      expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "First part. Second part. Third part." });
     } finally {
       vi.useRealTimers();
     }
