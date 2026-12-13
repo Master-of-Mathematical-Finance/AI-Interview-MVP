@@ -615,6 +615,8 @@ def _codecs(section: list[str], formats: tuple[str, ...]) -> tuple[tuple[str, st
         match = _RTPMAP.fullmatch(line[len("a=rtpmap:") :])
         _require(match is not None, "Bad a=rtpmap")
         assert match is not None
+        # Chromium reads the clock rate as a signed 32-bit int.
+        _require(int(match["rate"]) <= 2**31 - 1, "An a=rtpmap clock rate is out of range")
         name = match["name"].lower()
         codec = f"{name}/{match['rate']}/{match['channels'] or '1'}"
         # A speech codec only has one valid mapping (opus/16000/2 is malformed).

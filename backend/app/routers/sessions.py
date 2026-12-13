@@ -1,3 +1,4 @@
+import asyncio
 import random
 import re
 import uuid
@@ -24,6 +25,8 @@ from app.speech import SpeechClientDep, SpeechError, SpeechUnavailableError, spo
 from app.voice_agent import (
     MAX_OFFER_BYTES,
     InvalidOfferError,
+    StartedCall,
+    VoiceAgentClient,
     VoiceAgentClientDep,
     VoiceAgentError,
     VoiceAgentUnavailableError,
@@ -191,6 +194,51 @@ async def voice_agent_setup(
     return VoiceAgentSetup(session=realtime_session(agent.settings, material, body.voice))
 
 
+async def _until_disconnected(request: Request) -> None:
+    """Returns once the client has gone (its body is read: nothing else can come)."""
+    while (await request.receive())["type"] != "http.disconnect":
+        pass
+
+
+async def _open_voice_call(
+    repo: Repository,
+    agent: VoiceAgentClient,
+    session_id: uuid.UUID,
+    reservation_id: int,
+    offer: str,
+    config: dict,
+    user_id: uuid.UUID,
+) -> StartedCall:
+    """Opens the reserved call and confirms the interview is still on. Cancelled,
+    it hangs up a call OpenAI had named; the slot stays used."""
+    try:
+        started = await agent.start_call(offer, config, user_id)
+    except VoiceAgentError as exc:
+        # Give the slot back only when no call can have started.
+        if not exc.call_may_exist:
+            await repo.release_voice_call(call_id=reservation_id)
+        raise HTTPException(
+            status.HTTP_502_BAD_GATEWAY, detail="Could not start the voice interviewer"
+        ) from exc
+    # The interview may have finished while OpenAI opened the call (the reservation
+    # had already committed). Read again under the interview row's lock: a
+    # completion either committed first, and the call is hung up, or waits for
+    # this read, so the call started before the interview finished, as any call
+    # that is open when the student ends the interview.
+    try:
+        active = await repo.confirm_voice_call(session_id=session_id)
+    except BaseException:
+        # Unknown whether the interview is still on (the read failed, or the
+        # request was cancelled during it): the call can't be handed over, so it
+        # is hung up (its slot stays used), even while being cancelled.
+        await agent.hang_up_regardless(started.call_id)
+        raise
+    if not active:
+        await agent.hang_up_regardless(started.call_id)
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=NOT_ACTIVE)
+    return started
+
+
 @router.post(
     "/{session_id}/voice-call",
     status_code=status.HTTP_201_CREATED,
@@ -244,31 +292,29 @@ async def start_voice_call(
             headers={"Retry-After": str(reservation.retry_after or 60)},
         )
     config = realtime_session(agent.settings, material, voice)
+    # The browser may leave (close the tab) while OpenAI opens the call: then the
+    # call is never handed over, so stop opening it and hang up what was opened.
+    opening = asyncio.ensure_future(
+        _open_voice_call(repo, agent, session.id, reservation.call_id, offer, config, user.id)
+    )
+    gone = asyncio.ensure_future(_until_disconnected(request))
     try:
-        started = await agent.start_call(offer, config, user.id)
-    except VoiceAgentError as exc:
-        # Give the slot back only when no call can have started.
-        if not exc.call_may_exist:
-            await repo.release_voice_call(call_id=reservation.call_id)
-        raise HTTPException(
-            status.HTTP_502_BAD_GATEWAY, detail="Could not start the voice interviewer"
-        ) from exc
-    # The interview may have finished while OpenAI opened the call (the reservation
-    # had already committed). Read again under the interview row's lock: a
-    # completion either committed first, and the call is hung up, or waits for
-    # this read, so the call started before the interview finished, as any call
-    # that is open when the student ends the interview.
-    try:
-        active = await repo.confirm_voice_call(session_id=session.id)
+        await asyncio.wait({opening, gone}, return_when=asyncio.FIRST_COMPLETED)
     except BaseException:
-        # Unknown whether the interview is still on (the read failed, or the
-        # request was cancelled during it): the call can't be handed over, so it
-        # is hung up (its slot stays used), even while being cancelled.
-        await agent.hang_up_regardless(started.call_id)
+        # The request itself was cancelled: `opening` hangs up what it opened as it is cancelled.
+        opening.cancel()
+        gone.cancel()
         raise
-    if not active:
-        await agent.hang_up_regardless(started.call_id)
-        raise HTTPException(status.HTTP_409_CONFLICT, detail=NOT_ACTIVE)
+    if gone.done():
+        opening.cancel()
+        await asyncio.wait({opening})
+        if not opening.cancelled() and opening.exception() is None:
+            # It had opened the call just as the browser left.
+            await agent.hang_up_regardless(opening.result().call_id)
+        # Nobody is there to read a response; 499 is the usual "client closed request".
+        return Response(status_code=499)
+    gone.cancel()
+    started = opening.result()
     return Response(
         content=started.answer, status_code=status.HTTP_201_CREATED, media_type="application/sdp"
     )

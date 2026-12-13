@@ -651,6 +651,123 @@ def test_a_request_cancelled_while_hanging_up_a_call_for_a_finished_interview_st
     assert len(repo.voice_calls) == 1
 
 
+def asgi_post_then_leave(app, path: str, body: bytes, leave: asyncio.Event):
+    """POSTs `body` to the ASGI app directly; once `leave` is set, the client
+    disconnects (`http.disconnect`), as a browser closing its tab does. Returns
+    the messages the app sent."""
+    sent: list[dict] = []
+    delivered = False
+
+    async def receive() -> dict:
+        nonlocal delivered
+        if not delivered:
+            delivered = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        await leave.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message: dict) -> None:
+        sent.append(message)
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode(),
+        "query_string": b"",
+        "root_path": "",
+        "headers": [
+            (b"host", b"test"),
+            (b"content-type", b"application/sdp"),
+            (b"content-length", str(len(body)).encode()),
+        ],
+        "client": ("127.0.0.1", 1234),
+        "server": ("test", 80),
+    }
+    return app(scope, receive, send), sent
+
+
+def test_a_browser_that_leaves_while_the_answer_streams_in_gets_its_call_hung_up(
+    repo: FakeRepository,
+) -> None:
+    sent: list[httpx.Request] = []
+    streaming = asyncio.Event()
+    hung_up = asyncio.Event()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        if request.url.path.endswith("/hangup"):
+            hung_up.set()
+            return httpx.Response(200)
+        return httpx.Response(
+            201,
+            headers={"Location": "/v1/realtime/calls/rtc_13"},
+            stream=StalledBody(streaming),
+        )
+
+    client = make_client(repo, handler)
+    session_id = start(client)
+
+    async def leaving_browser() -> list[dict]:
+        run, messages = asgi_post_then_leave(
+            client.app, f"/api/v1/sessions/{session_id}/voice-call", OFFER.encode(), streaming
+        )
+        await asyncio.wait_for(run, 5)  # the route ends instead of waiting on OpenAI
+        await asyncio.wait_for(hung_up.wait(), 5)
+        return messages
+
+    messages = asyncio.run(leaving_browser())
+    assert [r.url.path for r in sent] == [
+        "/v1/realtime/calls",
+        "/v1/realtime/calls/rtc_13/hangup",
+    ]
+    assert messages[0]["status"] == 499  # no answer for a browser that has gone
+    assert len(repo.voice_calls) == 1  # the call may have opened: its slot stays used
+
+
+def test_a_browser_that_leaves_once_the_call_is_open_gets_it_hung_up(
+    repo: FakeRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The call opens and is confirmed just as the browser leaves: it is hung up."""
+    sent: list[httpx.Request] = []
+    hung_up = asyncio.Event()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        if request.url.path.endswith("/hangup"):
+            hung_up.set()
+            return httpx.Response(200)
+        return httpx.Response(201, text=ANSWER, headers={"Location": "/v1/realtime/calls/rtc_13"})
+
+    client = make_client(repo, handler)
+    session_id = start(client)
+    left = asyncio.Event()
+    confirm = repo.confirm_voice_call
+
+    async def confirm_as_the_browser_leaves(**kwargs):
+        left.set()  # the disconnect is delivered while the interview is read again
+        await asyncio.sleep(0)
+        return await confirm(**kwargs)
+
+    monkeypatch.setattr(repo, "confirm_voice_call", confirm_as_the_browser_leaves)
+
+    async def leaving_browser() -> list[dict]:
+        run, messages = asgi_post_then_leave(
+            client.app, f"/api/v1/sessions/{session_id}/voice-call", OFFER.encode(), left
+        )
+        await asyncio.wait_for(run, 5)
+        await asyncio.wait_for(hung_up.wait(), 5)
+        return messages
+
+    messages = asyncio.run(leaving_browser())
+    assert [r.url.path for r in sent][-1] == "/v1/realtime/calls/rtc_13/hangup"
+    assert messages[0]["status"] == 499
+    assert len(repo.voice_calls) == 1
+
+
 class StalledBody(httpx.AsyncByteStream):
     """An answer body that never arrives: the headers came, the body hangs."""
 
@@ -1394,6 +1511,10 @@ BROKEN_ATTRIBUTES = {
         r"(?s)a=extmap-allow-mixed\r\n(?=.*?(a=extmap:1 \S+\r\n))",
         r"a=extmap-allow-mixed\r\n\1",
     ),
+    "rtpmap clock rate past a signed int": (
+        r"a=rtpmap:126 telephone-event/8000",
+        "a=rtpmap:126 telephone-event/2147483648",
+    ),
     "ssrc past 32 bits": (r"a=ssrc:[0-9]+ cname", "a=ssrc:4294967296 cname"),
     "ssrc without an attribute": (r"a=ssrc:([0-9]+) cname:\S+", r"a=ssrc:\1"),
     "msid with three ids": (r"a=msid:- ", "a=msid:- a "),
@@ -1561,6 +1682,14 @@ def test_an_unbundled_offer_with_a_section_missing_its_mid_is_400_without_callin
     assert call(client, start(client), offer).status_code == 400
     assert sent == []
     assert repo.voice_calls == {}  # no reservation used
+
+
+def test_an_rtpmap_clock_rate_at_the_top_of_a_signed_int_is_allowed() -> None:
+    check_offer(
+        BROWSER_OFFER.replace(
+            "a=rtpmap:126 telephone-event/8000", "a=rtpmap:126 telephone-event/2147483647", 1
+        )
+    )
 
 
 def test_header_extensions_declared_only_at_session_level_are_allowed() -> None:
