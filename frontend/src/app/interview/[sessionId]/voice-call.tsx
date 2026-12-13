@@ -24,7 +24,7 @@ import type {
 import { AudioClock, placeTurn } from "@/lib/interview/speech-onsets";
 import { TranscriptLog, appMessages, toolResults, type MoveReason } from "@/lib/interview/voice-agent";
 
-import { QuestionRail, QuestionText, StarBoard } from "./call-parts";
+import { PlaceAnswer, QuestionRail, QuestionText, StarBoard } from "./call-parts";
 import { SaveRetry } from "./save-retry";
 import type { CallResult } from "./interview-call";
 
@@ -176,6 +176,12 @@ export function VoiceCallScreen({
     /** Candidate turns begun during the wrap-up. */
     turns: number;
     reply?: string;
+    /**
+     * The server knows the interview is over. A move the agent made itself
+     * (a tool call) it knows already; after an on-screen skip, a reply it began
+     * before the app's message arrived is an ordinary reply, not the goodbye.
+     */
+    confirmed: boolean;
   } | null>(null);
   const saves = useRef(new Set<Promise<void>>());
   // Questions left behind whose late lines (a transcript that landed after their
@@ -326,6 +332,8 @@ export function VoiceCallScreen({
     // No transcript comes after this: keep what was heard of the turns still
     // being transcribed, under the questions they answered.
     log.keepInterim();
+    // Turns no signal could place wait for the candidate to say where they go.
+    await log.placed();
     await saveOrWait();
     const answers: Record<string, string> = {};
     questions.forEach((q, i) => {
@@ -344,9 +352,12 @@ export function VoiceCallScreen({
     onFinish(result);
   };
 
-  /** The interview is over: let the interviewer say goodbye, then end. */
-  const startClosing = () => {
-    if (closing.current) return;
+  /**
+   * The interview is over: let the interviewer say goodbye, then end.
+   * `confirmed: false` when the server hasn't heard yet (`confirmClosing`).
+   */
+  const startClosing = ({ confirmed = true } = {}) => {
+    if (closing.current) return closing.current;
     closing.current = {
       mark: log.mark(),
       timer: setTimeout(() => void finish(), CLOSING_TIMEOUT_MS),
@@ -354,8 +365,10 @@ export function VoiceCallScreen({
       played: false,
       heard: false,
       turns: 0,
+      confirmed,
     };
     setPhase("closing");
+    return closing.current;
   };
 
   const checkClosed = () => {
@@ -383,6 +396,14 @@ export function VoiceCallScreen({
     // being transcribed counts as said, under the question and attempt it
     // began in (and is saved with the rest).
     log.keepInterim();
+    // A turn no signal could place waits for the candidate before the answers are handed on.
+    if (log.unplaced().length) {
+      setPhase("ending");
+      void log.placed().then(() => handOver(reason));
+    } else handOver(reason);
+  };
+
+  const handOver = (reason: string) => {
     const state = callRef.current;
     // Late transcripts land in the log after the move: every question takes the
     // latest words it was answered with, including one whose transcript arrived
@@ -409,10 +430,11 @@ export function VoiceCallScreen({
   };
 
   /** Tells the agent something; once the server has it, it knows the screen as it is now. */
-  const tell = (message: string) => {
+  const tell = (message: string, then?: () => void) => {
     const at = moves.current;
     voiceRef.current?.say(message, () => {
       serverMoves.current = Math.max(serverMoves.current, at);
+      then?.();
     });
   };
 
@@ -425,8 +447,8 @@ export function VoiceCallScreen({
    * Files a turn under the visit on screen when its speech began. The server
    * reports that `audioStartMs` into the call's audio, a clock the screen can
    * only estimate: the microphone's own onset in the span it maps to, on the
-   * screen's clock, places it (`placeTurn`), and a span that crosses a move
-   * with nothing to settle it goes to the earlier visit. A turn from an
+   * screen's clock, places it (`placeTurn`); when a span crosses a move with
+   * nothing to settle it, the candidate is asked which question it answered. A turn from an
    * earlier visit keeps that visit's attempt, so however late it is reported
    * it is saved, and read back, with its own attempt; on screen it goes before
    * the next visit's marker.
@@ -447,9 +469,32 @@ export function VoiceCallScreen({
       // The only onset near the turn: a measurement of the audio clock.
       if (placed.unique) clock.learn(placed.onset, audioStartMs);
     }
-    const k = placed.visit;
+    // Nothing heard settles which visit the turn began in: the candidate says
+    // (one choice per question, its latest visit in the span).
+    const candidates = placed.visits.filter(
+      (k, i) => !placed.visits.slice(i + 1).some((later) => visits[later].question === visits[k].question),
+    );
+    if (candidates.length > 1) {
+      log.reserveUnplaced(
+        itemId,
+        candidates.map((k) => ({
+          question: visits[k].question,
+          attempt: visits[k].attempt,
+          seq: log.slot(k === visits.length - 1 ? undefined : visits[k + 1].mark),
+        })),
+      );
+      return;
+    }
+    const k = candidates[0] ?? placed.visit;
     if (k === visits.length - 1) log.reserve(itemId, visits[k].question);
     else log.reserve(itemId, visits[k].question, visits[k + 1].mark, visits[k].attempt);
+  };
+
+  /** The candidate says which question a turn answered. */
+  const placeAnswer = (itemId: string, question: number) => {
+    log.place(itemId, question);
+    rerender();
+    saveLeftBehind();
   };
 
   /** Moves the screen to a question and records that it was asked: a new attempt at it. */
@@ -560,6 +605,8 @@ export function VoiceCallScreen({
       responseStarted(id) {
         responseMoves.current.set(id, serverMoves.current);
         const c = closing.current;
+        // Begun before the server knew the interview is over: neither the goodbye nor a reply to watch.
+        if (c && !c.confirmed) return;
         if (c?.heard) c.reply = id;
         else if (c) {
           c.goodbye = id;
@@ -700,8 +747,11 @@ export function VoiceCallScreen({
     const next = skipQuestion(callRef.current);
     show(next);
     if (next.finished) {
-      startClosing();
-      tell(appMessages.skippedLast(from));
+      // Only a reply begun once the server has this message is the goodbye.
+      const c = startClosing({ confirmed: false });
+      tell(appMessages.skippedLast(from), () => {
+        if (closing.current === c) c.confirmed = true;
+      });
     } else {
       tell(appMessages.skipped(from, next.current, questions[next.current], count));
     }
@@ -753,6 +803,7 @@ export function VoiceCallScreen({
   const orbMode: OrbMode =
     phase === "connecting" ? "thinking" : agentSpeaking ? "speaking" : candidateSpeaking ? "listening" : "idle";
   const meta = [topicName(question.topic), question.firm, question.round].filter(Boolean);
+  const toPlace = log.unplaced()[0];
 
   return (
     <section className="call" ref={stageRef} data-state={orbMode} data-voice="agent" aria-label="Mock interview">
@@ -809,6 +860,7 @@ export function VoiceCallScreen({
               </div>
             ) : null}
           </div>
+          {toPlace ? <PlaceAnswer turn={toPlace} onPlace={placeAnswer} /> : null}
           {unsaved ? (
             <SaveRetry onRetry={() => retrySave.current?.()} />
           ) : (

@@ -59,37 +59,42 @@ describe("placeTurn", () => {
       onset: 5040,
       unique: false, // two onsets in the span: not a clean measurement
       ambiguous: false,
+      visits: [1],
     });
   });
 
   it("files by the onset when the estimate alone would cross a move", () => {
     const placed = placeTurn([4950], { from: 4050, at: 5050, to: 5100 }, starts);
-    expect(placed).toEqual({ visit: 0, onset: 4950, unique: true, ambiguous: false });
+    expect(placed).toEqual({ visit: 0, onset: 4950, unique: true, ambiguous: false, visits: [0] });
   });
 
   it("with onsets on both sides of a move, the turn began at the first", () => {
     const placed = placeTurn([5020, 4980], { from: 4950, at: 5015, to: 5075 }, starts);
-    expect(placed).toEqual({ visit: 0, onset: 4980, unique: false, ambiguous: false });
+    expect(placed).toEqual({ visit: 0, onset: 4980, unique: false, ambiguous: false, visits: [0] });
   });
 
-  it("with no onset, files a span that crosses a move where most of it lies, as ambiguous", () => {
+  it("with no onset, a span that crosses a move is ambiguous between the visits it touches", () => {
     expect(placeTurn([], { from: 4950, at: 5010, to: 5070 }, starts)).toEqual({
       visit: 1, // 70 ms after the move, 50 before
       onset: undefined,
       unique: false,
       ambiguous: true,
+      visits: [0, 1],
     });
     expect(placeTurn([], { from: 4900, at: 4990, to: 5040 }, starts)).toEqual({
       visit: 0, // 100 ms before, 40 after
       onset: undefined,
       unique: false,
       ambiguous: true,
+      visits: [0, 1],
     });
+    expect(placeTurn([], { from: 4900, at: 7000, to: 9100 }, starts).visits).toEqual([0, 1, 2]);
     expect(placeTurn([], { from: 5040, at: 5100, to: 5160 }, starts)).toEqual({
       visit: 1,
       onset: undefined,
       unique: false,
       ambiguous: false,
+      visits: [1],
     });
   });
 });

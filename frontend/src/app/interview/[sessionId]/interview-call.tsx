@@ -132,6 +132,16 @@ export function CallScreen({
   // The voice call's answers couldn't all be saved: scoring waits for "Try again".
   const [unsaved, setUnsaved] = useState(false);
   const retry = useRef<(() => void) | null>(null);
+  // The screen is gone: a save in flight may finish, but nothing may score from here.
+  const gone = useRef(false);
+  useEffect(() => {
+    gone.current = false;
+    return () => {
+      gone.current = true;
+      // A "Try again" wait would otherwise never end.
+      retry.current?.();
+    };
+  }, []);
   // Whether everything said in the voice call is saved. Nothing saved here may go
   // ahead of it (a reload reads the transcript in order), nor may scoring.
   const voiceSaved = useRef(!pending);
@@ -221,11 +231,15 @@ export function CallScreen({
     await dictationRef.current.stop();
     // Scoring reads the saved transcript: everything must be in first.
     while (!(await voiceSavesIn())) {
+      if (gone.current) return;
       setUnsaved(true);
       await new Promise<void>((resolve) => (retry.current = resolve));
       retry.current = null;
+      if (gone.current) return;
       setUnsaved(false);
     }
+    // Left the page while the saves were in flight: they are in, but nothing is scored.
+    if (gone.current) return;
     const answers: Record<string, string> = {};
     state.answers.forEach((a, i) => {
       if (a) answers[questions[i].id] = a.text;

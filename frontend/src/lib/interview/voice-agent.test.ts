@@ -355,6 +355,66 @@ describe("TranscriptLog: turns reserved when speech starts", () => {
   });
 });
 
+describe("TranscriptLog: turns the candidate places", () => {
+  /** Question 1, then question 2: a turn that may belong to either. */
+  const twoVisits = () => {
+    const log = new TranscriptLog();
+    const first = log.asked(0, Q[0]);
+    log.observe([user("u0", "About the die.")], 0);
+    const mark = log.mark();
+    const second = log.asked(1, Q[1]);
+    log.reserveUnplaced("u1", [
+      { question: 0, attempt: first, seq: log.slot(mark) },
+      { question: 1, attempt: second, seq: log.slot() },
+    ]);
+    return { log, first, second };
+  };
+
+  it("keeps an unplaced turn out of every answer and save, without holding up the rest", () => {
+    const { log } = twoVisits();
+    log.observe([user("u0", "About the die."), user("u1", "Either one.")], 1);
+    expect(log.candidateText(0)).toBe("About the die.");
+    expect(log.candidateText(1)).toBe("");
+    expect(log.hasPending(0)).toBe(false);
+    expect(withoutAttempts(log.takeUnsaved(Q).turns).filter((t) => t.speaker === "candidate")).toEqual([
+      { speaker: "candidate", content: "About the die.", question_id: "a" },
+    ]);
+    expect(log.unplaced()).toEqual([{ key: "u1", text: "Either one.", questions: [0, 1] }]);
+    expect(log.spoke()).toBe(true);
+  });
+
+  it("waits for an unplaced turn's transcript like any other, and offers it once it has words", () => {
+    const { log } = twoVisits();
+    expect(log.hasPending()).toBe(true);
+    expect(log.unplaced()).toEqual([]); // nothing heard yet: nothing to ask
+    log.interim("u1", "Eith", 1);
+    expect(log.unplaced()).toEqual([{ key: "u1", text: "Eith", questions: [0, 1] }]);
+    expect(log.interimText(1)).toBe("");
+  });
+
+  it("files a placed turn with the chosen visit's attempt, in order, and saves it there", async () => {
+    const { log, first } = twoVisits();
+    log.observe([user("u0", "About the die."), user("u1", "And a six.")], 1);
+    log.takeUnsaved(Q);
+    const placed = log.placed();
+    log.place("u1", 0);
+    await placed;
+    expect(log.unplaced()).toEqual([]);
+    expect(log.candidateText(0)).toBe("About the die. And a six.");
+    const { turns } = log.takeUnsaved(Q);
+    expect(turns).toEqual([{ speaker: "candidate", content: "And a six.", question_id: "a", attempt_id: first }]);
+    log.observe([user("u0", "About the die."), user("u1", "And a six.")], 1); // a later history read keeps it there
+    expect(log.candidateText(0)).toBe("About the die. And a six.");
+  });
+
+  it("ignores a choice the turn wasn't offered", () => {
+    const { log } = twoVisits();
+    log.observe([user("u1", "Hmm.")], 1);
+    log.place("u1", 2);
+    expect(log.unplaced()).toHaveLength(1);
+  });
+});
+
 describe("attempt boundaries", () => {
   const asked0 = "What is E[X] for a fair die?";
 

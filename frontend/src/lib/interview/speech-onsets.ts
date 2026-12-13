@@ -165,8 +165,10 @@ export interface Placement {
   onset?: number;
   /** The onset was the only one in the span: a clean measurement of the audio clock. */
   unique: boolean;
-  /** No onset in the span, and the span crosses a move: filed by where most of it lies. */
+  /** No onset in the span, and the span crosses a move: the turn could belong to any of `visits`. */
   ambiguous: boolean;
+  /** Every visit the turn could belong to, in order: just `visit`, unless it is ambiguous. */
+  visits: number[];
 }
 
 /**
@@ -175,7 +177,8 @@ export interface Placement {
  * (a later one is the same turn going on after a pause, or other speech the
  * server merged into it). With no onset, the turn goes to the visit that holds
  * most of its span, the likeliest place for its start; a span that crosses a
- * move is then marked ambiguous.
+ * move is then ambiguous: nothing heard settles which visit it began in, so
+ * the caller asks the candidate (`visits` lists the ones it could be).
  */
 export function placeTurn(onsets: readonly number[], span: Span, starts: readonly number[]): Placement {
   const visitAt = (t: number) => {
@@ -184,7 +187,10 @@ export function placeTurn(onsets: readonly number[], span: Span, starts: readonl
     return k;
   };
   const inside = onsets.filter((o) => o >= span.from && o <= span.to).sort((a, b) => a - b);
-  if (inside.length) return { visit: visitAt(inside[0]), onset: inside[0], unique: inside.length === 1, ambiguous: false };
+  if (inside.length) {
+    const visit = visitAt(inside[0]);
+    return { visit, onset: inside[0], unique: inside.length === 1, ambiguous: false, visits: [visit] };
+  }
   // How much of the span each visit holds; ties go to the earlier visit.
   const first = visitAt(span.from);
   const last = visitAt(span.to);
@@ -197,5 +203,6 @@ export function placeTurn(onsets: readonly number[], span: Span, starts: readonl
       visit = k;
     }
   }
-  return { visit, onset: undefined, unique: false, ambiguous: first !== last };
+  const visits = Array.from({ length: last - first + 1 }, (_, i) => first + i);
+  return { visit, onset: undefined, unique: false, ambiguous: first !== last, visits };
 }

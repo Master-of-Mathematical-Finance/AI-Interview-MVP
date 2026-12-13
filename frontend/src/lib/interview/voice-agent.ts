@@ -154,6 +154,26 @@ interface Line {
   pending: boolean;
   /** What has been transcribed so far of a turn still pending. */
   interim: string;
+  /**
+   * Where the turn may belong, while nothing settles it (`reserveUnplaced`):
+   * the candidate picks one. Until then it is in no question's answer and
+   * isn't saved.
+   */
+  choices?: TurnChoice[];
+}
+
+/** A place an unplaced turn may go: a visit to a question (its attempt), and the turn's position there. */
+export interface TurnChoice {
+  question: number;
+  attempt: string;
+  seq: number;
+}
+
+/** A turn waiting for the candidate to say which question it answered. */
+export interface UnplacedTurn {
+  key: string;
+  text: string;
+  questions: number[];
 }
 
 function readItem(item: HistoryItem): { speaker: Line["speaker"]; text: string; pending: boolean } | null {
@@ -185,7 +205,7 @@ export function askedText(question: BankQuestion): string {
 export class TranscriptLog {
   private lines = new Map<string, Line>();
   private seq = 0;
-  private placed = 0;
+  private inserted = 0;
   // Each question's current attempt: a new one each time the question is put on screen.
   private attempts = new Map<number, string>();
   private saved = new Set<string>();
@@ -227,8 +247,7 @@ export class TranscriptLog {
     if (this.lines.has(itemId)) return;
     this.lines.set(itemId, {
       key: itemId,
-      // Placed before the line at `before` (a `mark()`), after any placed there earlier.
-      seq: before === undefined ? this.seq++ : before - 0.5 + ++this.placed * 1e-6,
+      seq: this.slot(before),
       question: current,
       attempt: attempt ?? this.attemptOf(current),
       speaker: "candidate",
@@ -237,6 +256,65 @@ export class TranscriptLog {
       interim: "",
     });
     this.notify();
+  }
+
+  /**
+   * A position for a line: now, or just before the line at `before` (a
+   * `mark()`), after any placed there earlier.
+   */
+  slot(before?: number): number {
+    return before === undefined ? this.seq++ : before - 0.5 + ++this.inserted * 1e-6;
+  }
+
+  /**
+   * The candidate started speaking, but nothing settles which visit the turn
+   * began in: it is filed under none of `choices` until the candidate picks
+   * one (`place`). It waits for its transcript like any turn.
+   */
+  reserveUnplaced(itemId: string, choices: TurnChoice[]) {
+    if (this.lines.has(itemId)) return;
+    const [first] = choices;
+    this.lines.set(itemId, {
+      key: itemId,
+      seq: first.seq,
+      question: first.question,
+      attempt: first.attempt,
+      speaker: "candidate",
+      text: "",
+      pending: true,
+      interim: "",
+      choices,
+    });
+    this.notify();
+  }
+
+  /** Turns with words that wait for the candidate to place them, oldest first. */
+  unplaced(): UnplacedTurn[] {
+    return this.ordered()
+      .filter((l) => l.choices && (l.text || l.interim))
+      .map((l) => ({ key: l.key, text: l.text || l.interim, questions: l.choices!.map((c) => c.question) }));
+  }
+
+  /** The candidate says which question an unplaced turn answered: it joins that visit's attempt. */
+  place(itemId: string, question: number) {
+    const line = this.lines.get(itemId);
+    const choice = line?.choices?.find((c) => c.question === question);
+    if (!line || !choice) return;
+    this.lines.set(itemId, { ...line, question, attempt: choice.attempt, seq: choice.seq, choices: undefined });
+    this.notify();
+  }
+
+  /** Resolves once no turn with words waits to be placed. */
+  placed(): Promise<void> {
+    if (!this.unplaced().length) return Promise.resolve();
+    return new Promise((resolve) => {
+      const check = () => {
+        if (this.unplaced().length) return;
+        this.listeners.delete(check);
+        resolve();
+      };
+      this.listeners.add(check);
+    });
   }
 
   /**
@@ -291,6 +369,7 @@ export class TranscriptLog {
         text: read.text || (failed ? (known?.text ?? "") : ""),
         pending,
         interim: pending ? (known?.interim ?? "") : "",
+        choices: known?.choices,
       });
     }
     this.notify();
@@ -335,9 +414,12 @@ export class TranscriptLog {
     return lines.length > 0 && lines.every((l) => l && !l.pending) && lines.some((l) => l?.text);
   }
 
-  /** Whether a question's lines (or, without `index`, any line) still await a transcript. */
+  /**
+   * Whether a question's lines (or, without `index`, any line, unplaced turns
+   * included) still await a transcript.
+   */
   hasPending(index?: number): boolean {
-    return this.ordered().some((l) => (index === undefined || l.question === index) && l.pending);
+    return this.ordered().some((l) => (index === undefined || (l.question === index && !l.choices)) && l.pending);
   }
 
   /** Waits until a question's lines (or, without `index`, all lines) are complete, or the timeout passes. */
@@ -375,6 +457,8 @@ export class TranscriptLog {
     const keys: string[] = [];
     const blocked = new Set<number>();
     for (const line of this.ordered()) {
+      // An unplaced turn waits for the candidate; it holds nothing up meanwhile.
+      if (line.choices) continue;
       if (question !== undefined && line.question !== question) continue;
       if (blocked.has(line.question)) continue;
       if (line.pending) {
@@ -403,6 +487,7 @@ export class TranscriptLog {
     return this.ordered().some(
       (l) =>
         (question === undefined || l.question === question) &&
+        !l.choices &&
         !l.pending &&
         l.text &&
         !this.saved.has(l.key) &&
@@ -413,7 +498,7 @@ export class TranscriptLog {
   /** A question's lines in its current attempt, in order. */
   private current(index: number): Line[] {
     const attempt = this.attempts.get(index);
-    return this.ordered().filter((line) => line.question === index && line.attempt === attempt);
+    return this.ordered().filter((line) => line.question === index && line.attempt === attempt && !line.choices);
   }
 
   private isVerbatimReading(line: Line, questions: BankQuestion[]): boolean {

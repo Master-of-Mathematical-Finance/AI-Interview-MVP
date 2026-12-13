@@ -3,12 +3,31 @@
 import { MathText } from "@/components/math-text";
 import type { BankQuestion } from "@/lib/bank";
 import { STAR_PARTS, answeredCount, formatClock, plainText, questionStatus, starCoverage, type CallState } from "@/lib/interview/call";
+import type { UnplacedTurn } from "@/lib/interview/voice-agent";
 
 /** Pieces shared by the voice-agent call and the read-aloud call. */
 
 const STATUS_ARIA = { done: "Answered", skipped: "Skipped", now: "Current question", pending: "Not asked yet" };
 
 /** A question as written: prompts are plain text with maths, brain teasers too. */
+/** Asks which question a turn answered, when nothing the app heard can tell. */
+export function PlaceAnswer({ turn, onPlace }: { turn: UnplacedTurn; onPlace: (itemId: string, question: number) => void }) {
+  return (
+    <div className="call__place" role="group" aria-label="Which question was this answer for?">
+      <p>
+        You were moving between questions as you said this. Which question was it for? <q>{turn.text}</q>
+      </p>
+      <div className="call__place-choices">
+        {turn.questions.map((q) => (
+          <button key={q} type="button" className="btn btn--ghost btn--sm" onClick={() => onPlace(turn.key, q)}>
+            Question {q + 1}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function QuestionText({ question }: { question: BankQuestion }) {
   return (
     <div className="call__question">
