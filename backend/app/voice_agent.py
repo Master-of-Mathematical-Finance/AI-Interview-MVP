@@ -164,13 +164,14 @@ def interviewer_instructions(material: InterviewMaterial) -> str:
 
 
 def transcription_config(model: str) -> dict[str, Any]:
-    config: dict[str, Any] = {"model": model, "prompt": TRANSCRIPTION_PROMPT}
+    # Every transcriber gets the finance vocabulary in its prompt; newer ones also
+    # take it as a keyword list.
+    prompt = f"{TRANSCRIPTION_PROMPT} Terms: {', '.join(FINANCE_TERMS)}."
+    config: dict[str, Any] = {"model": model, "prompt": prompt}
     if model in KEYWORD_TRANSCRIBERS:
         config["keywords"] = FINANCE_TERMS
         config["languages"] = ["en"]
     else:
-        # Older transcribers take no keyword list: the vocabulary goes in the prompt.
-        config["prompt"] = f"{TRANSCRIPTION_PROMPT} Terms: {', '.join(FINANCE_TERMS)}."
         config["language"] = "en"
     return config
 
@@ -654,21 +655,16 @@ def _check_section(session: list[str], section: list[str]) -> MediaSection:
     setup = _attribute("setup", section, session, valid=lambda v: v in _SETUP_ROLES)
     _require(setup is not None, "Missing or bad a=setup (the DTLS role)")
     # Candidates are optional (an offer made before ICE gathering has none), but
-    # each one given must be well formed.
+    # each one given must be well formed. They belong to a media section (RFC 8839).
     _require(
-        all(
-            _valid_candidate(c)
-            for c in _attributes("candidate", section) + _attributes("candidate", session)
-        ),
-        "Bad a=candidate",
+        not _attributes("candidate", session), "a=candidate is only allowed in a media section"
     )
+    _require(all(_valid_candidate(c) for c in _attributes("candidate", section)), "Bad a=candidate")
+    # Every section has a MID, bundled or not (JSEP, RFC 9429 §5.2.1).
     mid = _attribute("mid", section, valid=lambda v: _TOKEN.fullmatch(v) is not None)
+    _require(mid is not None, "A media section has no a=mid")
     assert setup is not None
-    candidates = sum(
-        1
-        for c in _attributes("candidate", section) + _attributes("candidate", session)
-        if c.split()[1] == "1"
-    )
+    candidates = sum(1 for c in _attributes("candidate", section) if c.split()[1] == "1")
     return MediaSection(kind, int(port), formats, mid, setup, codecs, candidates)
 
 

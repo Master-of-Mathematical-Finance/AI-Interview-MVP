@@ -1162,6 +1162,41 @@ def test_an_answer_with_a_broken_browser_attribute_is_502_and_hung_up(
     assert sent[-1].url.path.endswith("/realtime/calls/rtc_9/hangup")
 
 
+def test_an_answer_whose_only_candidate_is_at_session_level_is_502_and_hung_up(
+    repo: FakeRepository,
+) -> None:
+    candidate = f"a=candidate:{SERVER_CANDIDATE}\r\n"
+    assert BROWSER_ANSWER.count(candidate) == 1
+    answer = BROWSER_ANSWER.replace(candidate, "").replace(
+        "a=msid-semantic: WMS\r\n", f"a=msid-semantic: WMS\r\n{candidate}", 1
+    )
+    sent: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/hangup"):
+            return httpx.Response(200)
+        return httpx.Response(201, text=answer, headers={"Location": "/v1/realtime/calls/rtc_10"})
+
+    client = make_client(repo, recording(sent, handler))
+    assert call(client, start(client), BROWSER_OFFER).status_code == 502
+    assert sent[-1].url.path.endswith("/realtime/calls/rtc_10/hangup")
+    assert len(repo.voice_calls) == 1  # the call existed: its slot stays used
+
+
+def test_an_unbundled_offer_with_a_section_missing_its_mid_is_400_without_calling_openai(
+    repo: FakeRepository,
+) -> None:
+    unbundled = BROWSER_OFFER.replace("a=group:BUNDLE 0 1\r\n", "")
+    check_offer(unbundled)  # unbundled, every section with its MID: fine
+    offer = unbundled.replace("a=mid:1\r\n", "")
+    assert offer != unbundled
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
+    assert call(client, start(client), offer).status_code == 400
+    assert sent == []
+    assert repo.voice_calls == {}  # no reservation used
+
+
 def test_attributes_a_browser_ignores_are_allowed() -> None:
     check_offer(
         BROWSER_OFFER.replace("a=rtcp-mux\r\n", "a=rtcp-mux\r\na=x-unknown:anything at all\r\n", 1)
@@ -1459,6 +1494,8 @@ def test_newer_transcribers_get_keywords_and_a_language_list() -> None:
         assert config["languages"] == ["en"]
         assert "language" not in config
         assert "interview" in config["prompt"]
+        # The vocabulary is in the prompt too, not only the keyword list.
+        assert all(term in config["prompt"] for term in FINANCE_TERMS)
 
 
 def test_older_transcribers_get_a_single_language() -> None:
