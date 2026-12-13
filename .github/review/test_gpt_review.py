@@ -162,6 +162,14 @@ def file_diff(path: str, body: str = "+x\n") -> str:
 
 
 class OrderDiff(unittest.TestCase):
+    def test_an_unterminated_last_block_moved_first_keeps_every_header_on_its_own_line(self):
+        diff = file_diff("app/a_test.py") + file_diff("app/a.py", "+last")  # no final newline
+        ordered = g.order_diff(diff)
+        self.assertEqual(len(ordered), len(diff) + 1)  # one newline, between the blocks
+        self.assertTrue(ordered.startswith("diff --git a/app/a.py "))
+        self.assertEqual(ordered.count("\ndiff --git "), 1)
+        self.assertIn("+last\ndiff --git a/app/a_test.py ", ordered)
+
     def test_source_then_tests_then_lockfiles_each_in_git_order(self):
         paths = [
             "frontend/package-lock.json",
@@ -279,6 +287,28 @@ class Messages(unittest.TestCase):
         self.assertIn("Diff truncated", user)
         self.assertLess(user.index("b/frontend/src/source.ts"), user.index("b/frontend/package-lock.json"))
         self.assertLess(user.count("l"), g.MAX_DIFF_CHARS)  # the lockfile was cut
+
+    def test_a_diff_at_the_limit_is_sent_whole_and_one_character_more_is_cut(self):
+        empty = file_diff("app/a.py", "+\n")
+        exact = file_diff("app/a.py", "+" + "x" * (g.MAX_DIFF_CHARS - len(empty)) + "\n")
+        self.assertEqual(len(exact), g.MAX_DIFF_CHARS)
+        user = g.build_messages("R", "T", "", "b" * 40, "h" * 40, [], exact)[1]["content"]
+        self.assertIn(exact, user)
+        self.assertNotIn("[Diff truncated", user)
+
+        over = exact + "y"
+        user = g.build_messages("R", "T", "", "b" * 40, "h" * 40, [], over)[1]["content"]
+        self.assertIn(f"[Diff truncated: showing the first {g.MAX_DIFF_CHARS:,} of {len(over):,}", user)
+
+    def test_an_unterminated_diff_at_the_limit_whose_last_block_moves_first_is_sent_whole(self):
+        tests = file_diff("app/a_test.py")
+        empty = file_diff("app/a.py", "+")
+        source = file_diff("app/a.py", "+" + "x" * (g.MAX_DIFF_CHARS - len(tests) - len(empty)))
+        diff = tests + source  # no final newline; the source block moves ahead of the test block
+        self.assertEqual(len(diff), g.MAX_DIFF_CHARS)
+        user = g.build_messages("R", "T", "", "b" * 40, "h" * 40, [], diff)[1]["content"]
+        self.assertNotIn("[Diff truncated", user)
+        self.assertIn(source + "\n" + tests, user)
 
     def test_the_diff_is_sent_source_first_and_says_so(self):
         diff = file_diff("app/a_test.py") + file_diff("app/a.py")
