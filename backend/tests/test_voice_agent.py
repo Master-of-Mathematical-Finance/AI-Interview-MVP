@@ -4,6 +4,7 @@ import email
 import hashlib
 import json
 import re
+import time
 import uuid
 from pathlib import Path
 
@@ -455,15 +456,23 @@ def test_a_server_error_naming_a_call_hangs_it_up_and_keeps_the_slot(
     assert len(repo.voice_calls) == 1
 
 
+# A Location httpx can't build a request from, failing with no httpx.HTTPError
+# (an `idna.IDNAError`) even with redirects off.
+MALFORMED_LOCATION = "https://xn--/"
+
+
+@pytest.mark.parametrize("location", ["https://elsewhere.example/", MALFORMED_LOCATION])
 @pytest.mark.parametrize("failure", ["server error", "unusable answer"])
-def test_a_redirected_hangup_is_502_and_keeps_the_slot(repo: FakeRepository, failure: str) -> None:
+def test_a_redirected_hangup_is_502_and_keeps_the_slot(
+    repo: FakeRepository, failure: str, location: str
+) -> None:
     """A redirect refuses a call only when it answers the call itself: one that
     answers its hangup says nothing of the call, which may still be open."""
     sent: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/hangup"):
-            return httpx.Response(302, headers={"Location": "https://elsewhere.example/"})
+            return httpx.Response(302, headers={"Location": location})
         if failure == "server error":
             return httpx.Response(500, headers={"Location": "/v1/realtime/calls/rtc_13"})
         return httpx.Response(
@@ -473,6 +482,51 @@ def test_a_redirected_hangup_is_502_and_keeps_the_slot(repo: FakeRepository, fai
     client = make_client(repo, recording(sent, handler))
     response = call(client, start(client))
     assert response.status_code == 502
+    assert [r.url.path for r in sent] == [
+        "/v1/realtime/calls",
+        "/v1/realtime/calls/rtc_13/hangup",
+    ]
+    assert len(repo.voice_calls) == 1  # the call may be open: its slot stays used
+
+
+def test_a_hangup_redirected_to_a_malformed_location_is_only_logged() -> None:
+    """The ending of a call handed over (`hang_up`) is best effort too."""
+    sent: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(302, headers={"Location": MALFORMED_LOCATION})
+
+    settings = Settings(environment="test", openai_api_key=SecretStr(API_KEY))
+    client = VoiceAgentClient(settings, transport=httpx.MockTransport(recording(sent, handler)))
+    asyncio.run(client.hang_up("rtc_13"))
+    assert [r.url.path for r in sent] == ["/v1/realtime/calls/rtc_13/hangup"]
+
+
+@pytest.mark.parametrize("failure", ["server error", "unusable answer"])
+def test_a_hangup_that_never_answers_is_given_up_and_the_call_is_502(
+    repo: FakeRepository, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """httpx's timeout bounds each wait: a hangup whose headers never come
+    (or trickle in) is given up at `HANG_UP_SECONDS`, wherever it is made."""
+    monkeypatch.setattr("app.voice_agent.HANG_UP_SECONDS", 0.3)
+    sent: list[httpx.Request] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        if request.url.path.endswith("/hangup"):
+            await asyncio.sleep(30)
+            return httpx.Response(200)
+        if failure == "server error":
+            return httpx.Response(500, headers={"Location": "/v1/realtime/calls/rtc_13"})
+        return httpx.Response(
+            201, text=ANSWER[: len(ANSWER) // 3], headers={"Location": "/v1/realtime/calls/rtc_13"}
+        )
+
+    client = make_client(repo, handler)
+    session_id = start(client)
+    began = time.monotonic()
+    assert call(client, session_id).status_code == 502
+    assert time.monotonic() - began < 5
     assert [r.url.path for r in sent] == [
         "/v1/realtime/calls",
         "/v1/realtime/calls/rtc_13/hangup",
@@ -1964,6 +2018,55 @@ def test_an_offer_whose_gathering_is_complete_with_candidates_is_sent() -> None:
     complete = on_audio_section(with_candidates(BROWSER_OFFER, UDP_V4), GATHERED)
     check_offer(complete)
     check_answer(BROWSER_ANSWER, complete)
+
+
+def zero_padded(candidate: str) -> str:
+    """The candidate with its component spelled `01` (the same number)."""
+    foundation, component, rest = candidate.split(" ", 2)
+    assert component == "1"
+    return f"{foundation} 01 {rest}"
+
+
+def test_a_zero_padded_component_is_component_1() -> None:
+    """A component is a number: `01` is RTP's, as `1` is."""
+    padded_offer = on_audio_section(with_candidates(BROWSER_OFFER, zero_padded(UDP_V4)), GATHERED)
+    check_offer(padded_offer)
+    offer = on_audio_section(with_candidates(BROWSER_OFFER, UDP_V4), GATHERED)
+    check_answer(BROWSER_ANSWER.replace(SERVER_CANDIDATE, zero_padded(SERVER_CANDIDATE), 1), offer)
+
+
+def test_an_answer_whose_only_candidate_is_zero_padded_is_sent(repo: FakeRepository) -> None:
+    offer = on_audio_section(with_candidates(BROWSER_OFFER, UDP_V4), GATHERED)
+    answer = BROWSER_ANSWER.replace(SERVER_CANDIDATE, zero_padded(SERVER_CANDIDATE), 1)
+    sent: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            201,
+            text=answer,
+            headers={"Content-Type": "application/sdp", "Location": "/v1/realtime/calls/rtc_1"},
+        )
+
+    client = make_client(repo, recording(sent, handler))
+    response = call(client, start(client), offer)
+    assert response.status_code == 201
+    assert [r.url.path for r in sent] == ["/v1/realtime/calls"]  # nothing hung up
+
+
+def test_an_offer_whose_only_candidate_is_zero_padded_is_sent(repo: FakeRepository) -> None:
+    offer = on_audio_section(with_candidates(BROWSER_OFFER, zero_padded(UDP_V4)), GATHERED)
+    sent: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            201,
+            text=BROWSER_ANSWER,
+            headers={"Content-Type": "application/sdp", "Location": "/v1/realtime/calls/rtc_1"},
+        )
+
+    client = make_client(repo, recording(sent, handler))
+    assert call(client, start(client), offer).status_code == 201
+    assert [r.url.path for r in sent] == ["/v1/realtime/calls"]
 
 
 class Trickle(httpx.AsyncByteStream):

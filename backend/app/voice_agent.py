@@ -89,6 +89,15 @@ class VoiceAgentUnavailableError(Exception):
     """OpenAI is not configured on this server."""
 
 
+async def _stop_at_redirect(response: httpx.Response) -> None:
+    """Raises `_Redirected` for a redirect, before httpx reads its `Location`:
+    with `follow_redirects=False` httpx still builds the next request from it,
+    and a malformed one fails in ways (say, `idna.IDNAError`) that are no
+    `httpx.HTTPError`. No request of ours is ever redirected."""
+    if 300 <= response.status_code < 400:
+        raise _Redirected(response.status_code)
+
+
 class _Redirected(Exception):
     """OpenAI answered the POST with a redirect (`status`)."""
 
@@ -866,7 +875,9 @@ def _check_section(session: list[str], section: list[str]) -> MediaSection:
     mid = _attribute("mid", section, valid=lambda v: _TOKEN.fullmatch(v) is not None)
     _require(mid is not None, "A media section has no a=mid")
     candidates = tuple(
-        _candidate_kind(c) for c in _attributes("candidate", section) if c.split()[1] == "1"
+        _candidate_kind(c)
+        for c in _attributes("candidate", section)
+        if int(c.split()[1]) == 1  # a valid component (`_valid_candidate`), however spelled
     )
     rtcp_mux = "a=rtcp-mux" in section
     fingerprint = next(iter(media_prints or session_prints), None)
@@ -1162,6 +1173,7 @@ class VoiceAgentClient:
             transport=self.transport,
             timeout=15,
             follow_redirects=False,
+            event_hooks={"response": [_stop_at_redirect]},
         )
 
     def _auth(self) -> dict[str, str]:
@@ -1219,17 +1231,17 @@ class VoiceAgentClient:
                 on_sending()
 
         async def refuse_redirects(response: httpx.Response) -> None:
-            # A redirect is a refusal (no call). Raised before httpx reads its
-            # Location, which can fail on a malformed one as if the call broke.
-            # Only the call's own request: a hangup on this client reads its
-            # own status (`_hang_up`), and its redirect says nothing of the call.
+            # A redirect is a refusal (no call). Only the call's own request: a
+            # hangup on this client is redirected too (`_stop_at_redirect`), but
+            # its redirect says nothing of the call, which may still be open.
             nonlocal refusal
-            if response.request.extensions.get("trace") is not trace:
-                return
-            if 300 <= response.status_code < 400:
+            if (
+                response.request.extensions.get("trace") is trace
+                and 300 <= response.status_code < 400
+            ):
                 refusal = response.status_code
                 on_refused()
-                raise _Redirected(response.status_code)
+            await _stop_at_redirect(response)
 
         async def trace(event: str, info: dict) -> None:
             nonlocal traced
@@ -1367,14 +1379,21 @@ class VoiceAgentClient:
         return match.group(1) if match else None
 
     async def _hang_up(self, client: httpx.AsyncClient, call_id: str) -> None:
-        """Best effort: ends a call the browser can't use. Logs (status only) if it can't."""
+        """Best effort: ends a call the browser can't use, within `HANG_UP_SECONDS`
+        (httpx's timeout bounds each wait, not the whole). Logs (status only) if
+        it can't."""
         try:
             # Only the status matters: the body is never read.
-            async with client.stream(
-                "POST", f"/realtime/calls/{call_id}/hangup", headers=self._auth()
-            ) as response:
+            async with (
+                asyncio.timeout(HANG_UP_SECONDS),
+                client.stream(
+                    "POST", f"/realtime/calls/{call_id}/hangup", headers=self._auth()
+                ) as response,
+            ):
                 status_code = response.status_code
-        except httpx.HTTPError as exc:
+        except _Redirected as exc:
+            status_code = exc.status
+        except (httpx.HTTPError, TimeoutError) as exc:
             logger.warning("Could not hang up realtime call %s: %s", call_id, type(exc).__name__)
             return
         if not 200 <= status_code < 300:
