@@ -1,3 +1,4 @@
+import asyncio
 import contextlib
 import email
 import hashlib
@@ -1207,6 +1208,56 @@ def test_an_answer_with_a_broken_browser_attribute_is_502_and_hung_up(
     assert sent[-1].url.path.endswith("/realtime/calls/rtc_9/hangup")
 
 
+# Candidates a browser can't use: an unspecified address to send to, or a
+# numeric extension Chromium can't read.
+BAD_CANDIDATES = {
+    "unspecified IPv4 address": "1 1 udp 2130706431 0.0.0.0 3478 typ host",
+    "unspecified IPv6 address": "1 1 udp 2130706431 :: 3478 typ host",
+    "generation that isn't a number": f"{SERVER_CANDIDATE} generation bogus",
+    "generation past 32 bits": f"{SERVER_CANDIDATE} generation 4294967296",
+    "network-id past 16 bits": f"{SERVER_CANDIDATE} network-id 65536",
+    "network-cost that isn't a number": f"{SERVER_CANDIDATE} network-cost high",
+}
+
+
+def test_placeholder_addresses_and_numeric_extensions_that_parse_are_allowed() -> None:
+    check_offer(
+        with_candidates(
+            BROWSER_OFFER,
+            f"{SERVER_CANDIDATE} raddr 0.0.0.0 rport 0 generation 4294967295"
+            " network-id 65535 network-cost 999",
+        )
+    )
+
+
+@pytest.mark.parametrize("name", BAD_CANDIDATES)
+def test_an_offer_with_an_unusable_candidate_is_400_without_calling_openai(
+    repo: FakeRepository, name: str
+) -> None:
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
+    offer = with_candidates(BROWSER_OFFER, BAD_CANDIDATES[name])
+    assert call(client, start(client), offer).status_code == 400
+    assert sent == []
+    assert repo.voice_calls == {}
+
+
+@pytest.mark.parametrize("name", BAD_CANDIDATES)
+def test_an_answer_whose_only_candidate_is_unusable_is_502_hung_up_and_keeps_its_slot(
+    repo: FakeRepository, name: str
+) -> None:
+    assert BROWSER_ANSWER.count(SERVER_CANDIDATE) == 1
+    answer = BROWSER_ANSWER.replace(SERVER_CANDIDATE, BAD_CANDIDATES[name])
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(answer, sent))
+    assert call(client, start(client), BROWSER_OFFER).status_code == 502
+    assert [r.url.path for r in sent] == [
+        "/v1/realtime/calls",
+        "/v1/realtime/calls/rtc_13/hangup",
+    ]
+    assert len(repo.voice_calls) == 1
+
+
 def test_an_answer_whose_only_candidate_is_at_session_level_is_502_and_hung_up(
     repo: FakeRepository,
 ) -> None:
@@ -1315,6 +1366,66 @@ def test_an_offer_with_a_bundle_only_data_channel_is_sent_to_openai(
     assert len(sent) == 1
 
 
+# The data section's transport attributes, which a bundle-only section may
+# leave to its group's tag (RFC 9143 §7.2).
+DATA_TRANSPORT = (
+    "a=ice-ufrag:RkDI\r\n"
+    "a=ice-pwd:fuieV1LYF3QUkjUpUD36FKqr\r\n"
+    "a=ice-options:trickle\r\n"
+    "a=fingerprint:sha-256 76:98:DD:61:EE:87:09:48:02:3D:10:C7:EB:01:7D:BD:D5:BB:A5:2C:EC:7C:B5:BF"
+    ":C1:77:15:04:00:37:7B:83\r\n"
+    "a=setup:actpass\r\n"
+    "a=mid:1\r\n"
+)
+BARE_BUNDLE_ONLY_OFFER = BUNDLE_ONLY_OFFER.replace(DATA_TRANSPORT, "a=mid:1\r\n")
+
+
+def test_a_bundle_only_section_without_transport_attributes_is_sent_to_openai(
+    repo: FakeRepository,
+) -> None:
+    assert BARE_BUNDLE_ONLY_OFFER != BUNDLE_ONLY_OFFER
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(BROWSER_ANSWER, sent))
+    response = call(client, start(client), BARE_BUNDLE_ONLY_OFFER)
+    assert response.status_code == 201
+    assert [r.url.path for r in sent] == ["/v1/realtime/calls"]
+    data = check_offer(BARE_BUNDLE_ONLY_OFFER)[1]
+    assert data.setup == "actpass"  # the tag's
+
+
+def bundle_only_audio(offer: str) -> str:
+    """The offer with its audio on the data channel's transport: port 0,
+    a=bundle-only, and the data channel as the group's tag."""
+    audio = offer[offer.index("m=audio") : offer.index("m=application")]
+    bare = (
+        re.sub(
+            r"a=(ice-ufrag|ice-pwd|ice-options|fingerprint|setup|rtcp|rtcp-mux)(:[^\r]*)?\r\n",
+            "",
+            audio,
+        )
+        .replace("m=audio 9 ", "m=audio 0 ")
+        .replace("a=mid:0\r\n", "a=bundle-only\r\na=mid:0\r\n")
+    )
+    return offer.replace(audio, bare).replace("a=group:BUNDLE 0 1", "a=group:BUNDLE 1 0")
+
+
+def test_bundle_only_audio_takes_its_transport_and_rtcp_mux_from_the_bundle() -> None:
+    offer = bundle_only_audio(BROWSER_OFFER)
+    assert "a=rtcp-mux" not in offer and offer.count("a=setup:") == 1
+    audio = check_offer(offer)[0]
+    assert (audio.bundle_only, audio.setup, audio.rtcp_mux) == (True, "actpass", True)
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["a=setup:bogus", "a=setup:active", "a=ice-ufrag:x", "a=fingerprint:sha-256 00"],
+)
+def test_transport_attributes_a_bundle_only_section_gives_are_still_checked(line: str) -> None:
+    offer = BARE_BUNDLE_ONLY_OFFER.replace("a=mid:1\r\n", f"{line}\r\na=mid:1\r\n")
+    with pytest.raises(InvalidOfferError):
+        check_offer(offer)
+
+
 BAD_BUNDLE_ONLY = {
     "port 0 without bundle-only": BUNDLE_ONLY_OFFER.replace("a=bundle-only\r\n", ""),
     "bundle-only with a port": BUNDLE_ONLY_OFFER.replace("m=application 0 ", "m=application 9 "),
@@ -1392,6 +1503,52 @@ def test_a_call_whose_interview_cant_be_read_again_is_hung_up_and_keeps_its_slot
     repo.confirm_voice_call = lost  # type: ignore[method-assign]
     with pytest.raises(ConnectionError):
         call(client, start(client), BROWSER_OFFER)
+    assert [r.url.path for r in sent] == [
+        "/v1/realtime/calls",
+        "/v1/realtime/calls/rtc_13/hangup",
+    ]
+    assert len(repo.voice_calls) == 1
+
+
+def test_a_request_cancelled_while_reading_the_interview_still_hangs_up_and_keeps_its_slot(
+    repo: FakeRepository,
+) -> None:
+    sent: list[httpx.Request] = []
+    answered = openai_answers(BROWSER_ANSWER, sent)
+    hung_up = asyncio.Event()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/hangup"):
+            hung_up.set()
+        return answered(request)
+
+    client = make_client(repo, handler)
+    session_id = start(client)
+    reading = asyncio.Event()
+
+    async def stuck(**kwargs):
+        reading.set()
+        await asyncio.Event().wait()  # never answers
+
+    repo.confirm_voice_call = stuck  # type: ignore[method-assign]
+
+    async def cancelled_request() -> None:
+        transport = httpx.ASGITransport(app=client.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
+            request = asyncio.create_task(
+                http.post(
+                    f"/api/v1/sessions/{session_id}/voice-call",
+                    content=BROWSER_OFFER.encode(),
+                    headers={"Content-Type": "application/sdp"},
+                )
+            )
+            await reading.wait()
+            request.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await request
+        await asyncio.wait_for(hung_up.wait(), 5)
+
+    asyncio.run(cancelled_request())
     assert [r.url.path for r in sent] == [
         "/v1/realtime/calls",
         "/v1/realtime/calls/rtc_13/hangup",

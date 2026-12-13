@@ -22,7 +22,7 @@ import json
 import logging
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import urlsplit
@@ -381,11 +381,14 @@ class MediaSection:
     port: int
     formats: tuple[str, ...]
     mid: str | None
-    setup: str  # the DTLS role: actpass, active or passive
+    # The DTLS role: actpass, active or passive. A bundle-only section that sets
+    # none takes its group's tag's (`check_sdp`).
+    setup: str | None
     # Each audio payload type's codec, as `name/rate/channels` in lower case.
     codecs: tuple[tuple[str, str], ...] = ()
     candidates: int = 0  # the section's ICE candidates for RTP (component 1)
     bundle_only: bool = False  # port 0, on its BUNDLE group's transport
+    rtcp_mux: bool = False  # RTP and RTCP on one port (a=rtcp-mux)
 
 
 def _sdp_lines(sdp: str) -> list[str]:
@@ -509,12 +512,34 @@ def _valid_candidate(value: str) -> bool:
         and match["transport"].upper() in ("UDP", "TCP")
         and int(match["priority"]) <= 2**32 - 1
         and _valid_address(match["address"])
+        and not _unspecified(match["address"])
         and len(extensions) == len(names)
+        and all(
+            name not in extensions or _unsigned(extensions[name], bits)
+            for name, bits in _NUMERIC_EXTENSIONS.items()
+        )
         and _valid_candidate_port(match["transport"].upper(), match["port"], extensions)
         and ("raddr" not in extensions or _valid_address(extensions["raddr"]))
         and ("rport" not in extensions or _valid_port(extensions["rport"], zero=True))
         and ("raddr" in extensions) == ("rport" in extensions)
     )
+
+
+# Candidate extensions Chromium reads as unsigned numbers, and their widths.
+_NUMERIC_EXTENSIONS = {"generation": 32, "network-id": 16, "network-cost": 16}
+
+
+def _unsigned(value: str, bits: int) -> bool:
+    return re.fullmatch(r"[0-9]{1,10}", value) is not None and int(value) < 2**bits
+
+
+def _unspecified(address: str) -> bool:
+    """`0.0.0.0` or `::`: fine as a placeholder (`c=`, `raddr`), never as a
+    candidate's own address, which the peer must be able to send to."""
+    try:
+        return ipaddress.ip_address(address).is_unspecified
+    except ValueError:
+        return False
 
 
 def _valid_candidate_port(transport: str, port: str, extensions: dict[str, str]) -> bool:
@@ -625,8 +650,8 @@ def _check_section(session: list[str], section: list[str]) -> MediaSection:
         )
         _require(len(set(formats)) == len(formats), "An audio format is listed twice")
         _require(_direction(session, section) == "sendrecv", "Audio must flow both ways")
-        # WebRTC sends RTP and RTCP on one port (RFC 8834); a peer without it can't connect.
-        _require("a=rtcp-mux" in section, "Audio must multiplex RTCP (a=rtcp-mux)")
+        # WebRTC sends RTP and RTCP on one port (RFC 8834), which `check_sdp`
+        # requires once a bundle-only section has its group's transport.
         _require(
             not any(int(f) in _RTCP_CLASH for f in formats),
             "Audio can't use payload types 64-95 with RTCP multiplexing",
@@ -668,21 +693,24 @@ def _check_section(session: list[str], section: list[str]) -> MediaSection:
         bool(connections) and all(_valid_connection(line) for line in connections),
         "A media section has no usable c= line",
     )
+    # Transport attributes: a bundle-only section may leave them out, as it
+    # uses its group's tag's transport (RFC 9143 §7.2); any it gives must be valid.
+    own = bundle_only
     ufrag = _attribute("ice-ufrag", section, session, valid=lambda v: _matches(_ICE_UFRAG, v))
-    _require(ufrag is not None, "Bad a=ice-ufrag")
+    _require(own or ufrag is not None, "Bad a=ice-ufrag")
     pwd = _attribute("ice-pwd", section, session, valid=lambda v: _matches(_ICE_PWD, v))
-    _require(pwd is not None, "Bad a=ice-pwd")
+    _require(own or pwd is not None, "Bad a=ice-pwd")
     # A description may list several fingerprints (one per hash, RFC 8122). Those
     # at the first scope that has any apply; every one, in either scope, must be valid.
     media_prints = _attributes("fingerprint", section)
     session_prints = _attributes("fingerprint", session)
     _require(
-        bool(media_prints or session_prints)
+        (own or bool(media_prints or session_prints))
         and all(_valid_fingerprint(f) for f in media_prints + session_prints),
         "Bad a=fingerprint",
     )
     setup = _attribute("setup", section, session, valid=lambda v: v in _SETUP_ROLES)
-    _require(setup is not None, "Missing or bad a=setup (the DTLS role)")
+    _require(own or setup is not None, "Missing or bad a=setup (the DTLS role)")
     # Candidates are optional (an offer made before ICE gathering has none), but
     # each one given must be well formed. They belong to a media section (RFC 8839).
     _require(
@@ -692,9 +720,11 @@ def _check_section(session: list[str], section: list[str]) -> MediaSection:
     # Every section has a MID, bundled or not (JSEP, RFC 9429 §5.2.1).
     mid = _attribute("mid", section, valid=lambda v: _TOKEN.fullmatch(v) is not None)
     _require(mid is not None, "A media section has no a=mid")
-    assert setup is not None
     candidates = sum(1 for c in _attributes("candidate", section) if c.split()[1] == "1")
-    return MediaSection(kind, int(port), formats, mid, setup, codecs, candidates, bundle_only)
+    rtcp_mux = "a=rtcp-mux" in section
+    return MediaSection(
+        kind, int(port), formats, mid, setup, codecs, candidates, bundle_only, rtcp_mux
+    )
 
 
 def check_sdp(sdp: str) -> list[MediaSection]:
@@ -750,6 +780,21 @@ def check_sdp(sdp: str) -> list[MediaSection]:
             if s.bundle_only
         ),
         "A bundle-only section must be bundled, and not be its group's tag",
+    )
+    # A bundle-only section has its tag's transport, so the tag's DTLS role; and
+    # RTP on a BUNDLE transport always multiplexes RTCP (RFC 9143 §9.1).
+    tag = next((s for s in sections if bundle and s.mid == bundle[0]), None)
+    sections = [
+        replace(s, setup=s.setup or tag.setup, rtcp_mux=True)
+        if s.bundle_only and tag is not None
+        else s
+        for s in sections
+    ]
+    _require(all(s.setup is not None for s in sections), "Missing or bad a=setup (the DTLS role)")
+    # WebRTC sends RTP and RTCP on one port (RFC 8834); a peer without it can't connect.
+    _require(
+        all(s.rtcp_mux for s in sections if s.kind == "audio"),
+        "Audio must multiplex RTCP (a=rtcp-mux)",
     )
     return sections
 
