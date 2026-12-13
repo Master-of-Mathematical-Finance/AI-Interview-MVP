@@ -67,6 +67,11 @@ async def add_turns(
 ) -> TurnsCreated:
     session = await owned_session(repo, user, session_id)
     if session.status != "active":
+        # A retry of a batch stored before the interview finished already landed.
+        if body.batch_id is not None and await repo.has_batch(
+            session_id=session.id, batch_id=body.batch_id
+        ):
+            return TurnsCreated(count=0)
         raise HTTPException(status.HTTP_409_CONFLICT, detail="Session is no longer active")
     count = await repo.add_turns(session_id=session.id, turns=body.turns, batch_id=body.batch_id)
     return TurnsCreated(count=count)

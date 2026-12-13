@@ -160,6 +160,9 @@ class FakeRepository:
         owner, session = self.sessions.get(session_id, (None, None))
         return session if owner == user_id else None
 
+    async def has_batch(self, *, session_id: uuid.UUID, batch_id: uuid.UUID) -> bool:
+        return (session_id, batch_id) in self.batches
+
     async def add_turns(
         self, *, session_id: uuid.UUID, turns: list[TurnIn], batch_id: uuid.UUID | None = None
     ) -> int:

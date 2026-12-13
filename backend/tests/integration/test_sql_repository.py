@@ -327,7 +327,9 @@ async def test_a_batch_is_stored_once_and_turns_keep_their_attempt(
     batch = uuid.uuid4()
     turns = [TurnIn(speaker="candidate", content="A.", attempt_id=attempt)]
 
+    assert not await repo.has_batch(session_id=session.id, batch_id=batch)
     assert await repo.add_turns(session_id=session.id, turns=turns, batch_id=batch) == 1
+    assert await repo.has_batch(session_id=session.id, batch_id=batch)
     assert await repo.add_turns(session_id=session.id, turns=turns, batch_id=batch) == 0
     assert await repo.add_turns(session_id=session.id, turns=turns, batch_id=uuid.uuid4()) == 1
     assert (
@@ -383,15 +385,54 @@ async def test_concurrent_saves_of_one_batch_store_it_once() -> None:
         batch = uuid.uuid4()
         turns = [TurnIn(speaker="candidate", content=f"Turn {i}.") for i in range(3)]
 
-        async def save() -> int:
+        claimed = asyncio.Event()
+        release = asyncio.Event()
+
+        async def first() -> int:
+            # Claims the batch and inserts its turns, then holds its transaction open.
+            async with maker() as db:
+                commit = db.commit
+
+                async def held_commit() -> None:
+                    claimed.set()
+                    await release.wait()
+                    await commit()
+
+                db.commit = held_commit  # type: ignore[method-assign]
+                return await SqlRepository(db).add_turns(
+                    session_id=session.id, turns=turns, batch_id=batch
+                )
+
+        async def second() -> int:
             async with maker() as db:
                 return await SqlRepository(db).add_turns(
                     session_id=session.id, turns=turns, batch_id=batch
                 )
 
-        counts = await asyncio.gather(save(), save())
+        saving = asyncio.create_task(first())
+        await asyncio.wait_for(claimed.wait(), 5)
+        retrying = asyncio.create_task(second())
 
-        assert sorted(counts) == [0, 3]
+        async def waiting_on_a_lock() -> int:
+            async with maker() as db:
+                return await db.scalar(
+                    text(
+                        "select count(*) from pg_stat_activity "
+                        "where wait_event_type = 'Lock' and query like '%session_turn_batches%'"
+                    )
+                )
+
+        # The second save is blocked on the first's uncommitted batch row.
+        for _ in range(100):
+            if await waiting_on_a_lock():
+                break
+            await asyncio.sleep(0.05)
+        assert await waiting_on_a_lock() == 1
+        assert not retrying.done()
+        release.set()
+        counts = [await asyncio.wait_for(saving, 5), await asyncio.wait_for(retrying, 5)]
+
+        assert counts == [3, 0]
         async with maker() as db:
             transcript = await SqlRepository(db).get_transcript(session_id=session.id)
         assert [t.content for t in transcript] == ["Turn 0.", "Turn 1.", "Turn 2."]

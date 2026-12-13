@@ -92,6 +92,10 @@ class Repository(Protocol):
         self, *, session_id: uuid.UUID, turns: list[TurnIn], batch_id: uuid.UUID | None = None
     ) -> int: ...
 
+    async def has_batch(self, *, session_id: uuid.UUID, batch_id: uuid.UUID) -> bool:
+        """Whether the session has stored this batch of turns."""
+        ...
+
     async def get_interview_material(self, *, session_id: uuid.UUID) -> InterviewMaterial: ...
 
     async def set_session_status(
@@ -399,6 +403,20 @@ class SqlRepository:
         )
         row = result.mappings().one_or_none()
         return Session.model_validate(row) if row else None
+
+    async def has_batch(self, *, session_id: uuid.UUID, batch_id: uuid.UUID) -> bool:
+        return bool(
+            await self.db.scalar(
+                text(
+                    """
+                    select exists (
+                      select 1 from public.session_turn_batches
+                      where session_id = :session_id and batch_id = :batch_id)
+                    """
+                ),
+                {"session_id": session_id, "batch_id": batch_id},
+            )
+        )
 
     async def add_turns(
         self, *, session_id: uuid.UUID, turns: list[TurnIn], batch_id: uuid.UUID | None = None

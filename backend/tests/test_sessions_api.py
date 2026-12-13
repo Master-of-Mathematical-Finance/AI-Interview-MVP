@@ -217,6 +217,23 @@ def test_a_batch_already_stored_is_stored_once(client: TestClient, repo: FakeRep
     assert [t.content for t in repo.turns[uuid.UUID(created["id"])]] == ["A1", "A2", "A3", "A3"]
 
 
+def test_a_retry_of_a_stored_batch_succeeds_after_the_interview_finishes(
+    client: TestClient, repo: FakeRepository
+) -> None:
+    created = client.post("/api/v1/sessions", json={"track_id": str(TRADING.id)}).json()
+    url = f"/api/v1/sessions/{created['id']}/turns"
+    batch = {"batch_id": str(uuid.uuid4()), "turns": [{"speaker": "candidate", "content": "A1"}]}
+    assert client.post(url, json=batch).status_code == 201
+    owner, session = repo.sessions[uuid.UUID(created["id"])]
+    repo.sessions[session.id] = (owner, session.model_copy(update={"status": "completed"}))
+
+    retry = client.post(url, json=batch)  # the first landed, then the interview ended
+    assert (retry.status_code, retry.json()) == (201, {"count": 0})
+    fresh = {"batch_id": str(uuid.uuid4()), "turns": [{"speaker": "candidate", "content": "A2"}]}
+    assert client.post(url, json=fresh).status_code == 409
+    assert [t.content for t in repo.turns[session.id]] == ["A1"]
+
+
 def test_add_turns_to_finished_session_is_409(client: TestClient, repo: FakeRepository) -> None:
     created = client.post("/api/v1/sessions", json={"track_id": str(TRADING.id)}).json()
     owner, session = repo.sessions[uuid.UUID(created["id"])]
