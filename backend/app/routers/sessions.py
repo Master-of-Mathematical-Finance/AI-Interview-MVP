@@ -267,7 +267,7 @@ async def start_voice_call(
         await agent.hang_up_regardless(started.call_id)
         raise
     if not active:
-        await agent.hang_up(started.call_id)
+        await agent.hang_up_regardless(started.call_id)
         raise HTTPException(status.HTTP_409_CONFLICT, detail=NOT_ACTIVE)
     return Response(
         content=started.answer, status_code=status.HTTP_201_CREATED, media_type="application/sdp"

@@ -518,6 +518,104 @@ def test_a_malformed_session_connection_line_in_an_answer_is_502_and_hung_up(
     assert len(repo.voice_calls) == 1
 
 
+OTHER_FINGERPRINT = "SHA-256 " + ":".join(["CD"] * 32)  # the same hash, another case
+
+
+def second_fingerprint(description: str, value: str = OTHER_FINGERPRINT) -> str:
+    """The description with another fingerprint added to its first section."""
+    line = f"a=fingerprint:{FINGERPRINT}\r\n"
+    assert line in description
+    return description.replace(line, f"{line}a=fingerprint:{value}\r\n", 1)
+
+
+def conflicting_session_fingerprints(description: str) -> str:
+    lines = f"a=fingerprint:{FINGERPRINT}\r\na=fingerprint:{OTHER_FINGERPRINT}\r\n"
+    return description.replace("t=0 0\r\n", "t=0 0\r\n" + lines, 1)
+
+
+def test_fingerprints_with_different_hashes_or_scopes_are_allowed() -> None:
+    sha384 = "sha-384 " + ":".join(["EF"] * 48)
+    check_offer(second_fingerprint(OFFER, sha384))
+    check_offer(OFFER.replace("t=0 0\r\n", f"t=0 0\r\na=fingerprint:{OTHER_FINGERPRINT}\r\n", 1))
+
+
+@pytest.mark.parametrize(
+    "change",
+    [second_fingerprint, conflicting_session_fingerprints],
+    ids=["in a media section", "at session level"],
+)
+def test_two_fingerprints_for_one_hash_in_an_offer_are_400_without_calling_openai(
+    repo: FakeRepository, change
+) -> None:
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
+    assert call(client, start(client), change(OFFER)).status_code == 400
+    assert sent == []
+    assert repo.voice_calls == {}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [second_fingerprint, conflicting_session_fingerprints],
+    ids=["in a media section", "at session level"],
+)
+def test_two_fingerprints_for_one_hash_in_an_answer_are_502_and_hung_up(
+    repo: FakeRepository, change
+) -> None:
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(change(ANSWER), sent))
+    assert call(client, start(client)).status_code == 502
+    assert [r.url.path for r in sent] == [
+        "/v1/realtime/calls",
+        "/v1/realtime/calls/rtc_13/hangup",
+    ]
+    assert len(repo.voice_calls) == 1
+
+
+def test_a_request_cancelled_while_hanging_up_a_call_for_a_finished_interview_still_ends_it(
+    repo: FakeRepository,
+) -> None:
+    hanging_up = asyncio.Event()
+    release = asyncio.Event()
+    hung_up = asyncio.Event()
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/hangup"):
+            hanging_up.set()
+            await release.wait()  # OpenAI is slow to hang up
+            hung_up.set()
+            return httpx.Response(200)
+        return httpx.Response(201, text=ANSWER, headers={"Location": "/v1/realtime/calls/rtc_13"})
+
+    client = make_client(repo, handler)
+    session_id = start(client)
+
+    async def finished(**kwargs) -> bool:
+        return False  # the interview finished while OpenAI opened the call
+
+    repo.confirm_voice_call = finished  # type: ignore[method-assign]
+
+    async def cancelled_request() -> None:
+        transport = httpx.ASGITransport(app=client.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
+            request = asyncio.create_task(
+                http.post(
+                    f"/api/v1/sessions/{session_id}/voice-call",
+                    content=OFFER.encode(),
+                    headers={"Content-Type": "application/sdp"},
+                )
+            )
+            await hanging_up.wait()
+            request.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await request
+        release.set()
+        await asyncio.wait_for(hung_up.wait(), 5)
+
+    asyncio.run(cancelled_request())
+    assert len(repo.voice_calls) == 1
+
+
 class StalledBody(httpx.AsyncByteStream):
     """An answer body that never arrives: the headers came, the body hangs."""
 
@@ -1335,7 +1433,19 @@ BAD_CANDIDATES = {
     "generation past 32 bits": f"{SERVER_CANDIDATE} generation 4294967296",
     "network-id past 16 bits": f"{SERVER_CANDIDATE} network-id 65536",
     "network-cost that isn't a number": f"{SERVER_CANDIDATE} network-cost high",
+    "priority zero": "1 1 udp 0 192.0.2.10 3478 typ host",
+    "priority past 31 bits": "1 1 udp 2147483648 192.0.2.10 3478 typ host",
 }
+
+
+def test_candidate_priorities_at_the_ice_bounds_are_allowed() -> None:
+    check_offer(
+        with_candidates(
+            BROWSER_OFFER,
+            "1 1 udp 1 192.0.2.10 3478 typ host",
+            "2 1 udp 2147483647 192.0.2.11 3478 typ host",
+        )
+    )
 
 
 def test_placeholder_addresses_and_numeric_extensions_that_parse_are_allowed() -> None:

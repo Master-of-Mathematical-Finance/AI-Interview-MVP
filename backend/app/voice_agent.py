@@ -512,7 +512,8 @@ def _valid_candidate(value: str) -> bool:
     return (
         1 <= int(match["component"]) <= 256
         and match["transport"].upper() in ("UDP", "TCP")
-        and int(match["priority"]) <= 2**32 - 1
+        # A positive 31-bit integer (RFC 8445 §5.1.2).
+        and 1 <= int(match["priority"]) <= 2**31 - 1
         and _valid_address(match["address"])
         and not _unspecified(match["address"])
         and len(extensions) == len(names)
@@ -711,6 +712,10 @@ def _check_section(session: list[str], section: list[str]) -> MediaSection:
         and all(_valid_fingerprint(f) for f in media_prints + session_prints),
         "Bad a=fingerprint",
     )
+    # One fingerprint per hash in each scope (RFC 8122 §5): two for one hash conflict.
+    for prints in (media_prints, session_prints):
+        hashes = [f.split(" ", 1)[0].lower() for f in prints]
+        _require(len(set(hashes)) == len(hashes), "Two a=fingerprint lines use one hash")
     setup = _attribute("setup", section, session, valid=lambda v: v in _SETUP_ROLES)
     _require(own or setup is not None, "Missing or bad a=setup (the DTLS role)")
     # Candidates are optional (an offer made before ICE gathering has none), but
