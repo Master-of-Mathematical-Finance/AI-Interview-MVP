@@ -976,6 +976,12 @@ def check_offer(sdp: str) -> list[MediaSection]:
         all(section.setup == "actpass" for section in sections),
         "A new call's offer must use a=setup:actpass",
     )
+    # A transport whose gathering is complete with no candidate for RTP can't
+    # connect. (A bundle-only section has no transport of its own.)
+    _require(
+        all(s.candidates or not s.gathered for s in sections if not s.bundle_only),
+        "A transport's ICE gathering is complete with no candidates",
+    )
     return sections
 
 
@@ -1056,11 +1062,12 @@ def check_answer(answer: str, offer: str) -> None:
         return section
 
     def usable(candidate: tuple[str, str | None], mine: MediaSection) -> bool:
-        # Until the browser's list is final (a=end-of-candidates), it may still
-        # gather one that pairs with any candidate OpenAI can be reached on.
-        return _pairs_with(candidate, list(mine.candidates)) or (
-            not mine.gathered and candidate[0] in _ALWAYS_USABLE
-        )
+        # A final list (a=end-of-candidates) must hold a pair. Until then the
+        # browser may still gather one that pairs with any candidate OpenAI can
+        # be reached on.
+        if mine.gathered:
+            return bool(mine.candidates) and _pairs_with(candidate, list(mine.candidates))
+        return _pairs_with(candidate, list(mine.candidates)) or candidate[0] in _ALWAYS_USABLE
 
     _require(
         all(any(usable(c, browser_side(s.mid)) for c in s.candidates) for s in transports),
@@ -1138,6 +1145,9 @@ class StartedCall:
 
 
 class VoiceAgentClient:
+    # The longest opening a call may take, from the request to the whole answer (s).
+    open_deadline: float = 30.0
+
     def __init__(self, settings: Settings, transport: httpx.AsyncBaseTransport | None = None):
         self.settings = settings
         self.transport = transport
@@ -1238,47 +1248,52 @@ class VoiceAgentClient:
             async with self._client() as client:
                 client.event_hooks["response"] = [refuse_redirects]
                 try:
-                    async with client.stream(
-                        "POST",
-                        "/realtime/calls",
-                        files=form,
-                        headers=headers,
-                        extensions={"trace": trace},
-                    ) as response:
-                        sent()
-                        if _surely_refused(response.status_code):
-                            refusal = response.status_code
-                            on_refused()
-                        if not 200 <= response.status_code < 300:
-                            logger.warning(
-                                "OpenAI realtime call failed with status %s", response.status_code
+                    # httpx's timeout bounds each wait, not the whole: a reply that
+                    # trickles in could hold the request (and its slot) for ever.
+                    async with asyncio.timeout(self.open_deadline):
+                        async with client.stream(
+                            "POST",
+                            "/realtime/calls",
+                            files=form,
+                            headers=headers,
+                            extensions={"trace": trace},
+                        ) as response:
+                            sent()
+                            if _surely_refused(response.status_code):
+                                refusal = response.status_code
+                                on_refused()
+                            if not 200 <= response.status_code < 300:
+                                logger.warning(
+                                    "OpenAI realtime call failed with status %s",
+                                    response.status_code,
+                                )
+                                # A failure that may have opened the call: if OpenAI
+                                # named it, end it (the slot stays used either way).
+                                if not _surely_refused(response.status_code):
+                                    location = response.headers.get("location")
+                                    await self._hang_up_at(client, location)
+                                raise VoiceAgentError(
+                                    f"OpenAI returned {response.status_code}",
+                                    call_may_exist=not _surely_refused(response.status_code),
+                                )
+                            location = response.headers.get("location")
+                            encoding = (
+                                response.headers.get("content-encoding", "identity").strip().lower()
                             )
-                            # A failure that may have opened the call: if OpenAI
-                            # named it, end it (the slot stays used either way).
-                            if not _surely_refused(response.status_code):
-                                location = response.headers.get("location")
-                                await self._hang_up_at(client, location)
-                            raise VoiceAgentError(
-                                f"OpenAI returned {response.status_code}",
-                                call_may_exist=not _surely_refused(response.status_code),
+                            # Compressed despite asking: never inflated (it could be any size).
+                            body = (
+                                await _read_at_most(response, MAX_OFFER_BYTES)
+                                if encoding in ("", "identity")
+                                else None
                             )
-                        location = response.headers.get("location")
-                        encoding = (
-                            response.headers.get("content-encoding", "identity").strip().lower()
-                        )
-                        # Compressed despite asking: never inflated (it could be any size).
-                        body = (
-                            await _read_at_most(response, MAX_OFFER_BYTES)
-                            if encoding in ("", "identity")
-                            else None
-                        )
                 except _Redirected as exc:
                     logger.warning("OpenAI realtime call failed with status %s", exc.status)
                     raise VoiceAgentError(str(exc)) from exc
                 except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
                     # Never reached OpenAI: no call.
                     raise VoiceAgentError("Could not reach OpenAI") from exc
-                except httpx.HTTPError as exc:
+                except (httpx.HTTPError, TimeoutError) as exc:
+                    # TimeoutError: the whole opening took too long (`open_deadline`).
                     if refusal is not None:
                         # Refused, then closing that response failed: still no call.
                         logger.warning("OpenAI realtime call failed with status %s", refusal)

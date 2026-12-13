@@ -276,6 +276,11 @@ async def _until_disconnected(request: Request) -> None:
         pass
 
 
+# Event-loop steps that let a disconnect already noted reach the watcher (its
+# receive returns, then its task finishes).
+_SETTLE_STEPS = 5
+
+
 class _HandOver(Response):
     """OpenAI's answer, sent to the browser. The call is the browser's only once
     the whole answer has been sent: if the browser is seen to leave before that,
@@ -319,6 +324,12 @@ class _HandOver(Response):
             return False
         return sending.result()  # a send that failed raises here
 
+    async def _still_here(self) -> bool:
+        """Lets a disconnect the server already knows of reach the watcher."""
+        for _ in range(_SETTLE_STEPS):
+            await asyncio.sleep(0)
+        return not self.gone.done()
+
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         delivered = False
         try:
@@ -327,9 +338,18 @@ class _HandOver(Response):
                 "status": self.status_code,
                 "headers": self.raw_headers,
             }
-            if await self._send(send, start):
-                body = {"type": "http.response.body", "body": self.body}
-                delivered = await self._send(send, body)
+            # The answer goes before the response is complete, then a moment
+            # passes: a server that lost the connection drops a send without
+            # failing it, and only reports the client gone once its receive
+            # runs. Gone before the response is complete means the browser
+            # left, not that the response ended. Then the response ends.
+            body = {"type": "http.response.body", "body": self.body, "more_body": True}
+            if (
+                await self._send(send, start)
+                and await self._send(send, body)
+                and await self._still_here()
+            ):
+                delivered = await self._send(send, {"type": "http.response.body", "body": b""})
         finally:
             self.gone.cancel()
             if not delivered:

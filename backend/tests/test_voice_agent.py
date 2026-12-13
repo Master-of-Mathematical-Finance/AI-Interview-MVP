@@ -1142,6 +1142,7 @@ def raw_call(app, path: str, offer: str, receive, send) -> None:
         "browser leaves",
         "start stalls as the browser leaves",
         "body stalls as the browser leaves",
+        "body dropped as the browser leaves",
     ],
 )
 def test_an_answer_the_browser_never_gets_is_hung_up_and_keeps_its_slot(
@@ -1178,6 +1179,12 @@ def test_an_answer_the_browser_never_gets_is_hung_up_and_keeps_its_slot(
                 left.set()
                 for _ in range(5):
                     await asyncio.sleep(0)
+            if failure == f"{kind} dropped as the browser leaves":
+                # The server noted the lost connection: it drops the send
+                # without failing it, and reports the client gone only once
+                # its receive runs.
+                left.set()
+                return
             if failure == f"{kind} stalls as the browser leaves":
                 # The connection is gone and its buffer full: the send never returns.
                 left.set()
@@ -1935,6 +1942,60 @@ def test_unbundled_media_need_candidates_for_their_own_transport(
             "/v1/realtime/calls/rtc_13/hangup",
         ]
         assert call(client, session_id, offer).status_code == 429  # the slot stays used
+
+
+@pytest.mark.parametrize("where", ["audio", "session"])
+def test_an_offer_whose_gathering_is_complete_with_no_candidates_is_400_before_reserving(
+    repo: FakeRepository, where: str
+) -> None:
+    """A transport with a final, empty candidate list can't connect."""
+    if where == "audio":
+        offer = on_audio_section(BROWSER_OFFER, GATHERED)
+    else:
+        offer = BROWSER_OFFER.replace("t=0 0\r\n", f"t=0 0\r\n{GATHERED}\r\n", 1)
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
+    assert call(client, start(client), offer).status_code == 400
+    assert sent == []
+    assert repo.voice_calls == {}
+
+
+def test_an_offer_whose_gathering_is_complete_with_candidates_is_sent() -> None:
+    complete = on_audio_section(with_candidates(BROWSER_OFFER, UDP_V4), GATHERED)
+    check_offer(complete)
+    check_answer(BROWSER_ANSWER, complete)
+
+
+class Trickle(httpx.AsyncByteStream):
+    """An answer that keeps the connection busy and never ends (never reaching the size cap)."""
+
+    async def __aiter__(self):
+        while True:
+            yield b""
+            await asyncio.sleep(0.01)
+
+
+def test_an_answer_that_never_finishes_is_502_hung_up_and_keeps_its_slot(
+    repo: FakeRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """httpx's timeout bounds each wait; the whole opening has a deadline of its own."""
+    monkeypatch.setattr(VoiceAgentClient, "open_deadline", 0.3, raising=False)
+    sent: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        if request.url.path.endswith("/hangup"):
+            return httpx.Response(200)
+        headers = {"Location": "/v1/realtime/calls/rtc_13", "Content-Type": "application/sdp"}
+        return httpx.Response(201, headers=headers, stream=Trickle())
+
+    client = make_client(repo, handler)
+    assert call(client, start(client)).status_code == 502
+    assert [r.url.path for r in sent] == [
+        "/v1/realtime/calls",
+        "/v1/realtime/calls/rtc_13/hangup",
+    ]
+    assert len(repo.voice_calls) == 1  # the call may be open: its slot stays used
 
 
 OTHER_UFRAG = "zzzz"
