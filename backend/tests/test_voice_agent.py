@@ -731,10 +731,13 @@ def test_a_request_cancelled_while_hanging_up_a_call_for_a_finished_interview_st
             )
             await hanging_up.wait()
             request.cancel()
+            await asyncio.sleep(0.05)
+            # The request waits for its (bounded) hangup before it is gone.
+            assert not request.done()
+            release.set()
             with pytest.raises(asyncio.CancelledError):
                 await request
-        release.set()
-        await asyncio.wait_for(hung_up.wait(), 5)
+            assert hung_up.is_set()
 
     asyncio.run(cancelled_request())
     assert len(repo.voice_calls) == 1
@@ -2069,6 +2072,48 @@ def test_an_offer_whose_only_candidate_is_zero_padded_is_sent(repo: FakeReposito
     assert [r.url.path for r in sent] == ["/v1/realtime/calls"]
 
 
+LOOPBACK_CANDIDATES = {
+    "IPv4": "1 1 udp 2130706431 127.0.0.1 3478 typ host",
+    "IPv4 elsewhere in 127/8": "1 1 udp 2130706431 127.1.2.3 3478 typ host",
+    "IPv6": "1 1 udp 2130706431 ::1 3478 typ host",
+    "IPv4-mapped IPv6": "1 1 udp 2130706431 ::ffff:127.0.0.1 3478 typ host",
+    "localhost": "1 1 udp 2130706431 localhost 3478 typ host",
+}
+
+
+@pytest.mark.parametrize("name", LOOPBACK_CANDIDATES)
+def test_an_answer_whose_only_candidate_is_loopback_is_502_hung_up_and_keeps_its_slot(
+    repo: FakeRepository, name: str
+) -> None:
+    """A loopback candidate sends the browser's packets back to itself: with
+    gathering still under way, nothing else makes the answer usable."""
+    answer = BROWSER_ANSWER.replace(SERVER_CANDIDATE, LOOPBACK_CANDIDATES[name], 1)
+    assert answer != BROWSER_ANSWER
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(answer, sent))
+    assert call(client, start(client), BROWSER_OFFER).status_code == 502
+    assert [r.url.path for r in sent] == [
+        "/v1/realtime/calls",
+        "/v1/realtime/calls/rtc_13/hangup",
+    ]
+    assert len(repo.voice_calls) == 1
+
+
+@pytest.mark.parametrize("name", LOOPBACK_CANDIDATES)
+def test_an_answer_with_a_loopback_and_a_usable_candidate_is_sent(
+    repo: FakeRepository, name: str
+) -> None:
+    answer = BROWSER_ANSWER.replace(
+        SERVER_CANDIDATE, f"{LOOPBACK_CANDIDATES[name]}\r\na=candidate:{SERVER_CANDIDATE}", 1
+    )
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(answer, sent))
+    response = call(client, start(client), BROWSER_OFFER)
+    assert response.status_code == 201
+    assert response.text == answer
+    assert [r.url.path for r in sent] == ["/v1/realtime/calls"]
+
+
 class Trickle(httpx.AsyncByteStream):
     """An answer that keeps the connection busy and never ends (never reaching the size cap)."""
 
@@ -3182,6 +3227,25 @@ BUNDLE_ONLY_ANSWER = BROWSER_ANSWER.replace(
     "m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\n",
     "m=application 0 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=bundle-only\r\n",
 )
+
+
+def test_an_answer_tagging_its_bundle_with_a_bundle_only_section_is_502_hung_up_and_keeps_its_slot(
+    repo: FakeRepository,
+) -> None:
+    """The browser offered no transport of its own for a bundle-only section:
+    it can't be the answer's tag (with the other section moved out)."""
+    answer = with_data_candidate(BROWSER_ANSWER).replace("a=group:BUNDLE 0 1", "a=group:BUNDLE 1")
+    assert answer != with_data_candidate(BROWSER_ANSWER)
+    with pytest.raises(InvalidOfferError):
+        check_answer(answer, BUNDLE_ONLY_OFFER)
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(answer, sent))
+    assert call(client, start(client), BUNDLE_ONLY_OFFER).status_code == 502
+    assert [r.url.path for r in sent] == [
+        "/v1/realtime/calls",
+        "/v1/realtime/calls/rtc_13/hangup",
+    ]
+    assert len(repo.voice_calls) == 1
 
 
 def test_an_answer_may_unbundle_a_section_the_offer_gave_a_transport() -> None:

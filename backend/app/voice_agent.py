@@ -17,7 +17,6 @@ start with ``[Interview app]``.
 """
 
 import asyncio
-import contextlib
 import hashlib
 import ipaddress
 import json
@@ -604,6 +603,19 @@ def _valid_candidate(value: str) -> bool:
     )
 
 
+def _loopback(address: str) -> bool:
+    """A loopback address (127/8, ::1, an IPv4-mapped one) or `localhost`: a
+    candidate there reaches only the machine that gave it, never its peer."""
+    if address.lower().rstrip(".") == "localhost" or address.lower().endswith(".localhost"):
+        return True
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return False
+    mapped = getattr(ip, "ipv4_mapped", None)
+    return ip.is_loopback or (mapped is not None and mapped.is_loopback)
+
+
 def _candidate_kind(value: str) -> tuple[str, str | None]:
     """A valid candidate's kind (`udp`, or `tcp-` and its TCP type) and its
     address family (4, 6, or None for a hostname)."""
@@ -877,7 +889,9 @@ def _check_section(session: list[str], section: list[str]) -> MediaSection:
     candidates = tuple(
         _candidate_kind(c)
         for c in _attributes("candidate", section)
-        if int(c.split()[1]) == 1  # a valid component (`_valid_candidate`), however spelled
+        # A valid component (`_valid_candidate`), however spelled. A loopback
+        # candidate can't connect the two peers: it counts as none.
+        if int(c.split()[1]) == 1 and not _loopback(c.split()[4])
     )
     rtcp_mux = "a=rtcp-mux" in section
     fingerprint = next(iter(media_prints or session_prints), None)
@@ -1058,6 +1072,13 @@ def check_answer(answer: str, offer: str) -> None:
     # A bundle's transport is its tag section's, the group's first mid (RFC 9143):
     # its candidates are the ones the browser uses for the whole group.
     tags = [s for s in answered if answered_bundle and s.mid == answered_bundle[0]]
+    # The tag can't be a section the offer made bundle-only: the browser offered
+    # no transport of its own for it (RFC 9143 §7.3.1).
+    offered_mids = {s.mid: s for s in offered}
+    _require(
+        not any(offered_mids[s.mid].bundle_only for s in tags),
+        "The answer tags its bundle with a bundle-only section",
+    )
     transports = tags + [s for s in answered if s not in bundled]
     # Each needs a candidate the browser can pair with one of its own candidates
     # for that same transport: the offered section with the transport's mid (a
@@ -1343,15 +1364,25 @@ class VoiceAgentClient:
     async def hang_up_regardless(self, call_id: str | None) -> None:
         """Hangs up the call in its own task, shielded from the caller's
         cancellation and bounded in time (`HANG_UP_SECONDS`), so a request that
-        is failing or being cancelled still ends the call."""
+        is failing or being cancelled still ends the call. A cancelled caller
+        waits for the hangup to finish, then goes on cancelling: the clean-up
+        never depends on a task outliving its request (or the event loop)."""
         if not call_id:
             return
         task = asyncio.create_task(asyncio.wait_for(self.hang_up(call_id), HANG_UP_SECONDS))
         _hangups.add(task)
         task.add_done_callback(_hangups.discard)
         task.add_done_callback(lambda t: t.cancelled() or t.exception())  # never "unretrieved"
-        with contextlib.suppress(Exception):
-            await asyncio.shield(task)
+        cancelled = False
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                cancelled = True  # however often: the hangup is bounded
+            except Exception:
+                break  # best effort: a failed hangup is only logged
+        if cancelled:
+            raise asyncio.CancelledError
 
     async def hang_up(self, call_id: str | None) -> None:
         """Best effort: ends a call that was opened but must not go on. Without an
