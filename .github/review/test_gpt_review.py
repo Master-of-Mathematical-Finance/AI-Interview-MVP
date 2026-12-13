@@ -157,6 +157,71 @@ class ExistingReview(unittest.TestCase):
         self.assertIsNone(g.existing_review_id(comments, "b" * 40, "bot"))
 
 
+def file_diff(path: str, body: str = "+x\n") -> str:
+    return f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -0,0 +1 @@\n{body}"
+
+
+class OrderDiff(unittest.TestCase):
+    def test_source_then_tests_then_lockfiles_each_in_git_order(self):
+        paths = [
+            "frontend/package-lock.json",
+            "backend/tests/test_api.py",
+            "frontend/src/app/page.tsx",
+            "frontend/src/lib/call.test.ts",
+            "backend/uv.lock",
+            "backend/app/api.py",
+            "supabase/tests/database/grants.test.sql",
+            ".github/workflows/ci.yml",
+        ]
+        ordered = g.order_diff("".join(file_diff(p) for p in paths))
+        heads = [line.split(" b/")[1] for line in ordered.splitlines() if line.startswith("diff --git")]
+        self.assertEqual(
+            heads,
+            [
+                "frontend/src/app/page.tsx",
+                "backend/app/api.py",
+                ".github/workflows/ci.yml",
+                "backend/tests/test_api.py",
+                "frontend/src/lib/call.test.ts",
+                "supabase/tests/database/grants.test.sql",
+                "frontend/package-lock.json",
+                "backend/uv.lock",
+            ],
+        )
+
+    def test_every_line_is_kept(self):
+        diff = file_diff("a_test.py", "+t\n") + file_diff("src/a.py", "+s\n")
+        ordered = g.order_diff(diff)
+        self.assertEqual(sorted(ordered.splitlines()), sorted(diff.splitlines()))
+        self.assertTrue(ordered.startswith("diff --git a/src/a.py"))
+
+    def test_recognises_test_files(self):
+        tests = [
+            "backend/tests/fakes.py",
+            "backend/conftest.py",
+            "x/test_thing.py",
+            "x/thing_test.py",
+            "src/a.test.tsx",
+            "src/a.spec.js",
+            "src/__tests__/a.ts",
+            "backend/tests/fixtures/chromium_offer.sdp",
+            "frontend/src/test/fake-voice.ts",
+        ]
+        for path in tests:
+            self.assertEqual(g._file_rank(path), 1, path)
+        for path in ["src/contest.py", "src/testing.ts", "src/latest.tsx", "backend/app/attest.py"]:
+            self.assertEqual(g._file_rank(path), 0, path)
+
+    def test_text_before_the_first_file_stays_first(self):
+        self.assertEqual(g.order_diff("note\n" + file_diff("b.py")), "note\n" + file_diff("b.py"))
+
+    def test_an_empty_diff_is_empty(self):
+        self.assertEqual(g.order_diff(""), "")
+
+    def test_the_limit_is_300k(self):
+        self.assertEqual(g.MAX_DIFF_CHARS, 300_000)
+
+
 class Messages(unittest.TestCase):
     def test_rules_are_the_system_message_and_the_diff_is_included(self):
         msgs = g.build_messages("RULES", "Title", "Closes #1", "b" * 40, "h" * 40, ["### Linked issue #1"], "+x")
@@ -164,6 +229,12 @@ class Messages(unittest.TestCase):
         user = msgs[1]["content"]
         for part in ("## Pull request: Title", "Closes #1", "### Linked issue #1", "```diff\n+x\n```"):
             self.assertIn(part, user)
+
+    def test_the_diff_is_sent_source_first_and_says_so(self):
+        diff = file_diff("app/a_test.py") + file_diff("app/a.py")
+        user = g.build_messages("R", "T", "", "b" * 40, "h" * 40, [], diff)[1]["content"]
+        self.assertIn("source files first, then tests, then lockfiles", user)
+        self.assertLess(user.index("b/app/a.py"), user.index("b/app/a_test.py"))
 
 
 def finished(returncode=0, reply="Looks good", stderr=""):

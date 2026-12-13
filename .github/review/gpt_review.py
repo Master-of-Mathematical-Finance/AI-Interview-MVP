@@ -51,7 +51,7 @@ import urllib.request
 from pathlib import Path
 
 MARKER = "<!-- ai-review -->"
-MAX_DIFF_CHARS = 150_000
+MAX_DIFF_CHARS = 300_000
 VERDICTS = ("Blocking issues", "Changes requested", "Looks good")
 FAILING_VERDICTS = {"Blocking issues"}
 RULES_FILE = Path(__file__).with_name("review-prompt.md")
@@ -72,6 +72,41 @@ _LINKED = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)", re
 def linked_issue_numbers(body: str | None) -> list[int]:
     """Issue numbers the PR body closes (`Closes #12`, `fixes #3`, ...), sorted, no repeats."""
     return sorted({int(n) for n in _LINKED.findall(body or "")})
+
+
+# Files the diff sends last: lockfiles and other generated files say little to a reviewer.
+_GENERATED = re.compile(r"(^|/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|uv\.lock)$|\.lock$")
+# Test files: sent after the source they test, so a cut lands in tests first.
+_TEST = re.compile(
+    r"(^|/)(tests?|__tests__|fixtures)/"
+    r"|(^|/)(test_[^/]*\.py|[^/]*_test\.py|conftest\.py)$"
+    r"|\.(test|spec)\.[cm]?[jt]sx?$"
+    r"|\.test\.sql$"
+)
+
+
+def _file_rank(path: str) -> int:
+    """0 for source, 1 for tests, 2 for lockfiles and generated files."""
+    if _GENERATED.search(path):
+        return 2
+    if _TEST.search(path):
+        return 1
+    return 0
+
+
+def order_diff(diff: str) -> str:
+    """The diff with source files first, then tests, then lockfiles, each group
+    in `git diff`'s own order, so a cut (`truncate_diff`) drops the least useful
+    parts. Text before the first file is kept first."""
+    chunks = re.split(r"(?m)^(?=diff --git )", diff)
+    head, files = (chunks[0], chunks[1:]) if not chunks[0].startswith("diff --git ") else ("", chunks)
+
+    def path(chunk: str) -> str:
+        first = chunk.split("\n", 1)[0]
+        match = re.match(r"diff --git a/.* b/(.*)$", first)
+        return match.group(1) if match else first
+
+    return head + "".join(sorted(files, key=lambda chunk: _file_rank(path(chunk))))
 
 
 def truncate_diff(diff: str, limit: int = MAX_DIFF_CHARS) -> str:
@@ -186,7 +221,8 @@ def build_messages(
         f"Base commit: {base}\nHead commit: {head}",
         "### PR description\n" + (body.strip() or "(empty)"),
         *issues,
-        "### Diff (`git diff base...head`)\n```diff\n" + truncate_diff(diff) + "\n```",
+        "### Diff (`git diff base...head`; source files first, then tests, then lockfiles)\n"
+        "```diff\n" + truncate_diff(order_diff(diff)) + "\n```",
     ]
     return [{"role": "system", "content": rules}, {"role": "user", "content": "\n\n".join(parts)}]
 
