@@ -194,6 +194,8 @@ export function VoiceCallScreen({
   const voiceRef = useRef<VoiceSession | null>(null);
   const startedAt = useRef(0);
   const started = useRef(false);
+  // Question 1 has been put to the candidate (its first attempt), once, before the first connection.
+  const askedFirst = useRef(false);
   const ended = useRef(false);
   const connected = useRef(false);
   const speakingRef = useRef(false);
@@ -219,6 +221,13 @@ export function VoiceCallScreen({
      * before the app's message arrived is an ordinary reply, not the goodbye.
      */
     confirmed: boolean;
+    /**
+     * The goodbye is a reply the app asks for (after an on-screen skip, or a
+     * wrap-up request): a reply the server begins on its own answers speech
+     * already in flight, and is no goodbye. After a tool call the server goes
+     * on by itself, so its next reply is.
+     */
+    requested: boolean;
   } | null>(null);
   const saves = useRef(new Set<Promise<void>>());
   // Questions left behind whose late lines (a transcript that landed after their
@@ -452,7 +461,7 @@ export function VoiceCallScreen({
    * The interview is over: let the interviewer say goodbye, then end.
    * `confirmed: false` when the server hasn't heard yet (`confirmClosing`).
    */
-  const startClosing = ({ confirmed = true } = {}) => {
+  const startClosing = ({ confirmed = true, requested = false } = {}) => {
     if (closing.current) return closing.current;
     closing.current = {
       mark: log.mark(),
@@ -462,6 +471,7 @@ export function VoiceCallScreen({
       heard: false,
       turns: 0,
       confirmed,
+      requested,
     };
     setPhase("closing");
     return closing.current;
@@ -791,6 +801,7 @@ export function VoiceCallScreen({
       },
       answerApplied(at) {
         answerAt.current = at;
+        audioClock.current.answered(at);
       },
       // Filed under the question on screen when the speech began.
       candidateTurn(id, audioStartMs) {
@@ -835,6 +846,9 @@ export function VoiceCallScreen({
         if (c && !c.confirmed) return;
         if (c?.heard) c.reply = id;
         else if (c) {
+          // Begun by the server on its own while the app's request for the
+          // goodbye is on its way: a reply to speech already in flight.
+          if (c.requested && !requested) return;
           c.goodbye = id;
           c.played = false;
         }
@@ -859,6 +873,7 @@ export function VoiceCallScreen({
           // Only a reply begun after the server has this request is the goodbye,
           // unless the candidate spoke again meanwhile: then the next reply answers them.
           const turns = c.turns;
+          c.requested = true;
           voiceRef.current?.say(appMessages.wrapUp(), () => {
             if (closing.current === c && c.turns === turns) c.heard = false;
           });
@@ -941,6 +956,24 @@ export function VoiceCallScreen({
       answerAt.current = undefined;
       speechPadding.current = speechPaddingMs(setup.session.audio?.input?.turn_detection);
       connectAt.current = performance.now();
+      // The visit and its attempt, and the audio clock, are set up before any
+      // audio can flow: speech the server reports while the connection is
+      // still coming up belongs to the question on screen, in its attempt.
+      audioClock.current = new AudioClock(connectAt.current);
+      lastTurnFrom.current = -Infinity;
+      forgetResponsesRef.current();
+      {
+        const at = callRef.current.current;
+        const mark = log.mark();
+        // The first connection asks question 1 (its first attempt); a reconnect carries on with the one on screen.
+        if (!askedFirst.current) {
+          askedFirst.current = true;
+          log.asked(0, questions[0]);
+        }
+        shown.current = [
+          { at: connectAt.current, question: at, mark, attempt: log.attemptOf(at), moves: moves.current },
+        ];
+      }
       const voiceSession = connect(setup, stableHandlers, stableEvents);
       voiceRef.current = voiceSession;
       // Muted before a reconnect: the new microphone track starts muted too (before the offer is made).
@@ -956,16 +989,6 @@ export function VoiceCallScreen({
       setPhase("live");
       const at = callRef.current.current;
       known(); // a new session: it starts from the screen as it is
-      audioClock.current = new AudioClock(connectAt.current);
-      lastTurnFrom.current = -Infinity;
-      if (answerAt.current !== undefined) audioClock.current.answered(answerAt.current);
-      const mark = log.mark();
-      // The first connect asks question 1 (its first attempt); a reconnect carries on with the one on screen.
-      if (!started.current) log.asked(0, questions[0]);
-      shown.current = [
-        { at: performance.now(), question: at, mark, attempt: log.attemptOf(at), moves: moves.current },
-      ];
-      forgetResponsesRef.current();
       if (started.current) {
         tell(appMessages.resumed(at, questions[at], count));
       } else {
@@ -1010,7 +1033,7 @@ export function VoiceCallScreen({
     show(next);
     if (next.finished) {
       // Only a reply begun once the server has this message is the goodbye.
-      const c = startClosing({ confirmed: false });
+      const c = startClosing({ confirmed: false, requested: true });
       tell(appMessages.skippedLast(from), () => {
         if (closing.current === c) c.confirmed = true;
       });

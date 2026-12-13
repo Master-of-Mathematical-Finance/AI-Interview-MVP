@@ -235,7 +235,25 @@ describe("the voice-agent interview", () => {
     expect(voice.session.close).not.toHaveBeenCalled();
     act(() => voice.confirmAppMessages());
     voice.holdAppMessages = false;
-    act(() => voice.agentReplies("resp_bye", "That's the interview, thanks for your time."));
+    act(() => voice.appReplies("resp_bye", "That's the interview, thanks for your time."));
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+  });
+
+  it("after Skip on the last question is acknowledged, a reply to earlier speech plays and the call waits for the goodbye", async () => {
+    const { api, voice } = await connected();
+    act(() => voice.candidateSays("Answer one."));
+    await userEvent.click(within(rail()).getAllByRole("button")[2]);
+    act(() => voice.candidateSays("Hmm, let me think.")); // its reply is still to come
+    voice.holdAppMessages = true;
+    await userEvent.click(screen.getByRole("button", { name: "Skip" }));
+    act(() => voice.confirmAppMessages()); // the server has the skip
+    voice.holdAppMessages = false;
+    act(() => voice.agentReplies("resp_speech", "Take your time.")); // the reply to the speech
+    await new Promise((r) => setTimeout(r, 20));
+    expect(api.complete).not.toHaveBeenCalled();
+    expect(voice.session.close).not.toHaveBeenCalled();
+    expect(screen.getByText("Wrapping up…")).toBeInTheDocument();
+    act(() => voice.appReplies("resp_bye", "That's the interview, thanks for your time."));
     await waitFor(() => expect(api.complete).toHaveBeenCalled());
   });
 
@@ -574,6 +592,18 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     expect(progress()).toHaveTextContent("Question 1 of 3");
     expect(screen.getByRole("textbox", { name: "Your answer" })).toHaveValue("Half an answer about leadership.");
     await waitFor(() => expect(savedCandidate(api, "Half an answer about leadership.")).toBeGreaterThanOrEqual(0));
+  });
+
+  it("speech transcribed before the connection is reported up counts for question 1, through a drop and a reload", async () => {
+    const voice = new FakeVoice();
+    voice.whileConnecting = () => voice.candidateSays("An early answer."); // the audio is up first
+    const { api } = await connected({ voice });
+    expect(screen.getByLabelText("Your answer so far")).toHaveTextContent("An early answer.");
+    act(() => voice.events.disconnected?.());
+    await screen.findByText(/Switched to read-aloud mode/);
+    expect(screen.getByRole("textbox", { name: "Your answer" })).toHaveValue("An early answer.");
+    await waitFor(() => expect(savedCandidate(api, "An early answer.")).toBeGreaterThanOrEqual(0));
+    expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "An early answer." }); // as a reload reads it
   });
 
   it("after a drop, scoring waits for the voice call's saves", async () => {
@@ -2338,7 +2368,7 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     expect(screen.queryByText("Saving your answers…")).not.toBeInTheDocument();
     expect(lastSaid(voice)).toMatch(/^\[Interview app\] The interview is over\. Close it now/);
 
-    act(() => voice.agentReplies("resp_bye", "Thanks for your time, good luck."));
+    act(() => voice.appReplies("resp_bye", "Thanks for your time, good luck."));
     await waitFor(() => expect(api.complete).toHaveBeenCalled());
   });
 
@@ -2387,7 +2417,7 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     await new Promise((r) => setTimeout(r, 20));
     expect(api.complete).not.toHaveBeenCalled(); // not taken for the goodbye
     expect(vi.mocked(voice.session.say).mock.calls.length).toBe(requests + 1); // the app asks for it again
-    act(() => voice.agentReplies("resp_bye", "Thanks for your time, good luck."));
+    act(() => voice.appReplies("resp_bye", "Thanks for your time, good luck."));
     await waitFor(() => expect(api.complete).toHaveBeenCalled());
   });
 

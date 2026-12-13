@@ -319,6 +319,14 @@ describe("answersFromTurns", () => {
     expect(answers).toEqual({ a: "Typed. Spoken. Late old." });
   });
 
+  it("keeps the latest of older answers saved under no marker this version writes", () => {
+    const olderMarker = { speaker: "interviewer" as const, content: "Question 1: roll a die.", question_id: "a" };
+    expect(answersFromTurns([olderMarker, said("First answer.", null), said("Corrected answer.", null)], Q)).toEqual({
+      a: "Corrected answer.",
+    });
+    expect(answersFromTurns([said("First answer.", null), said("Corrected answer.", null)], Q)).toEqual({ a: "Corrected answer." });
+  });
+
   it("continues the answer when a marker repeats its attempt", () => {
     expect(answersFromTurns([marker("t1"), said("Part one.", "t1"), marker("t1"), said("Part two.", "t1")], Q)).toEqual({
       a: "Part one. Part two.",

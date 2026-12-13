@@ -144,6 +144,14 @@ export class FakeVoice {
     this.audioDone(responseId);
   }
 
+  /** The interviewer says a whole reply the app asked for (a goodbye, an app message). */
+  appReplies(responseId: string, text: string) {
+    this.respondsToApp(responseId);
+    this.agentSays(text, responseId);
+    this.agentStops();
+    this.audioDone(responseId);
+  }
+
   /** The candidate talks over the interviewer, cutting its audio off. */
   agentInterrupted() {
     this.events.agentSpeaking?.(false, true);

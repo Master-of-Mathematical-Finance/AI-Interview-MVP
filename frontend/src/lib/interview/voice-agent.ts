@@ -675,7 +675,11 @@ export function answersFromTurns(turns: TurnIn[], questions: BankQuestion[]): Re
     } else if (t.speaker === "candidate") {
       const attempt = t.attempt_id ?? current.get(t.question_id) ?? `before:${t.question_id}`;
       if (!current.has(t.question_id)) current.set(t.question_id, attempt);
-      parts.set(attempt, [...(parts.get(attempt) ?? []), t.content]);
+      // Older rows with no attempt and no marker we recognise (one written in
+      // an earlier format) are whole answers, each replacing the last, as the
+      // read-aloud call saved them.
+      const replaces = attempt.startsWith("before:");
+      parts.set(attempt, replaces ? [t.content] : [...(parts.get(attempt) ?? []), t.content]);
     }
   }
   const answers: Record<string, string> = {};
