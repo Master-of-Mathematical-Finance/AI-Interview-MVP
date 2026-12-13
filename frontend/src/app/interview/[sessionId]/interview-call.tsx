@@ -15,6 +15,7 @@ import {
   type InterviewApi,
   type InterviewSession,
   type SpeechIntro,
+  type TurnIn,
   type Voice,
 } from "@/lib/interview/api";
 import {
@@ -35,7 +36,7 @@ import { browserRecognition, useDictation, type RecognitionConstructor } from "@
 import { callHref } from "../interview-setup";
 import { QuestionRail, QuestionText, StarBoard } from "./call-parts";
 import { SaveRetry } from "./save-retry";
-import { VoiceCallScreen } from "./voice-call";
+import { VoiceCallScreen, withDeadline } from "./voice-call";
 import { realtimeVoiceSession, voiceCallSupported, type VoiceSessionFactory } from "@/lib/interview/realtime-session";
 import { answersFromTurns } from "@/lib/interview/voice-agent";
 
@@ -137,6 +138,9 @@ export function CallScreen({
   const [ending, setEnding] = useState(false);
   // An answer is being submitted (from the press, through stopping dictation and saving).
   const submitting = useRef(false);
+  // The submission whose save failed or timed out: sent again unchanged (same
+  // attempt, same batch id, stored once) if the same answer is submitted again.
+  const unsentSubmit = useRef<{ question: number; text: string; turns: TurnIn[]; batchId: string } | null>(null);
   // The voice call's answers couldn't all be saved: scoring waits for "Try again".
   const [unsaved, setUnsaved] = useState(false);
   const retry = useRef<(() => void) | null>(null);
@@ -332,17 +336,31 @@ export function CallScreen({
       // The question asked again and its answer, as a new attempt of their own:
       // it replaces every earlier attempt at the question (one carried over from
       // the voice call included), and says so explicitly to whoever reads the
-      // transcript (`answersFromTurns`, scoring).
-      const attempt = crypto.randomUUID();
-      await api.saveTurns(session.id, [
-        {
-          speaker: "interviewer",
-          content: plainText(question.title ? `${question.title}. ${question.prompt}` : question.prompt),
-          question_id: question.id,
-          attempt_id: attempt,
-        },
-        { speaker: "candidate", content: text, question_id: question.id, attempt_id: attempt },
-      ]);
+      // transcript (`answersFromTurns`, scoring). A save that failed or timed
+      // out may have landed: the same answer is sent again as it was, under
+      // the same batch id, so it is stored once.
+      let batch = unsentSubmit.current;
+      if (!batch || batch.question !== call.current || batch.text !== text) {
+        const attempt = crypto.randomUUID();
+        batch = {
+          question: call.current,
+          text,
+          batchId: crypto.randomUUID(),
+          turns: [
+            {
+              speaker: "interviewer",
+              content: plainText(question.title ? `${question.title}. ${question.prompt}` : question.prompt),
+              question_id: question.id,
+              attempt_id: attempt,
+            },
+            { speaker: "candidate", content: text, question_id: question.id, attempt_id: attempt },
+          ],
+        };
+        unsentSubmit.current = batch;
+      }
+      const sending = batch;
+      await withDeadline((signal) => api.saveTurns(session.id, sending.turns, { signal, batchId: sending.batchId }));
+      unsentSubmit.current = null;
     } catch {
       submitting.current = false;
       setSaving(false);

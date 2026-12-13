@@ -4,10 +4,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ToastProvider } from "@/components/ui/toast";
 import { ApiError } from "@/lib/api";
+import type { SaveOptions, TurnIn } from "@/lib/interview/api";
 import type { Recognition, RecognitionEvent } from "@/lib/interview/use-dictation";
 import { FEEDBACK, fakeInterviewApi, fakeSpeaker, session } from "@/test/fake-interview";
 
 import { InterviewCall } from "./interview-call";
+import { SAVE_TIMEOUT_MS } from "./voice-call";
 
 const router = { push: vi.fn(), replace: vi.fn() };
 vi.mock("next/navigation", () => ({ useRouter: () => router }));
@@ -106,7 +108,7 @@ describe("InterviewCall", () => {
     expect(api.saveTurns).toHaveBeenCalledWith("s1", [
       { speaker: "interviewer", content: "Tell me about yourself.", question_id: "q1", attempt_id: attempt },
       { speaker: "candidate", content: "I lead with results.", question_id: "q1", attempt_id: attempt },
-    ]);
+    ], expect.objectContaining({ batchId: expect.any(String) }));
     const [marker, answer] = vi.mocked(api.saveTurns).mock.calls[0][1];
     expect(answer.attempt_id).toBe(marker.attempt_id);
     expect(within(rail()).getAllByRole("button")[0]).toHaveTextContent("I lead with results.");
@@ -124,6 +126,45 @@ describe("InterviewCall", () => {
     expect(await screen.findByText(/Couldn't save that answer/)).toBeInTheDocument();
     expect(progress()).toHaveTextContent("Question 1 of 3");
     expect(answerBox()).toHaveValue("My answer");
+  });
+
+  it.each([
+    ["never reaches the server", false],
+    ["is stored but its response is lost", true],
+  ])("a submitted answer whose save stalls (%s) is given up at the deadline, then sent again as it was and stored once", async (_case, stored) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const api = fakeInterviewApi();
+      const save = api.saveTurns;
+      let n = 0;
+      api.saveTurns = vi.fn(async (id: string, turns: TurnIn[], options?: SaveOptions) => {
+        if (++n === 1) {
+          if (stored) await save(id, turns, options);
+          return new Promise<void>(() => {}); // no answer ever comes back
+        }
+        return save(id, turns, options);
+      });
+      await renderCall({ api });
+      await userEvent.type(answerBox(), "I lead with results.");
+      await userEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
+      await waitFor(() => expect(api.saveTurns).toHaveBeenCalledTimes(1));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(SAVE_TIMEOUT_MS + 100);
+      });
+      expect(await screen.findByText(/Couldn't save that answer/)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /Submit answer/ })).toBeEnabled(); // not held for ever
+      expect(progress()).toHaveTextContent("Question 1 of 3");
+
+      await userEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
+      await waitFor(() => expect(progress()).toHaveTextContent("Question 2 of 3"));
+      const [first, again] = vi.mocked(api.saveTurns).mock.calls;
+      expect(again[2]?.batchId).toBe(first[2]?.batchId); // the same batch
+      expect(again[1]).toEqual(first[1]); // the same attempt and payload
+      const saved = await api.turns("s1");
+      expect(saved.filter((t) => t.content === "I lead with results.")).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("Skip moves on without saving", async () => {
@@ -157,7 +198,7 @@ describe("InterviewCall", () => {
       expect(api.saveTurns).toHaveBeenCalledWith("s1", [
         expect.objectContaining({ speaker: "interviewer" }),
         expect.objectContaining({ speaker: "candidate", content: "So um I built a pricing model. and it worked", question_id: "q1" }),
-      ]),
+      ], expect.anything()),
     );
   });
 
@@ -183,7 +224,7 @@ describe("InterviewCall", () => {
       expect(api.saveTurns).toHaveBeenCalledWith("s1", [
         expect.objectContaining({ speaker: "interviewer" }),
         expect.objectContaining({ speaker: "candidate", content: "A spoken answer.", question_id: "q1" }),
-      ]),
+      ], expect.anything()),
     );
     await waitFor(() => expect(progress()).toHaveTextContent("Question 2 of"));
     expect(api.complete).not.toHaveBeenCalled();

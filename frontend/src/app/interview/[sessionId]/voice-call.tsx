@@ -89,7 +89,7 @@ const FINAL_SAVE_MS = 5_000;
 export const SAVE_TIMEOUT_MS = 10_000;
 
 /** Runs a request with a deadline: past it, the request is aborted and this rejects. */
-async function withDeadline<T>(request: (signal: AbortSignal) => Promise<T>): Promise<T> {
+export async function withDeadline<T>(request: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_, reject) => {
@@ -208,6 +208,9 @@ export function VoiceCallScreen({
   // The connection's audio is flowing (the server reported speech), even if
   // `connect()` hasn't resolved yet: End can commit and drain it.
   const flowing = useRef(false);
+  // End is draining the connection (committing and waiting for transcripts):
+  // the transport is End's to close, even if connecting finishes meanwhile.
+  const draining = useRef(false);
   const speakingRef = useRef(false);
   // The goodbye: when it began (a log mark), the fallback timer, the reply that
   // says it (the latest response begun since, so not the one that called the
@@ -436,6 +439,7 @@ export function VoiceCallScreen({
     setPhase("ending");
     const voiceSession = voiceRef.current;
     if (voiceSession && (connected.current || flowing.current) && drain) {
+      draining.current = true;
       voiceSession.mute(true);
       voiceSession.endTurn();
       // Speech the server heard just before End may not be reported yet (no
@@ -451,6 +455,7 @@ export function VoiceCallScreen({
       // save, and must go before what was said after it).
       await Promise.race([Promise.all(saves.current).then(() => save()), delay(FINAL_SAVE_MS)]);
     }
+    draining.current = false;
     voiceSession?.close();
     // No transcript comes after this: keep what was heard of the turns still
     // being transcribed (their best version now), under the questions they answered.
@@ -1026,9 +1031,10 @@ export function VoiceCallScreen({
       if (mutedRef.current) voiceSession.mute(true);
       await voiceSession.connect();
       clearTimeout(deadline);
-      // Ended (or fell back) while connecting: don't leave a call open.
+      // Ended (or fell back) while connecting: don't leave a call open. While
+      // End drains this connection (speech already flowed), End closes it.
       if (cancelled || ended.current) {
-        voiceSession.close();
+        if (cancelled || !draining.current) voiceSession.close();
         return;
       }
       connected.current = true;

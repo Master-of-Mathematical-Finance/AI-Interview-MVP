@@ -1360,6 +1360,27 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "My last words." });
   });
 
+  it("a connection that opens while End drains it is left to End, which waits for the last transcript", async () => {
+    let open!: () => void;
+    const voice = new FakeVoice();
+    voice.connectWaitsFor = new Promise<void>((r) => (open = r));
+    const { api } = await renderVoiceCall({ voice });
+    await waitFor(() => expect(voice.session.connect).toHaveBeenCalled());
+    let turn = "";
+    act(() => {
+      turn = voice.candidateStarts(); // the audio already flows
+      voice.heard(turn, "My last");
+    });
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    expect(voice.session.endTurn).toHaveBeenCalled();
+    await act(async () => open()); // connecting finishes during the drain
+    expect(voice.session.close).not.toHaveBeenCalled(); // End still owns the line
+    act(() => voice.transcribed(turn, "My last words."));
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+    expect(voice.session.close).toHaveBeenCalled();
+    expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "My last words." });
+  });
+
   it("End works while connecting, and a connection that opens afterwards is closed", async () => {
     let open!: () => void;
     const voice = new FakeVoice();
