@@ -173,7 +173,8 @@ export interface TurnChoice {
 export interface UnplacedTurn {
   key: string;
   text: string;
-  questions: number[];
+  /** One per visit it may belong to, in order; a question shown twice is labelled by visit. */
+  choices: { question: number; label: string }[];
 }
 
 function readItem(item: HistoryItem): { speaker: Line["speaker"]; text: string; pending: boolean } | null {
@@ -202,6 +203,17 @@ export function askedText(question: BankQuestion): string {
  * candidate's last sentence is transcribed), so a line keeps the question it
  * was first seen under, and is saved once it is complete.
  */
+/** "Question 2", or "Question 1 (visit 2)" when the question is among the choices more than once. */
+function labelled(choices: TurnChoice[]): { question: number; label: string }[] {
+  const seen = new Map<number, number>();
+  return choices.map(({ question }) => {
+    const visit = (seen.get(question) ?? 0) + 1;
+    seen.set(question, visit);
+    const repeated = choices.filter((c) => c.question === question).length > 1;
+    return { question, label: repeated ? `Question ${question + 1} (visit ${visit})` : `Question ${question + 1}` };
+  });
+}
+
 export class TranscriptLog {
   private lines = new Map<string, Line>();
   private seq = 0;
@@ -292,15 +304,21 @@ export class TranscriptLog {
   unplaced(): UnplacedTurn[] {
     return this.ordered()
       .filter((l) => l.choices && (l.text || l.interim))
-      .map((l) => ({ key: l.key, text: l.text || l.interim, questions: l.choices!.map((c) => c.question) }));
+      .map((l) => ({ key: l.key, text: l.text || l.interim, choices: labelled(l.choices!) }));
   }
 
-  /** The candidate says which question an unplaced turn answered: it joins that visit's attempt. */
-  place(itemId: string, question: number) {
+  /** The candidate says which visit (`choice`, an index into its choices) an unplaced turn answered: it joins that attempt. */
+  place(itemId: string, choice: number) {
     const line = this.lines.get(itemId);
-    const choice = line?.choices?.find((c) => c.question === question);
-    if (!line || !choice) return;
-    this.lines.set(itemId, { ...line, question, attempt: choice.attempt, seq: choice.seq, choices: undefined });
+    const chosen = line?.choices?.[choice];
+    if (!line || !chosen) return;
+    this.lines.set(itemId, {
+      ...line,
+      question: chosen.question,
+      attempt: chosen.attempt,
+      seq: chosen.seq,
+      choices: undefined,
+    });
     this.notify();
   }
 

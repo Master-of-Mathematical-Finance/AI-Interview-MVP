@@ -168,7 +168,7 @@ describe("the voice-agent interview", () => {
     expect(voice.session.close).not.toHaveBeenCalled();
 
     act(() => voice.responds("resp_bye")); // the goodbye reply, after the tool's result
-    act(() => voice.agentSays("That's all the questions, thanks for your time."));
+    act(() => voice.agentSays("That's all the questions, thanks for your time.", "resp_bye"));
     expect(voice.session.close).not.toHaveBeenCalled(); // still speaking
     act(() => {
       voice.agentStops();
@@ -1373,6 +1373,38 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     }
   });
 
+  it("a turn that could belong to either visit of a question shown twice goes to the visit the candidate picks", async () => {
+    const clock = stubClock(1000); // in fact the audio began at 800
+    try {
+      const { api, voice } = await connected();
+      clock.at(5000);
+      await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2 at 5000
+      clock.at(5150);
+      await userEvent.click(within(rail()).getAllByRole("button")[0]); // back to question 1 at 5150
+      act(() => voice.candidateSays("Second try.")); // the new attempt's answer
+      clock.at(5600);
+      let late = "";
+      act(() => {
+        late = voice.candidateStarts(4150); // began at 4950, in the first visit; its span (4150-5200) crosses both moves
+      });
+      act(() => voice.transcribed(late, "First thoughts."));
+      const choices = within(placeChooser()).getAllByRole("button");
+      expect(choices.map((b) => b.textContent)).toEqual(["Question 1 (visit 1)", "Question 2", "Question 1 (visit 2)"]);
+      await userEvent.click(choices[0]);
+      expect(screen.getByLabelText("Your answer so far")).toHaveTextContent("Second try.");
+      expect(screen.getByLabelText("Your answer so far")).not.toHaveTextContent("First thoughts.");
+      await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+      await waitFor(() => expect(api.complete).toHaveBeenCalled());
+      const saved = await api.turns("s1");
+      const attemptOf = (content: string) => saved.find((t) => t.content === content)?.attempt_id;
+      expect(attemptOf("First thoughts.")).toBeDefined();
+      expect(attemptOf("First thoughts.")).not.toBe(attemptOf("Second try.")); // saved with the first visit's attempt
+      expect(answersFromTurns(saved, CALL_QUESTIONS)).toEqual({ q1: "Second try." }); // a reload keeps the new answer
+    } finally {
+      clock.restore();
+    }
+  });
+
   it("a drop with a turn waiting to be placed hands over once the candidate places it", async () => {
     const clock = stubClock(1000); // in fact the audio began at 800
     try {
@@ -1675,6 +1707,25 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     expect(api.complete).not.toHaveBeenCalled(); // not taken for the goodbye
     expect(vi.mocked(voice.session.say).mock.calls.length).toBe(requests + 1); // the app asks for it again
     act(() => voice.agentReplies("resp_bye", "Thanks for your time, good luck."));
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+  });
+
+  it("an earlier reply's line already in doesn't stand in for a goodbye whose line isn't registered yet", async () => {
+    const { api, voice } = await connected();
+    act(() => voice.candidateSays("My answer."));
+    act(() => voice.responds("resp_ack"));
+    await act(async () => {
+      await voice.handlers.endInterview(); // called by resp_ack
+    });
+    act(() => voice.agentSays("Sure, let's stop there.", "resp_ack")); // lands after closing began
+    act(() => voice.agentStops());
+    act(() => voice.responds("resp_bye"));
+    act(() => voice.audioDone("resp_bye")); // its audio stopped before its line was registered
+    await new Promise((r) => setTimeout(r, 20));
+    expect(api.complete).not.toHaveBeenCalled();
+    expect(voice.session.close).not.toHaveBeenCalled();
+    act(() => voice.agentSays("Thanks for your time, good luck.", "resp_bye"));
+    act(() => voice.agentStops());
     await waitFor(() => expect(api.complete).toHaveBeenCalled());
   });
 

@@ -11,16 +11,16 @@ const STATUS_ARIA = { done: "Answered", skipped: "Skipped", now: "Current questi
 
 /** A question as written: prompts are plain text with maths, brain teasers too. */
 /** Asks which question a turn answered, when nothing the app heard can tell. */
-export function PlaceAnswer({ turn, onPlace }: { turn: UnplacedTurn; onPlace: (itemId: string, question: number) => void }) {
+export function PlaceAnswer({ turn, onPlace }: { turn: UnplacedTurn; onPlace: (itemId: string, choice: number) => void }) {
   return (
     <div className="call__place" role="group" aria-label="Which question was this answer for?">
       <p>
         You were moving between questions as you said this. Which question was it for? <q>{turn.text}</q>
       </p>
       <div className="call__place-choices">
-        {turn.questions.map((q) => (
-          <button key={q} type="button" className="btn btn--ghost btn--sm" onClick={() => onPlace(turn.key, q)}>
-            Question {q + 1}
+        {turn.choices.map((c, i) => (
+          <button key={i} type="button" className="btn btn--ghost btn--sm" onClick={() => onPlace(turn.key, i)}>
+            {c.label}
           </button>
         ))}
       </div>

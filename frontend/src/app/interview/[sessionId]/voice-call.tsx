@@ -406,9 +406,10 @@ export function VoiceCallScreen({
     // acknowledgment from the reply that called the tool doesn't count, nor a
     // goodbye the candidate cut off: then wait for the next reply (or the timer).
     if (!c || !c.played || speakingRef.current) return;
-    // The goodbye's own lines, when the session names them; else any line since closing began.
+    // The goodbye's own lines, complete: not an earlier reply's that landed
+    // after closing began. If they never come, the closing timer ends the call.
     const items = c.goodbye ? responseItems.current.get(c.goodbye) : undefined;
-    if (items?.length ? log.linesIn(items) : log.spokeSince(c.mark)) void finish();
+    if (items?.length && log.linesIn(items)) void finish();
   };
 
   /** The voice call couldn't start or dropped: hand over to the read-aloud call. */
@@ -500,14 +501,11 @@ export function VoiceCallScreen({
       if (placed.unique) clock.learn(placed.onset, audioStartMs);
     }
     // Nothing heard settles which visit the turn began in: the candidate says
-    // (one choice per question, its latest visit in the span).
-    const candidates = placed.visits.filter(
-      (k, i) => !placed.visits.slice(i + 1).some((later) => visits[later].question === visits[k].question),
-    );
-    if (candidates.length > 1) {
+    // (one choice per visit, so a question shown twice offers both attempts).
+    if (placed.visits.length > 1) {
       log.reserveUnplaced(
         itemId,
-        candidates.map((k) => ({
+        placed.visits.map((k) => ({
           question: visits[k].question,
           attempt: visits[k].attempt,
           seq: log.slot(k === visits.length - 1 ? undefined : visits[k + 1].mark),
@@ -515,14 +513,14 @@ export function VoiceCallScreen({
       );
       return;
     }
-    const k = candidates[0] ?? placed.visit;
+    const k = placed.visit;
     if (k === visits.length - 1) log.reserve(itemId, visits[k].question);
     else log.reserve(itemId, visits[k].question, visits[k + 1].mark, visits[k].attempt);
   };
 
   /** The candidate says which question a turn answered. */
-  const placeAnswer = (itemId: string, question: number) => {
-    log.place(itemId, question);
+  const placeAnswer = (itemId: string, choice: number) => {
+    log.place(itemId, choice);
     rerender();
     saveLeftBehind();
   };
@@ -648,6 +646,7 @@ export function VoiceCallScreen({
       responseItem(responseId, itemId) {
         const items = responseItems.current.get(responseId) ?? [];
         responseItems.current.set(responseId, [...items, itemId]);
+        checkClosed();
       },
       responseAudioDone(id) {
         const c = closing.current;

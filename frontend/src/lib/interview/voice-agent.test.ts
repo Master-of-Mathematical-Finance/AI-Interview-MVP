@@ -379,7 +379,10 @@ describe("TranscriptLog: turns the candidate places", () => {
     expect(withoutAttempts(log.takeUnsaved(Q).turns).filter((t) => t.speaker === "candidate")).toEqual([
       { speaker: "candidate", content: "About the die.", question_id: "a" },
     ]);
-    expect(log.unplaced()).toEqual([{ key: "u1", text: "Either one.", questions: [0, 1] }]);
+    expect(log.unplaced()).toEqual([{ key: "u1", text: "Either one.", choices: [
+        { question: 0, label: "Question 1" },
+        { question: 1, label: "Question 2" },
+      ] }]);
     expect(log.spoke()).toBe(true);
   });
 
@@ -388,7 +391,10 @@ describe("TranscriptLog: turns the candidate places", () => {
     expect(log.hasPending()).toBe(true);
     expect(log.unplaced()).toEqual([]); // nothing heard yet: nothing to ask
     log.interim("u1", "Eith", 1);
-    expect(log.unplaced()).toEqual([{ key: "u1", text: "Eith", questions: [0, 1] }]);
+    expect(log.unplaced()).toEqual([{ key: "u1", text: "Eith", choices: [
+        { question: 0, label: "Question 1" },
+        { question: 1, label: "Question 2" },
+      ] }]);
     expect(log.interimText(1)).toBe("");
   });
 
@@ -405,6 +411,30 @@ describe("TranscriptLog: turns the candidate places", () => {
     expect(turns).toEqual([{ speaker: "candidate", content: "And a six.", question_id: "a", attempt_id: first }]);
     log.observe([user("u0", "About the die."), user("u1", "And a six.")], 1); // a later history read keeps it there
     expect(log.candidateText(0)).toBe("About the die. And a six.");
+  });
+
+  it("offers each visit to a question shown twice, labelled by visit, and files the turn with the one chosen", () => {
+    const log = new TranscriptLog();
+    const first = log.asked(0, Q[0]);
+    const toSecond = log.mark();
+    log.asked(1, Q[1]);
+    const back = log.mark();
+    const again = log.asked(0, Q[0]);
+    log.reserveUnplaced("u1", [
+      { question: 0, attempt: first, seq: log.slot(toSecond) },
+      { question: 1, attempt: log.attemptOf(1), seq: log.slot(back) },
+      { question: 0, attempt: again, seq: log.slot() },
+    ]);
+    log.observe([user("u1", "My first thoughts.")], 0);
+    expect(log.unplaced()[0].choices.map((c) => c.label)).toEqual([
+      "Question 1 (visit 1)",
+      "Question 2",
+      "Question 1 (visit 2)",
+    ]);
+    log.place("u1", 0);
+    expect(log.candidateText(0)).toBe(""); // not part of the current attempt's answer
+    const { turns } = log.takeUnsaved(Q);
+    expect(turns.find((t) => t.content === "My first thoughts.")?.attempt_id).toBe(first);
   });
 
   it("ignores a choice the turn wasn't offered", () => {
