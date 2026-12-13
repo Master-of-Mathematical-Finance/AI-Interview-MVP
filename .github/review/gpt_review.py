@@ -34,6 +34,7 @@ verdict, or the verdict is "Blocking issues".
 
 from __future__ import annotations
 
+import codecs
 import hashlib
 import http.server
 import json
@@ -51,7 +52,7 @@ import urllib.request
 from pathlib import Path
 
 MARKER = "<!-- ai-review -->"
-MAX_DIFF_CHARS = 150_000
+MAX_DIFF_CHARS = 300_000
 VERDICTS = ("Blocking issues", "Changes requested", "Looks good")
 FAILING_VERDICTS = {"Blocking issues"}
 RULES_FILE = Path(__file__).with_name("review-prompt.md")
@@ -72,6 +73,81 @@ _LINKED = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)", re
 def linked_issue_numbers(body: str | None) -> list[int]:
     """Issue numbers the PR body closes (`Closes #12`, `fixes #3`, ...), sorted, no repeats."""
     return sorted({int(n) for n in _LINKED.findall(body or "")})
+
+
+# Files the diff sends last: lockfiles and other generated files say little to a reviewer.
+_GENERATED = re.compile(r"(^|/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|uv\.lock)$|\.lock$")
+# Test files: sent after the source they test, so a cut lands in tests first.
+_TEST = re.compile(
+    r"(^|/)(tests?|__tests__|fixtures)/"
+    r"|(^|/)(test_[^/]*\.py|[^/]*_test\.py|conftest\.py)$"
+    r"|\.(test|spec)\.[cm]?[jt]sx?$"
+    r"|\.test\.sql$"
+)
+
+
+def _file_rank(path: str) -> int:
+    """0 for source, 1 for tests, 2 for lockfiles and generated files."""
+    if _GENERATED.search(path):
+        return 2
+    if _TEST.search(path):
+        return 1
+    return 0
+
+
+# `diff --git a/<path> b/<path>`; git C-quotes a path with tabs, quotes,
+# backslashes or (by default) non-ASCII characters: `"b/caf\303\251.ts"`.
+_QUOTED = r'"(?:[^"\\]|\\.)*"'
+_DIFF_HEADER = re.compile(rf'diff --git (?:{_QUOTED}|a/.*?) (?P<b>{_QUOTED}|b/.*)$')
+
+
+def _unquote(path: str) -> str:
+    """A path as git wrote it, with its C-quoting (if any) undone."""
+    if path.startswith('"') and path.endswith('"') and len(path) > 1:
+        return codecs.escape_decode(path[1:-1].encode("utf-8"))[0].decode("utf-8", "replace")
+    return path
+
+
+def diff_path(header: str) -> str:
+    """The changed file's path (its `b/` side) from a `diff --git` line, with
+    git's C-quoting undone. Unquoted, the old and new paths of a file that kept
+    its name are the same, so the line splits exactly in the middle, even when
+    the name holds " b/"; a rename is read from its `rename to` line
+    (`chunk_path`)."""
+    rest = header[len("diff --git ") :] if header.startswith("diff --git ") else header
+    half = (len(rest) - 1) // 2
+    if len(rest) % 2 == 1 and rest[half] == " ":
+        a, b = rest[:half], rest[half + 1 :]
+        if a.startswith("a/") and b.startswith("b/") and a[2:] == b[2:]:
+            return b[2:]
+    match = _DIFF_HEADER.match(header)
+    if not match:
+        return header
+    return _unquote(match["b"])[2:]
+
+
+def chunk_path(chunk: str) -> str:
+    """The path one file's part of the diff changes: the `rename to` or `copy
+    to` target when git gives one (unambiguous, unlike the header), else the
+    header's `b/` side."""
+    lines = chunk.split("\n")
+    for line in lines[1:]:
+        if line.startswith(("--- ", "+++ ", "@@", "Binary files ")):
+            break
+        for prefix in ("rename to ", "copy to "):
+            if line.startswith(prefix):
+                return _unquote(line[len(prefix) :])
+    return diff_path(lines[0])
+
+
+def order_diff(diff: str) -> str:
+    """The diff with source files first, then tests, then lockfiles, each group
+    in `git diff`'s own order, so a cut (`truncate_diff`) drops the least useful
+    parts. Text before the first file is kept first."""
+    chunks = re.split(r"(?m)^(?=diff --git )", diff)
+    head, files = (chunks[0], chunks[1:]) if not chunks[0].startswith("diff --git ") else ("", chunks)
+
+    return head + "".join(sorted(files, key=lambda chunk: _file_rank(chunk_path(chunk))))
 
 
 def truncate_diff(diff: str, limit: int = MAX_DIFF_CHARS) -> str:
@@ -186,7 +262,8 @@ def build_messages(
         f"Base commit: {base}\nHead commit: {head}",
         "### PR description\n" + (body.strip() or "(empty)"),
         *issues,
-        "### Diff (`git diff base...head`)\n```diff\n" + truncate_diff(diff) + "\n```",
+        "### Diff (`git diff base...head`; source files first, then tests, then lockfiles)\n"
+        "```diff\n" + truncate_diff(order_diff(diff)) + "\n```",
     ]
     return [{"role": "system", "content": rules}, {"role": "user", "content": "\n\n".join(parts)}]
 
