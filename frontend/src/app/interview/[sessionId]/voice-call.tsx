@@ -50,6 +50,12 @@ const CLOSING_TIMEOUT_MS = 15_000;
 const CONNECT_TIMEOUT_MS = 45_000;
 /** How long to keep the line open after the end for what was said to be transcribed. */
 const DRAIN_MS = 5_000;
+/**
+ * After End, how long to keep listening for speech the server heard just
+ * before it but hasn't reported yet (its speech-start event still on its way).
+ * Tests that don't exercise it set it to 0.
+ */
+export const endTiming = { graceMs: 1000 };
 /** How long the final save may take before the line is closed anyway (it's retried after). */
 const FINAL_SAVE_MS = 5_000;
 /** How long one save request may take before it is abandoned (and its batch sent again, under the same id). */
@@ -290,13 +296,17 @@ export function VoiceCallScreen({
    * Saves everything; while some of it can't be saved, shows "Try again" and
    * waits for it (scoring reads the saved transcript, so it can't go first).
    */
-  const saveOrWait = async () => {
+  const saveOrWait = async (): Promise<boolean> => {
     while (!(await flush())) {
+      // Gone: no one can press "Try again". Carried on if the screen is shown again.
+      if (disposed.current) return false;
       setUnsaved(true);
       await new Promise<void>((resolve) => (retrySave.current = resolve));
       retrySave.current = null;
+      if (disposed.current) return false;
       setUnsaved(false);
     }
+    return true;
   };
 
   /** Saves everything said so far (one retry). Resolves `false` if some of it couldn't be saved. */
@@ -307,6 +317,10 @@ export function VoiceCallScreen({
     if (unsent.current || log.hasUnsaved(questions)) await save(undefined, true);
     return !unsent.current && !log.hasUnsaved(questions);
   };
+
+  // The screen went away while a failed final save waited for "Try again":
+  // the rest of the ending (`complete`) carries on if it is shown again.
+  const unfinished = useRef(false);
 
   /**
    * Ends the interview and hands the answers on for scoring. Stops listening
@@ -324,6 +338,13 @@ export function VoiceCallScreen({
     if (voiceSession && connected.current && drain) {
       voiceSession.mute(true);
       voiceSession.endTurn();
+      // Speech the server heard just before End may not be reported yet (no
+      // turn is in the log to wait for): keep listening a moment, then end any
+      // turn that began meanwhile so it is transcribed too.
+      if (endTiming.graceMs > 0) {
+        await delay(endTiming.graceMs);
+        voiceSession.endTurn();
+      }
       await log.settled(undefined, DRAIN_MS);
       log.keepInterim();
       await Promise.race([flush(), delay(FINAL_SAVE_MS)]);
@@ -332,9 +353,17 @@ export function VoiceCallScreen({
     // No transcript comes after this: keep what was heard of the turns still
     // being transcribed, under the questions they answered.
     log.keepInterim();
+    await complete();
+  };
+
+  /** The end of the ending: everything placed and saved, then the result handed on. */
+  const complete = async () => {
     // Turns no signal could place wait for the candidate to say where they go.
     await log.placed();
-    await saveOrWait();
+    if (!(await saveOrWait())) {
+      unfinished.current = true;
+      return;
+    }
     const answers: Record<string, string> = {};
     questions.forEach((q, i) => {
       const text = log.candidateText(i);
@@ -462,6 +491,7 @@ export function VoiceCallScreen({
       onsets.current,
       clock.span(audioStartMs),
       visits.map((v) => v.at),
+      { calibrated: clock.calibrated },
     );
     if (placed.onset !== undefined) {
       // Each onset places one turn: a later turn can't take one already used.
@@ -549,11 +579,13 @@ export function VoiceCallScreen({
   const eventsRef = useRef<Partial<VoiceEvents>>({});
   const fallbackRef = useRef(fallback);
   const finishRef = useRef(finish);
+  const completeRef = useRef(complete);
   const onFinishRef = useRef(onFinish);
   useEffect(() => {
     handlersRef.current = handlers;
     fallbackRef.current = fallback;
     finishRef.current = finish;
+    completeRef.current = complete;
     onFinishRef.current = onFinish;
     eventsRef.current = {
       history(items) {
@@ -653,14 +685,21 @@ export function VoiceCallScreen({
       const held = heldResult.current;
       heldResult.current = null;
       if (held) onFinishRef.current(held);
+      // A save that failed while hidden: back to "Try again".
+      if (unfinished.current) {
+        unfinished.current = false;
+        void completeRef.current();
+      }
       return () => {
         disposed.current = true;
+        retrySave.current?.();
       };
     }
     if (closing.current) {
       void finishRef.current({ drain: false });
       return () => {
         disposed.current = true;
+        retrySave.current?.();
       };
     }
     if (!startedAt.current) startedAt.current = Date.now();
@@ -726,6 +765,8 @@ export function VoiceCallScreen({
     return () => {
       cancelled = true;
       disposed.current = true;
+      // A "Try again" wait would otherwise never end.
+      retrySave.current?.();
       connected.current = false;
       // The goodbye's fallback timer must not end the interview from a page that's gone.
       if (closing.current) clearTimeout(closing.current.timer);

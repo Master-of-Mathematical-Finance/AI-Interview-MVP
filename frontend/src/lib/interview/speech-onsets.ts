@@ -165,7 +165,7 @@ export interface Placement {
   onset?: number;
   /** The onset was the only one in the span: a clean measurement of the audio clock. */
   unique: boolean;
-  /** No onset in the span, and the span crosses a move: the turn could belong to any of `visits`. */
+  /** Nothing settles the turn's start, and its span crosses a move: it could belong to any of `visits`. */
   ambiguous: boolean;
   /** Every visit the turn could belong to, in order: just `visit`, unless it is ambiguous. */
   visits: number[];
@@ -179,21 +179,31 @@ export interface Placement {
  * most of its span, the likeliest place for its start; a span that crosses a
  * move is then ambiguous: nothing heard settles which visit it began in, so
  * the caller asks the candidate (`visits` lists the ones it could be).
+ *
+ * Before the clock is calibrated a span is wide, so an onset in it may not be
+ * the turn's own (the meter can miss the turn's start and catch a cough just
+ * after a move): then a span that crosses a move is ambiguous whatever onsets
+ * it holds. Calibrated, the span is tight and its onset decides.
  */
-export function placeTurn(onsets: readonly number[], span: Span, starts: readonly number[]): Placement {
+export function placeTurn(
+  onsets: readonly number[],
+  span: Span,
+  starts: readonly number[],
+  { calibrated = true }: { calibrated?: boolean } = {},
+): Placement {
   const visitAt = (t: number) => {
     let k = 0;
     while (k + 1 < starts.length && starts[k + 1] <= t) k++;
     return k;
   };
+  const first = visitAt(span.from);
+  const last = visitAt(span.to);
   const inside = onsets.filter((o) => o >= span.from && o <= span.to).sort((a, b) => a - b);
-  if (inside.length) {
+  if (inside.length && (calibrated || first === last)) {
     const visit = visitAt(inside[0]);
     return { visit, onset: inside[0], unique: inside.length === 1, ambiguous: false, visits: [visit] };
   }
   // How much of the span each visit holds; ties go to the earlier visit.
-  const first = visitAt(span.from);
-  const last = visitAt(span.to);
   let visit = first;
   let most = -1;
   for (let k = first; k <= last; k++) {

@@ -68,6 +68,14 @@ describe("placeTurn", () => {
     expect(placed).toEqual({ visit: 0, onset: 4950, unique: true, ambiguous: false, visits: [0] });
   });
 
+  it("before calibration, an onset doesn't decide a span that crosses a move", () => {
+    const cough = placeTurn([5140], { from: 4150, at: 5150, to: 5200 }, starts, { calibrated: false });
+    expect(cough).toEqual({ visit: 0, onset: undefined, unique: false, ambiguous: true, visits: [0, 1] });
+    // Inside one visit, it still places (and measures) the turn.
+    const clean = placeTurn([6000], { from: 5600, at: 6100, to: 6150 }, starts, { calibrated: false });
+    expect(clean).toEqual({ visit: 1, onset: 6000, unique: true, ambiguous: false, visits: [1] });
+  });
+
   it("with onsets on both sides of a move, the turn began at the first", () => {
     const placed = placeTurn([5020, 4980], { from: 4950, at: 5015, to: 5075 }, starts);
     expect(placed).toEqual({ visit: 0, onset: 4980, unique: false, ambiguous: false, visits: [0] });
