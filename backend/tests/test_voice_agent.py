@@ -917,11 +917,13 @@ def test_a_request_cancelled_before_anything_was_sent_frees_its_slot(
     assert len(repo.voice_calls) == (1 if slot_kept else 0)
 
 
+@pytest.mark.parametrize("cancels", [1, 2])
 def test_a_cancelled_request_releases_its_slot_before_its_database_session_is_closed(
-    repo: FakeRepository, monkeypatch: pytest.MonkeyPatch
+    repo: FakeRepository, monkeypatch: pytest.MonkeyPatch, cancels: int
 ) -> None:
     """The release runs on the request's repository: the request waits for it
-    before its dependencies (the database session) are torn down."""
+    before its dependencies (the database session) are torn down, even if it
+    is cancelled again meanwhile."""
     stalling = StallingTransport("connection.connect_tcp.started")
     client = make_client(repo, stalling)
     session_id = start(client)
@@ -955,17 +957,22 @@ def test_a_cancelled_request_releases_its_slot_before_its_database_session_is_cl
             )
             await asyncio.wait_for(stalling.reached.wait(), 5)
             request.cancel()
+            if cancels == 2:
+                await asyncio.sleep(0.01)  # the release is under way
+                request.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await request
-        await asyncio.sleep(0.1)  # anything left running finishes
+            # Over by the time the request is: nothing is left to finish later.
+            assert events == ["released", "session closed"]
 
     asyncio.run(cancelled_request())
     assert events == ["released", "session closed"]
     assert repo.voice_calls == {}
 
 
+@pytest.mark.parametrize("cancels", [1, 2])
 def test_a_request_cancelled_while_its_reservation_commits_gives_the_slot_back(
-    repo: FakeRepository, monkeypatch: pytest.MonkeyPatch
+    repo: FakeRepository, monkeypatch: pytest.MonkeyPatch, cancels: int
 ) -> None:
     """The reservation is in the database, but the request is cancelled before
     the commit's acknowledgement returns to it: no call was started, so the
@@ -975,6 +982,7 @@ def test_a_request_cancelled_while_its_reservation_commits_gives_the_slot_back(
     session_id = start(client)
     reserve = repo.reserve_voice_call
     committed = asyncio.Event()
+    events: list[str] = []
 
     async def acknowledged_late(**kwargs):
         reservation = await reserve(**kwargs)  # committed
@@ -983,6 +991,22 @@ def test_a_request_cancelled_while_its_reservation_commits_gives_the_slot_back(
         return reservation
 
     monkeypatch.setattr(repo, "reserve_voice_call", acknowledged_late)
+    release = repo.release_voice_call
+
+    async def slow_release(**kwargs) -> None:
+        await asyncio.sleep(0.05)  # a database round trip
+        await release(**kwargs)
+        events.append("released")
+
+    monkeypatch.setattr(repo, "release_voice_call", slow_release)
+
+    async def request_scoped_repository():
+        try:
+            yield repo
+        finally:
+            events.append("session closed")
+
+    client.app.dependency_overrides[get_repository] = request_scoped_repository
 
     async def cancelled_request() -> None:
         transport = httpx.ASGITransport(app=client.app)
@@ -996,12 +1020,79 @@ def test_a_request_cancelled_while_its_reservation_commits_gives_the_slot_back(
             )
             await asyncio.wait_for(committed.wait(), 5)
             request.cancel()
+            if cancels == 2:
+                await asyncio.sleep(0.07)  # the release is under way
+                request.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await request
+            assert events == ["released", "session closed"]
 
     asyncio.run(cancelled_request())
     assert sent == []
     assert repo.voice_calls == {}
+
+
+def test_a_browser_that_leaves_mid_upload_reserves_nothing_and_calls_no_one(
+    repo: FakeRepository,
+) -> None:
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
+    session_id = start(client)
+    path = f"/api/v1/sessions/{session_id}/voice-call"
+    messages: list[dict] = []
+    incoming = [
+        {"type": "http.request", "body": OFFER.encode()[:100], "more_body": True},
+        {"type": "http.disconnect"},
+    ]
+
+    async def receive() -> dict:
+        if incoming:
+            return incoming.pop(0)
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    async def send(message: dict) -> None:
+        messages.append(message)
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode(),
+        "query_string": b"",
+        "root_path": "",
+        "headers": [
+            (b"host", b"test"),
+            (b"content-type", b"application/sdp"),
+            (b"content-length", str(len(OFFER.encode())).encode()),
+        ],
+        "client": ("127.0.0.1", 1234),
+        "server": ("test", 80),
+    }
+    asyncio.run(asyncio.wait_for(client.app(scope, receive, send), 5))
+    assert messages[0]["status"] == 499  # no server error
+    assert sent == []
+    assert repo.voice_calls == {}
+
+
+def test_a_malformed_redirect_is_a_refusal_that_frees_the_slot(repo: FakeRepository) -> None:
+    """A 3xx is classified before httpx reads its Location: a malformed one
+    can't make it look like a call that may have started."""
+    sent: list[httpx.Request] = []
+    client = make_client(
+        repo,
+        recording(
+            sent,
+            lambda request: httpx.Response(302, headers={"Location": "http://example.com:abc/"}),
+        ),
+    )
+    session_id = start(client)
+    assert call(client, session_id).status_code == 502
+    assert [r.url.path for r in sent] == ["/v1/realtime/calls"]  # nothing to hang up
+    assert repo.voice_calls == {}  # the next attempt may use the slot
 
 
 def test_a_proxy_that_refuses_the_tunnel_frees_the_slot(repo: FakeRepository) -> None:
@@ -1489,6 +1580,56 @@ def test_an_answer_gives_candidates_for_every_transport() -> None:
     )
     with pytest.raises(InvalidOfferError, match="ICE candidates"):
         check_answer(rtcp_only, BROWSER_OFFER)
+
+
+UDP_V4 = "842163049 1 udp 1677729535 203.0.113.7 46154 typ srflx raddr 0.0.0.0 rport 0"
+UDP_V6 = "1 1 udp 2122260223 2001:db8::1 54321 typ host"
+MDNS = "1 1 udp 2122260223 4b1f5c3e-2a7d-4c3f-9b1e-6f2e8d9a1c3b.local 54321 typ host"
+TCP_ACTIVE_V6 = "2 1 tcp 1518280447 2001:db8::1 9 typ host tcptype active"
+SERVER_TCP_ACTIVE = "1 1 tcp 1518280447 192.0.2.10 9 typ host tcptype active"
+SERVER_TCP_PASSIVE_V4 = "1 1 tcp 1518280447 192.0.2.10 3478 typ host tcptype passive"
+SERVER_TCP_PASSIVE_V6 = "1 1 tcp 1518280447 2001:db8::2 3478 typ host tcptype passive"
+
+
+@pytest.mark.parametrize(
+    ("offered", "answered", "status"),
+    [
+        ((), SERVER_TCP_ACTIVE, 502),  # it only connects out; nothing to connect to
+        ((UDP_V4,), SERVER_TCP_ACTIVE, 502),
+        ((UDP_V6,), SERVER_CANDIDATE, 502),  # IPv4 can't pair with IPv6
+        ((TCP_ACTIVE_V6,), SERVER_TCP_PASSIVE_V4, 502),
+        ((), SERVER_CANDIDATE, 201),  # before gathering: UDP is always usable
+        ((), SERVER_TCP_PASSIVE_V4, 201),
+        ((UDP_V4,), SERVER_CANDIDATE, 201),
+        ((MDNS,), SERVER_CANDIDATE, 201),  # a hostname may be either family
+        ((TCP_ACTIVE_V6,), SERVER_TCP_PASSIVE_V6, 201),
+    ],
+    ids=[
+        "active TCP only, no offered candidates",
+        "active TCP only, UDP offered",
+        "IPv4 only, IPv6 offered",
+        "passive TCP on IPv4, active TCP on IPv6 offered",
+        "UDP, no offered candidates",
+        "passive TCP, no offered candidates",
+        "UDP, UDP offered",
+        "IPv4 UDP, mDNS offered",
+        "passive TCP, active TCP offered",
+    ],
+)
+def test_an_answer_needs_a_candidate_the_browser_can_pair_with(
+    repo: FakeRepository, offered: tuple[str, ...], answered: str, status: int
+) -> None:
+    sent: list[httpx.Request] = []
+    offer = with_candidates(BROWSER_OFFER, *offered) if offered else BROWSER_OFFER
+    answer = BROWSER_ANSWER.replace(SERVER_CANDIDATE, answered)
+    client = make_client(repo, openai_answers(answer, sent))
+    assert call(client, start(client), offer).status_code == status
+    if status == 502:
+        assert [r.url.path for r in sent] == [
+            "/v1/realtime/calls",
+            "/v1/realtime/calls/rtc_13/hangup",
+        ]
+        assert len(repo.voice_calls) == 1  # a call was opened: its slot stays used
 
 
 def test_a_real_browser_offer_and_answer_pass() -> None:

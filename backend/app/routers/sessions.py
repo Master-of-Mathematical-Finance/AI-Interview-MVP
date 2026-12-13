@@ -7,6 +7,7 @@ from collections.abc import Coroutine
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request, Response, status
+from starlette.requests import ClientDisconnect
 
 from app.auth import CurrentUser, CurrentUserDep
 from app.repository import InterviewNotActiveError, Repository, RepositoryDep
@@ -170,11 +171,15 @@ async def read_capped(request: Request, limit: int) -> bytes:
         if len(digits) > len(cap) or (len(digits) == len(cap) and digits > cap):
             raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, detail="Offer too large")
     body = bytearray()
-    async for chunk in request.stream():
-        # Checked before copying: an oversized chunk is never added to the body.
-        if len(body) + len(chunk) > limit:
-            raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, detail="Offer too large")
-        body += chunk
+    try:
+        async for chunk in request.stream():
+            # Checked before copying: an oversized chunk is never added to the body.
+            if len(body) + len(chunk) > limit:
+                raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, detail="Offer too large")
+            body += chunk
+    except ClientDisconnect as exc:
+        # The browser left mid-upload: nothing to answer (499, "client closed request").
+        raise HTTPException(499, detail="Client closed request") from exc
     return bytes(body)
 
 
@@ -208,12 +213,6 @@ def _keep(task: asyncio.Future) -> asyncio.Future:
     return task
 
 
-async def _regardless(work: Coroutine[Any, Any, None]) -> None:
-    """Runs `work` in its own task, shielded from this task's cancellation."""
-    with contextlib.suppress(Exception):
-        await asyncio.shield(_keep(asyncio.ensure_future(work)))
-
-
 async def _to_the_end(work: Coroutine[Any, Any, None]) -> None:
     """Runs `work` in its own task to its end, even if this task is cancelled
     meanwhile: then the cancellation goes on once it is done. The caller's
@@ -231,6 +230,19 @@ async def _to_the_end(work: Coroutine[Any, Any, None]) -> None:
     if interrupted:
         raise asyncio.CancelledError
     task.result()
+
+
+async def _wait_out(future: asyncio.Future) -> None:
+    """Waits until `future` is done, even if this task is cancelled meanwhile
+    (any number of times): then the cancellation goes on once it is."""
+    interrupted = False
+    while not future.done():
+        try:
+            await asyncio.wait({future})
+        except asyncio.CancelledError:
+            interrupted = True
+    if interrupted:
+        raise asyncio.CancelledError
 
 
 async def _give_back(reserving: asyncio.Future, repo: Repository) -> None:
@@ -278,7 +290,10 @@ async def _open_voice_call(
     except asyncio.CancelledError:
         if not sending:
             # Nothing reached OpenAI, so no call started: the slot is free again.
-            await _regardless(repo.release_voice_call(call_id=reservation_id))
+            # To the end, even if cancelled again: the request's database
+            # session is torn down only once this task is done.
+            with contextlib.suppress(Exception):
+                await _to_the_end(repo.release_voice_call(call_id=reservation_id))
         raise
     except VoiceAgentError as exc:
         # Give the slot back only when no call can have started: to the end,
@@ -359,7 +374,8 @@ async def start_voice_call(
     try:
         reservation = await asyncio.shield(reserving)
     except asyncio.CancelledError:
-        await _regardless(_give_back(reserving, repo))
+        with contextlib.suppress(Exception):
+            await _to_the_end(_give_back(reserving, repo))
         raise
     except InterviewNotActiveError as exc:
         # It finished after voice_material() looked.
@@ -387,12 +403,12 @@ async def start_voice_call(
         await _abandon(opening, agent)
         # Its clean-up (a hangup, a released slot) uses this request's database
         # session: it ends before the request's dependencies are torn down.
-        await asyncio.wait({opening})
+        await _wait_out(opening)
         raise
     if gone.done():
         # The browser left: the same clean-up, then a 499 nobody reads ("client closed request").
         await _abandon(opening, agent)
-        await asyncio.wait({opening})
+        await _wait_out(opening)
         return Response(status_code=499)
     gone.cancel()
     started = opening.result()

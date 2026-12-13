@@ -89,6 +89,14 @@ class VoiceAgentUnavailableError(Exception):
     """OpenAI is not configured on this server."""
 
 
+class _Redirected(Exception):
+    """OpenAI answered the POST with a redirect (`status`)."""
+
+    def __init__(self, status: int):
+        super().__init__(f"OpenAI returned {status}")
+        self.status = status
+
+
 class VoiceAgentError(Exception):
     """Starting the Realtime call failed."""
 
@@ -411,7 +419,10 @@ class MediaSection:
     setup: str | None
     # Each audio payload type's codec, as `name/rate/channels` in lower case.
     codecs: tuple[tuple[str, str], ...] = ()
-    candidates: int = 0  # the section's ICE candidates for RTP (component 1)
+    # The section's ICE candidates for RTP (component 1), as (kind, family):
+    # kind udp, tcp-active, tcp-passive or tcp-so (RFC 6544), family 4, 6 or
+    # None (a hostname, such as a browser's mDNS name).
+    candidates: tuple[tuple[str, str | None], ...] = ()
     bundle_only: bool = False  # port 0, on its BUNDLE group's transport
     rtcp_mux: bool = False  # RTP and RTCP on one port (a=rtcp-mux)
     # The RTP header extensions mapped for it (URI, direction), at its own level
@@ -551,6 +562,46 @@ def _valid_candidate(value: str) -> bool:
         and ("raddr" not in extensions or _valid_address(extensions["raddr"]))
         and ("rport" not in extensions or _valid_port(extensions["rport"], zero=True))
         and ("raddr" in extensions) == ("rport" in extensions)
+    )
+
+
+def _candidate_kind(value: str) -> tuple[str, str | None]:
+    """A valid candidate's kind (`udp`, or `tcp-` and its TCP type) and its
+    address family (4, 6, or None for a hostname)."""
+    fields = value.split()
+    transport = fields[2].lower()
+    if transport == "tcp":
+        extensions = dict(zip(fields[8::2], fields[9::2], strict=False))
+        transport = f"tcp-{extensions.get('tcptype', '').lower()}"
+    try:
+        family: str | None = str(ipaddress.ip_address(fields[4]).version)
+    except ValueError:
+        family = None
+    return transport, family
+
+
+# Which kinds of candidate can form a pair (RFC 6544 §6.2): UDP with UDP, an
+# active TCP candidate (it only connects out) with a passive one, and
+# simultaneous-open with simultaneous-open.
+_PAIRS = {
+    "udp": {"udp"},
+    "tcp-active": {"tcp-passive"},
+    "tcp-passive": {"tcp-active"},
+    "tcp-so": {"tcp-so"},
+}
+# With no candidates in the offer (sent before ICE gathering), the browser's
+# own are unknown: an answer's candidate must be one a browser can always use,
+# UDP, or passive TCP that the browser's active TCP connects to.
+_ALWAYS_USABLE = {"udp", "tcp-passive"}
+
+
+def _pairs_with(answered: tuple[str, str | None], offered: list[tuple[str, str | None]]) -> bool:
+    kind, family = answered
+    if not offered:
+        return kind in _ALWAYS_USABLE
+    return any(
+        theirs in _PAIRS[kind] and (family is None or other is None or family == other)
+        for theirs, other in offered
     )
 
 
@@ -765,7 +816,9 @@ def _check_section(session: list[str], section: list[str]) -> MediaSection:
     # Every section has a MID, bundled or not (JSEP, RFC 9429 §5.2.1).
     mid = _attribute("mid", section, valid=lambda v: _TOKEN.fullmatch(v) is not None)
     _require(mid is not None, "A media section has no a=mid")
-    candidates = sum(1 for c in _attributes("candidate", section) if c.split()[1] == "1")
+    candidates = tuple(
+        _candidate_kind(c) for c in _attributes("candidate", section) if c.split()[1] == "1"
+    )
     rtcp_mux = "a=rtcp-mux" in section
     return MediaSection(
         kind,
@@ -927,9 +980,12 @@ def check_answer(answer: str, offer: str) -> None:
     # its candidates are the ones the browser uses for the whole group.
     tags = [s for s in answered if answered_bundle and s.mid == answered_bundle[0]]
     transports = tags + [s for s in answered if s not in bundled]
+    # Each needs a candidate the browser can pair with one of its own (any the
+    # offer gave, for any of its transports: the browser gathers the same ones).
+    offered_candidates = [c for s in offered for c in s.candidates]
     _require(
-        all(s.candidates > 0 for s in transports),
-        "The answer gives no ICE candidates for a transport",
+        all(any(_pairs_with(c, offered_candidates) for c in s.candidates) for s in transports),
+        "The answer gives no ICE candidates the browser can use for a transport",
     )
     for mine, theirs in zip(offered, answered, strict=True):
         compatible = {"actpass": ("active", "passive"), "active": ("passive",)}
@@ -1063,6 +1119,12 @@ class VoiceAgentClient:
                 sending = True
                 on_sending()
 
+        async def refuse_redirects(response: httpx.Response) -> None:
+            # A redirect is a refusal (no call). Raised before httpx reads its
+            # Location, which can fail on a malformed one as if the call broke.
+            if 300 <= response.status_code < 400:
+                raise _Redirected(response.status_code)
+
         async def trace(event: str, info: dict) -> None:
             nonlocal traced
             traced = True
@@ -1078,6 +1140,7 @@ class VoiceAgentClient:
 
         try:
             async with self._client() as client:
+                client.event_hooks["response"] = [refuse_redirects]
                 try:
                     async with client.stream(
                         "POST",
@@ -1110,6 +1173,9 @@ class VoiceAgentClient:
                             if encoding in ("", "identity")
                             else None
                         )
+                except _Redirected as exc:
+                    logger.warning("OpenAI realtime call failed with status %s", exc.status)
+                    raise VoiceAgentError(str(exc)) from exc
                 except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
                     # Never reached OpenAI: no call.
                     raise VoiceAgentError("Could not reach OpenAI") from exc
