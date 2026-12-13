@@ -1180,6 +1180,90 @@ def test_an_answer_sent_whole_is_not_hung_up(repo: FakeRepository) -> None:
     assert [r.url.path for r in sent] == ["/v1/realtime/calls"]
 
 
+class SlowToClose(httpx.AsyncByteStream):
+    """A refusal's body whose connection takes forever to close."""
+
+    def __init__(self, closing: asyncio.Event):
+        self.closing = closing
+
+    async def __aiter__(self):
+        yield b'{"error": "refused"}'
+
+    async def aclose(self) -> None:
+        self.closing.set()
+        await asyncio.Event().wait()
+
+
+@pytest.mark.parametrize("status_code", [403, 302])
+def test_a_request_cancelled_while_a_refusal_closes_frees_its_slot(
+    repo: FakeRepository, status_code: int
+) -> None:
+    """OpenAI's headers refused the call; the browser leaves (the request is
+    cancelled) while the response closes: no call started, so the slot is free."""
+    sent: list[httpx.Request] = []
+    closing = asyncio.Event()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        headers = {"Location": "https://example.com/"} if status_code == 302 else {}
+        return httpx.Response(status_code, headers=headers, stream=SlowToClose(closing))
+
+    client = make_client(repo, handler, realtime_calls_per_session_hour=1)
+    session_id = start(client)
+
+    async def cancelled_request() -> None:
+        transport = httpx.ASGITransport(app=client.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
+            request = asyncio.create_task(
+                http.post(
+                    f"/api/v1/sessions/{session_id}/voice-call",
+                    content=OFFER.encode(),
+                    headers={"Content-Type": "application/sdp"},
+                )
+            )
+            await asyncio.wait_for(closing.wait(), 5)
+            request.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await request
+
+    asyncio.run(cancelled_request())
+    assert [r.url.path for r in sent] == ["/v1/realtime/calls"]
+    assert repo.voice_calls == {}  # the next attempt may use the slot
+
+
+def test_a_failed_opening_stops_watching_for_the_browser_to_leave(repo: FakeRepository) -> None:
+    """OpenAI fails (502 to the browser) while the server would still be
+    listening for a disconnect: the watcher is stopped before the request ends."""
+    client = make_client(repo, lambda request: httpx.Response(500))
+    session_id = start(client)
+    path = f"/api/v1/sessions/{session_id}/voice-call"
+    messages: list[dict] = []
+    left_running: list[asyncio.Task] = []
+
+    async def scenario() -> None:
+        incoming = [{"type": "http.request", "body": OFFER.encode(), "more_body": False}]
+
+        async def receive() -> dict:
+            if incoming:
+                return incoming.pop(0)
+            await asyncio.Event().wait()  # the browser stays: no disconnect
+            raise AssertionError("unreachable")
+
+        async def send(message: dict) -> None:
+            messages.append(message)
+
+        await asyncio.wait_for(raw_call(client.app, path, OFFER, receive, send), 5)
+        left_running.extend(
+            task
+            for task in asyncio.all_tasks()
+            if not task.done() and "_until_disconnected" in repr(task.get_coro())
+        )
+
+    asyncio.run(scenario())
+    assert messages[0]["status"] == 502
+    assert left_running == []
+
+
 def test_a_malformed_redirect_is_a_refusal_that_frees_the_slot(repo: FakeRepository) -> None:
     """A 3xx is classified before httpx reads its Location: a malformed one
     can't make it look like a call that may have started."""
@@ -1795,6 +1879,77 @@ def test_a_usable_answer_for_a_call_openai_didnt_name_is_502_and_keeps_the_slot(
     assert call(client, session_id, BROWSER_OFFER).status_code == 502
     assert [r.url.path for r in sent] == ["/v1/realtime/calls"]  # nothing to name
     assert call(client, session_id, BROWSER_OFFER).status_code == 429
+
+
+def on_audio_section(sdp: str, line: str) -> str:
+    """The description with `line` added to its audio section."""
+    marker = "a=ice-options:trickle\r\n"
+    return sdp.replace(marker, f"{marker}{line}\r\n", 1)
+
+
+def on_data_section_line(sdp: str, line: str) -> str:
+    """The description with `line` added to its data section."""
+    head, data = sdp.split("m=application", 1)
+    marker = "a=ice-options:trickle\r\n"
+    return head + "m=application" + data.replace(marker, f"{marker}{line}\r\n", 1)
+
+
+MISPLACED = {
+    "malformed rtpmap at session level": lambda d: with_session_lines(d, "a=rtpmap:x bogus"),
+    "rtpmap at session level": lambda d: with_session_lines(d, "a=rtpmap:111 opus/48000/2"),
+    "fmtp at session level": lambda d: with_session_lines(d, "a=fmtp:111 minptime=10"),
+    "sctp-port at session level": lambda d: with_session_lines(d, "a=sctp-port:5000"),
+    "mid at session level": lambda d: with_session_lines(d, "a=mid:0"),
+    "rtcp-fb at session level": lambda d: with_session_lines(d, "a=rtcp-fb:* nack"),
+    "rtpmap in the data channel": lambda d: on_data_section_line(d, "a=rtpmap:x bogus"),
+    "rtcp-fb in the data channel": lambda d: on_data_section_line(d, "a=rtcp-fb:* nack"),
+    "sctp-port in the audio": lambda d: on_audio_section(d, "a=sctp-port:5000"),
+    "bare rtpmap at session level": lambda d: with_session_lines(d, "a=rtpmap"),
+}
+
+
+@pytest.mark.parametrize("place", MISPLACED.values(), ids=MISPLACED.keys())
+def test_an_offer_with_an_attribute_out_of_its_place_is_400_before_reserving_or_calling_openai(
+    repo: FakeRepository, place
+) -> None:
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
+    assert call(client, start(client), place(BROWSER_OFFER)).status_code == 400
+    assert sent == []
+    assert repo.voice_calls == {}
+
+
+@pytest.mark.parametrize("place", MISPLACED.values(), ids=MISPLACED.keys())
+def test_an_answer_with_an_attribute_out_of_its_place_is_502_and_hung_up(
+    repo: FakeRepository, place
+) -> None:
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(place(BROWSER_ANSWER), sent))
+    assert call(client, start(client), BROWSER_OFFER).status_code == 502
+    assert [r.url.path for r in sent] == [
+        "/v1/realtime/calls",
+        "/v1/realtime/calls/rtc_13/hangup",
+    ]
+    assert len(repo.voice_calls) == 1
+
+
+def test_an_answer_that_gives_an_offered_header_extension_another_id_is_502_and_hung_up(
+    repo: FakeRepository,
+) -> None:
+    """The id names the extension in every RTP packet: the same URI under
+    another id is another mapping than the browser offered."""
+    remapped = BROWSER_ANSWER.replace(
+        "a=extmap:1 urn:ietf:params:rtp-hdrext:ssrc-audio-level",
+        "a=extmap:14 urn:ietf:params:rtp-hdrext:ssrc-audio-level",
+    )
+    assert remapped != BROWSER_ANSWER
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(remapped, sent))
+    assert call(client, start(client), BROWSER_OFFER).status_code == 502
+    assert [r.url.path for r in sent] == [
+        "/v1/realtime/calls",
+        "/v1/realtime/calls/rtc_13/hangup",
+    ]
 
 
 def test_a_real_browser_offer_and_answer_pass() -> None:

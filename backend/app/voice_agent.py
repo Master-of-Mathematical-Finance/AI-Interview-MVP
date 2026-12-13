@@ -358,12 +358,18 @@ _VALUED = {
     "rtpmap",
     "fmtp",
 }
+# Attributes allowed only in a media section (RFC 8866 §6, RFC 5888, RFC 8841),
+# and those allowed only in one kind of section.
+_MEDIA_ONLY = ("rtpmap", "fmtp", "sctp-port", "mid", "rtcp-fb")
+_SECTION_ONLY = {"rtpmap": "audio", "rtcp-fb": "audio", "sctp-port": "application"}
 # Attributes a voice call over DTLS-SRTP never carries: SDES keys, the old
 # SCTP mapping, and video simulcast.
 _REFUSED = {"crypto", "sctpmap", "rid", "simulcast"}
 
 
-def _check_attributes(scope: list[str], formats: tuple[str, ...] = ()) -> dict[int, str]:
+def _check_attributes(
+    scope: list[str], formats: tuple[str, ...] = ()
+) -> dict[int, tuple[str, str]]:
     """Checks every attribute in one scope against its grammar and returns the
     scope's RTP header extensions (id: URI and direction)."""
     extensions: dict[int, tuple[str, str]] = {}
@@ -425,9 +431,9 @@ class MediaSection:
     candidates: tuple[tuple[str, str | None], ...] = ()
     bundle_only: bool = False  # port 0, on its BUNDLE group's transport
     rtcp_mux: bool = False  # RTP and RTCP on one port (a=rtcp-mux)
-    # The RTP header extensions mapped for it (URI, direction), at its own level
-    # or the session's.
-    extensions: frozenset[tuple[str, str]] = frozenset()
+    # The RTP header extensions mapped for it (id, URI, direction), at its own
+    # level or the session's.
+    extensions: frozenset[tuple[int, str, str]] = frozenset()
 
 
 def _sdp_lines(sdp: str) -> list[str]:
@@ -470,6 +476,11 @@ def _attribute(
         _require(all(valid(value) for value in values), f"Bad a={name}")
         found += values
     return found[0] if found else None
+
+
+def _named(name: str, scope: list[str]) -> bool:
+    """Whether the scope has the attribute at all, with a value or without."""
+    return any(line == f"a={name}" or line.startswith(f"a={name}:") for line in scope)
 
 
 def _attributes(name: str, scope: list[str]) -> list[str]:
@@ -758,6 +769,16 @@ def _check_section(session: list[str], section: list[str]) -> MediaSection:
             _matches(_PORT, sctp_port) and 0 < int(sctp_port or 0) <= 65535,
             "The data channel has no SCTP port",
         )
+    # Attributes that only mean something in a media section, and only in one
+    # kind of section, are refused anywhere else rather than passed on
+    # unchecked: codec mappings and format parameters are RTP's (an audio
+    # section's; a data channel's format parameters name its one format), and
+    # the SCTP port is the data channel's. Their values are checked where they
+    # are allowed (`_codecs`, the a=fmtp check below, the SCTP port above).
+    for name in _MEDIA_ONLY:
+        _require(not _named(name, session), f"a={name} is only allowed in a media section")
+    for name, only in _SECTION_ONLY.items():
+        _require(kind == only or not _named(name, section), f"a={name} isn't allowed in {kind}")
     # Header extensions are declared at one level only (RFC 8285 §5): Chromium
     # refuses a description that maps them at both.
     _require(
@@ -830,7 +851,7 @@ def _check_section(session: list[str], section: list[str]) -> MediaSection:
         candidates,
         bundle_only,
         rtcp_mux,
-        frozenset({**session_extensions, **extensions}.values()),
+        frozenset((i, uri, way) for i, (uri, way) in {**session_extensions, **extensions}.items()),
     )
 
 
@@ -1014,15 +1035,17 @@ def check_answer(answer: str, offer: str) -> None:
                 all(offered_codecs[kind] == codec for kind, codec in theirs.codecs),
                 "The answer gave an offered payload type another codec",
             )
-        # An answer can only use header extensions offered for the section, in a
+        # An answer can only use header extensions offered for the section, under
+        # the id the offer gave each (the id names it in every RTP packet), in a
         # direction that fits the offer's (RFC 8285 §6).
         _require(
             all(
                 any(
-                    uri == offered and direction in _EXTENSION_ANSWERS[offered_direction]
-                    for offered, offered_direction in mine.extensions
+                    (ext_id, uri) == (offered_id, offered)
+                    and direction in _EXTENSION_ANSWERS[offered_direction]
+                    for offered_id, offered, offered_direction in mine.extensions
                 )
-                for uri, direction in theirs.extensions
+                for ext_id, uri, direction in theirs.extensions
             ),
             "The answer uses an RTP header extension the browser didn't offer that way",
         )
@@ -1095,6 +1118,7 @@ class VoiceAgentClient:
         session: dict,
         user_id: Any,
         on_sending: Callable[[], None] = lambda: None,
+        on_refused: Callable[[], None] = lambda: None,
     ) -> StartedCall:
         """Opens a Realtime call for the browser's WebRTC offer with this session
         config (OpenAI's unified interface) and returns OpenAI's SDP answer, with
@@ -1109,6 +1133,10 @@ class VoiceAgentClient:
         when the HTTP transport starts sending it (anything past opening the
         connection, as httpcore traces it), or at the latest when a response
         arrives. Until then a cancelled call surely never started.
+
+        `on_refused` is called as soon as OpenAI's headers refuse the call
+        (3xx/4xx), before the response is closed: a request cancelled after that
+        (say, while the refusal closes) surely started no call either.
         """
         headers = {
             **self._auth(),
@@ -1134,6 +1162,7 @@ class VoiceAgentClient:
             # A redirect is a refusal (no call). Raised before httpx reads its
             # Location, which can fail on a malformed one as if the call broke.
             if 300 <= response.status_code < 400:
+                on_refused()
                 raise _Redirected(response.status_code)
 
         async def trace(event: str, info: dict) -> None:
@@ -1161,6 +1190,8 @@ class VoiceAgentClient:
                         extensions={"trace": trace},
                     ) as response:
                         sent()
+                        if _surely_refused(response.status_code):
+                            on_refused()
                         if not 200 <= response.status_code < 300:
                             logger.warning(
                                 "OpenAI realtime call failed with status %s", response.status_code

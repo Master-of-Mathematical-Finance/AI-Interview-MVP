@@ -261,6 +261,15 @@ async def _abandon(opening: asyncio.Future, agent: VoiceAgentClient) -> None:
         await agent.hang_up_regardless(opening.result().call_id)
 
 
+async def _stop(watcher: asyncio.Future) -> None:
+    """Cancels the disconnect watcher and waits until it has stopped (to the end,
+    even if this task is cancelled meanwhile: then the cancellation goes on)."""
+    watcher.cancel()
+    await _wait_out(watcher)  # raises only this task's own cancellation
+    if not watcher.cancelled():
+        watcher.exception()  # retrieved: a receive that failed needs no report
+
+
 async def _until_disconnected(request: Request) -> None:
     """Returns once the client has gone (its body is read: nothing else can come)."""
     while (await request.receive())["type"] != "http.disconnect":
@@ -317,16 +326,25 @@ async def _open_voice_call(
     it hangs up a call OpenAI had named, and the slot stays used unless nothing
     of the request had been sent."""
     sending = False
+    refused = False
 
     def may_have_sent() -> None:
         nonlocal sending
         sending = True
 
+    def was_refused() -> None:
+        nonlocal refused
+        refused = True
+
     try:
-        started = await agent.start_call(offer, config, user_id, on_sending=may_have_sent)
+        started = await agent.start_call(
+            offer, config, user_id, on_sending=may_have_sent, on_refused=was_refused
+        )
     except asyncio.CancelledError:
-        if not sending:
-            # Nothing reached OpenAI, so no call started: the slot is free again.
+        if not sending or refused:
+            # Nothing reached OpenAI, or OpenAI refused it (the request was
+            # cancelled while the refusal closed): no call started, so the slot
+            # is free again.
             # To the end, even if cancelled again: the request's database
             # session is torn down only once this task is done.
             with contextlib.suppress(Exception):
@@ -436,7 +454,8 @@ async def start_voice_call(
         await asyncio.wait({opening, gone}, return_when=asyncio.FIRST_COMPLETED)
     except BaseException:
         # The request itself was cancelled: nobody will get the call either.
-        gone.cancel()
+        with contextlib.suppress(BaseException):
+            await _stop(gone)
         await _abandon(opening, agent)
         # Its clean-up (a hangup, a released slot) uses this request's database
         # session: it ends before the request's dependencies are torn down.
@@ -447,9 +466,15 @@ async def start_voice_call(
         await _abandon(opening, agent)
         await _wait_out(opening)
         return Response(status_code=499)
+    try:
+        started = opening.result()
+    except BaseException:
+        # No call to hand over (an error response follows): stop watching.
+        await _stop(gone)
+        raise
     # The browser still has to receive the answer, after this returns: the
     # response keeps watching for it to leave until then.
-    return _HandOver(opening.result(), agent, gone)
+    return _HandOver(started, agent, gone)
 
 
 @router.post("/{session_id}/complete")
