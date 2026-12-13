@@ -169,6 +169,8 @@ def transcription_config(model: str) -> dict[str, Any]:
         config["keywords"] = FINANCE_TERMS
         config["languages"] = ["en"]
     else:
+        # Older transcribers take no keyword list: the vocabulary goes in the prompt.
+        config["prompt"] = f"{TRANSCRIPTION_PROMPT} Terms: {', '.join(FINANCE_TERMS)}."
         config["language"] = "en"
     return config
 
@@ -277,6 +279,92 @@ _FINGERPRINT = re.compile(r"(?P<hash>[A-Za-z0-9-]+) (?P<bytes>[0-9A-Fa-f]{2}(?::
 # The DTLS fingerprint's length must match its hash (RFC 8122).
 _HASH_BYTES = {"sha-1": 20, "sha-224": 28, "sha-256": 32, "sha-384": 48, "sha-512": 64}
 _SETUP_ROLES = ("actpass", "active", "passive")
+
+
+# The attributes a browser's SDP parser reads (Chromium's webrtc_sdp.cc) that
+# the checks below don't already cover, each with its grammar: a description
+# that breaks one is refused by the browser, so it is refused here first.
+# Attributes a browser doesn't read are ignored by it, and allowed here too.
+# Flags take no value.
+_FLAGS = {
+    "rtcp-mux",
+    "rtcp-rsize",
+    "extmap-allow-mixed",
+    "ice-lite",
+    "end-of-candidates",
+    "bundle-only",
+    *_DIRECTIONS,
+}
+_PRINTABLE = r"[!-~](?:[ -~]*[!-~])?"  # non-empty, no leading or trailing space
+_U32 = r"[0-9]{1,10}"
+_GRAMMAR = {
+    # a=extmap:<id>[/<direction>] <URI> [<attributes>] (RFC 8285)
+    "extmap": re.compile(
+        r"(?P<id>[0-9]{1,3})(?:/(?:sendrecv|sendonly|recvonly|inactive))?"
+        rf" (?P<uri>[A-Za-z][A-Za-z0-9+.-]*:[!-~]+)(?: {_PRINTABLE})?"
+    ),
+    # a=ssrc:<ssrc> <attribute>[:<value>] (RFC 5576)
+    "ssrc": re.compile(rf"(?P<ssrc>{_U32}) [A-Za-z0-9._-]+(?::[ -~]*)?"),
+    # a=ssrc-group:<semantics> <ssrc> ... (RFC 5576)
+    "ssrc-group": re.compile(rf"[A-Za-z0-9-]+(?: {_U32})+"),
+    # a=msid:<stream id> [<track id>] (RFC 8830)
+    "msid": re.compile(
+        r"[!#$%&'*+\-.0-9A-Z^_`a-z{|}~]{1,64}(?: [!#$%&'*+\-.0-9A-Z^_`a-z{|}~]{1,64})?"
+    ),
+    "msid-semantic": re.compile(rf" ?{_PRINTABLE}"),
+    # a=rtcp-fb:<payload type or *> <type> [<parameters>] (RFC 4585)
+    "rtcp-fb": re.compile(rf"(?P<format>[0-9]{{1,3}}|\*) [!-~]+(?: {_PRINTABLE})?"),
+    # a=rtcp:<port> [<nettype> <addrtype> <address>] (RFC 3605)
+    "rtcp": re.compile(r"(?P<port>[0-9]{1,5})(?: IN IP[46] [!-~]+)?"),
+    "rtcp-xr": re.compile(_PRINTABLE),
+    "ice-options": re.compile(r"[!-~]+(?: [!-~]+)*"),
+    "max-message-size": re.compile(_U32),
+    "ptime": re.compile(r"[1-9][0-9]{0,4}"),
+    "maxptime": re.compile(r"[1-9][0-9]{0,4}"),
+    "group": re.compile(r"[!-~]+(?: [!-~]+)*"),
+}
+# Attributes a voice call over DTLS-SRTP never carries: SDES keys, the old
+# SCTP mapping, and video simulcast.
+_REFUSED = {"crypto", "sctpmap", "rid", "simulcast"}
+
+
+def _check_attributes(scope: list[str], formats: tuple[str, ...] = ()) -> dict[int, str]:
+    """Checks every attribute in one scope against its grammar and returns the
+    scope's RTP header extensions (id: URI)."""
+    extensions: dict[int, str] = {}
+    for line in scope:
+        if not line.startswith("a="):
+            continue
+        name, colon, value = line[2:].partition(":")
+        _require(name not in _REFUSED, f"a={name} isn't allowed")
+        if name in _FLAGS:
+            _require(not colon, f"a={name} takes no value")
+            continue
+        grammar = _GRAMMAR.get(name)
+        if grammar is None:
+            continue
+        match = grammar.fullmatch(value) if colon else None
+        _require(match is not None, f"Bad a={name}")
+        assert match is not None
+        groups = match.groupdict()
+        if name == "extmap":
+            ext_id = int(groups["id"])
+            _require(1 <= ext_id <= 255, "Bad a=extmap id")
+            _require(
+                extensions.setdefault(ext_id, groups["uri"]) == groups["uri"],
+                "An a=extmap id is set twice",
+            )
+        if groups.get("ssrc") is not None:
+            _require(int(groups["ssrc"]) < 2**32, "Bad a=ssrc")
+        if name == "ssrc-group":
+            _require(all(int(ssrc) < 2**32 for ssrc in value.split()[1:]), "Bad a=ssrc-group")
+        if name == "max-message-size":
+            _require(int(value) < 2**32, "Bad a=max-message-size")
+        if groups.get("port") is not None:
+            _require(int(groups["port"]) <= 65535, "Bad a=rtcp")
+        if groups.get("format") not in (None, "*"):
+            _require(groups["format"] in formats, "a=rtcp-fb names a format not offered")
+    return extensions
 
 
 @dataclass(frozen=True)
@@ -529,6 +617,13 @@ def _check_section(session: list[str], section: list[str]) -> MediaSection:
             _matches(_PORT, sctp_port) and 0 < int(sctp_port or 0) <= 65535,
             "The data channel has no SCTP port",
         )
+    # Header extension ids set at the session level apply here too: one URI per id.
+    session_extensions = _check_attributes(session)
+    extensions = _check_attributes(section, formats)
+    _require(
+        all(session_extensions.get(i, uri) == uri for i, uri in extensions.items()),
+        "An a=extmap id is set twice",
+    )
     # Format parameters: for a format of this section, and never empty (Chromium
     # refuses a description with a bare a=fmtp line).
     _require("a=fmtp" not in section, "Bad a=fmtp")

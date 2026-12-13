@@ -2,6 +2,7 @@ import contextlib
 import email
 import hashlib
 import json
+import re
 import uuid
 from pathlib import Path
 
@@ -1090,14 +1091,101 @@ def test_a_well_formed_browser_offer_variant_is_accepted(repo: FakeRepository, o
     assert call(client, start(client), offer).status_code == 201
 
 
+# Attributes the browser parses, broken: Chromium refuses such a description,
+# so the server must too, whether it is an offer or OpenAI's answer.
+# Each is (pattern, replacement), applied once to the audio section.
+BROKEN_ATTRIBUTES = {
+    "extmap id zero": (r"a=extmap:1 ", "a=extmap:0 "),
+    "extmap id past 255": (r"a=extmap:1 ", "a=extmap:256 "),
+    "extmap without a URI": (r"a=extmap:1 \S+", "a=extmap:1"),
+    "extmap whose URI isn't a URI": (r"a=extmap:1 \S+", "a=extmap:1 ssrc-audio-level"),
+    "extmap with a bad direction": (r"a=extmap:1 ", "a=extmap:1/both "),
+    "extmap id given two URIs": (r"a=extmap:2 ", "a=extmap:1 "),
+    "extmap id that a session-level extmap gives another URI": (
+        r"a=extmap-allow-mixed\r\n",
+        "a=extmap-allow-mixed\r\na=extmap:1 urn:ietf:params:rtp-hdrext:toffset\r\n",
+    ),
+    "ssrc past 32 bits": (r"a=ssrc:[0-9]+ cname", "a=ssrc:4294967296 cname"),
+    "ssrc without an attribute": (r"a=ssrc:([0-9]+) cname:\S+", r"a=ssrc:\1"),
+    "msid with three ids": (r"a=msid:- ", "a=msid:- a "),
+    "msid with no id": (r"a=msid:- \S+", "a=msid:"),
+    "rtcp-fb for a format not offered": (r"a=rtcp-fb:111 ", "a=rtcp-fb:112 "),
+    "rtcp-fb without a type": (r"a=rtcp-fb:111 \S+", "a=rtcp-fb:111"),
+    "rtcp on port 70000": (r"a=rtcp:9 ", "a=rtcp:70000 "),
+    "rtcp with a bad address type": (r"a=rtcp:9 IN IP4", "a=rtcp:9 IN IPX"),
+    "rtcp-mux with a value": (r"a=rtcp-mux\r\n", "a=rtcp-mux:yes\r\n"),
+    "SDES keys": (
+        r"a=rtcp-mux\r\n",
+        "a=rtcp-mux\r\na=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:x\r\n",
+    ),
+    "ptime that isn't a number": (r"a=rtcp-mux\r\n", "a=rtcp-mux\r\na=ptime:x\r\n"),
+    "empty ice-options": (r"a=ice-options:trickle", "a=ice-options:"),
+    "max-message-size that isn't a number": (
+        r"a=max-message-size:[0-9]+",
+        "a=max-message-size:big",
+    ),
+}
+
+
+def broken(sdp: str, name: str) -> str:
+    pattern, replacement = BROKEN_ATTRIBUTES[name]
+    changed, count = re.subn(pattern, replacement, sdp, count=1)
+    assert count == 1, name
+    return changed
+
+
+@pytest.mark.parametrize("name", BROKEN_ATTRIBUTES)
+def test_an_offer_with_a_broken_browser_attribute_is_400_without_calling_openai(
+    repo: FakeRepository, name: str
+) -> None:
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
+    assert call(client, start(client), broken(BROWSER_OFFER, name)).status_code == 400
+    assert sent == []
+    assert repo.voice_calls == {}  # no reservation used
+
+
+@pytest.mark.parametrize("name", BROKEN_ATTRIBUTES)
+def test_an_answer_with_a_broken_browser_attribute_is_502_and_hung_up(
+    repo: FakeRepository, name: str
+) -> None:
+    sent: list[httpx.Request] = []
+    answer = broken(BROWSER_ANSWER, name)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/hangup"):
+            return httpx.Response(200)
+        return httpx.Response(201, text=answer, headers={"Location": "/v1/realtime/calls/rtc_9"})
+
+    client = make_client(repo, recording(sent, handler))
+    assert call(client, start(client), BROWSER_OFFER).status_code == 502
+    assert sent[-1].url.path.endswith("/realtime/calls/rtc_9/hangup")
+
+
+def test_attributes_a_browser_ignores_are_allowed() -> None:
+    check_offer(
+        BROWSER_OFFER.replace("a=rtcp-mux\r\n", "a=rtcp-mux\r\na=x-unknown:anything at all\r\n", 1)
+    )
+    # Wildcard feedback, a header extension with a direction, and SSRC groups are well formed.
+    check_offer(
+        BROWSER_OFFER.replace(
+            "a=rtcp-mux\r\n",
+            "a=rtcp-mux\r\na=rtcp-fb:* nack\r\n"
+            "a=extmap:9/sendonly urn:ietf:params:rtp-hdrext:toffset\r\n"
+            "a=ssrc-group:FID 1 2\r\na=ptime:20\r\n",
+            1,
+        )
+    )
+
+
 def test_a_browser_offer_with_one_speech_codec_is_accepted() -> None:
     only = "m=audio 9 UDP/TLS/RTP/SAVPF 111 63 9 0 8 13 110 126"
     without_red = BROWSER_OFFER.replace("a=fmtp:63 111/111\r\n", "")
     check_offer(without_red.replace(only, "m=audio 9 UDP/TLS/RTP/SAVPF 111"))  # Opus
     check_offer(  # PCMU on its static type
-        without_red.replace(only, "m=audio 9 UDP/TLS/RTP/SAVPF 0").replace(
-            "a=fmtp:111 minptime=10;useinbandfec=1\r\n", ""
-        )
+        without_red.replace(only, "m=audio 9 UDP/TLS/RTP/SAVPF 0")
+        .replace("a=fmtp:111 minptime=10;useinbandfec=1\r\n", "")
+        .replace("a=rtcp-fb:111 transport-cc\r\n", "")
     )
 
 
@@ -1378,6 +1466,10 @@ def test_older_transcribers_get_a_single_language() -> None:
     assert config["language"] == "en"
     assert "keywords" not in config and "languages" not in config
     assert "interview" in config["prompt"]
+    # Without a keyword list, the finance vocabulary is in the prompt.
+    for term in ("Black-Scholes", "put-call parity", "Itô's lemma", "Sharpe ratio"):
+        assert term in config["prompt"]
+    assert all(term in config["prompt"] for term in FINANCE_TERMS)
 
 
 # The interviewer's system prompt.
