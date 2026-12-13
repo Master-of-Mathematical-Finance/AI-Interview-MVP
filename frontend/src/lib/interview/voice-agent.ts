@@ -147,21 +147,13 @@ interface Line {
   key: string;
   seq: number;
   question: number;
+  /** The attempt (one visit to the question) the line belongs to. */
+  attempt: string;
   speaker: "interviewer" | "candidate";
   text: string;
   pending: boolean;
   /** What has been transcribed so far of a turn still pending. */
   interim: string;
-  /**
-   * A new attempt's marker that can't be saved yet: a turn from the earlier
-   * attempt may still be reported, and it must be saved before this marker.
-   */
-  held?: boolean;
-  /**
-   * Shown but never saved: a turn of a superseded attempt reported after the
-   * newer attempt was saved. Saved, it would read back as part of the newer one.
-   */
-  unsaved?: boolean;
 }
 
 function readItem(item: HistoryItem): { speaker: Line["speaker"]; text: string; pending: boolean } | null {
@@ -194,45 +186,51 @@ export class TranscriptLog {
   private lines = new Map<string, Line>();
   private seq = 0;
   private placed = 0;
+  // Each question's current attempt: a new one each time the question is put on screen.
+  private attempts = new Map<number, string>();
   private saved = new Set<string>();
   private failed = new Set<string>();
   private listeners = new Set<() => void>();
 
   /**
-   * Records the official question text when a question is put on screen, and
-   * returns the marker's key. With `held`, the marker (and the question's lines
-   * after it) isn't saved until `release`d, or the call is over.
+   * Records the official question text when a question is put on screen: a new
+   * attempt at it. Returns the attempt's id; the question's lines from now on belong to it.
    */
-  asked(index: number, question: BankQuestion, { held = false }: { held?: boolean } = {}): string {
+  asked(index: number, question: BankQuestion): string {
+    const attempt = crypto.randomUUID();
+    this.attempts.set(index, attempt);
     const key = `asked:${index}:${this.seq}`;
     const text = askedText(question);
-    this.lines.set(key, { key, seq: this.seq++, question: index, speaker: "interviewer", text, pending: false, interim: "", held });
+    this.lines.set(key, { key, seq: this.seq++, question: index, attempt, speaker: "interviewer", text, pending: false, interim: "" });
     this.notify();
-    return key;
+    return attempt;
   }
 
-  /** A held marker can be saved now: the attempt before it is sealed. */
-  release(key: string) {
-    const line = this.lines.get(key);
-    if (!line?.held) return;
-    this.lines.set(key, { ...line, held: false });
-    this.notify();
+  /** The question's current attempt (one is started if it hasn't been asked yet). */
+  attemptOf(index: number): string {
+    let attempt = this.attempts.get(index);
+    if (!attempt) {
+      attempt = crypto.randomUUID();
+      this.attempts.set(index, attempt);
+    }
+    return attempt;
   }
 
   /**
    * The candidate started speaking: files the turn under `current` now, before
    * its history item or transcript exists, and keeps it pending until the
-   * transcript lands (or `drop`). With `before`, the turn belongs to an earlier
-   * attempt and is ordered just before that line (the next attempt's marker).
+   * transcript lands (or `drop`). With `before` and `attempt`, the turn belongs
+   * to an earlier attempt: it keeps that attempt (saved with it, it reads back
+   * with it) and is shown just before the line at `before` (the next attempt's marker).
    */
-  reserve(itemId: string, current: number, before?: number, { save = true }: { save?: boolean } = {}) {
+  reserve(itemId: string, current: number, before?: number, attempt?: string) {
     if (this.lines.has(itemId)) return;
     this.lines.set(itemId, {
-      ...(save ? {} : { unsaved: true }),
       key: itemId,
       // Placed before the line at `before` (a `mark()`), after any placed there earlier.
       seq: before === undefined ? this.seq++ : before - 0.5 + ++this.placed * 1e-6,
       question: current,
+      attempt: attempt ?? this.attemptOf(current),
       speaker: "candidate",
       text: "",
       pending: true,
@@ -275,7 +273,7 @@ export class TranscriptLog {
     this.notify();
   }
 
-  /** Reads the SDK's latest history; new lines belong to `current`. */
+  /** Reads the SDK's latest history; new lines belong to `current` (its current attempt). */
   observe(history: HistoryItem[], current: number) {
     for (const item of history) {
       const read = readItem(item);
@@ -287,7 +285,7 @@ export class TranscriptLog {
         key: item.itemId,
         seq: known?.seq ?? this.seq++,
         question: known?.question ?? current,
-        ...(known?.unsaved ? { unsaved: true } : {}),
+        attempt: known?.attempt ?? this.attemptOf(current),
         ...read,
         // A failed transcript keeps what was heard of it.
         text: read.text || (failed ? (known?.text ?? "") : ""),
@@ -298,26 +296,20 @@ export class TranscriptLog {
     this.notify();
   }
 
-  /** The candidate's words for one question since it was last asked, oldest first. */
+  /** The candidate's words for one question in its current attempt, oldest first. */
   candidateText(index: number): string {
-    let parts: string[] = [];
-    for (const line of this.ordered()) {
-      if (line.question !== index) continue;
-      if (line.key.startsWith("asked:")) parts = [];
-      else if (line.speaker === "candidate" && line.text) parts.push(line.text);
-    }
-    return parts.join(" ");
+    return this.current(index)
+      .filter((line) => line.speaker === "candidate" && line.text)
+      .map((line) => line.text)
+      .join(" ");
   }
 
-  /** What is being transcribed right now for one question since it was last asked (not yet final). */
+  /** What is being transcribed right now for one question in its current attempt (not yet final). */
   interimText(index: number): string {
-    let parts: string[] = [];
-    for (const line of this.ordered()) {
-      if (line.question !== index) continue;
-      if (line.key.startsWith("asked:")) parts = [];
-      else if (line.pending && line.interim) parts.push(line.interim);
-    }
-    return parts.join(" ");
+    return this.current(index)
+      .filter((line) => line.pending && line.interim)
+      .map((line) => line.interim)
+      .join(" ");
   }
 
   /** A marker for `spokeSince`. */
@@ -361,15 +353,13 @@ export class TranscriptLog {
   }
 
   /**
-   * The complete lines not yet saved, as turns, and marks them saved. Pass
-   * `question` to take one question's lines; omit it to take everything left.
-   * If the save fails, hand the keys back to `unsave`.
-   *
-   * A saved transcript is read back in order (`answersFromTurns`), so each
-   * question's lines are taken in the order they began, and never past one that
-   * still awaits its transcript: a late answer to an earlier attempt can't land
-   * after the marker of a newer one. With `force` (the call is over) lines that
-   * will never complete are skipped instead.
+   * The complete lines not yet saved, as turns (each with its attempt), and
+   * marks them saved. Pass `question` to take one question's lines; omit it to
+   * take everything left. Each question's lines are taken in the order they
+   * began, and not past one that still awaits its transcript, so a saved
+   * transcript reads in order; with `force` (the call is over) lines that will
+   * never complete are skipped instead. A line's attempt, not its place, says
+   * which answer it belongs to (`answersFromTurns`).
    */
   takeUnsaved(
     questions: BankQuestion[],
@@ -381,11 +371,8 @@ export class TranscriptLog {
     const blocked = new Set<number>();
     for (const line of this.ordered()) {
       if (question !== undefined && line.question !== question) continue;
-      if (line.unsaved) continue;
       if (blocked.has(line.question)) continue;
-      // Not saved past a turn awaiting its transcript, or a held marker; once
-      // the call is over, a held marker is saved and a pending turn skipped.
-      if (line.pending || (line.held && !force)) {
+      if (line.pending) {
         if (!force) blocked.add(line.question);
         continue;
       }
@@ -396,28 +383,32 @@ export class TranscriptLog {
       // The interviewer reading the question out word for word adds nothing to it.
       if (this.isVerbatimReading(line, questions)) continue;
       keys.push(line.key);
-      turns.push({ speaker: line.speaker, content: line.text, question_id: questions[line.question]?.id ?? null });
+      turns.push({
+        speaker: line.speaker,
+        content: line.text,
+        question_id: questions[line.question]?.id ?? null,
+        attempt_id: line.attempt,
+      });
     }
     return { turns, keys };
   }
 
-  unsave(keys: string[]) {
-    for (const key of keys) this.saved.delete(key);
+  /** Whether complete lines (of one question, or of any) are still waiting to be saved. */
+  hasUnsaved(questions: BankQuestion[], question?: number): boolean {
+    return this.ordered().some(
+      (l) =>
+        (question === undefined || l.question === question) &&
+        !l.pending &&
+        l.text &&
+        !this.saved.has(l.key) &&
+        !this.isVerbatimReading(l, questions),
+    );
   }
 
-  /**
-   * Whether complete lines (of one question, or of any) are still waiting to be
-   * saved. Lines held back (a held marker and what follows it) only count with `force`.
-   */
-  hasUnsaved(questions: BankQuestion[], question?: number, { force = false }: { force?: boolean } = {}): boolean {
-    const held = new Set<number>();
-    return this.ordered().some((l) => {
-      if (question !== undefined && l.question !== question) return false;
-      if (l.unsaved) return false;
-      if (l.held && !force) held.add(l.question);
-      if (held.has(l.question)) return false;
-      return !l.pending && !!l.text && !this.saved.has(l.key) && !this.isVerbatimReading(l, questions);
-    });
+  /** A question's lines in its current attempt, in order. */
+  private current(index: number): Line[] {
+    const attempt = this.attempts.get(index);
+    return this.ordered().filter((line) => line.question === index && line.attempt === attempt);
   }
 
   private isVerbatimReading(line: Line, questions: BankQuestion[]): boolean {
@@ -436,39 +427,37 @@ export class TranscriptLog {
   }
 }
 
-const sameTurn = (a: TurnIn, b: TurnIn) =>
-  a.speaker === b.speaker && a.content === b.content && (a.question_id ?? null) === (b.question_id ?? null);
-
 /**
- * Whether a batch of turns is in a saved transcript, in order and together: a
- * save whose request timed out may still have landed, and must not be sent twice.
- */
-export function landedIn(saved: TurnIn[], batch: TurnIn[]): boolean {
-  if (!batch.length) return true;
-  for (let i = saved.length - batch.length; i >= 0; i--) {
-    if (batch.every((turn, j) => sameTurn(saved[i + j], turn))) return true;
-  }
-  return false;
-}
-
-/**
- * Each question's answer from a saved transcript: the candidate's turns since
- * the app last put the question on screen. The app's marker is the only saved
- * interviewer turn that is exactly the question's text (`TranscriptLog` drops
- * word-for-word readings), so "Ask again" keeps the answer and leaving the
- * question and coming back starts a fresh one.
+ * Each question's answer from a saved transcript: the candidate's turns in the
+ * attempt the app last put the question on screen for. A turn that names its
+ * attempt (`attempt_id`) counts for that attempt wherever it was saved, so a
+ * turn saved late, after a newer attempt's marker, stays with its own. A turn
+ * without one (typed answers, older transcripts) belongs to the attempt open
+ * where it was saved. The app's marker is the only saved interviewer turn that
+ * is exactly the question's text (`TranscriptLog` drops word-for-word readings),
+ * so "Ask again" keeps the answer and leaving the question and coming back starts a fresh one.
  */
 export function answersFromTurns(turns: TurnIn[], questions: BankQuestion[]): Record<string, string> {
   const asked = new Map(questions.map((q) => [q.id, askedText(q)] as const));
-  const answers: Record<string, string[]> = {};
+  const parts = new Map<string, string[]>(); // by attempt
+  const current = new Map<string, string>(); // each question's latest attempt
+  let unnamed = 0;
   for (const t of turns) {
     if (!t.question_id) continue;
-    if (t.speaker === "interviewer" && asked.get(t.question_id) === t.content) answers[t.question_id] = [];
-    else if (t.speaker === "candidate") (answers[t.question_id] ??= []).push(t.content);
+    if (t.speaker === "interviewer" && asked.get(t.question_id) === t.content) {
+      const attempt = t.attempt_id ?? `unnamed:${unnamed++}`;
+      current.set(t.question_id, attempt);
+      if (!parts.has(attempt)) parts.set(attempt, []);
+    } else if (t.speaker === "candidate") {
+      const attempt = t.attempt_id ?? current.get(t.question_id) ?? `before:${t.question_id}`;
+      if (!current.has(t.question_id)) current.set(t.question_id, attempt);
+      parts.set(attempt, [...(parts.get(attempt) ?? []), t.content]);
+    }
   }
-  return Object.fromEntries(
-    Object.entries(answers)
-      .filter(([, parts]) => parts.length)
-      .map(([id, parts]) => [id, parts.join(" ")]),
-  );
+  const answers: Record<string, string> = {};
+  for (const [question, attempt] of current) {
+    const said = parts.get(attempt) ?? [];
+    if (said.length) answers[question] = said.join(" ");
+  }
+  return answers;
 }

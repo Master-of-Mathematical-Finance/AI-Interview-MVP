@@ -111,6 +111,15 @@ export interface TurnIn {
   speaker: "interviewer" | "candidate";
   content: string;
   question_id: string | null;
+  /** The attempt (one visit to the question) the turn belongs to; absent for typed answers. */
+  attempt_id?: string | null;
+}
+
+export interface SaveOptions {
+  /** Aborts the request. */
+  signal?: AbortSignal;
+  /** Names the batch: resent after a timeout, it is stored once. */
+  batchId?: string;
 }
 
 export interface ProgressPoint {
@@ -142,7 +151,8 @@ export interface InterviewApi {
   question(id: string): Promise<BankQuestion | null>;
   createSession(input: NewSession): Promise<InterviewSession>;
   session(id: string): Promise<InterviewSession>;
-  saveTurns(sessionId: string, turns: TurnIn[], signal?: AbortSignal): Promise<void>;
+  /** Saves turns; with `batchId`, a batch the session already stored is stored again as nothing. */
+  saveTurns(sessionId: string, turns: TurnIn[], options?: SaveOptions): Promise<void>;
   turns(sessionId: string, signal?: AbortSignal): Promise<TurnIn[]>;
   speech(sessionId: string, questionId: string, voice: Voice, intro: SpeechIntro): Promise<Blob>;
   voiceAgent(sessionId: string, voice: Voice): Promise<VoiceAgentSetup>;
@@ -189,8 +199,11 @@ export const interviewApi: InterviewApi = {
       }),
     ),
   session: (id) => authedApiFetch<InterviewSession>(`/api/v1/sessions/${encodeURIComponent(id)}`),
-  async saveTurns(sessionId, turns, signal) {
-    await authedApiFetch(`/api/v1/sessions/${encodeURIComponent(sessionId)}/turns`, { ...post({ turns }), signal });
+  async saveTurns(sessionId, turns, { signal, batchId } = {}) {
+    await authedApiFetch(`/api/v1/sessions/${encodeURIComponent(sessionId)}/turns`, {
+      ...post(batchId ? { turns, batch_id: batchId } : { turns }),
+      signal,
+    });
   },
   turns: (sessionId, signal) =>
     authedApiFetch<TurnIn[]>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/turns`, { signal }),

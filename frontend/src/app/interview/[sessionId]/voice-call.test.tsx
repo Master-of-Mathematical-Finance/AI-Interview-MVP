@@ -3,13 +3,17 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ToastProvider } from "@/components/ui/toast";
-import type { TurnIn } from "@/lib/interview/api";
+import type { SaveOptions, TurnIn } from "@/lib/interview/api";
 import { CALL_QUESTIONS, FEEDBACK, VOICE_SETUP, fakeInterviewApi, fakeSpeaker } from "@/test/fake-interview";
 import { answersFromTurns, toolResults } from "@/lib/interview/voice-agent";
 import { FakeVoice } from "@/test/fake-voice";
 
 import { InterviewCall } from "./interview-call";
 import { SAVE_TIMEOUT_MS } from "./voice-call";
+
+/** A saved turn, with the attempt it belongs to. */
+const turn = (speaker: TurnIn["speaker"], content: string, question_id: string) =>
+  expect.objectContaining({ speaker, content, question_id, attempt_id: expect.any(String) });
 
 const router = { push: vi.fn(), replace: vi.fn() };
 vi.mock("next/navigation", () => ({ useRouter: () => router }));
@@ -96,10 +100,10 @@ describe("the voice-agent interview", () => {
     expect(first).toHaveTextContent("I led a team of four");
     await waitFor(() =>
       expect(api.saveTurns).toHaveBeenCalledWith("s1", [
-        { speaker: "interviewer", content: CALL_QUESTIONS[0].prompt, question_id: "q1" },
-        { speaker: "interviewer", content: "Hi. Tell me about a time you led a team.", question_id: "q1" },
-        { speaker: "candidate", content: "I led a team of four on a trading project.", question_id: "q1" },
-      ], expect.any(AbortSignal)),
+        turn("interviewer", CALL_QUESTIONS[0].prompt, "q1"),
+        turn("interviewer", "Hi. Tell me about a time you led a team.", "q1"),
+        turn("candidate", "I led a team of four on a trading project.", "q1"),
+      ], expect.objectContaining({ signal: expect.any(AbortSignal), batchId: expect.any(String) })),
     );
   });
 
@@ -112,15 +116,17 @@ describe("the voice-agent interview", () => {
     await act(async () => {
       await voice.handlers.nextQuestion("answered");
     });
-    expect(api.saveTurns).not.toHaveBeenCalledWith("s1", expect.arrayContaining([expect.objectContaining({ speaker: "candidate" })]));
+    // No batch saved so far holds a candidate turn (whatever the call's other arguments).
+    const batches = vi.mocked(api.saveTurns).mock.calls.map((args) => args[1]);
+    expect(batches.flat().filter((t) => t.speaker === "candidate")).toEqual([]);
 
     act(() => voice.transcribed(late, "So the answer is the median."));
 
     await waitFor(() =>
       expect(api.saveTurns).toHaveBeenCalledWith(
         "s1",
-        expect.arrayContaining([{ speaker: "candidate", content: "So the answer is the median.", question_id: "q1" }]),
-        expect.any(AbortSignal),
+        expect.arrayContaining([turn("candidate", "So the answer is the median.", "q1")]),
+        expect.objectContaining({ signal: expect.any(AbortSignal), batchId: expect.any(String) }),
       ),
     );
     // Not shown as an answer to the new question.
@@ -252,8 +258,8 @@ describe("the voice-agent interview", () => {
     await waitFor(() => expect(api.complete).toHaveBeenCalled());
     expect(api.saveTurns).toHaveBeenCalledWith(
       "s1",
-      expect.arrayContaining([{ speaker: "candidate", content: "A partial answer.", question_id: "q1" }]),
-      expect.any(AbortSignal),
+      expect.arrayContaining([turn("candidate", "A partial answer.", "q1")]),
+      expect.objectContaining({ signal: expect.any(AbortSignal), batchId: expect.any(String) }),
     );
   });
 
@@ -333,14 +339,14 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     const api = fakeInterviewApi();
     const save = api.saveTurns;
     let finishSave = () => {};
-    api.saveTurns = vi.fn(async (id: string, turns: TurnIn[]) => {
+    api.saveTurns = vi.fn(async (id: string, turns: TurnIn[], options?: SaveOptions) => {
       if (turns.some((t) => t.content === "My last words.")) await new Promise<void>((r) => (finishSave = r));
-      return save(id, turns);
+      return save(id, turns, options);
     });
     const { voice } = await connected({ api });
     act(() => voice.candidateSays("My last words."));
     await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
-    await waitFor(() => expect(api.saveTurns).toHaveBeenCalledWith("s1", expect.arrayContaining([expect.objectContaining({ content: "My last words." })]), expect.any(AbortSignal)));
+    await waitFor(() => expect(api.saveTurns).toHaveBeenCalledWith("s1", expect.arrayContaining([expect.objectContaining({ content: "My last words." })]), expect.objectContaining({ signal: expect.any(AbortSignal), batchId: expect.any(String) })));
     expect(voice.session.mute).toHaveBeenLastCalledWith(true);
     expect(voice.session.close).not.toHaveBeenCalled(); // the save is still in flight
     expect(api.complete).not.toHaveBeenCalled();
@@ -378,8 +384,8 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     await waitFor(() =>
       expect(api.saveTurns).toHaveBeenCalledWith(
         "s1",
-        expect.arrayContaining([{ speaker: "candidate", content: "Still about question one.", question_id: "q1" }]),
-        expect.any(AbortSignal),
+        expect.arrayContaining([turn("candidate", "Still about question one.", "q1")]),
+        expect.objectContaining({ signal: expect.any(AbortSignal), batchId: expect.any(String) }),
       ),
     );
     expect(progress()).toHaveTextContent("Question 2 of 3");
@@ -402,9 +408,9 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     const gate = new Promise<void>((r) => (release = r)); // the network holds every save
     const api = fakeInterviewApi();
     const save = api.saveTurns;
-    api.saveTurns = vi.fn(async (id: string, turns: TurnIn[]) => {
+    api.saveTurns = vi.fn(async (id: string, turns: TurnIn[], options?: SaveOptions) => {
       await gate;
-      return save(id, turns);
+      return save(id, turns, options);
     });
     const { voice } = await connected({ api });
     act(() => voice.candidateSays("Answer one."));
@@ -425,9 +431,9 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     let online = false;
     const api = fakeInterviewApi();
     const save = api.saveTurns;
-    api.saveTurns = vi.fn(async (id: string, turns: TurnIn[]) => {
+    api.saveTurns = vi.fn(async (id: string, turns: TurnIn[], options?: SaveOptions) => {
       if (!online) throw new Error("offline");
-      return save(id, turns);
+      return save(id, turns, options);
     });
     const { voice } = await connected({ api });
     act(() => voice.candidateSays("Answer one."));
@@ -454,9 +460,9 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     let online = false;
     const api = fakeInterviewApi();
     const save = api.saveTurns;
-    api.saveTurns = vi.fn(async (id: string, turns: TurnIn[]) => {
+    api.saveTurns = vi.fn(async (id: string, turns: TurnIn[], options?: SaveOptions) => {
       if (!online) throw new Error("offline");
-      return save(id, turns);
+      return save(id, turns, options);
     });
     const { voice } = await connected({ api });
     act(() => voice.candidateSays("My answer."));
@@ -476,9 +482,9 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
       const api = fakeInterviewApi();
       const save = api.saveTurns;
       let hang = true;
-      api.saveTurns = vi.fn(async (id: string, turns: TurnIn[]) => {
+      api.saveTurns = vi.fn(async (id: string, turns: TurnIn[], options?: SaveOptions) => {
         if (hang) return new Promise<void>(() => {}); // never settles, never lands
-        return save(id, turns);
+        return save(id, turns, options);
       });
       const { voice } = await connected({ api });
       act(() => voice.candidateSays("My answer."));
@@ -501,14 +507,54 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     }
   });
 
-  it("a save that landed but never answered isn't sent again: the next save checks first", async () => {
+  it("a timed-out save that commits after its retry, with a newer attempt queued behind it, is stored once", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const api = fakeInterviewApi();
+      const save = api.saveTurns;
+      let commitLate = () => {};
+      let n = 0;
+      api.saveTurns = vi.fn(async (id: string, turns: TurnIn[], options?: SaveOptions) => {
+        if (++n === 1) {
+          // The first request stalls past its deadline, then commits after all (after the retry).
+          commitLate = () => void save(id, turns, options);
+          return new Promise<void>(() => {});
+        }
+        return save(id, turns, options);
+      });
+      const { voice } = await connected({ api });
+      act(() => voice.candidateSays("First answer."));
+      await userEvent.click(within(rail()).getAllByRole("button")[1]); // leaves question 1: its save stalls
+      await waitFor(() => expect(api.saveTurns).toHaveBeenCalledTimes(1));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(SAVE_TIMEOUT_MS + 100);
+      });
+      await userEvent.click(within(rail()).getAllByRole("button")[0]); // back to question 1: a newer attempt
+      act(() => voice.candidateSays("Newer answer."));
+      await userEvent.click(within(rail()).getAllByRole("button")[2]); // leaves it: the retry goes first, then the newer attempt
+      await waitFor(async () => expect((await api.turns("s1")).map((t) => t.content)).toContain("Newer answer."));
+      const retried = vi.mocked(api.saveTurns).mock.calls;
+      expect(retried[1][2]?.batchId).toBe(retried[0][2]?.batchId); // sent again, as it was
+      expect(retried[1][1]).toEqual(retried[0][1]);
+
+      commitLate(); // the stalled first request lands now
+      await Promise.resolve();
+      const saved = await api.turns("s1");
+      expect(saved.filter((t) => t.content === "First answer.")).toHaveLength(1);
+      expect(answersFromTurns(saved, CALL_QUESTIONS)).toEqual({ q1: "Newer answer." });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a save that landed but never answered is sent again under its id, and stored once", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       const api = fakeInterviewApi();
       const save = api.saveTurns;
       let lost = true;
-      api.saveTurns = vi.fn(async (id: string, turns: TurnIn[]) => {
-        await save(id, turns); // it lands
+      api.saveTurns = vi.fn(async (id: string, turns: TurnIn[], options?: SaveOptions) => {
+        await save(id, turns, options); // it lands
         if (lost) return new Promise<void>(() => {}); // but the answer never comes
       });
       const { voice } = await connected({ api });
@@ -533,9 +579,9 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     let online = false;
     const api = fakeInterviewApi();
     const save = api.saveTurns;
-    api.saveTurns = vi.fn(async (id: string, turns: TurnIn[]) => {
+    api.saveTurns = vi.fn(async (id: string, turns: TurnIn[], options?: SaveOptions) => {
       if (!online) throw new Error("offline");
-      return save(id, turns);
+      return save(id, turns, options);
     });
     const { voice } = await connected({ api });
     act(() => voice.candidateSays("Old spoken answer."));
@@ -567,9 +613,9 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     const api = fakeInterviewApi();
     const save = api.saveTurns;
     let n = 0;
-    api.saveTurns = vi.fn(async (id: string, turns: TurnIn[]) => {
+    api.saveTurns = vi.fn(async (id: string, turns: TurnIn[], options?: SaveOptions) => {
       if (++n === 1) await gate; // the voice call's save is held
-      return save(id, turns);
+      return save(id, turns, options);
     });
     const { voice } = await connected({ api });
     act(() => voice.candidateSays("Half an answer."));
@@ -720,9 +766,9 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     const gate = new Promise<void>((r) => (release = r));
     const api = fakeInterviewApi();
     const save = api.saveTurns;
-    api.saveTurns = vi.fn(async (id: string, turns: TurnIn[]) => {
+    api.saveTurns = vi.fn(async (id: string, turns: TurnIn[], options?: SaveOptions) => {
       await gate;
-      return save(id, turns);
+      return save(id, turns, options);
     });
     const { voice, unmount } = await connected({ api });
     act(() => voice.candidateSays("My answer."));
@@ -831,12 +877,12 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     const api = fakeInterviewApi();
     const save = api.saveTurns;
     let n = 0;
-    api.saveTurns = vi.fn(async (id: string, turns: TurnIn[]) => {
+    api.saveTurns = vi.fn(async (id: string, turns: TurnIn[], options?: SaveOptions) => {
       if (++n === 1) {
         await gate;
         if (firstSave === "rejected") throw new Error("offline");
       }
-      return save(id, turns);
+      return save(id, turns, options);
     });
     const { voice } = await connected({ api });
     act(() => voice.candidateSays("First try."));
@@ -1018,9 +1064,9 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
       const api = fakeInterviewApi();
       const save = api.saveTurns;
       let n = 0;
-      api.saveTurns = vi.fn(async (id: string, turns: TurnIn[]) => {
+      api.saveTurns = vi.fn(async (id: string, turns: TurnIn[], options?: SaveOptions) => {
         if (++n === 1) await gate;
-        return save(id, turns);
+        return save(id, turns, options);
       });
       const { voice } = await connected({ api });
       act(() => voice.candidateSays("First part."));
@@ -1040,7 +1086,7 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
       await act(async () => release());
 
       await waitFor(() =>
-        expect(save).toHaveBeenCalledWith("s1", [{ speaker: "candidate", content: "Second part.", question_id: "q1" }]),
+        expect(save).toHaveBeenCalledWith("s1", [turn("candidate", "Second part.", "q1")], expect.anything()),
       );
       const saved = await api.turns("s1");
       expect(saved.filter((t) => t.question_id === "q1").map((t) => t.content)).toEqual([
@@ -1178,21 +1224,19 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     }
   });
 
-  it("a newer attempt isn't saved until the earlier one's speech is all reported, so a reload keeps them apart", async () => {
+  it("a turn of an earlier attempt reported after the newer attempt was saved is saved with its own attempt", async () => {
     const clock = stubClock(1000);
     try {
       const { api, voice } = await connected();
-      const q1 = async () => (await api.turns("s1")).filter((t) => t.question_id === "q1").map((t) => t.content);
+      const q1 = async () => (await api.turns("s1")).filter((t) => t.question_id === "q1");
       clock.at(3000);
       await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2
       clock.at(6000);
       await userEvent.click(within(rail()).getAllByRole("button")[0]); // back to question 1: a new attempt
       act(() => voice.candidateSays("Second try.")); // no start time: the question on screen
       clock.at(7000);
-      await userEvent.click(within(rail()).getAllByRole("button")[1]); // leaves it: its lines would be saved
-      await new Promise((r) => setTimeout(r, 20));
-      // The new attempt's marker (and its answer) wait: a turn from the first visit may still come.
-      expect(await q1()).toEqual([CALL_QUESTIONS[0].prompt]);
+      await userEvent.click(within(rail()).getAllByRole("button")[1]); // leaves it: the newer attempt is saved
+      await waitFor(async () => expect((await q1()).map((t) => t.content)).toContain("Second try."));
 
       clock.at(7400);
       let early = "";
@@ -1200,18 +1244,22 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
         early = voice.candidateStarts(1000); // began at 2000, during the first visit, reported only now
       });
       act(() => voice.transcribed(early, "First try."));
-      act(() => voice.candidateStops(early, 6200)); // a report from after the return seals the first visit
-      await waitFor(async () =>
-        expect(await q1()).toEqual([CALL_QUESTIONS[0].prompt, "First try.", CALL_QUESTIONS[0].prompt, "Second try."]),
-      );
-      // Read back, the first attempt's words stay with it: the answer is the newer attempt's.
+      await waitFor(async () => expect((await q1()).map((t) => t.content)).toContain("First try."));
+
+      const saved = await q1();
+      const [firstMarker, secondMarker] = saved.filter((t) => t.speaker === "interviewer");
+      expect(firstMarker.attempt_id).not.toBe(secondMarker.attempt_id);
+      const attemptOf = (content: string) => saved.find((t) => t.content === content)?.attempt_id;
+      expect(attemptOf("First try.")).toBe(firstMarker.attempt_id);
+      expect(attemptOf("Second try.")).toBe(secondMarker.attempt_id);
+      // Saved after the newer attempt, the first attempt's words still read back with it: the answer is the newer one.
       expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "Second try." });
     } finally {
       clock.restore();
     }
   });
 
-  it("a turn of an old attempt reported after the newer one is sealed is shown with its attempt but never saved", async () => {
+  it("a turn of an earlier attempt reported out of order, after the newer attempt's speech, is kept and saved", async () => {
     const clock = stubClock(1000);
     try {
       const { api, voice } = await connected();
@@ -1222,19 +1270,21 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
       clock.at(6600);
       let later = "";
       act(() => {
-        later = voice.candidateStarts(5400); // began at 6400, on the new attempt: the first visit is sealed
+        later = voice.candidateStarts(5400); // began at 6400, on the new attempt
       });
       act(() => voice.transcribed(later, "Second try."));
       let stray = "";
       act(() => {
-        stray = voice.candidateStarts(1000); // out of order: began at 2000, reported after the seal
+        stray = voice.candidateStarts(1000); // out of order: began at 2000, during the first visit
       });
-      act(() => voice.transcribed(stray, "Stray."));
+      act(() => voice.transcribed(stray, "First try."));
+      // On screen, the answer is the newer attempt's.
+      expect(screen.getByLabelText("Your answer so far")).toHaveTextContent("Second try.");
+      expect(screen.getByLabelText("Your answer so far")).not.toHaveTextContent("First try.");
       await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
       await waitFor(() => expect(api.complete).toHaveBeenCalled());
       const saved = await api.turns("s1");
-      expect(saved.map((t) => t.content)).not.toContain("Stray.");
-      // Read back, the answer is the newer attempt's alone.
+      expect(saved.map((t) => t.content)).toContain("First try."); // the scorer reads every word said
       expect(answersFromTurns(saved, CALL_QUESTIONS)).toEqual({ q1: "Second try." });
     } finally {
       clock.restore();

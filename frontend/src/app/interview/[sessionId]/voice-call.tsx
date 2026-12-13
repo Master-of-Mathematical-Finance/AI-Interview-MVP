@@ -22,7 +22,7 @@ import type {
   VoiceSessionFactory,
 } from "@/lib/interview/realtime-session";
 import { nearestOnset } from "@/lib/interview/speech-onsets";
-import { TranscriptLog, appMessages, landedIn, toolResults, type MoveReason } from "@/lib/interview/voice-agent";
+import { TranscriptLog, appMessages, toolResults, type MoveReason } from "@/lib/interview/voice-agent";
 
 import { QuestionRail, QuestionText, StarBoard } from "./call-parts";
 import { SaveRetry } from "./save-retry";
@@ -38,19 +38,11 @@ interface Visit {
   /** When the question went on screen (performance.now()). */
   at: number;
   question: number;
-  /** The log's position at the visit's marker: turns from earlier visits go before it. */
+  /** The log's position at the visit's marker: turns from earlier visits are shown before it. */
   mark: number;
-  /** A revisit's marker, held until the question's earlier visit is sealed. */
-  hold?: { key: string; sealAt: number; timer: ReturnType<typeof setTimeout> };
+  /** The visit's attempt at its question: its turns are saved with it. */
+  attempt: string;
 }
-
-/**
- * How long a revisit's marker waits for turns from the question's earlier
- * visit to be reported (ms). The server reports speech in the order it was
- * spoken, so any later report seals the visit sooner; this bounds the wait
- * when nothing more is said.
- */
-const SEAL_MS = 3000;
 
 /** How long to wait for the goodbye before ending anyway. */
 const CLOSING_TIMEOUT_MS = 15_000;
@@ -60,23 +52,21 @@ const CONNECT_TIMEOUT_MS = 45_000;
 const DRAIN_MS = 5_000;
 /** How long the final save may take before the line is closed anyway (it's retried after). */
 const FINAL_SAVE_MS = 5_000;
-/** How long one save request may take before it is abandoned; the next save checks whether it landed. */
+/** How long one save request may take before it is abandoned (and its batch sent again, under the same id). */
 export const SAVE_TIMEOUT_MS = 10_000;
 /** How far (ms) a local speech onset may be from the server-reported start it is matched to. */
 const ONSET_MATCH_MS = 1_000;
 /** Local onsets kept for matching. */
 const ONSETS_KEPT = 50;
 
-class SaveTimeout extends Error {}
-
-/** Runs a request with a deadline: past it, the request is aborted and this rejects with `SaveTimeout`. */
+/** Runs a request with a deadline: past it, the request is aborted and this rejects. */
 async function withDeadline<T>(request: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       controller.abort();
-      reject(new SaveTimeout("The save timed out"));
+      reject(new Error("The save timed out"));
     }, SAVE_TIMEOUT_MS);
   });
   try {
@@ -186,8 +176,8 @@ export function VoiceCallScreen({
     reply?: string;
   } | null>(null);
   const saves = useRef(new Set<Promise<void>>());
-  // Questions left with a line still awaiting its transcript after their save:
-  // saved again when it lands.
+  // Questions left behind whose late lines (a transcript that landed after their
+  // save, or a turn of an earlier attempt reported only now) are being saved.
   const late = useRef(new Set<number>());
   // The screen was unmounted (or hidden): nothing may end the interview from it.
   const disposed = useRef(false);
@@ -208,15 +198,16 @@ export function VoiceCallScreen({
   // marker's place in the log. A turn belongs to the visit on screen when its
   // speech began, which the server reports in ms of the call's audio; that audio
   // began at `audioEpoch` or earlier (an upper bound, tightened by each report).
-  // A revisit's marker is held (not saved) until the question's earlier visit is
-  // sealed: its speech has all been reported, so none can land after the marker.
+  // Each visit is an attempt at its question: a turn is saved with its visit's
+  // attempt, so it reads back with it however late it was reported.
   const audioEpoch = useRef(0);
   const shown = useRef<Visit[]>([]);
   // Speech onsets on the browser's clock (performance.now()), from the microphone's level.
   const onsets = useRef<number[]>([]);
-  // A save whose request timed out: it may have landed. Its lines stay marked
-  // saved until the next save checks.
-  const doubtful = useRef<{ turns: TurnIn[]; keys: string[] } | null>(null);
+  // A batch whose save failed or timed out (it may have landed): it is sent
+  // again, unchanged and under the same id, before anything newer, so the server
+  // stores it once.
+  const unsent = useRef<{ turns: TurnIn[]; batchId: string } | null>(null);
   // The spoken lines each reply added (by response id), so the goodbye is known by its own words.
   const responseItems = useRef(new Map<string, string[]>());
 
@@ -226,34 +217,28 @@ export function VoiceCallScreen({
   };
 
   /**
-   * Saves complete lines, one request at a time and in order, so a retry can't
-   * overtake a newer save (the saved transcript is read back in order). Resolves
-   * `false` if the request failed; its lines are tried again with the next save.
+   * Saves complete lines, one request at a time and in order, each batch under
+   * its own id. A batch whose request fails or times out is sent again, as it
+   * was and under the same id, before anything newer: the server stores a batch
+   * once, so one that had landed after all isn't stored twice. Resolves `false`
+   * if a request failed.
    */
   const save = (question?: number, force = false): Promise<boolean> => {
-    const run = saveQueue.current.then(async () => {
-      // A batch whose request timed out may have landed after all: find out
-      // before saving anything after it, so it is neither lost nor saved twice.
-      const unsure = doubtful.current;
-      if (unsure) {
-        try {
-          const saved = await withDeadline((signal) => api.turns(session.id, signal));
-          if (!landedIn(saved, unsure.turns)) log.unsave(unsure.keys);
-          doubtful.current = null;
-        } catch {
-          return false;
-        }
-      }
-      const { turns, keys } = log.takeUnsaved(questions, question, { force });
-      if (!turns.length) return true;
+    const send = async (batch: { turns: TurnIn[]; batchId: string }) => {
       try {
-        await withDeadline((signal) => api.saveTurns(session.id, turns, signal));
+        await withDeadline((signal) => api.saveTurns(session.id, batch.turns, { signal, batchId: batch.batchId }));
+        unsent.current = null;
         return true;
-      } catch (error) {
-        if (error instanceof SaveTimeout) doubtful.current = { turns, keys };
-        else log.unsave(keys);
+      } catch {
+        unsent.current = batch;
         return false;
       }
+    };
+    const run = saveQueue.current.then(async () => {
+      if (unsent.current && !(await send(unsent.current))) return false;
+      const { turns } = log.takeUnsaved(questions, question, { force });
+      if (!turns.length) return true;
+      return send({ turns, batchId: crypto.randomUUID() });
     });
     saveQueue.current = run;
     return run;
@@ -262,18 +247,33 @@ export function VoiceCallScreen({
   /**
    * Saves a question's lines once its last transcript lands. A transcript can
    * still land after the wait times out, while the save is in flight: then the
-   * question is saved again (or, still waiting, once its transcript lands).
+   * question is saved again (or, still waiting, when it lands: `saveLeftBehind`).
    */
-  const saveLater = (question: number) => {
+  const saveLater = (question: number): Promise<void> => {
     const p = log
       .settled(question)
       .then(() => save(question))
       .then((ok) => {
-        if (log.hasPending(question)) late.current.add(question);
-        else if (ok && log.hasUnsaved(questions, question)) saveLater(question);
+        if (ok && !log.hasPending(question) && log.hasUnsaved(questions, question)) saveLater(question);
       })
       .finally(() => saves.current.delete(p));
     saves.current.add(p);
+    return p;
+  };
+
+  /**
+   * Saves the complete lines of questions no longer on screen: transcripts that
+   * landed after their question's save, and turns of earlier attempts reported
+   * late. The question on screen is saved when it is left.
+   */
+  const saveLeftBehind = () => {
+    const current = callRef.current.current;
+    questions.forEach((_, question) => {
+      if (question === current || late.current.has(question)) return;
+      if (log.hasPending(question) || !log.hasUnsaved(questions, question)) return;
+      late.current.add(question);
+      void saveLater(question).finally(() => late.current.delete(question));
+    });
   };
 
   /**
@@ -291,13 +291,11 @@ export function VoiceCallScreen({
 
   /** Saves everything said so far (one retry). Resolves `false` if some of it couldn't be saved. */
   const flush = async (): Promise<boolean> => {
-    // The call is over: no more speech will be reported, and lines still
-    // waiting for a transcript never get one.
-    releaseAll();
+    // The call is over: lines still waiting for a transcript never get one.
     await Promise.all(saves.current);
     await save(undefined, true);
-    if (doubtful.current || log.hasUnsaved(questions, undefined, { force: true })) await save(undefined, true);
-    return !doubtful.current && !log.hasUnsaved(questions, undefined, { force: true });
+    if (unsent.current || log.hasUnsaved(questions)) await save(undefined, true);
+    return !unsent.current && !log.hasUnsaved(questions);
   };
 
   /**
@@ -425,35 +423,14 @@ export function VoiceCallScreen({
     return audioEpoch.current + audioMs;
   };
 
-  /** A held marker can be saved: its question's earlier visit is sealed. */
-  const release = (visit: Visit) => {
-    if (!visit.hold) return;
-    clearTimeout(visit.hold.timer);
-    log.release(visit.hold.key);
-    visit.hold = undefined;
-    saveLater(visit.question);
-  };
-
-  const releaseAll = () => shown.current.forEach(release);
-
-  /**
-   * Speech up to `t` (screen clock) has been reported. Reports come in the order
-   * the speech was spoken, so a visit that ended by then has no turn left to report.
-   */
-  const heardUntil = (t: number) => {
-    for (const visit of shown.current) if (visit.hold && visit.hold.sealAt <= t) release(visit);
-  };
-
   /**
    * Files a turn under the visit on screen when its speech began. The server
    * reports that `audioStartMs` into the call's audio, a clock the screen can
    * only estimate; the microphone's own onset nearest that estimate, on the
    * screen's clock, places it exactly (the estimate is the fallback). A turn
-   * from an earlier visit goes before the next visit's marker, so it stays with
-   * its attempt. If a newer attempt at the same question is already sealed
-   * (the turn was reported later than `SEAL_MS`), the turn is still shown with
-   * its own attempt but never saved: saved after the newer attempt's marker, it
-   * would read back as part of the newer answer, and a superseded attempt isn't scored.
+   * from an earlier visit keeps that visit's attempt, so however late it is
+   * reported it is saved, and read back, with its own attempt; on screen it
+   * goes before the next visit's marker.
    */
   const reserveTurn = (itemId: string, audioStartMs?: number) => {
     const visits = shown.current;
@@ -465,36 +442,21 @@ export function VoiceCallScreen({
     const t = local ?? estimate;
     let k = 0;
     while (k + 1 < visits.length && visits[k + 1].at <= t) k++;
-    const question = visits[k].question;
-    const superseded = visits.slice(k + 1).some((v) => v.question === question && !v.hold);
-    if (k === visits.length - 1) log.reserve(itemId, question);
-    else log.reserve(itemId, question, visits[k + 1].mark, { save: !superseded });
-    heardUntil(estimate);
+    if (k === visits.length - 1) log.reserve(itemId, visits[k].question);
+    else log.reserve(itemId, visits[k].question, visits[k + 1].mark, visits[k].attempt);
   };
 
-  /** Moves the screen to a question and records that it was asked. */
+  /** Moves the screen to a question and records that it was asked: a new attempt at it. */
   const show = (next: CallState) => {
     const from = callRef.current.current;
     if (next.finished || next.current !== from) moves.current += 1;
     setCallState(next);
     saveLater(from);
     if (!next.finished && next.current !== from) {
-      const visits = shown.current;
       const at = performance.now();
       const mark = log.mark();
-      // Back to a question: its earlier visit ended when the screen next moved.
-      const before = visits.findLastIndex((v) => v.question === next.current);
-      if (before === -1 || before + 1 >= visits.length) {
-        visits.push({ at, question: next.current, mark });
-        log.asked(next.current, questions[next.current]);
-      } else {
-        const visit: Visit = { at, question: next.current, mark };
-        const sealAt = visits[before + 1].at;
-        const key = log.asked(next.current, questions[next.current], { held: true });
-        const timer = setTimeout(() => release(visit), SEAL_MS);
-        visit.hold = { key, sealAt, timer };
-        visits.push(visit);
-      }
+      const attempt = log.asked(next.current, questions[next.current]);
+      shown.current.push({ at, question: next.current, mark, attempt });
     }
   };
 
@@ -536,23 +498,16 @@ export function VoiceCallScreen({
   const eventsRef = useRef<Partial<VoiceEvents>>({});
   const fallbackRef = useRef(fallback);
   const finishRef = useRef(finish);
-  const releaseRef = useRef(releaseAll);
   const onFinishRef = useRef(onFinish);
   useEffect(() => {
     handlersRef.current = handlers;
     fallbackRef.current = fallback;
     finishRef.current = finish;
-    releaseRef.current = releaseAll;
     onFinishRef.current = onFinish;
     eventsRef.current = {
       history(items) {
         log.observe(items, callRef.current.current);
-        // A question left before its last transcript landed: save it now.
-        for (const question of late.current) {
-          if (log.hasPending(question)) continue;
-          late.current.delete(question);
-          saveLater(question);
-        }
+        saveLeftBehind();
         rerender();
         checkClosed();
       },
@@ -565,7 +520,7 @@ export function VoiceCallScreen({
       },
       candidateSpeaking(speaking, audioMs) {
         setCandidateSpeaking(speaking);
-        if (audioMs !== undefined) heardUntil(audioTime(audioMs));
+        if (audioMs !== undefined) audioTime(audioMs); // each report tightens the audio clock
       },
       speechOnset(at) {
         onsets.current = [...onsets.current.slice(1 - ONSETS_KEPT), at];
@@ -581,7 +536,10 @@ export function VoiceCallScreen({
           c.played = false;
         }
       },
-      transcriptFailed: (id) => log.drop(id),
+      transcriptFailed(id) {
+        log.drop(id);
+        saveLeftBehind();
+      },
       candidateDraft(id, text) {
         log.interim(id, text, callRef.current.current);
         rerender();
@@ -684,14 +642,15 @@ export function VoiceCallScreen({
       setPhase("live");
       const at = callRef.current.current;
       known(); // a new session: it starts from the screen as it is
-      releaseRef.current(); // and the old one reports nothing more
       audioEpoch.current = performance.now();
-      shown.current = [{ at: audioEpoch.current, question: at, mark: log.mark() }];
+      const mark = log.mark();
+      // The first connect asks question 1 (its first attempt); a reconnect carries on with the one on screen.
+      if (!started.current) log.asked(0, questions[0]);
+      shown.current = [{ at: audioEpoch.current, question: at, mark, attempt: log.attemptOf(at) }];
       if (started.current) {
         tell(appMessages.resumed(at, questions[at], count));
       } else {
         started.current = true;
-        log.asked(0, questions[0]);
         tell(appMessages.ready(questions[0], count));
       }
     })().catch(() => {
@@ -706,8 +665,6 @@ export function VoiceCallScreen({
       if (closing.current) clearTimeout(closing.current.timer);
       clearTimeout(deadline);
       clearInterval(tick);
-      // The line is closed: no more speech is reported, so held markers can be saved.
-      releaseRef.current();
       document.body.classList.remove("in-call");
       voiceRef.current?.close();
       voiceRef.current = null;
