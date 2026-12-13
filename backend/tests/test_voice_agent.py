@@ -933,6 +933,74 @@ def test_a_cancelled_request_releases_its_slot_before_its_database_session_is_cl
     assert repo.voice_calls == {}
 
 
+def test_a_request_cancelled_while_its_reservation_commits_gives_the_slot_back(
+    repo: FakeRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reservation is in the database, but the request is cancelled before
+    the commit's acknowledgement returns to it: no call was started, so the
+    slot is released."""
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
+    session_id = start(client)
+    reserve = repo.reserve_voice_call
+    committed = asyncio.Event()
+
+    async def acknowledged_late(**kwargs):
+        reservation = await reserve(**kwargs)  # committed
+        committed.set()
+        await asyncio.sleep(0.05)  # the acknowledgement on its way back
+        return reservation
+
+    monkeypatch.setattr(repo, "reserve_voice_call", acknowledged_late)
+
+    async def cancelled_request() -> None:
+        transport = httpx.ASGITransport(app=client.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
+            request = asyncio.create_task(
+                http.post(
+                    f"/api/v1/sessions/{session_id}/voice-call",
+                    content=OFFER.encode(),
+                    headers={"Content-Type": "application/sdp"},
+                )
+            )
+            await asyncio.wait_for(committed.wait(), 5)
+            request.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await request
+
+    asyncio.run(cancelled_request())
+    assert sent == []
+    assert repo.voice_calls == {}
+
+
+def test_a_proxy_that_refuses_the_tunnel_frees_the_slot(repo: FakeRepository) -> None:
+    """An HTTPS proxy that answers the CONNECT with 403: nothing reached OpenAI."""
+
+    async def scenario() -> int:
+        async def refuse(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            await reader.readuntil(b"\r\n\r\n")
+            writer.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+            await writer.drain()
+            writer.close()
+
+        server = await asyncio.start_server(refuse, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        client = make_client(repo, httpx.AsyncHTTPTransport(proxy=f"http://127.0.0.1:{port}"))
+        session_id = start(client)
+        asgi = httpx.ASGITransport(app=client.app)
+        async with httpx.AsyncClient(transport=asgi, base_url="http://test") as http:
+            response = await http.post(
+                f"/api/v1/sessions/{session_id}/voice-call",
+                content=OFFER.encode(),
+                headers={"Content-Type": "application/sdp"},
+            )
+        server.close()
+        return response.status_code
+
+    assert asyncio.run(scenario()) == 502
+    assert repo.voice_calls == {}
+
+
 @pytest.mark.parametrize("through", ["proxy", "origin"])
 def test_a_request_cancelled_over_a_real_connection_keeps_its_slot_only_once_sent(
     repo: FakeRepository, through: str
@@ -1717,6 +1785,36 @@ def test_an_answer_with_a_field_outside_webrtc_is_502_and_hung_up(
     assert len(repo.voice_calls) == 1
 
 
+def test_an_answer_with_a_header_extension_the_browser_didnt_offer_is_502_and_hung_up(
+    repo: FakeRepository,
+) -> None:
+    sent: list[httpx.Request] = []
+    answer = BROWSER_ANSWER.replace(
+        "a=extmap:4 urn:ietf:params:rtp-hdrext:sdes:mid\r\n",
+        "a=extmap:4 urn:ietf:params:rtp-hdrext:sdes:mid\r\n"
+        "a=extmap:5 urn:ietf:params:rtp-hdrext:toffset\r\n",
+        1,
+    )
+    assert answer != BROWSER_ANSWER
+    client = make_client(repo, openai_answers(answer, sent))
+    assert call(client, start(client), BROWSER_OFFER).status_code == 502
+    assert [r.url.path for r in sent] == [
+        "/v1/realtime/calls",
+        "/v1/realtime/calls/rtc_13/hangup",
+    ]
+    assert len(repo.voice_calls) == 1  # a call was opened: its slot stays used
+
+
+def test_an_answer_may_use_fewer_header_extensions_than_offered(repo: FakeRepository) -> None:
+    sent: list[httpx.Request] = []
+    answer = BROWSER_ANSWER.replace(
+        "a=extmap:2 http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time\r\n", "", 1
+    )
+    assert answer != BROWSER_ANSWER
+    client = make_client(repo, openai_answers(answer, sent))
+    assert call(client, start(client), BROWSER_OFFER).status_code == 201
+
+
 @pytest.mark.parametrize(
     "offer",
     [
@@ -1754,6 +1852,11 @@ def test_a_well_formed_browser_offer_variant_is_accepted(repo: FakeRepository, o
 # so the server must too, whether it is an offer or OpenAI's answer.
 # Each is (pattern, replacement), applied once to the audio section.
 BROKEN_ATTRIBUTES = {
+    # RTP payload types are 7 bits: Chromium refuses a mapping for 128.
+    "rtpmap payload type past 127": (
+        r"a=rtpmap:111 opus/48000/2\r\n",
+        "a=rtpmap:111 opus/48000/2\r\na=rtpmap:128 opus/48000/2\r\n",
+    ),
     "extmap id zero": (r"a=extmap:1 ", "a=extmap:0 "),
     "extmap id past 255": (r"a=extmap:1 ", "a=extmap:256 "),
     "extmap without a URI": (r"a=extmap:1 \S+", "a=extmap:1"),

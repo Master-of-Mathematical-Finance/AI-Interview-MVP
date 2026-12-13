@@ -214,6 +214,13 @@ async def _regardless(work: Coroutine[Any, Any, None]) -> None:
         await asyncio.shield(_keep(asyncio.ensure_future(work)))
 
 
+async def _give_back(reserving: asyncio.Future, repo: Repository) -> None:
+    """Releases a reservation nobody will use, once it has been made."""
+    reservation = await reserving
+    if reservation.call_id is not None:
+        await repo.release_voice_call(call_id=reservation.call_id)
+
+
 async def _abandon(opening: asyncio.Future, agent: VoiceAgentClient) -> None:
     """Gives up a call nobody will receive. Still opening, it is cancelled (and
     hangs up what it opened); already open, it is hung up here."""
@@ -316,13 +323,24 @@ async def start_voice_call(
         agent.require_key()
     except VoiceAgentUnavailableError as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=NOT_CONFIGURED) from exc
-    try:
-        reservation = await repo.reserve_voice_call(
-            session_id=session.id,
-            user_id=user.id,
-            per_session=agent.settings.realtime_calls_per_session_hour,
-            per_user=agent.settings.realtime_calls_per_user_hour,
+    # The reservation commits in its own task: a request cancelled while the
+    # commit is acknowledged lets it finish, then gives the slot back (no call
+    # was started for it).
+    reserving = _keep(
+        asyncio.ensure_future(
+            repo.reserve_voice_call(
+                session_id=session.id,
+                user_id=user.id,
+                per_session=agent.settings.realtime_calls_per_session_hour,
+                per_user=agent.settings.realtime_calls_per_user_hour,
+            )
         )
+    )
+    try:
+        reservation = await asyncio.shield(reserving)
+    except asyncio.CancelledError:
+        await _regardless(_give_back(reserving, repo))
+        raise
     except InterviewNotActiveError as exc:
         # It finished after voice_material() looked.
         raise HTTPException(status.HTTP_409_CONFLICT, detail=NOT_ACTIVE) from exc

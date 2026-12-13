@@ -412,6 +412,8 @@ class MediaSection:
     candidates: int = 0  # the section's ICE candidates for RTP (component 1)
     bundle_only: bool = False  # port 0, on its BUNDLE group's transport
     rtcp_mux: bool = False  # RTP and RTCP on one port (a=rtcp-mux)
+    # The RTP header extensions (URIs) mapped for it, at its own level or the session's.
+    extensions: frozenset[str] = frozenset()
 
 
 def _sdp_lines(sdp: str) -> list[str]:
@@ -636,6 +638,8 @@ def _codecs(section: list[str], formats: tuple[str, ...]) -> tuple[tuple[str, st
         match = _RTPMAP.fullmatch(line[len("a=rtpmap:") :])
         _require(match is not None, "Bad a=rtpmap")
         assert match is not None
+        # An RTP payload type is 7 bits (RFC 3550); Chromium refuses any other.
+        _require(int(match["type"]) <= 127, "An a=rtpmap payload type is out of range")
         # Chromium reads the clock rate as a signed 32-bit int.
         _require(int(match["rate"]) <= 2**31 - 1, "An a=rtpmap clock rate is out of range")
         name = match["name"].lower()
@@ -761,7 +765,16 @@ def _check_section(session: list[str], section: list[str]) -> MediaSection:
     candidates = sum(1 for c in _attributes("candidate", section) if c.split()[1] == "1")
     rtcp_mux = "a=rtcp-mux" in section
     return MediaSection(
-        kind, int(port), formats, mid, setup, codecs, candidates, bundle_only, rtcp_mux
+        kind,
+        int(port),
+        formats,
+        mid,
+        setup,
+        codecs,
+        candidates,
+        bundle_only,
+        rtcp_mux,
+        frozenset({**session_extensions, **extensions}.values()),
     )
 
 
@@ -862,7 +875,8 @@ def check_answer(answer: str, offer: str) -> None:
     offered them as (an answer can't reuse a payload type for another codec), a DTLS role that
     complements the offer's (RFC 8842: never `actpass` in an answer), and one
     role for all the media it bundles, which share a single DTLS transport. It
-    must also give ICE candidates for every transport (the bundle, and each
+    must also use only RTP header extensions the offer gave for each section, and
+    give ICE candidates for every transport (the bundle, and each
     section outside it): the browser gets no candidates from OpenAI later, so
     without them the call can't connect."""
     offered = check_sdp(offer)
@@ -919,6 +933,11 @@ def check_answer(answer: str, offer: str) -> None:
                 all(offered_codecs[kind] == codec for kind, codec in theirs.codecs),
                 "The answer gave an offered payload type another codec",
             )
+        # An answer can only use header extensions offered for the section (RFC 8285 §6).
+        _require(
+            theirs.extensions <= mine.extensions,
+            "The answer uses an RTP header extension the browser didn't offer",
+        )
 
 
 def safety_identifier(user_id: Any) -> str:
@@ -1013,6 +1032,9 @@ class VoiceAgentClient:
         form = {"sdp": (None, offer_sdp), "session": (None, json.dumps(session))}
         location: str | None = None
         sending = False
+        # Whether the transport reports its steps (httpcore does): then a request
+        # that failed before any step sent it surely never reached OpenAI.
+        traced = False
 
         def sent() -> None:
             nonlocal sending
@@ -1021,6 +1043,8 @@ class VoiceAgentClient:
                 on_sending()
 
         async def trace(event: str, info: dict) -> None:
+            nonlocal traced
+            traced = True
             # httpcore names each step `<module>.<step>.<started|complete|failed>`;
             # a step's start carries the request it is for. Only sending a
             # request's headers or body can reach OpenAI. Through an HTTPS proxy
@@ -1069,6 +1093,10 @@ class VoiceAgentClient:
                     # Never reached OpenAI: no call.
                     raise VoiceAgentError("Could not reach OpenAI") from exc
                 except httpx.HTTPError as exc:
+                    if traced and not sending:
+                        # Failed before sending anything to OpenAI (say, an HTTPS
+                        # proxy refused the tunnel): no call.
+                        raise VoiceAgentError("Could not reach OpenAI") from exc
                     # Sent, but no (whole) answer came back: a call may have started.
                     await self._hang_up_at(client, location)
                     raise VoiceAgentError("No answer from OpenAI", call_may_exist=True) from exc
