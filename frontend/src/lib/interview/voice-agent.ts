@@ -157,7 +157,7 @@ interface Line {
   /**
    * Where the turn may belong, while nothing settles it (`reserveUnplaced`):
    * the candidate picks one. Until then it is in no question's answer and
-   * isn't saved.
+   * isn't saved. Empty: the candidate left it out (`leaveOut`), for good.
    */
   choices?: TurnChoice[];
 }
@@ -303,7 +303,7 @@ export class TranscriptLog {
   /** Turns with words that wait for the candidate to place them, oldest first. */
   unplaced(): UnplacedTurn[] {
     return this.ordered()
-      .filter((l) => l.choices && (l.text || l.interim))
+      .filter((l) => l.choices?.length && (l.text || l.interim))
       .map((l) => ({ key: l.key, text: l.text || l.interim, choices: labelled(l.choices!) }));
   }
 
@@ -319,6 +319,17 @@ export class TranscriptLog {
       seq: chosen.seq,
       choices: undefined,
     });
+    this.notify();
+  }
+
+  /**
+   * The candidate leaves an unplaced turn out: it goes under no question, isn't
+   * saved or scored, and no longer holds up the end of the call.
+   */
+  leaveOut(itemId: string) {
+    const line = this.lines.get(itemId);
+    if (!line?.choices) return;
+    this.lines.set(itemId, { ...line, choices: [] });
     this.notify();
   }
 
@@ -395,7 +406,10 @@ export class TranscriptLog {
 
   /** Whether the candidate said anything, in any attempt at any question. */
   spoke(): boolean {
-    return [...this.lines.values()].some((line) => line.speaker === "candidate" && !!line.text);
+    // A turn the candidate left out isn't saved, so it doesn't count.
+    return [...this.lines.values()].some(
+      (line) => line.speaker === "candidate" && !!line.text && line.choices?.length !== 0,
+    );
   }
 
   /** The candidate's words for one question in its current attempt, oldest first. */

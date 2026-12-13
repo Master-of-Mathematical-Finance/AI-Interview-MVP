@@ -11,7 +11,17 @@ const STATUS_ARIA = { done: "Answered", skipped: "Skipped", now: "Current questi
 
 /** A question as written: prompts are plain text with maths, brain teasers too. */
 /** Asks which question a turn answered, when nothing the app heard can tell. */
-export function PlaceAnswer({ turn, onPlace }: { turn: UnplacedTurn; onPlace: (itemId: string, choice: number) => void }) {
+/**
+ * Asks which question an unplaced turn answered. `choice` is an index into the
+ * turn's choices, or null when the candidate leaves it out.
+ */
+export function PlaceAnswer({
+  turn,
+  onPlace,
+}: {
+  turn: UnplacedTurn;
+  onPlace: (itemId: string, choice: number | null) => void;
+}) {
   return (
     <div className="call__place" role="group" aria-label="Which question was this answer for?">
       <p>
@@ -23,6 +33,9 @@ export function PlaceAnswer({ turn, onPlace }: { turn: UnplacedTurn; onPlace: (i
             {c.label}
           </button>
         ))}
+        <button type="button" className="btn btn--ghost btn--sm" onClick={() => onPlace(turn.key, null)}>
+          Leave it out
+        </button>
       </div>
     </div>
   );

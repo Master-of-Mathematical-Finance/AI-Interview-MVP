@@ -28,7 +28,7 @@ describe("OnsetDetector", () => {
 });
 
 describe("AudioClock", () => {
-  it("is an upper bound until an onset calibrates it, then the median offset", () => {
+  it("is an upper bound until matching onsets agree, then their median offset", () => {
     const clock = new AudioClock(1000); // connected at 1000
     expect(clock.calibrated).toBe(false);
     clock.report(1300, 400); // the audio began at 900 at the latest
@@ -37,9 +37,27 @@ describe("AudioClock", () => {
     clock.learn(1600, 800); // heard at 1600: the audio began at 800
     clock.learn(2610, 1800);
     clock.learn(3900, 3000); // an outlier
+    expect(clock.calibrated).toBe(false); // two agree: not yet enough
+    expect(clock.span(4000)).toEqual({ from: 3900, at: 4900, to: 4950 });
+    clock.learn(4830, 4000);
     expect(clock.calibrated).toBe(true);
-    expect(clock.epoch()).toBe(810);
+    expect(clock.epoch()).toBe(810); // the outlier is left out
     expect(clock.span(4000)).toEqual({ from: 4750, at: 4810, to: 4870 });
+  });
+
+  it("isn't calibrated by one false match, however many turns follow unmatched", () => {
+    // The meter missed a turn's start and caught a cough 200 ms later.
+    const clock = new AudioClock(1000);
+    clock.report(1300, 400);
+    clock.learn(3100, 2000); // in fact the audio began at 900, not 1100
+    expect(clock.calibrated).toBe(false);
+    expect(clock.epoch()).toBe(900);
+    // Two true matches don't agree with it: still not enough on their own.
+    clock.learn(3500, 2600);
+    clock.learn(4110, 3200);
+    expect(clock.calibrated).toBe(false);
+    clock.learn(4705, 3800);
+    expect(clock.epoch()).toBe(905);
   });
 
   it("takes the transport's connection as the earliest the audio can have begun", () => {

@@ -398,6 +398,29 @@ describe("TranscriptLog: turns the candidate places", () => {
     expect(log.interimText(1)).toBe("");
   });
 
+  it("a turn the candidate leaves out goes in no answer or save, stops holding up the end, and isn't counted as spoken", async () => {
+    const log = new TranscriptLog();
+    const first = log.asked(0, Q[0]);
+    const mark = log.mark();
+    const second = log.asked(1, Q[1]);
+    log.reserveUnplaced("u1", [
+      { question: 0, attempt: first, seq: log.slot(mark) },
+      { question: 1, attempt: second, seq: log.slot() },
+    ]);
+    log.observe([user("u1", "Just a cough.")], 1);
+    const placed = log.placed();
+    log.leaveOut("u1");
+    await placed;
+    expect(log.unplaced()).toEqual([]);
+    expect(log.candidateText(0)).toBe("");
+    expect(log.candidateText(1)).toBe("");
+    expect(log.takeUnsaved(Q).turns.filter((t) => t.speaker === "candidate")).toEqual([]);
+    expect(log.spoke()).toBe(false);
+    log.observe([user("u1", "Just a cough.")], 1); // a later history read leaves it out still
+    expect(log.unplaced()).toEqual([]);
+    expect(log.candidateText(1)).toBe("");
+  });
+
   it("files a placed turn with the chosen visit's attempt, in order, and saves it there", async () => {
     const { log, first } = twoVisits();
     log.observe([user("u0", "About the die."), user("u1", "And a six.")], 1);

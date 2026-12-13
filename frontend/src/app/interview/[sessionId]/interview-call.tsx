@@ -89,7 +89,7 @@ export function CallScreen({
   onFinish,
   initial,
   startedAt: callStart,
-  draft,
+  drafts,
   pending,
   retrySave,
   spoke,
@@ -105,8 +105,8 @@ export function CallScreen({
   initial?: CallState;
   /** When the interview began (ms), so the clock carries on after a switch. */
   startedAt?: number;
-  /** What the candidate had already said to the current question in the voice call. */
-  draft?: string;
+  /** Unsent words from the voice call, by question, to carry on from when the candidate gets there. */
+  drafts?: Record<number, string>;
   /** The voice call's saves still in flight; scoring waits for them. Resolves `false` if some failed. */
   pending?: Promise<boolean>;
   /** Tries the voice call's failed saves again; resolves `true` once everything is saved. */
@@ -117,6 +117,9 @@ export function CallScreen({
   const toast = useToast();
   const questions = session.questions;
   const [call, setCall] = useState<CallState>(() => initial ?? startCall(questions.length));
+  // Unsent words by question: the voice call's, then whatever is left typed on a question when moving away.
+  const draftsRef = useRef<Record<number, string>>({ ...drafts });
+  const draft = drafts?.[initial?.current ?? 0];
   // A half-finished spoken answer carries on as text the candidate can edit or add to.
   const [mode, setMode] = useState<Mode>(recognition && !draft ? "ready" : "typing");
   const [typed, setTyped] = useState(!recognition || Boolean(draft));
@@ -257,7 +260,13 @@ export function CallScreen({
       return;
     }
     dictationRef.current.reset();
-    setTypedText("");
+    // Words left unsent on this question earlier carry on, as text to edit.
+    const kept = draftsRef.current[next.current];
+    if (kept) {
+      typedRef.current = true;
+      setTyped(true);
+    }
+    setTypedText(kept ?? "");
     void readAloud(next.current, introFor(next.current, questions.length));
   };
 
@@ -286,6 +295,7 @@ export function CallScreen({
       return;
     }
     setSaving(false);
+    delete draftsRef.current[call.current];
     await advance(submitAnswer(call, { text, typed }));
   };
 
@@ -318,7 +328,12 @@ export function CallScreen({
         elapsed={elapsed}
         label={label}
         answerText={(i) => call.answers[i]?.text ?? ""}
-        onPick={(i) => void advance(goToQuestion(call, i))}
+        onPick={(i) => {
+          // What was typed here and not sent waits for the candidate's return.
+          if (typed && typedText.trim()) draftsRef.current[call.current] = typedText;
+          else delete draftsRef.current[call.current];
+          void advance(goToQuestion(call, i));
+        }}
       />
 
       <div className="call__stage">
@@ -485,7 +500,7 @@ export function InterviewCall({
   const [classic, setClassic] = useState<{
     initial?: CallState;
     startedAt?: number;
-    draft?: string;
+    drafts?: Record<number, string>;
     pending?: Promise<boolean>;
     retrySave?: () => Promise<boolean>;
     spoke?: boolean;
@@ -564,9 +579,9 @@ export function InterviewCall({
           api={api}
           connect={agent}
           onFinish={onFinish}
-          onFallback={({ state, startedAt, reason, draft, saved, retrySave, spoke }) => {
+          onFallback={({ state, startedAt, reason, drafts, saved, retrySave, spoke }) => {
             toast(`${reason} Switched to read-aloud mode.`, "error");
-            setClassic({ initial: state, startedAt, draft, pending: saved, retrySave, spoke });
+            setClassic({ initial: state, startedAt, drafts, pending: saved, retrySave, spoke });
           }}
         />
       </div>
@@ -578,7 +593,7 @@ export function InterviewCall({
         <CallScreen
           initial={classic?.initial}
           startedAt={classic?.startedAt}
-          draft={classic?.draft}
+          drafts={classic?.drafts}
           pending={classic?.pending}
           retrySave={classic?.retrySave}
           spoke={classic?.spoke}

@@ -94,6 +94,14 @@ const CALIBRATED_SLACK_MS = 60;
 const METER_LAG_MS = 50;
 /** Calibration samples kept (the latest ones). */
 const SAMPLES_KEPT = 15;
+/**
+ * How many matches must agree before the clock counts as calibrated. One match
+ * alone may be false: the meter can miss a turn's start and catch a cough just
+ * after it, and a clock set by that would file later turns by a wrong, tight span.
+ */
+const AGREEING_SAMPLES = 3;
+/** How far apart (ms) matches that agree may lie: the meter's interval plus its lag. */
+const AGREE_MS = METER_INTERVAL_MS + METER_LAG_MS;
 
 /** Where a turn may have begun on the browser's clock: from `from` to `to`, most likely at `at`. */
 export interface Span {
@@ -110,8 +118,10 @@ export interface Span {
  * a turn began no later than its estimate. No audio reached the server before
  * the media transport connected, so the audio began no earlier than that
  * (`connected`): between the two bounds lies the true start. Each turn matched
- * to exactly one local onset is a measurement of the offset; the median of
- * those calibrates the clock to within the meter's resolution.
+ * to exactly one local onset is a measurement of the offset. Once several of
+ * them agree (`AGREEING_SAMPLES` within `AGREE_MS`), their median calibrates the
+ * clock to within the meter's resolution; until then the wide bounds stand, so
+ * one false match can't narrow them onto the wrong side of a move.
  */
 export class AudioClock {
   private bound: number;
@@ -138,16 +148,28 @@ export class AudioClock {
     this.samples = [...this.samples.slice(1 - SAMPLES_KEPT), onset - audioMs];
   }
 
+  /** The largest set of measurements that agree, if it is large enough to trust. */
+  private agreeing(): number[] {
+    const sorted = [...this.samples].sort((a, b) => a - b);
+    let best: number[] = [];
+    for (let i = 0; i < sorted.length; i++) {
+      let j = i;
+      while (j + 1 < sorted.length && sorted[j + 1] - sorted[i] <= AGREE_MS) j++;
+      if (j - i + 1 > best.length) best = sorted.slice(i, j + 1);
+    }
+    return best.length >= AGREEING_SAMPLES ? best : [];
+  }
+
   get calibrated(): boolean {
-    return this.samples.length > 0;
+    return this.agreeing().length > 0;
   }
 
   /** When the call's audio began, on the browser's clock (best estimate). */
   epoch(): number {
-    if (!this.samples.length) return this.bound;
-    const sorted = [...this.samples].sort((a, b) => a - b);
-    const mid = sorted.length >> 1;
-    return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+    const agreed = this.agreeing();
+    if (!agreed.length) return this.bound;
+    const mid = agreed.length >> 1;
+    return agreed.length % 2 ? agreed[mid] : (agreed[mid - 1] + agreed[mid]) / 2;
   }
 
   /** Where speech reported at `audioMs` may have begun on the browser's clock. */

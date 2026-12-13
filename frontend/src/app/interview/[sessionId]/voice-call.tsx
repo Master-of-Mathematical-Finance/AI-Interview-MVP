@@ -87,8 +87,11 @@ export interface Handoff {
   /** When the interview began (ms). */
   startedAt: number;
   reason: string;
-  /** What the candidate had said (or typed and not sent) for the current question, to carry on from. */
-  draft: string;
+  /**
+   * Unsent words to carry on from, by question: what was typed and not sent,
+   * and for the current question what was said too.
+   */
+  drafts: Record<number, string>;
   /** Saving what was said; resolves `false` if some of it couldn't be saved. */
   saved: Promise<boolean>;
   /** Tries again to save what couldn't be; resolves `true` once everything is saved. */
@@ -97,9 +100,16 @@ export interface Handoff {
   spoke: boolean;
 }
 
-function statusMessage(phase: Phase, s: { muted: boolean; agent: boolean; candidate: boolean }): React.ReactNode {
+function statusMessage(
+  phase: Phase,
+  s: { muted: boolean; agent: boolean; candidate: boolean; placing: boolean; dropped: boolean },
+): React.ReactNode {
   if (phase === "connecting") return "Connecting to your interviewer… allow the microphone if asked.";
   if (phase === "closing") return "Wrapping up…";
+  if (phase === "ending" && s.placing)
+    return s.dropped
+      ? "The voice call dropped. Choose a question for the answer above, or leave it out, to carry on in read-aloud mode."
+      : "Choose a question for the answer above, or leave it out, to finish.";
   if (phase === "ending") return "Saving your answers…";
   if (s.muted) return "You're muted. Unmute to answer.";
   if (s.candidate)
@@ -150,6 +160,8 @@ export function VoiceCallScreen({
   const [agentSpeaking, setAgentSpeaking] = useState(false);
   const [candidateSpeaking, setCandidateSpeaking] = useState(false);
   const [muted, setMuted] = useState(false);
+  // The call dropped: the read-aloud call takes over once every turn is placed.
+  const [dropped, setDropped] = useState(false);
   const [typing, setTyping] = useState(false);
   // Unsent typed answers, kept per question so moving on doesn't send or lose them.
   const [typed, setTyped] = useState<Record<number, string>>({});
@@ -421,6 +433,7 @@ export function VoiceCallScreen({
       return;
     }
     ended.current = true;
+    setDropped(true);
     voiceRef.current?.close();
     // No transcript comes after the drop: what was heard of each turn still
     // being transcribed counts as said, under the question and attempt it
@@ -445,14 +458,20 @@ export function VoiceCallScreen({
       if (a) return { ...a, text: text || a.text };
       return text ? { text, typed: false } : a;
     });
-    // Everything on screen for the current question carries over: what was
-    // said and what was typed but not sent.
-    const draft = [log.candidateText(state.current), typed[state.current]?.trim()].filter(Boolean).join(" ");
+    // Everything on screen carries over: for the current question what was said
+    // and what was typed but not sent; for the others what was typed and not
+    // sent (what was said there is in their answers already).
+    const drafts: Record<number, string> = {};
+    questions.forEach((_, i) => {
+      const said = i === state.current ? log.candidateText(i) : "";
+      const text = [said, typed[i]?.trim()].filter(Boolean).join(" ");
+      if (text) drafts[i] = text;
+    });
     onFallback({
       state: { ...state, answers },
       startedAt: startedAt.current,
       reason,
-      draft,
+      drafts,
       saved: flush(),
       retrySave: flush,
       spoke: log.spoke(),
@@ -518,9 +537,10 @@ export function VoiceCallScreen({
     else log.reserve(itemId, visits[k].question, visits[k + 1].mark, visits[k].attempt);
   };
 
-  /** The candidate says which question a turn answered. */
-  const placeAnswer = (itemId: string, choice: number) => {
-    log.place(itemId, choice);
+  /** The candidate says which question a turn answered, or leaves it out (`null`). */
+  const placeAnswer = (itemId: string, choice: number | null) => {
+    if (choice === null) log.leaveOut(itemId);
+    else log.place(itemId, choice);
     rerender();
     saveLeftBehind();
   };
@@ -906,7 +926,13 @@ export function VoiceCallScreen({
           ) : (
             <div className="call__status" aria-live="polite">
               <span className="sweep" key={`${phase}${call.current}${muted}`}>
-                {statusMessage(phase, { muted, agent: agentSpeaking, candidate: candidateSpeaking })}
+                {statusMessage(phase, {
+                  muted,
+                  agent: agentSpeaking,
+                  candidate: candidateSpeaking,
+                  placing: Boolean(toPlace),
+                  dropped,
+                })}
               </span>
             </div>
           )}
