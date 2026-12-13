@@ -93,6 +93,9 @@ export interface VoiceSession {
    * Each message tells the agent the screen as it is now, so a newer one
    * supersedes it: once another has been said, an unconfirmed one is never
    * sent again (sent late, it would steer the agent back to an older screen).
+   * The data channel is ordered, so once a newer message is confirmed the
+   * server has handled every older one: those still unconfirmed are told then,
+   * once, and let go. Closing lets every unconfirmed message go.
    */
   say(appMessage: string, received?: () => void): void;
   /**
@@ -283,8 +286,9 @@ function openSession(
     events.error?.(error);
   });
   let speaking = false;
-  // App messages the server hasn't confirmed yet, by item id.
-  const unconfirmed = new Map<string, () => void>();
+  // App messages the server hasn't confirmed yet, by item id: which message each
+  // is (resends share it), and what to do once it is confirmed.
+  const unconfirmed = new Map<string, { message: number; confirm: () => void; timer: ReturnType<typeof setTimeout> }>();
   let said = 0;
   // How many app messages have been said: only the latest is ever sent again.
   let messages = 0;
@@ -292,7 +296,14 @@ function openSession(
     const id = (event as { item_id?: string }).item_id;
     if (event.type === "conversation.item.added" || event.type === "conversation.item.created") {
       const itemId = (event as { item?: { id?: string } }).item?.id;
-      if (itemId) unconfirmed.get(itemId)?.();
+      const confirmed = itemId ? unconfirmed.get(itemId) : undefined;
+      if (confirmed) {
+        // The server has handled every older message by now (the channel is
+        // ordered): those still waiting were superseded by this one, which
+        // describes the screen as it is. Told too, in order, and let go.
+        for (const older of [...unconfirmed.values()]) if (older.message < confirmed.message) older.confirm();
+        confirmed.confirm();
+      }
     } else if (event.type === "input_audio_buffer.speech_started") {
       speaking = true;
       // When the speech began, in ms of the call's audio (the server's `audio_start_ms`).
@@ -352,8 +363,8 @@ function openSession(
         if (received) {
           const timer = setTimeout(() => {
             if (closed || !unconfirmed.has(itemId)) return;
-            // Superseded by a newer message: never sent again. (Its confirmation
-            // may still come, and is still told.)
+            // Superseded by a newer message: never sent again. It waits for its
+            // own confirmation or a newer one's, or for the call to close.
             if (message !== messages) return;
             unconfirmed.delete(itemId);
             // Not confirmed: the server may not have it. Sent again, until it does.
@@ -365,10 +376,14 @@ function openSession(
                 fatal: true,
               });
           }, APP_MESSAGE_ACK_MS);
-          unconfirmed.set(itemId, () => {
-            if (!unconfirmed.delete(itemId)) return;
-            clearTimeout(timer);
-            received();
+          unconfirmed.set(itemId, {
+            message,
+            timer,
+            confirm: () => {
+              if (!unconfirmed.delete(itemId)) return;
+              clearTimeout(timer);
+              received();
+            },
           });
         }
         session.transport.sendEvent({
@@ -402,6 +417,8 @@ function openSession(
     },
     close() {
       closed = true;
+      for (const { timer } of unconfirmed.values()) clearTimeout(timer);
+      unconfirmed.clear();
       session.close();
     },
   };

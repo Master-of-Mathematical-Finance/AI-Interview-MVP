@@ -294,6 +294,41 @@ describe("realtimeVoiceSession", () => {
     }
   });
 
+  it("lets a superseded app message go once a newer one is confirmed, telling it then; closing lets every one go", () => {
+    vi.useFakeTimers();
+    try {
+      const { voice, session } = build();
+      const items = () =>
+        session.sent
+          .filter((e) => (e as { type: string }).type === "conversation.item.create")
+          .map((e) => (e as { item: { id: string } }).item);
+      const first = vi.fn();
+      const second = vi.fn();
+      voice.say("[Interview app] question 2", first); // never confirmed itself
+      voice.say("[Interview app] question 3", second);
+      vi.advanceTimersByTime(APP_MESSAGE_ACK_MS); // the newer is sent again; the older only waits
+      const [older, , resent] = items();
+      session.listeners.transport_event({ type: "conversation.item.added", item: { id: resent.id } });
+      // The channel is ordered: the server has handled the older one by now.
+      expect(first).toHaveBeenCalledTimes(1);
+      expect(second).toHaveBeenCalledTimes(1);
+      session.listeners.transport_event({ type: "conversation.item.added", item: { id: older.id } }); // late
+      expect(first).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0); // nothing left waiting
+
+      const unanswered = vi.fn();
+      voice.say("[Interview app] question 4", unanswered);
+      voice.say("[Interview app] question 5", vi.fn());
+      expect(vi.getTimerCount()).toBe(2);
+      voice.close();
+      expect(vi.getTimerCount()).toBe(0); // closing lets them go
+      session.listeners.transport_event({ type: "conversation.item.added", item: { id: items()[3].id } });
+      expect(unanswered).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("passes typed answers, interrupts, mute and close through", () => {
     const { voice, session } = build();
     voice.sendText("3.5", "typed_1_abc");

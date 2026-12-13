@@ -100,20 +100,24 @@ export interface Placement {
 }
 
 /**
- * Places a turn among visits (`starts`: when each went on screen, in order).
- * A span inside one visit places the turn there. A span that crosses a move
- * is ambiguous: the turn goes to the visit that holds most of its span, the
+ * Places a turn among visits (`starts`: when each was asked to go on screen, in
+ * order; `shownBy`: when each was surely on screen, `Infinity` while it isn't
+ * yet; a move is uncertain between the two). A span inside one visit places
+ * the turn there. A span that crosses a move, or its uncertain stretch, is
+ * ambiguous: the turn goes to the visit that holds most of its span, the
  * likeliest place for its start, and the caller asks the candidate (`visits`
  * lists the ones it could be).
  */
-export function placeTurn(span: Span, starts: readonly number[]): Placement {
-  const visitAt = (t: number) => {
+export function placeTurn(span: Span, starts: readonly number[], shownBy: readonly number[] = starts): Placement {
+  const visitAt = (t: number, times: readonly number[]) => {
     let k = 0;
-    while (k + 1 < starts.length && starts[k + 1] <= t) k++;
+    while (k + 1 < times.length && times[k + 1] <= t) k++;
     return k;
   };
-  const first = visitAt(span.from);
-  const last = visitAt(span.to);
+  // The earliest visit the speech can have begun in is the last one surely on
+  // screen by the span's start; the latest, the last one asked for by its end.
+  const first = visitAt(span.from, shownBy);
+  const last = Math.max(first, visitAt(span.to, starts));
   // How much of the span each visit holds; ties go to the earlier visit.
   let visit = first;
   let most = -1;

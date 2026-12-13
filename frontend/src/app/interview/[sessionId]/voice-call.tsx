@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 
 import { Orb, type OrbMode } from "@/components/interview/orb";
 import { Icon } from "@/components/ui/icons";
@@ -35,8 +35,13 @@ const secondsSince = (start: number) => (Date.now() - start) / 1000;
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 interface Visit {
-  /** When the question went on screen (performance.now()). */
+  /** When the question was asked to go on screen (performance.now()). */
   at: number;
+  /**
+   * When the screen surely showed it: the commit of the render that put it
+   * there (undefined until then). Between `at` and this, the move is uncertain.
+   */
+  shownBy?: number;
   question: number;
   /** The log's position at the visit's marker: turns from earlier visits are shown before it. */
   mark: number;
@@ -292,6 +297,17 @@ export function VoiceCallScreen({
     setCall(next);
   };
 
+  // A visit is on screen once the render showing its question commits: a move
+  // asked for is uncertain until then (a turn begun meanwhile is the candidate's
+  // to place). Any visit still waiting was passed over by this one, or is it.
+  useLayoutEffect(() => {
+    const visits = shown.current;
+    const last = visits[visits.length - 1];
+    if (!last || last.shownBy !== undefined || call.current !== last.question) return;
+    const now = performance.now();
+    for (const v of visits) v.shownBy ??= now;
+  }, [call]);
+
   /**
    * Saves complete lines, one request at a time and in order, each batch under
    * its own id. A batch whose request fails or times out is sent again, as it
@@ -514,14 +530,16 @@ export function VoiceCallScreen({
   const handOver = (reason: string) => {
     const state = callRef.current;
     // Late transcripts land in the log after the move: every question takes the
-    // latest words it was answered with, including one whose transcript arrived
-    // only after the candidate left it, and the current one (so ending right
-    // away still scores it). What was said on the current question also carries
-    // over as the draft below, so it can be edited; a submitted edit replaces it.
+    // words of its current attempt, including one whose transcript arrived only
+    // after the candidate left it, and the current one (so ending right away
+    // still scores it). A question revisited with nothing said yet has no
+    // answer, as a reload reads it (`answersFromTurns`); that something was said
+    // at all carries over on its own (`spoke`). What was said on the current
+    // question also carries over as the draft below, so it can be edited; a
+    // submitted edit replaces it.
     const answers = state.answers.map((a, i) => {
       const text = log.candidateText(i);
-      if (a) return { ...a, text: text || a.text };
-      return text ? { text, typed: false } : a;
+      return text ? { typed: a?.typed ?? false, text } : undefined;
     });
     // Everything on screen carries over: for the current question what was said
     // and what was typed but not sent; for the others what was typed and not
@@ -585,6 +603,7 @@ export function VoiceCallScreen({
     const placed = placeTurn(
       span,
       visits.map((v) => v.at),
+      visits.map((v) => v.shownBy ?? Infinity),
     );
     turnOrigin.current = { itemId, visits: placed.visits };
     // Nothing settles which visit the turn began in: the candidate says
@@ -971,7 +990,14 @@ export function VoiceCallScreen({
           log.asked(0, questions[0]);
         }
         shown.current = [
-          { at: connectAt.current, question: at, mark, attempt: log.attemptOf(at), moves: moves.current },
+          {
+            at: connectAt.current,
+            shownBy: connectAt.current, // on screen already
+            question: at,
+            mark,
+            attempt: log.attemptOf(at),
+            moves: moves.current,
+          },
         ];
       }
       const voiceSession = connect(setup, stableHandlers, stableEvents);

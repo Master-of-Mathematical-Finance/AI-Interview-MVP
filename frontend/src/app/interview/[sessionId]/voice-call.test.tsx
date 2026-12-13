@@ -1188,6 +1188,24 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     expect(saved.filter((t) => t.speaker === "candidate").map((t) => t.content)).toEqual(["First try."]);
   });
 
+  it("a drop on a revisit of an answered question with nothing said yet hands over no answer for it, as a reload reads it", async () => {
+    const { api, voice } = await connected();
+    act(() => voice.candidateSays("Answer one."));
+    await act(async () => {
+      await voice.handlers.nextQuestion("answered");
+    });
+    await userEvent.click(within(rail()).getAllByRole("button")[0]); // back to question 1, says nothing
+    act(() => voice.events.disconnected?.());
+    await screen.findByText(/Switched to read-aloud mode/);
+    expect(progress()).toHaveTextContent("Question 1 of 3");
+    expect(screen.getByRole("textbox", { name: "Your answer" })).toHaveValue("");
+    expect(within(within(rail()).getAllByRole("button")[0]).queryByRole("img", { name: "Answered" })).not.toBeInTheDocument();
+    await waitFor(() => expect(savedCandidate(api, "Answer one.")).toBeGreaterThanOrEqual(0));
+    expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({}); // what a reload restores
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    await waitFor(() => expect(api.complete).toHaveBeenCalledWith("s1")); // something was said: still scored
+  });
+
   it("ending right after a drop saves and scores speech that was still being transcribed", async () => {
     const { api, voice } = await connected();
     act(() => {
@@ -2058,6 +2076,52 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
       const choices = within(placeChooser()).getAllByRole("button");
       expect(choices.map((b) => b.textContent)).toEqual(["Question 1", "Question 2", "Leave it out"]);
       await userEvent.click(choices[1]);
+      await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+      await waitFor(() => expect(api.complete).toHaveBeenCalled());
+      expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q2: "About question two." });
+    } finally {
+      clock.restore();
+    }
+  });
+
+  it("speech begun while a move waits for the screen to show it is the candidate's to place", async () => {
+    const clock = stubClock(850); // connecting began at 850
+    try {
+      const voice = new FakeVoice();
+      voice.answerAt = 870; // the audio began between 870 and the first report
+      const { api } = await connected({ voice });
+      let turn = "";
+      act(() => {
+        clock.at(5000);
+        void voice.handlers.nextQuestion("skipped"); // question 2 asked for at 5000
+        clock.at(5600); // the render showing it hasn't committed yet
+        turn = voice.candidateStarts(4500); // began 5370 at the earliest: question 1 still on screen
+      }); // the screen shows question 2 only now
+      act(() => voice.transcribed(turn, "Still about question one."));
+      const choices = within(placeChooser()).getAllByRole("button");
+      expect(choices.map((b) => b.textContent)).toEqual(["Question 1", "Question 2", "Leave it out"]);
+      await userEvent.click(choices[0]);
+      await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+      await waitFor(() => expect(api.complete).toHaveBeenCalled());
+      expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "Still about question one." });
+    } finally {
+      clock.restore();
+    }
+  });
+
+  it("speech begun once the move is on screen is filed under the new question", async () => {
+    const clock = stubClock(850);
+    try {
+      const voice = new FakeVoice();
+      voice.answerAt = 870;
+      const { api } = await connected({ voice });
+      clock.at(5000);
+      await act(async () => {
+        await voice.handlers.nextQuestion("skipped"); // shown at 5000
+      });
+      clock.at(5600);
+      act(() => voice.transcribed(voice.candidateStarts(4500), "About question two."));
+      expect(screen.queryByRole("group", { name: "Which question was this answer for?" })).not.toBeInTheDocument();
       await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
       await waitFor(() => expect(api.complete).toHaveBeenCalled());
       expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q2: "About question two." });

@@ -165,7 +165,9 @@ export class FakeVoice {
   candidateStarts(audioStartMs?: number): string {
     // As the server reports it: by default the speech began just now, on the
     // call's audio clock (which began as the call connected).
-    const at = audioStartMs ?? Math.max(0, Math.round(performance.now() - this.epoch));
+    // Unrounded: speech reported as beginning just now never seems to predate
+    // what the screen showed a moment ago.
+    const at = audioStartMs ?? Math.max(0, performance.now() - this.epoch);
     const id = this.id();
     this.events.candidateTurn?.(id, at);
     this.events.candidateSpeaking?.(true, at);
