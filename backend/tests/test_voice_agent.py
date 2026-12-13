@@ -367,6 +367,37 @@ def test_an_interview_that_finishes_before_its_call_is_recorded_is_409(
     assert repo.voice_calls == {}
 
 
+def test_an_interview_that_finishes_while_openai_opens_its_call_is_409_and_hung_up(
+    repo: FakeRepository,
+) -> None:
+    sent: list[httpx.Request] = []
+    client = make_client(repo, ok)
+    session_id = uuid.UUID(start(client))
+
+    def finish_meanwhile(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        if request.url.path.endswith("/hangup"):
+            return httpx.Response(200)
+        # Completed (from another request) after the reservation committed,
+        # while OpenAI was opening the call.
+        owner, session = repo.sessions[session_id]
+        repo.sessions[session_id] = (owner, session.model_copy(update={"status": "completed"}))
+        return httpx.Response(
+            201, text=BROWSER_ANSWER, headers={"Location": "/v1/realtime/calls/rtc_11"}
+        )
+
+    client = make_client(repo, finish_meanwhile)
+    response = call(client, str(session_id), BROWSER_OFFER)
+    assert response.status_code == 409
+    assert response.json()["detail"] == "Session is no longer active"
+    assert "v=0" not in response.text  # the browser never gets the answer
+    assert [r.url.path for r in sent] == [
+        "/v1/realtime/calls",
+        "/v1/realtime/calls/rtc_11/hangup",
+    ]
+    assert len(repo.voice_calls) == 1  # the call was opened: its slot stays used
+
+
 @pytest.mark.parametrize("endpoint", [setup, call])
 def test_without_an_openai_key_is_503(repo: FakeRepository, endpoint) -> None:
     client = make_client(repo, ok, key=None)
@@ -1124,6 +1155,12 @@ BROKEN_ATTRIBUTES = {
         r"a=max-message-size:[0-9]+",
         "a=max-message-size:big",
     ),
+    # Bandwidth lines (b=), which Chromium reads as ints.
+    "bandwidth that isn't a number": (r"(c=IN IP4 \S+\r\n)", r"\1b=AS:bogus\r\n"),
+    "bandwidth without a type": (r"(c=IN IP4 \S+\r\n)", r"\1b=:30\r\n"),
+    "bandwidth past an int": (r"(c=IN IP4 \S+\r\n)", r"\1b=AS:4294967296\r\n"),
+    "bandwidth type given twice": (r"(c=IN IP4 \S+\r\n)", r"\1b=AS:30\r\nb=AS:40\r\n"),
+    "negative bandwidth": (r"(c=IN IP4 \S+\r\n)", r"\1b=TIAS:-1\r\n"),
 }
 
 
@@ -1211,6 +1248,69 @@ def test_attributes_a_browser_ignores_are_allowed() -> None:
             1,
         )
     )
+
+
+def test_bandwidth_lines_with_a_number_are_allowed() -> None:
+    check_offer(
+        BROWSER_OFFER.replace(
+            "c=IN IP4 0.0.0.0\r\n", "c=IN IP4 0.0.0.0\r\nb=AS:30\r\nb=TIAS:30000\r\n", 1
+        )
+    )
+
+
+# An initial offer may put a section on its BUNDLE group's transport from the
+# start: port 0 and a=bundle-only (RFC 9143 §7.2), never on the group's tag.
+BUNDLE_ONLY_OFFER = BROWSER_OFFER.replace(
+    "m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\n",
+    "m=application 0 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=bundle-only\r\n",
+)
+
+
+def test_an_offer_with_a_bundle_only_data_channel_is_sent_to_openai(
+    repo: FakeRepository,
+) -> None:
+    assert BUNDLE_ONLY_OFFER != BROWSER_OFFER
+    sent: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            201, text=BROWSER_ANSWER, headers={"Location": "/v1/realtime/calls/rtc_12"}
+        )
+
+    client = make_client(repo, recording(sent, handler))
+    response = call(client, start(client), BUNDLE_ONLY_OFFER)
+    assert response.status_code == 201
+    assert response.text == BROWSER_ANSWER
+    assert len(sent) == 1
+
+
+BAD_BUNDLE_ONLY = {
+    "port 0 without bundle-only": BUNDLE_ONLY_OFFER.replace("a=bundle-only\r\n", ""),
+    "bundle-only with a port": BUNDLE_ONLY_OFFER.replace("m=application 0 ", "m=application 9 "),
+    "bundle-only outside the group": BUNDLE_ONLY_OFFER.replace(
+        "a=group:BUNDLE 0 1\r\n", "a=group:BUNDLE 0\r\n"
+    ),
+    "bundle-only with no group": BUNDLE_ONLY_OFFER.replace("a=group:BUNDLE 0 1\r\n", ""),
+    "bundle-only on the group's tag": BUNDLE_ONLY_OFFER.replace(
+        "a=group:BUNDLE 0 1\r\n", "a=group:BUNDLE 1 0\r\n"
+    ),
+    "bundle-only at session level": BROWSER_OFFER.replace(
+        "a=group:BUNDLE 0 1\r\n", "a=group:BUNDLE 0 1\r\na=bundle-only\r\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("name", BAD_BUNDLE_ONLY)
+def test_a_port_zero_section_not_riding_on_its_bundle_is_400_without_calling_openai(
+    repo: FakeRepository, name: str
+) -> None:
+    offer = BAD_BUNDLE_ONLY[name]
+    assert offer not in (BUNDLE_ONLY_OFFER, BROWSER_OFFER), name
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
+    assert call(client, start(client), offer).status_code == 400
+    assert sent == []
+    assert repo.voice_calls == {}  # no reservation used
 
 
 def test_a_browser_offer_with_one_speech_codec_is_accepted() -> None:

@@ -281,3 +281,6 @@ class FakeRepository:
 
     async def release_voice_call(self, *, call_id: int) -> None:
         self.voice_calls.pop(call_id, None)
+
+    async def confirm_voice_call(self, *, session_id: uuid.UUID) -> bool:
+        return session_id in self.sessions and self.sessions[session_id][1].status == "active"

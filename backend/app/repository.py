@@ -135,6 +135,12 @@ class Repository(Protocol):
         """Uncounts a call that surely never started."""
         ...
 
+    async def confirm_voice_call(self, *, session_id: uuid.UUID) -> bool:
+        """Whether the interview is still active once its call has opened, read
+        under the interview row's lock: a completion that commits after the
+        reservation is seen here, and one still in progress is waited for."""
+        ...
+
 
 # Questions in a session that chose none: the first ones of its track.
 DEFAULT_INTERVIEW_QUESTIONS = 5
@@ -695,6 +701,16 @@ class SqlRepository:
             text("delete from public.voice_calls where id = :call_id"), {"call_id": call_id}
         )
         await self.db.commit()
+
+    async def confirm_voice_call(self, *, session_id: uuid.UUID) -> bool:
+        # FOR SHARE conflicts with the lock an UPDATE of the row takes: a
+        # completion in progress commits first and its status is read here.
+        status = await self.db.scalar(
+            text("select status::text from public.interview_sessions where id = :id for share"),
+            {"id": session_id},
+        )
+        await self.db.commit()
+        return status == "active"
 
 
 def get_repository(db: Annotated[AsyncSession, Depends(get_db)]) -> Repository:

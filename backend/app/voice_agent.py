@@ -233,6 +233,7 @@ _CANDIDATE = re.compile(
 _TIMING = re.compile(r"t=[0-9]{1,20} [0-9]{1,20}")
 _CONNECTION = re.compile(r"c=IN (?P<family>IP[46]) (?P<address>\S+)")
 _LINE = re.compile(r"[a-z]=.*")
+_BANDWIDTH = re.compile(r"(?P<type>[!#$%&'*+\-.0-9A-Z^_`a-z{|}~]{1,32}):(?P<value>[0-9]{1,10})")
 # The order of SDP lines (RFC 8866 §5): each line's type must not come before the
 # previous line's. Types in _ONCE may appear at most once in their part.
 _SESSION_ORDER = "vosiuepcbtrzka"
@@ -378,6 +379,7 @@ class MediaSection:
     # Each audio payload type's codec, as `name/rate/channels` in lower case.
     codecs: tuple[tuple[str, str], ...] = ()
     candidates: int = 0  # the section's ICE candidates for RTP (component 1)
+    bundle_only: bool = False  # port 0, on its BUNDLE group's transport
 
 
 def _sdp_lines(sdp: str) -> list[str]:
@@ -533,6 +535,20 @@ def _check_order(lines: list[str], order: str, once: set[str], part: str) -> Non
         last = rank
 
 
+def _check_bandwidth(lines: list[str], part: str) -> None:
+    """Every `b=<type>:<value>` line (RFC 8866 §5.8) has a token type and a
+    decimal value Chromium can read as an int, and gives each type once."""
+    types: set[str] = set()
+    for line in lines:
+        if not line.startswith("b="):
+            continue
+        match = _BANDWIDTH.fullmatch(line[2:])
+        _require(match is not None and int(match["value"]) < 2**31, f"Bad b= line in the {part}")
+        assert match is not None
+        _require(match["type"] not in types, f"A bandwidth type is set twice in the {part}")
+        types.add(match["type"])
+
+
 def _bundle(session: list[str]) -> tuple[str, ...] | None:
     """The mids of the session's BUNDLE group (RFC 9143), or None without one."""
     # The semantics token must be exactly BUNDLE (a=group:BUNDLEX is another group).
@@ -588,7 +604,13 @@ def _check_section(session: list[str], section: list[str]) -> MediaSection:
     _require(len(parts) >= 4, "A media line is incomplete")
     kind, port, proto, formats = parts[0], parts[1], parts[2], tuple(parts[3:])
     _require(kind in ("audio", "application"), "Only audio and a data channel are allowed")
-    _require(_matches(_PORT, port) and 0 < int(port) <= 65535, "A media section has no usable port")
+    # Port 0 rejects a section, except one that rides on its BUNDLE group's
+    # transport (`a=bundle-only`, RFC 9143 §7.2), which `check_sdp` checks.
+    bundle_only = "a=bundle-only" in section
+    _require(
+        _matches(_PORT, port) and int(port) <= 65535 and (int(port) == 0) == bundle_only,
+        "A media section has no usable port",
+    )
     if kind == "audio":
         _require(proto == "UDP/TLS/RTP/SAVPF", "Audio must be RTP over DTLS-SRTP")
         _require(
@@ -665,7 +687,7 @@ def _check_section(session: list[str], section: list[str]) -> MediaSection:
     _require(mid is not None, "A media section has no a=mid")
     assert setup is not None
     candidates = sum(1 for c in _attributes("candidate", section) if c.split()[1] == "1")
-    return MediaSection(kind, int(port), formats, mid, setup, codecs, candidates)
+    return MediaSection(kind, int(port), formats, mid, setup, codecs, candidates, bundle_only)
 
 
 def check_sdp(sdp: str) -> list[MediaSection]:
@@ -684,8 +706,11 @@ def check_sdp(sdp: str) -> list[MediaSection]:
     _require(_sdp_lines(sdp)[:1] == ["v=0"], "Not a WebRTC session description")
     session, media = _sdp_sections(sdp)
     _check_order(session, _SESSION_ORDER, _SESSION_ONCE, "session")
+    _check_bandwidth(session, "session")
+    _require("a=bundle-only" not in session, "a=bundle-only is only allowed in a media section")
     for section in media:
         _check_order(section, _MEDIA_ORDER, _MEDIA_ONCE, "media section")
+        _check_bandwidth(section, "media section")
     origins = [line for line in session if line.startswith("o=")]
     _require(len(origins) == 1 and _valid_origin(origins[0]), "Bad o= line")
     # A session name is required; with none to give, it is a single space (RFC 8866 §5.3).
@@ -706,6 +731,16 @@ def check_sdp(sdp: str) -> list[MediaSection]:
     _require(len(set(mids)) == len(mids), "Two media sections share a mid")
     bundle = _bundle(session)
     _require(bundle is None or set(bundle) <= set(mids), "The BUNDLE group names a missing mid")
+    # A bundle-only section uses the transport of its group's tag section (the
+    # group's first mid), so it must be in the group and not be the tag.
+    _require(
+        all(
+            bundle is not None and s.mid in bundle and s.mid != bundle[0]
+            for s in sections
+            if s.bundle_only
+        ),
+        "A bundle-only section must be bundled, and not be its group's tag",
+    )
     return sections
 
 
@@ -799,6 +834,12 @@ async def _read_at_most(response: httpx.Response, limit: int) -> bytes | None:
     return bytes(body)
 
 
+@dataclass(frozen=True)
+class StartedCall:
+    answer: str  # OpenAI's SDP answer, for the browser
+    call_id: str | None  # OpenAI's id for the call, if its `Location` named one we trust
+
+
 class VoiceAgentClient:
     def __init__(self, settings: Settings, transport: httpx.AsyncBaseTransport | None = None):
         self.settings = settings
@@ -821,9 +862,10 @@ class VoiceAgentClient:
         assert self.settings.openai_api_key is not None
         return {"Authorization": f"Bearer {self.settings.openai_api_key.get_secret_value()}"}
 
-    async def start_call(self, offer_sdp: str, session: dict, user_id: Any) -> str:
+    async def start_call(self, offer_sdp: str, session: dict, user_id: Any) -> StartedCall:
         """Opens a Realtime call for the browser's WebRTC offer with this session
-        config (OpenAI's unified interface) and returns OpenAI's SDP answer.
+        config (OpenAI's unified interface) and returns OpenAI's SDP answer, with
+        the call's id (from OpenAI's `Location`) to hang it up by.
 
         On failure, `VoiceAgentError.call_may_exist` says whether a call might
         have started anyway: only a request that never reached OpenAI, or that
@@ -877,7 +919,14 @@ class VoiceAgentClient:
                 raise VoiceAgentError(
                     "OpenAI returned an unusable answer", call_may_exist=True
                 ) from exc
-            return answer
+            return StartedCall(answer=answer, call_id=self._call_id(location))
+
+    async def hang_up(self, call_id: str | None) -> None:
+        """Best effort: ends a call that was opened but must not go on. Without an
+        id to name it, the browser never gets its answer, so it never connects."""
+        if call_id:
+            async with self._client() as client:
+                await self._hang_up(client, call_id)
 
     async def _hang_up_at(self, client: httpx.AsyncClient, location: str | None) -> None:
         """Hangs up the call OpenAI's `Location` names, if it names one we trust."""

@@ -210,3 +210,48 @@ async def test_an_interview_cannot_finish_while_its_call_is_being_recorded(
         await complete(conn, session_id)
     with pytest.raises(InterviewNotActiveError):
         await reserve(engines[0], user_id, session_id)
+
+
+async def confirm(engine: AsyncEngine, session_id: uuid.UUID) -> bool:
+    async with AsyncSession(engine) as db:
+        return await SqlRepository(db).confirm_voice_call(session_id=session_id)
+
+
+async def test_an_interview_completed_after_its_call_was_reserved_is_seen_when_the_call_opens(
+    engines, interview
+) -> None:
+    user_id, session_id = interview
+    reservation = await reserve(engines[0], user_id, session_id)
+    assert reservation.call_id is not None
+    # Right after the reservation commits, another process completes the interview...
+    async with engines[1].begin() as conn:
+        await complete(conn, session_id)
+    # ...so once OpenAI has opened the call, the route sees it and hangs up.
+    assert await confirm(engines[0], session_id) is False
+
+
+async def test_a_completion_in_progress_when_the_call_opens_is_waited_for(
+    engines, interview
+) -> None:
+    user_id, session_id = interview
+    await reserve(engines[0], user_id, session_id)
+    async with engines[1].connect() as finishing:
+        await finishing.begin()
+        await complete(finishing, session_id)  # not committed yet
+        confirming = asyncio.create_task(confirm(engines[0], session_id))
+        await asyncio.sleep(0.3)
+        assert not confirming.done()  # it waits for the completion...
+        await finishing.commit()
+        assert await asyncio.wait_for(confirming, 5) is False  # ...and sees it
+
+
+async def test_a_call_that_opens_while_the_interview_is_active_is_confirmed(
+    engines, interview
+) -> None:
+    user_id, session_id = interview
+    await reserve(engines[0], user_id, session_id)
+    assert await confirm(engines[0], session_id) is True
+    # Confirming holds nothing: the interview can still be completed.
+    async with engines[1].begin() as conn:
+        await conn.execute(text("set local lock_timeout = '1s'"))
+        await complete(conn, session_id)

@@ -240,7 +240,7 @@ async def start_voice_call(
         )
     config = realtime_session(agent.settings, material, voice)
     try:
-        answer = await agent.start_call(offer, config, user.id)
+        started = await agent.start_call(offer, config, user.id)
     except VoiceAgentError as exc:
         # Give the slot back only when no call can have started.
         if not exc.call_may_exist:
@@ -248,8 +248,16 @@ async def start_voice_call(
         raise HTTPException(
             status.HTTP_502_BAD_GATEWAY, detail="Could not start the voice interviewer"
         ) from exc
+    # The interview may have finished while OpenAI opened the call (the reservation
+    # had already committed). Read again under the interview row's lock: a
+    # completion either committed first, and the call is hung up, or waits for
+    # this read, so the call started before the interview finished, as any call
+    # that is open when the student ends the interview.
+    if not await repo.confirm_voice_call(session_id=session.id):
+        await agent.hang_up(started.call_id)
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=NOT_ACTIVE)
     return Response(
-        content=answer, status_code=status.HTTP_201_CREATED, media_type="application/sdp"
+        content=started.answer, status_code=status.HTTP_201_CREATED, media_type="application/sdp"
     )
 
 
