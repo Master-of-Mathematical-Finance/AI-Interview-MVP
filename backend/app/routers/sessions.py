@@ -253,7 +253,14 @@ async def start_voice_call(
     # completion either committed first, and the call is hung up, or waits for
     # this read, so the call started before the interview finished, as any call
     # that is open when the student ends the interview.
-    if not await repo.confirm_voice_call(session_id=session.id):
+    try:
+        active = await repo.confirm_voice_call(session_id=session.id)
+    except Exception:
+        # Unknown whether the interview is still on: the call can't be handed
+        # over, so it is hung up (its slot stays used).
+        await agent.hang_up(started.call_id)
+        raise
+    if not active:
         await agent.hang_up(started.call_id)
         raise HTTPException(status.HTTP_409_CONFLICT, detail=NOT_ACTIVE)
     return Response(

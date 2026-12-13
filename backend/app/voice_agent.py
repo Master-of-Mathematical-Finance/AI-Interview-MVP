@@ -781,6 +781,18 @@ def check_answer(answer: str, offer: str) -> None:
         or (offered_bundle is not None and set(answered_bundle) <= set(offered_bundle)),
         "The answer bundles media the offer didn't",
     )
+    # bundle-only is an offerer's attribute (RFC 9143 §7.2): an answer gives
+    # every section a port. A section the offer put on the bundle's transport
+    # has no transport of its own, so the answer must keep it bundled.
+    _require(not any(s.bundle_only for s in answered), "An answer can't use a=bundle-only")
+    _require(
+        all(
+            answered_bundle is not None and s.mid in answered_bundle
+            for s in offered
+            if s.bundle_only
+        ),
+        "The answer unbundles a bundle-only section",
+    )
     bundled = [s for s in answered if answered_bundle and s.mid in answered_bundle]
     _require(
         len({s.setup for s in bundled}) <= 1, "The answer gives bundled media different DTLS roles"

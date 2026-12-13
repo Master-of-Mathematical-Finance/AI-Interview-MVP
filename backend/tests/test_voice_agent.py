@@ -1300,6 +1300,74 @@ BAD_BUNDLE_ONLY = {
 }
 
 
+def openai_answers(answer: str, sent: list[httpx.Request]):
+    """OpenAI answering with `answer` (call rtc_13); hangups succeed."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        if request.url.path.endswith("/hangup"):
+            return httpx.Response(200)
+        return httpx.Response(201, text=answer, headers={"Location": "/v1/realtime/calls/rtc_13"})
+
+    return handler
+
+
+# The answer's data section outside the bundle, on its own transport (its own candidate).
+UNBUNDLED_ANSWER = BROWSER_ANSWER.replace("a=group:BUNDLE 0 1\r\n", "a=group:BUNDLE 0\r\n").replace(
+    "a=mid:1\r\n", f"a=candidate:{SERVER_CANDIDATE}\r\na=mid:1\r\n"
+)
+# The answer's data section with port 0 and a=bundle-only, which only an offer may use.
+BUNDLE_ONLY_ANSWER = BROWSER_ANSWER.replace(
+    "m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\n",
+    "m=application 0 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=bundle-only\r\n",
+)
+
+
+def test_an_answer_may_unbundle_a_section_the_offer_gave_a_transport() -> None:
+    assert UNBUNDLED_ANSWER != BROWSER_ANSWER
+    check_answer(UNBUNDLED_ANSWER, BROWSER_OFFER)
+
+
+@pytest.mark.parametrize(
+    "offer, answer",
+    [
+        pytest.param(BROWSER_OFFER, BUNDLE_ONLY_ANSWER, id="bundle-only in the answer"),
+        pytest.param(BUNDLE_ONLY_OFFER, UNBUNDLED_ANSWER, id="answer unbundles a bundle-only"),
+    ],
+)
+def test_an_answer_that_cant_carry_a_bundled_section_is_502_hung_up_and_keeps_its_slot(
+    repo: FakeRepository, offer: str, answer: str
+) -> None:
+    assert BUNDLE_ONLY_ANSWER != BROWSER_ANSWER
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(answer, sent))
+    assert call(client, start(client), offer).status_code == 502
+    assert [r.url.path for r in sent] == [
+        "/v1/realtime/calls",
+        "/v1/realtime/calls/rtc_13/hangup",
+    ]
+    assert len(repo.voice_calls) == 1
+
+
+def test_a_call_whose_interview_cant_be_read_again_is_hung_up_and_keeps_its_slot(
+    repo: FakeRepository,
+) -> None:
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(BROWSER_ANSWER, sent))
+
+    async def lost(**kwargs):
+        raise ConnectionError("the database went away")
+
+    repo.confirm_voice_call = lost  # type: ignore[method-assign]
+    with pytest.raises(ConnectionError):
+        call(client, start(client), BROWSER_OFFER)
+    assert [r.url.path for r in sent] == [
+        "/v1/realtime/calls",
+        "/v1/realtime/calls/rtc_13/hangup",
+    ]
+    assert len(repo.voice_calls) == 1
+
+
 @pytest.mark.parametrize("name", BAD_BUNDLE_ONLY)
 def test_a_port_zero_section_not_riding_on_its_bundle_is_400_without_calling_openai(
     repo: FakeRepository, name: str
