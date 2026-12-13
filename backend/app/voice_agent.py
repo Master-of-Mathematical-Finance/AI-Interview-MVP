@@ -1168,7 +1168,11 @@ class VoiceAgentClient:
         async def refuse_redirects(response: httpx.Response) -> None:
             # A redirect is a refusal (no call). Raised before httpx reads its
             # Location, which can fail on a malformed one as if the call broke.
+            # Only the call's own request: a hangup on this client reads its
+            # own status (`_hang_up`), and its redirect says nothing of the call.
             nonlocal refusal
+            if response.request.extensions.get("trace") is not trace:
+                return
             if 300 <= response.status_code < 400:
                 refusal = response.status_code
                 on_refused()

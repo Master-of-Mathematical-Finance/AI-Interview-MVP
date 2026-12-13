@@ -455,6 +455,31 @@ def test_a_server_error_naming_a_call_hangs_it_up_and_keeps_the_slot(
     assert len(repo.voice_calls) == 1
 
 
+@pytest.mark.parametrize("failure", ["server error", "unusable answer"])
+def test_a_redirected_hangup_is_502_and_keeps_the_slot(repo: FakeRepository, failure: str) -> None:
+    """A redirect refuses a call only when it answers the call itself: one that
+    answers its hangup says nothing of the call, which may still be open."""
+    sent: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/hangup"):
+            return httpx.Response(302, headers={"Location": "https://elsewhere.example/"})
+        if failure == "server error":
+            return httpx.Response(500, headers={"Location": "/v1/realtime/calls/rtc_13"})
+        return httpx.Response(
+            201, text=ANSWER[: len(ANSWER) // 3], headers={"Location": "/v1/realtime/calls/rtc_13"}
+        )
+
+    client = make_client(repo, recording(sent, handler))
+    response = call(client, start(client))
+    assert response.status_code == 502
+    assert [r.url.path for r in sent] == [
+        "/v1/realtime/calls",
+        "/v1/realtime/calls/rtc_13/hangup",
+    ]
+    assert len(repo.voice_calls) == 1  # the call may be open: its slot stays used
+
+
 def test_a_refusal_naming_a_call_is_not_hung_up(repo: FakeRepository) -> None:
     """A 4xx means OpenAI opened nothing: no hangup, whatever it names."""
     sent: list[httpx.Request] = []
@@ -1102,7 +1127,15 @@ def raw_call(app, path: str, offer: str, receive, send) -> None:
 
 
 @pytest.mark.parametrize(
-    "failure", ["start fails", "body fails", "cancelled while sending", "browser leaves"]
+    "failure",
+    [
+        "start fails",
+        "body fails",
+        "cancelled while sending",
+        "browser leaves",
+        "start stalls as the browser leaves",
+        "body stalls as the browser leaves",
+    ],
 )
 def test_an_answer_the_browser_never_gets_is_hung_up_and_keeps_its_slot(
     repo: FakeRepository, failure: str
@@ -1138,13 +1171,21 @@ def test_an_answer_the_browser_never_gets_is_hung_up_and_keeps_its_slot(
                 left.set()
                 for _ in range(5):
                     await asyncio.sleep(0)
+            if failure == f"{kind} stalls as the browser leaves":
+                # The connection is gone and its buffer full: the send never returns.
+                left.set()
+                await asyncio.Event().wait()
 
         task = asyncio.ensure_future(raw_call(client.app, path, OFFER, receive, send))
         if failure == "cancelled while sending":
             await sending.wait()
             task.cancel()
-        with contextlib.suppress(OSError, asyncio.CancelledError):
+        try:
             await asyncio.wait_for(task, 5)
+        except TimeoutError:  # an OSError: caught first
+            raise AssertionError("a stalled send was waited on after the browser left") from None
+        except (OSError, asyncio.CancelledError):
+            pass
 
     asyncio.run(scenario())
     assert messages[0]["status"] == 201  # the call was confirmed

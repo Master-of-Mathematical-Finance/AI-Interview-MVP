@@ -292,21 +292,44 @@ class _HandOver(Response):
         self.agent = agent
         self.gone = gone
 
+    async def _send(self, send: Any, message: dict) -> bool:
+        """Sends `message` unless the browser is seen to leave first: a send that
+        stalls (the connection is gone, its buffer full) is then cancelled
+        rather than waited on. True once it was sent."""
+        if self.gone.done():
+            return False
+
+        async def deliver() -> bool:
+            await send(message)
+            # A server drops what is sent once the client has gone, so a
+            # departure seen by the time the send returns means it didn't go.
+            # Read before anything else runs: the server also reports the
+            # client gone once a whole response is sent.
+            return not self.gone.done()
+
+        sending = asyncio.ensure_future(deliver())
+        try:
+            await asyncio.wait({sending, self.gone}, return_when=asyncio.FIRST_COMPLETED)
+        except BaseException:
+            sending.cancel()
+            raise
+        if not sending.done():
+            sending.cancel()
+            await _wait_out(sending)
+            return False
+        return sending.result()  # a send that failed raises here
+
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         delivered = False
         try:
-            if not self.gone.done():
-                start = {
-                    "type": "http.response.start",
-                    "status": self.status_code,
-                    "headers": self.raw_headers,
-                }
-                await send(start)
-            if not self.gone.done():
-                await send({"type": "http.response.body", "body": self.body})
-                # A server drops what is sent once the client has gone, so a
-                # departure seen during the send means the answer didn't go.
-                delivered = not self.gone.done()
+            start = {
+                "type": "http.response.start",
+                "status": self.status_code,
+                "headers": self.raw_headers,
+            }
+            if await self._send(send, start):
+                body = {"type": "http.response.body", "body": self.body}
+                delivered = await self._send(send, body)
         finally:
             self.gone.cancel()
             if not delivered:
