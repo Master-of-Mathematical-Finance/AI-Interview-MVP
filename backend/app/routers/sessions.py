@@ -1,7 +1,10 @@
 import asyncio
+import contextlib
 import random
 import re
 import uuid
+from collections.abc import Coroutine
+from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request, Response, status
 
@@ -194,6 +197,32 @@ async def voice_agent_setup(
     return VoiceAgentSetup(session=realtime_session(agent.settings, material, body.voice))
 
 
+# Clean-up tasks run to the end even if the request that started them is cancelled.
+_cleanups: set[asyncio.Future] = set()
+
+
+def _keep(task: asyncio.Future) -> asyncio.Future:
+    _cleanups.add(task)
+    task.add_done_callback(_cleanups.discard)
+    task.add_done_callback(lambda t: t.cancelled() or t.exception())  # never "unretrieved"
+    return task
+
+
+async def _regardless(work: Coroutine[Any, Any, None]) -> None:
+    """Runs `work` in its own task, shielded from this task's cancellation."""
+    with contextlib.suppress(Exception):
+        await asyncio.shield(_keep(asyncio.ensure_future(work)))
+
+
+async def _abandon(opening: asyncio.Future, agent: VoiceAgentClient) -> None:
+    """Gives up a call nobody will receive. Still opening, it is cancelled (and
+    hangs up what it opened); already open, it is hung up here."""
+    if not opening.done():
+        opening.cancel()
+    elif not opening.cancelled() and opening.exception() is None:
+        await agent.hang_up_regardless(opening.result().call_id)
+
+
 async def _until_disconnected(request: Request) -> None:
     """Returns once the client has gone (its body is read: nothing else can come)."""
     while (await request.receive())["type"] != "http.disconnect":
@@ -210,9 +239,21 @@ async def _open_voice_call(
     user_id: uuid.UUID,
 ) -> StartedCall:
     """Opens the reserved call and confirms the interview is still on. Cancelled,
-    it hangs up a call OpenAI had named; the slot stays used."""
+    it hangs up a call OpenAI had named, and the slot stays used unless nothing
+    of the request had been sent."""
+    sending = False
+
+    def may_have_sent() -> None:
+        nonlocal sending
+        sending = True
+
     try:
-        started = await agent.start_call(offer, config, user_id)
+        started = await agent.start_call(offer, config, user_id, on_sending=may_have_sent)
+    except asyncio.CancelledError:
+        if not sending:
+            # Nothing reached OpenAI, so no call started: the slot is free again.
+            await _regardless(repo.release_voice_call(call_id=reservation_id))
+        raise
     except VoiceAgentError as exc:
         # Give the slot back only when no call can have started.
         if not exc.call_may_exist:
@@ -294,24 +335,23 @@ async def start_voice_call(
     config = realtime_session(agent.settings, material, voice)
     # The browser may leave (close the tab) while OpenAI opens the call: then the
     # call is never handed over, so stop opening it and hang up what was opened.
-    opening = asyncio.ensure_future(
-        _open_voice_call(repo, agent, session.id, reservation.call_id, offer, config, user.id)
+    opening = _keep(
+        asyncio.ensure_future(
+            _open_voice_call(repo, agent, session.id, reservation.call_id, offer, config, user.id)
+        )
     )
     gone = asyncio.ensure_future(_until_disconnected(request))
     try:
         await asyncio.wait({opening, gone}, return_when=asyncio.FIRST_COMPLETED)
     except BaseException:
-        # The request itself was cancelled: `opening` hangs up what it opened as it is cancelled.
-        opening.cancel()
+        # The request itself was cancelled: nobody will get the call either.
         gone.cancel()
+        await _abandon(opening, agent)
         raise
     if gone.done():
-        opening.cancel()
+        # The browser left: the same clean-up, then a 499 nobody reads ("client closed request").
+        await _abandon(opening, agent)
         await asyncio.wait({opening})
-        if not opening.cancelled() and opening.exception() is None:
-            # It had opened the call just as the browser left.
-            await agent.hang_up_regardless(opening.result().call_id)
-        # Nobody is there to read a response; 499 is the usual "client closed request".
         return Response(status_code=499)
     gone.cancel()
     started = opening.result()

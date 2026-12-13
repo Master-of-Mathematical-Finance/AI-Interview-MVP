@@ -332,6 +332,20 @@ _GRAMMAR = {
     "maxptime": re.compile(r"[1-9][0-9]{0,4}"),
     "group": re.compile(r"[!-~]+(?: [!-~]+)*"),
 }
+# Attributes checked by their own rules (`_check_section`, `_codecs`), which
+# always take a value: a bare `a=ice-pwd` beside a good one is malformed, and
+# a browser refuses it, so it is refused here too.
+_VALUED = {
+    "ice-ufrag",
+    "ice-pwd",
+    "fingerprint",
+    "setup",
+    "mid",
+    "sctp-port",
+    "candidate",
+    "rtpmap",
+    "fmtp",
+}
 # Attributes a voice call over DTLS-SRTP never carries: SDES keys, the old
 # SCTP mapping, and video simulcast.
 _REFUSED = {"crypto", "sctpmap", "rid", "simulcast"}
@@ -349,6 +363,9 @@ def _check_attributes(scope: list[str], formats: tuple[str, ...] = ()) -> dict[i
         _require(name not in _REFUSED, f"a={name} isn't allowed")
         if name in _FLAGS:
             _require(not colon, f"a={name} takes no value")
+            continue
+        if name in _VALUED:
+            _require(bool(colon), f"a={name} needs a value")
             continue
         grammar = _GRAMMAR.get(name)
         if grammar is None:
@@ -907,6 +924,10 @@ def safety_identifier(user_id: Any) -> str:
 
 # OpenAI answered without creating a call: the request was malformed, refused
 # or rate-limited. A 5xx (or a gateway's) may come after the call was created.
+# httpcore's trace steps that only open the connection to OpenAI.
+_CONNECTING_STEPS = {"connect_tcp", "start_tls", "retry"}
+
+
 def _surely_refused(status_code: int) -> bool:
     return 300 <= status_code < 500
 
@@ -957,7 +978,13 @@ class VoiceAgentClient:
         assert self.settings.openai_api_key is not None
         return {"Authorization": f"Bearer {self.settings.openai_api_key.get_secret_value()}"}
 
-    async def start_call(self, offer_sdp: str, session: dict, user_id: Any) -> StartedCall:
+    async def start_call(
+        self,
+        offer_sdp: str,
+        session: dict,
+        user_id: Any,
+        on_sending: Callable[[], None] = lambda: None,
+    ) -> StartedCall:
         """Opens a Realtime call for the browser's WebRTC offer with this session
         config (OpenAI's unified interface) and returns OpenAI's SDP answer, with
         the call's id (from OpenAI's `Location`) to hang it up by.
@@ -966,6 +993,11 @@ class VoiceAgentClient:
         have started anyway: only a request that never reached OpenAI, or that
         OpenAI refused (3xx/4xx), surely started none. An answer that doesn't fit
         the offer is a failure too, and its call is hung up.
+
+        `on_sending` is called once the request may have begun to reach OpenAI:
+        when the HTTP transport starts sending it (anything past opening the
+        connection, as httpcore traces it), or at the latest when a response
+        arrives. Until then a cancelled call surely never started.
         """
         headers = {
             **self._auth(),
@@ -976,12 +1008,33 @@ class VoiceAgentClient:
         }
         form = {"sdp": (None, offer_sdp), "session": (None, json.dumps(session))}
         location: str | None = None
+        sending = False
+
+        def sent() -> None:
+            nonlocal sending
+            if not sending:
+                sending = True
+                on_sending()
+
+        async def trace(event: str, info: dict) -> None:
+            # httpcore names each step `<module>.<step>.<started|complete|failed>`.
+            # Opening the connection (TCP, TLS, directly or through a proxy) sends
+            # nothing of the request; any other step may.
+            step = event.split(".")[-2] if event.count(".") >= 2 else event
+            if step not in _CONNECTING_STEPS:
+                sent()
+
         try:
             async with self._client() as client:
                 try:
                     async with client.stream(
-                        "POST", "/realtime/calls", files=form, headers=headers
+                        "POST",
+                        "/realtime/calls",
+                        files=form,
+                        headers=headers,
+                        extensions={"trace": trace},
                     ) as response:
+                        sent()
                         if not 200 <= response.status_code < 300:
                             logger.warning(
                                 "OpenAI realtime call failed with status %s", response.status_code

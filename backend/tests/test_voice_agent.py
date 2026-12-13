@@ -157,8 +157,11 @@ def make_client(
     app = create_app(settings)
     app.dependency_overrides[get_repository] = lambda: repo
     app.dependency_overrides[current_user] = lambda: user
+    transport = (
+        handler if isinstance(handler, httpx.AsyncBaseTransport) else httpx.MockTransport(handler)
+    )
     app.dependency_overrides[get_voice_agent_client] = lambda: VoiceAgentClient(
-        settings, transport=httpx.MockTransport(handler)
+        settings, transport=transport
     )
     return TestClient(app)
 
@@ -766,6 +769,119 @@ def test_a_browser_that_leaves_once_the_call_is_open_gets_it_hung_up(
     assert [r.url.path for r in sent][-1] == "/v1/realtime/calls/rtc_13/hangup"
     assert messages[0]["status"] == 499
     assert len(repo.voice_calls) == 1
+
+
+def test_an_offer_with_a_bare_candidate_beside_a_good_one_is_400_without_calling_openai(
+    repo: FakeRepository,
+) -> None:
+    offer = with_candidates(BROWSER_OFFER, "1 1 udp 2130706431 192.0.2.10 3478 typ host")
+    offer = offer.replace("a=candidate:", "a=candidate\r\na=candidate:", 1)
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
+    assert call(client, start(client), offer).status_code == 400
+    assert sent == []
+    assert repo.voice_calls == {}
+
+
+def test_a_request_cancelled_just_after_its_call_opened_hangs_it_up_and_keeps_its_slot(
+    repo: FakeRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The call is open and confirmed, then the request is cancelled before the
+    route hands the answer over: nobody gets the call, so it is hung up."""
+    sent: list[httpx.Request] = []
+    hung_up = asyncio.Event()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        if request.url.path.endswith("/hangup"):
+            hung_up.set()
+            return httpx.Response(200)
+        return httpx.Response(201, text=ANSWER, headers={"Location": "/v1/realtime/calls/rtc_13"})
+
+    client = make_client(repo, handler)
+    session_id = start(client)
+    confirmed = asyncio.Event()
+
+    async def confirm(**kwargs) -> bool:
+        confirmed.set()  # the opening returns right after this, with the call
+        return True
+
+    monkeypatch.setattr(repo, "confirm_voice_call", confirm)
+
+    async def cancelled_request() -> None:
+        transport = httpx.ASGITransport(app=client.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
+            request = asyncio.create_task(
+                http.post(
+                    f"/api/v1/sessions/{session_id}/voice-call",
+                    content=OFFER.encode(),
+                    headers={"Content-Type": "application/sdp"},
+                )
+            )
+            await confirmed.wait()
+            request.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await request
+        await asyncio.wait_for(hung_up.wait(), 5)
+
+    asyncio.run(cancelled_request())
+    assert [r.url.path for r in sent] == [
+        "/v1/realtime/calls",
+        "/v1/realtime/calls/rtc_13/hangup",
+    ]
+    assert len(repo.voice_calls) == 1
+
+
+class StallingTransport(httpx.AsyncBaseTransport):
+    """Reports a step of sending the request (as httpcore traces it), then hangs."""
+
+    def __init__(self, event: str):
+        self.event = event
+        self.reached = asyncio.Event()
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        trace = request.extensions.get("trace")
+        if trace is not None:
+            await trace(self.event, {})
+        self.reached.set()
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+
+@pytest.mark.parametrize(
+    ("event", "slot_kept"),
+    [
+        ("connection.connect_tcp.started", False),  # still connecting: nothing sent
+        ("connection.start_tls.started", False),
+        ("http_proxy.start_tls.complete", False),  # through a proxy
+        ("http11.send_request_headers.started", True),  # the request is going out
+        ("http2.send_request_body.started", True),
+    ],
+)
+def test_a_request_cancelled_before_anything_was_sent_frees_its_slot(
+    repo: FakeRepository, event: str, slot_kept: bool
+) -> None:
+    stalling = StallingTransport(event)
+    client = make_client(repo, stalling)
+    session_id = start(client)
+
+    async def cancelled_request() -> None:
+        transport = httpx.ASGITransport(app=client.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
+            request = asyncio.create_task(
+                http.post(
+                    f"/api/v1/sessions/{session_id}/voice-call",
+                    content=OFFER.encode(),
+                    headers={"Content-Type": "application/sdp"},
+                )
+            )
+            await asyncio.wait_for(stalling.reached.wait(), 5)
+            request.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await request
+
+    asyncio.run(cancelled_request())
+    assert len(repo.voice_calls) == (1 if slot_kept else 0)
 
 
 class StalledBody(httpx.AsyncByteStream):
@@ -1511,6 +1627,20 @@ BROKEN_ATTRIBUTES = {
         r"(?s)a=extmap-allow-mixed\r\n(?=.*?(a=extmap:1 \S+\r\n))",
         r"a=extmap-allow-mixed\r\n\1",
     ),
+    # Attributes that take a value, given bare beside a good one.
+    **{
+        f"bare a={name} beside a good one": (rf"(a={name}:[^\r]*\r\n)", rf"\1a={name}\r\n")
+        for name in (
+            "ice-ufrag",
+            "ice-pwd",
+            "fingerprint",
+            "setup",
+            "mid",
+            "sctp-port",
+            "rtpmap",
+            "fmtp",
+        )
+    },
     "rtpmap clock rate past a signed int": (
         r"a=rtpmap:126 telephone-event/8000",
         "a=rtpmap:126 telephone-event/2147483648",
