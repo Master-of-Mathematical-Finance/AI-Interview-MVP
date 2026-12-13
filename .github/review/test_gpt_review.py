@@ -218,6 +218,26 @@ class OrderDiff(unittest.TestCase):
     def test_an_empty_diff_is_empty(self):
         self.assertEqual(g.order_diff(""), "")
 
+    def test_reads_git_quoted_paths(self):
+        cases = {
+            'diff --git "a/frontend/caf\\303\\251.test.ts" "b/frontend/caf\\303\\251.test.ts"': "frontend/café.test.ts",
+            'diff --git "a/x/tab\\there.py" "b/x/tab\\there.py"': "x/tab\there.py",
+            'diff --git "a/q\\"uote.py" "b/q\\"uote.py"': 'q"uote.py',
+            "diff --git a/src/my file.ts b/src/my file.ts": "src/my file.ts",
+            "diff --git a/old.py b/new_test.py": "new_test.py",
+        }
+        for header, path in cases.items():
+            self.assertEqual(g.diff_path(header), path, header)
+
+    def test_a_git_quoted_test_file_goes_after_source(self):
+        quoted = (
+            'diff --git "a/frontend/caf\\303\\251.test.ts" "b/frontend/caf\\303\\251.test.ts"\n'
+            "@@ -0,0 +1 @@\n+t\n"
+        )
+        ordered = g.order_diff(quoted + file_diff("frontend/src/a.ts"))
+        self.assertTrue(ordered.startswith("diff --git a/frontend/src/a.ts"))
+        self.assertTrue(ordered.endswith(quoted))
+
     def test_the_limit_is_300k(self):
         self.assertEqual(g.MAX_DIFF_CHARS, 300_000)
 
@@ -229,6 +249,15 @@ class Messages(unittest.TestCase):
         user = msgs[1]["content"]
         for part in ("## Pull request: Title", "Closes #1", "### Linked issue #1", "```diff\n+x\n```"):
             self.assertIn(part, user)
+
+    def test_a_cut_drops_the_lockfile_and_keeps_the_source(self):
+        lock = file_diff("frontend/package-lock.json", "+" + "l" * (g.MAX_DIFF_CHARS + 10) + "\n")
+        diff = lock + file_diff("frontend/src/source.ts", "+kept\n")
+        user = g.build_messages("R", "T", "", "b" * 40, "h" * 40, [], diff)[1]["content"]
+        self.assertIn("+kept", user)
+        self.assertIn("Diff truncated", user)
+        self.assertLess(user.index("b/frontend/src/source.ts"), user.index("b/frontend/package-lock.json"))
+        self.assertLess(user.count("l"), g.MAX_DIFF_CHARS)  # the lockfile was cut
 
     def test_the_diff_is_sent_source_first_and_says_so(self):
         diff = file_diff("app/a_test.py") + file_diff("app/a.py")

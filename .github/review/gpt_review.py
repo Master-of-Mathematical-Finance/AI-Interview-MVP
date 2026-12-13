@@ -34,6 +34,7 @@ verdict, or the verdict is "Blocking issues".
 
 from __future__ import annotations
 
+import codecs
 import hashlib
 import http.server
 import json
@@ -94,6 +95,25 @@ def _file_rank(path: str) -> int:
     return 0
 
 
+# `diff --git a/<path> b/<path>`; git C-quotes a path with tabs, quotes,
+# backslashes or (by default) non-ASCII characters: `"b/caf\303\251.ts"`.
+_QUOTED = r'"(?:[^"\\]|\\.)*"'
+_DIFF_HEADER = re.compile(rf'diff --git (?:{_QUOTED}|a/.*?) (?P<b>{_QUOTED}|b/.*)$')
+
+
+def diff_path(header: str) -> str:
+    """The changed file's path (its `b/` side) from a `diff --git` line, with
+    git's C-quoting undone."""
+    match = _DIFF_HEADER.match(header)
+    if not match:
+        return header
+    b = match["b"]
+    if b.startswith('"'):
+        raw = codecs.escape_decode(b[1:-1].encode("utf-8"))[0]
+        b = raw.decode("utf-8", "replace")
+    return b[2:]
+
+
 def order_diff(diff: str) -> str:
     """The diff with source files first, then tests, then lockfiles, each group
     in `git diff`'s own order, so a cut (`truncate_diff`) drops the least useful
@@ -102,9 +122,7 @@ def order_diff(diff: str) -> str:
     head, files = (chunks[0], chunks[1:]) if not chunks[0].startswith("diff --git ") else ("", chunks)
 
     def path(chunk: str) -> str:
-        first = chunk.split("\n", 1)[0]
-        match = re.match(r"diff --git a/.* b/(.*)$", first)
-        return match.group(1) if match else first
+        return diff_path(chunk.split("\n", 1)[0])
 
     return head + "".join(sorted(files, key=lambda chunk: _file_rank(path(chunk))))
 
