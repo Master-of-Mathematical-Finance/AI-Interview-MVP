@@ -22,6 +22,7 @@ from app.scoring import (
     FEEDBACK_SCHEMA,
     SCORING_INSTRUCTIONS,
     ScoringClient,
+    asked_text,
     build_scoring_input,
     get_scoring_client,
 )
@@ -425,3 +426,157 @@ async def test_progress_counts_questions_and_answers(repo: FakeRepository) -> No
 
     assert point["question_count"] == 2
     assert point["answered_count"] == 1
+
+
+# Each question's latest answer only (#106): the app's marker opens an attempt.
+ASKED = "Two heads in a row?"
+
+
+def marker(attempt: uuid.UUID | None = None, question: Question = Q1) -> TurnIn:
+    return TurnIn(speaker="interviewer", content=ASKED, question_id=question.id, attempt_id=attempt)
+
+
+def said(content: str, attempt: uuid.UUID | None = None, question: Question = Q1) -> TurnIn:
+    return TurnIn(speaker="candidate", content=content, question_id=question.id, attempt_id=attempt)
+
+
+def material(*questions: Question) -> ScoringMaterial:
+    return ScoringMaterial(
+        track=TRACK,
+        questions=[
+            ScoringQuestion(**q.model_dump(), reference_answer=None, rubric=[])
+            for q in questions or (Q1,)
+        ],
+    )
+
+
+def candidate_lines(text: str) -> list[str]:
+    return [line for line in text.split("\n") if line.startswith("CANDIDATE: ")]
+
+
+def test_a_revisited_question_is_graded_on_its_latest_attempt_only() -> None:
+    first, second = uuid.uuid4(), uuid.uuid4()
+    transcript = [
+        marker(first),
+        said("First try.", first),
+        TurnIn(speaker="interviewer", content="Why?", question_id=Q1.id, attempt_id=first),
+        marker(second),
+        said("Second try.", second),
+        said("More of the first, transcribed late.", first),
+    ]
+    text = build_scoring_input(material(), transcript)
+    assert candidate_lines(text) == ["CANDIDATE: Second try."]
+    assert "INTERVIEWER: Why?" in text  # the interviewer's lines stay
+
+
+def test_an_answer_edited_after_a_fallback_replaces_the_spoken_one() -> None:
+    spoken, edited = uuid.uuid4(), uuid.uuid4()
+    transcript = [
+        marker(spoken),
+        said("Spoken answer.", spoken),
+        marker(edited),
+        said("Edited.", edited),
+    ]
+    assert candidate_lines(build_scoring_input(material(), transcript)) == ["CANDIDATE: Edited."]
+
+
+def test_turns_without_attempts_follow_the_marker_open_where_they_were_saved() -> None:
+    later = uuid.uuid4()
+    transcript = [
+        marker(),
+        said("Old read-aloud answer."),
+        marker(),
+        said("New read-aloud answer."),
+        said("Typed, on the same visit."),
+        marker(later),
+        said("Typed on the voice visit."),
+        said("Spoken on it.", later),
+    ]
+    assert candidate_lines(build_scoring_input(material(), transcript)) == [
+        "CANDIDATE: Typed on the voice visit.",
+        "CANDIDATE: Spoken on it.",
+    ]
+
+
+def test_older_answers_under_no_marker_keep_only_the_latest() -> None:
+    transcript = [
+        TurnIn(speaker="interviewer", content="Question 1: two heads?", question_id=Q1.id),
+        said("First answer."),
+        said("Corrected answer."),
+    ]
+    assert candidate_lines(build_scoring_input(material(), transcript)) == [
+        "CANDIDATE: Corrected answer."
+    ]
+
+
+def test_turns_under_no_question_are_kept() -> None:
+    attempt = uuid.uuid4()
+    transcript = [
+        marker(attempt),
+        said("An answer.", attempt),
+        TurnIn(speaker="candidate", content="Is that all?"),
+    ]
+    assert candidate_lines(build_scoring_input(material(), transcript)) == [
+        "CANDIDATE: An answer.",
+        "CANDIDATE: Is that all?",
+    ]
+
+
+def test_a_question_with_a_title_and_maths_is_recognised_by_its_marker_text() -> None:
+    teaser = Question(
+        id=uuid.uuid4(),
+        topic="brain teasers",
+        difficulty=None,
+        prompt=r"What is $E[X^2]$ for $X \sim \text{Bernoulli}(p)$?",
+        title="Second moment",
+    )
+    asked = "Second moment. What is E[X 2] for X Bernoulli (p)?"
+    assert asked_text(teaser) == asked
+    transcript = [
+        TurnIn(speaker="interviewer", content=asked, question_id=teaser.id),
+        said("p squared.", question=teaser),
+        TurnIn(speaker="interviewer", content=asked, question_id=teaser.id),
+        said("Just p.", question=teaser),
+    ]
+    assert candidate_lines(build_scoring_input(material(teaser), transcript)) == [
+        "CANDIDATE: Just p."
+    ]
+
+
+async def test_the_scorer_receives_only_the_latest_answer(repo: FakeRepository) -> None:
+    upstream = Upstream(responses_api_reply(model_output()))
+    session = await repo.create_session(user_id=ALICE.id, track_id=TRACK.id, mode="voice")
+    spoken, edited = uuid.uuid4(), uuid.uuid4()
+    await repo.add_turns(
+        session_id=session.id,
+        turns=[
+            marker(spoken),
+            said("Spoken answer.", spoken),
+            marker(edited),
+            said("Edited.", edited),
+        ],
+    )
+
+    response = client_for(repo, upstream).post(f"/api/v1/sessions/{session.id}/complete")
+    assert response.status_code == 200
+    [request] = upstream.requests
+    prompt = json.loads(request.content)["input"]
+    assert candidate_lines(prompt) == ["CANDIDATE: Edited."]
+
+
+async def test_a_session_whose_latest_attempt_is_empty_is_still_scored(
+    repo: FakeRepository,
+) -> None:
+    """The candidate spoke (an earlier attempt), so the interview is scored; the
+    question they left unanswered on the revisit has no answer to grade."""
+    upstream = Upstream(responses_api_reply(model_output()))
+    session = await repo.create_session(user_id=ALICE.id, track_id=TRACK.id, mode="voice")
+    first, again = uuid.uuid4(), uuid.uuid4()
+    await repo.add_turns(
+        session_id=session.id, turns=[marker(first), said("An answer.", first), marker(again)]
+    )
+
+    response = client_for(repo, upstream).post(f"/api/v1/sessions/{session.id}/complete")
+    assert response.status_code == 200
+    [request] = upstream.requests
+    assert candidate_lines(json.loads(request.content)["input"]) == []

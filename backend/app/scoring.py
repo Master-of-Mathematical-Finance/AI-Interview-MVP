@@ -6,6 +6,8 @@ result with Pydantic before anything is stored.
 
 import json
 import logging
+import re
+import uuid
 from typing import Annotated
 
 import httpx
@@ -13,7 +15,7 @@ from fastapi import Depends, Request
 from pydantic import ValidationError
 
 from app.config import Settings
-from app.schemas import FeedbackDraft, ScoringMaterial, TurnIn
+from app.schemas import FeedbackDraft, Question, ScoringMaterial, TurnIn
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +103,65 @@ class ScoringError(Exception):
     """The model call failed or returned unusable output."""
 
 
+def plain_text(text: str) -> str:
+    """The text without maths markup, as the app shows and saves a question
+    (the frontend's `plainText`)."""
+    text = re.sub(r"\$+", "", text)
+    text = re.sub(r"\\[a-zA-Z]+", " ", text)
+    text = re.sub(r"[{}_^]", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def asked_text(question: Question) -> str:
+    """The app's marker for putting `question` to the candidate: the only
+    interviewer turn saved as exactly this text (the frontend's `askedText`)."""
+    return plain_text(f"{question.title}. {question.prompt}" if question.title else question.prompt)
+
+
+def graded_transcript(questions: list[Question], transcript: list[TurnIn]) -> list[TurnIn]:
+    """The transcript with only each question's latest answer: candidate turns of
+    an attempt the question was put on screen for again (a revisit, an answer
+    edited after the voice call fell back to read-aloud) are left out, so a
+    replaced answer is never graded. Grouped as the app restores answers
+    (`answersFromTurns`): the question's marker opens an attempt (its
+    `attempt_id`, or an unnamed one); a candidate turn that names its attempt
+    belongs to it wherever it was saved, one that doesn't belongs to the attempt
+    open where it was saved; rows with no attempt under no marker we recognise
+    (an earlier format) are whole answers, the latest replacing the others.
+    Interviewer lines and turns under no question are kept as they are."""
+    asked = {q.id: asked_text(q) for q in questions}
+    latest: dict[uuid.UUID, str] = {}  # each question's latest attempt
+    attempts: list[str | None] = []  # each candidate turn's attempt
+    unnamed = 0
+    for turn in transcript:
+        attempt = None
+        if turn.question_id is not None:
+            if turn.speaker == "interviewer" and asked.get(turn.question_id) == turn.content:
+                if turn.attempt_id is None:
+                    unnamed += 1
+                marker = str(turn.attempt_id) if turn.attempt_id else f"unnamed:{unnamed}"
+                latest[turn.question_id] = marker
+            elif turn.speaker == "candidate":
+                attempt = (
+                    str(turn.attempt_id)
+                    if turn.attempt_id
+                    else latest.get(turn.question_id, f"before:{turn.question_id}")
+                )
+                latest.setdefault(turn.question_id, attempt)
+        attempts.append(attempt)
+    last_of = {attempt: i for i, attempt in enumerate(attempts) if attempt is not None}
+    return [
+        turn
+        for i, (turn, attempt) in enumerate(zip(transcript, attempts, strict=True))
+        if attempt is None
+        or (
+            turn.question_id is not None
+            and attempt == latest[turn.question_id]
+            and (not attempt.startswith("before:") or last_of[attempt] == i)
+        )
+    ]
+
+
 def build_scoring_input(material: ScoringMaterial, transcript: list[TurnIn]) -> str:
     questions = "\n\n".join(
         f"Question id: {q.id}\nTopic: {q.topic}"
@@ -110,7 +171,8 @@ def build_scoring_input(material: ScoringMaterial, transcript: list[TurnIn]) -> 
         f"Rubric: {'; '.join(q.rubric) if q.rubric else 'not provided'}"
         for q in material.questions
     )
-    lines = "\n".join(f"{turn.speaker.upper()}: {turn.content}" for turn in transcript)
+    graded = graded_transcript(list(material.questions), transcript)
+    lines = "\n".join(f"{turn.speaker.upper()}: {turn.content}" for turn in graded)
     return f"Track: {material.track.name}\n\n# Questions\n\n{questions}\n\n# Transcript\n\n{lines}"
 
 
