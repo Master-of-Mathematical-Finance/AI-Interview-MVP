@@ -3327,6 +3327,73 @@ def test_an_answer_declaring_an_ice_mismatch_is_502_hung_up_and_keeps_its_slot(
     assert len(repo.voice_calls) == 1
 
 
+def after_mid(sdp: str, section: str, lines: str) -> str:
+    """The description with `lines` added after the named section's a=mid."""
+    head, _, rest = sdp.partition(f"m={section} ")
+    before, _, after = rest.partition("a=mid:")
+    mid, _, tail = after.partition("\r\n")
+    return f"{head}m={section} {before}a=mid:{mid}\r\n{lines}{tail}"
+
+
+OFFER_ICE_MISMATCH = {
+    "at session level": lambda sdp: sdp.replace("t=0 0\r\n", "t=0 0\r\na=ice-mismatch\r\n", 1),
+    "in the audio section": lambda sdp: after_mid(sdp, "audio", "a=ice-mismatch\r\n"),
+    "in the data section": lambda sdp: after_mid(sdp, "application", "a=ice-mismatch\r\n"),
+}
+
+
+@pytest.mark.parametrize("add", OFFER_ICE_MISMATCH.values(), ids=OFFER_ICE_MISMATCH.keys())
+def test_an_offer_giving_ice_mismatch_is_400_before_reserving(repo: FakeRepository, add) -> None:
+    """a=ice-mismatch is an answerer's (RFC 8839 §5.4): an offer never gives it."""
+    offer = add(BROWSER_OFFER)
+    assert offer != BROWSER_OFFER
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
+    assert call(client, start(client), offer).status_code == 400
+    assert sent == []
+    assert repo.voice_calls == {}
+
+
+@pytest.mark.parametrize("size", ["1", "4096"])
+def test_an_offer_whose_data_channel_cant_receive_the_sessions_events_is_400_before_reserving(
+    repo: FakeRepository, size: str
+) -> None:
+    """a=max-message-size is what the browser can receive (RFC 8841 §6), and
+    OpenAI's first events echo the whole config."""
+    offer = BROWSER_OFFER.replace("a=max-message-size:262144", f"a=max-message-size:{size}")
+    assert offer != BROWSER_OFFER
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
+    assert call(client, start(client), offer).status_code == 400
+    assert sent == []
+    assert repo.voice_calls == {}
+
+
+def test_an_offer_whose_data_channel_has_two_directions_is_400_before_reserving(
+    repo: FakeRepository,
+) -> None:
+    offer = after_mid(BROWSER_OFFER, "application", "a=sendrecv\r\na=inactive\r\n")
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
+    assert call(client, start(client), offer).status_code == 400
+    assert sent == []
+    assert repo.voice_calls == {}
+
+
+def test_an_answer_whose_data_channel_has_two_directions_is_502_hung_up(
+    repo: FakeRepository,
+) -> None:
+    answer = after_mid(BROWSER_ANSWER, "application", "a=sendrecv\r\na=inactive\r\n")
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(answer, sent))
+    assert call(client, start(client), BROWSER_OFFER).status_code == 502
+    assert [r.url.path for r in sent] == [
+        "/v1/realtime/calls",
+        "/v1/realtime/calls/rtc_13/hangup",
+    ]
+    assert len(repo.voice_calls) == 1
+
+
 @pytest.mark.parametrize("size", ["1", "4096"])
 def test_an_answer_whose_data_channel_cant_carry_the_session_update_is_502_hung_up(
     repo: FakeRepository, size: str

@@ -42,6 +42,7 @@ from app.voice_agent import (
     VoiceAgentUnavailableError,
     check_offer,
     realtime_session,
+    session_update_bytes,
 )
 
 router = APIRouter(prefix="/api/v1/sessions", tags=["sessions"])
@@ -601,7 +602,9 @@ async def start_voice_call(
     session, material = await voice_material(repo, user, session_id)
     try:
         offer = raw.decode()
-        check_offer(offer)
+        # The browser receives OpenAI's events, the first of which echo the whole config.
+        largest = session_update_bytes(realtime_session(agent.settings, material, voice))
+        check_offer(offer, largest_message=largest)
     except (UnicodeDecodeError, InvalidOfferError) as exc:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST, detail="Not a usable WebRTC offer"

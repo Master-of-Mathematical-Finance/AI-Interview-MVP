@@ -856,6 +856,11 @@ def _max_message_size(sdp: str) -> float:
     return math.inf
 
 
+def _has_ice_mismatch(sdp: str) -> bool:
+    """Whether the description gives a=ice-mismatch, at either level."""
+    return bool(re.search(r"^a=ice-mismatch(?::[^\r\n]*)?\r?$", sdp, re.MULTILINE))
+
+
 def _distinct(mids: list[str]) -> bool:
     return bool(mids) and len(set(mids)) == len(mids)
 
@@ -920,6 +925,8 @@ def _check_section(
     _require(len(parts) >= 4, "A media line is incomplete")
     kind, port, proto, formats = parts[0], parts[1], parts[2], tuple(parts[3:])
     _require(kind in ("audio", "application"), "Only audio and a data channel are allowed")
+    # One direction per scope, in every section (a data channel's too).
+    direction = _direction(session, section)
     # Port 0 rejects a section, except one that rides on its BUNDLE group's
     # transport (`a=bundle-only`, RFC 9143 §7.2), which `check_sdp` checks.
     bundle_only = "a=bundle-only" in section
@@ -934,7 +941,7 @@ def _check_section(
             "Audio formats must be RTP payload types",
         )
         _require(len(set(formats)) == len(formats), "An audio format is listed twice")
-        _require(_direction(session, section) == "sendrecv", "Audio must flow both ways")
+        _require(direction == "sendrecv", "Audio must flow both ways")
         # WebRTC sends RTP and RTCP on one port (RFC 8834), which `check_sdp`
         # requires once a bundle-only section has its group's transport.
         _require(
@@ -1197,12 +1204,20 @@ def check_sdp(sdp: str, *, answer: bool = False) -> list[MediaSection]:
     return sections
 
 
-def check_offer(sdp: str) -> list[MediaSection]:
+def check_offer(sdp: str, *, largest_message: int = 0) -> list[MediaSection]:
     """The browser's offer must describe one voice call (`check_sdp`) and leave
     the DTLS role to the answer in every section (`actpass`): each call is a new
     peer connection, so there is no association whose role an offer could keep
-    (RFC 8842 §5.2)."""
+    (RFC 8842 §5.2). Its data channel must be able to receive `largest_message`
+    bytes: OpenAI's first events echo the call's whole config."""
     sections = check_sdp(sdp)
+    # a=ice-mismatch is an answerer's to give (RFC 8839 §5.4): never in an offer.
+    _require(not _has_ice_mismatch(sdp), "An offer can't give a=ice-mismatch")
+    # a=max-message-size is what the browser can receive (RFC 8841 §6).
+    _require(
+        _max_message_size(sdp) >= largest_message,
+        "The offer's data channel can't receive the session's events",
+    )
     _require(
         all(section.setup == "actpass" for section in sections),
         "A new call's offer must use a=setup:actpass",
@@ -1280,7 +1295,7 @@ def check_answer(answer: str, offer: str, *, largest_message: int = 0) -> None:
     # Every transport is needed (the audio and the data channel), and its
     # candidates don't make it usable, so the answer is refused wherever it says so.
     _require(
-        not re.search(r"^a=ice-mismatch(?::[^\r\n]*)?\r?$", answer, re.MULTILINE),
+        not _has_ice_mismatch(answer),
         "The answer says ICE failed for a transport (a=ice-mismatch)",
     )
     # Mixed one- and two-byte header extensions (a=extmap-allow-mixed, RFC 8285
