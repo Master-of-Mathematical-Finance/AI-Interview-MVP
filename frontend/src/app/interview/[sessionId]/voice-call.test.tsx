@@ -500,7 +500,7 @@ describe("the voice-agent interview", () => {
     expect(screen.getByLabelText("Your answer so far")).toHaveTextContent(/^Second try\.$/);
   });
 
-  it("ending on a revisited question with no new answer still scores the earlier answer", async () => {
+  it("ending on a revisited question with nothing new said still scores the interview, and the revisit replaced the answer", async () => {
     const { api, voice } = await connected();
     act(() => voice.candidateSays("First try."));
     await act(async () => {
@@ -509,9 +509,13 @@ describe("the voice-agent interview", () => {
     await userEvent.click(within(rail()).getAllByRole("button")[0]); // back to question 1, says nothing
     await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
     await waitFor(() => expect(api.complete).toHaveBeenCalledWith("s1"));
-    expect(router.replace).not.toHaveBeenCalledWith("/interview");
+    expect(router.replace).not.toHaveBeenCalledWith("/interview"); // scored, not sent back to set-up
     const saved = await api.turns("s1");
-    expect(saved.filter((t) => t.speaker === "candidate").map((t) => t.content)).toEqual(["First try."]);
+    expect(saved.filter((t) => t.speaker === "candidate").map((t) => t.content)).toEqual(["First try."]); // kept on record
+    // As the rail showed it and the agent was told: a revisit is a fresh
+    // attempt, so the question is graded as unanswered (as the backend's
+    // `graded_transcript` reads it too).
+    expect(answersFromTurns(saved, CALL_QUESTIONS)).toEqual({});
   });
 
   it("Ask again has the agent repeat the current question", async () => {
@@ -617,6 +621,20 @@ describe("the voice-agent interview", () => {
     await userEvent.click(within(rail()).getAllByRole("button")[1]);
     expect(status()).toHaveAccessibleName("Answered");
     expect(screen.getByText("1/3")).toBeInTheDocument();
+  });
+
+  it("a transcription that fails after the candidate moved on shows the words heard as the answer at once", async () => {
+    const { voice } = await connected();
+    let id = "";
+    act(() => {
+      id = voice.candidateStarts();
+      voice.heard(id, "My partial answer");
+      voice.candidateStops(id);
+    });
+    await userEvent.click(within(rail()).getAllByRole("button")[1]); // moved on before the transcript
+    const status = () => within(within(rail()).getAllByRole("button")[0]).getByRole("img");
+    act(() => voice.events.transcriptFailed?.(id)); // the failure alone: no history event follows
+    expect(status()).toHaveAccessibleName("Answered");
   });
 
   it("stays muted through a reconnect: the new microphone track is muted before it connects", async () => {

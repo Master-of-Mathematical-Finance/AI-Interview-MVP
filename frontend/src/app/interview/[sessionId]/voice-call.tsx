@@ -1067,6 +1067,8 @@ export function VoiceCallScreen({
       transcriptFailed(id) {
         log.drop(id);
         settleResponses();
+        // The words heard are its text now: the rail and the caption show them.
+        rerender();
         saveLeftBehind();
       },
       candidateDraft(id, text) {
