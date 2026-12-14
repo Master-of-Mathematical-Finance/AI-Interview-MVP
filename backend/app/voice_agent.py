@@ -766,13 +766,19 @@ def _codecs(section: list[str], formats: tuple[str, ...]) -> tuple[tuple[str, st
         number = int(kind)
         # Mapped or not, a reserved or video type is no audio codec.
         _require(number not in _NOT_AUDIO_TYPES, "A static payload type isn't an audio codec")
-        codec = mapped.get(kind) or _STATIC_CODECS.get(number, f"static:{number}")
-        _require(kind in mapped or number < _STATIC_TYPES, "A dynamic payload type has no a=rtpmap")
+        # Unmapped, a type must be one RFC 3551 assigns an audio codec: any other
+        # (dynamic, or static but unassigned, such as 20) names no codec at all.
+        _require(
+            kind in mapped or number in _STATIC_CODECS, "A payload type has no codec (a=rtpmap)"
+        )
+        codec = mapped.get(kind) or _STATIC_CODECS[number]
         codecs.append((kind, codec))
     return tuple(codecs)
 
 
-def _check_section(session: list[str], section: list[str]) -> MediaSection:
+def _check_section(
+    session: list[str], section: list[str], bundle: tuple[str, ...] | None = None
+) -> MediaSection:
     parts = section[0][2:].split(" ")
     _require(len(parts) >= 4, "A media line is incomplete")
     kind, port, proto, formats = parts[0], parts[1], parts[2], tuple(parts[3:])
@@ -855,9 +861,14 @@ def _check_section(session: list[str], section: list[str]) -> MediaSection:
         bool(connections) and all(_valid_connection(line) for line in connections),
         "A media section has no usable c= line",
     )
-    # Transport attributes: a bundle-only section may leave them out, as it
-    # uses its group's tag's transport (RFC 9143 §7.2); any it gives must be valid.
-    own = bundle_only
+    # Every section has a MID, bundled or not (JSEP, RFC 9429 §5.2.1).
+    mid = _attribute("mid", section, valid=lambda v: _TOKEN.fullmatch(v) is not None)
+    _require(mid is not None, "A media section has no a=mid")
+    # Transport attributes: a bundle-only section, or any bundled section but
+    # the group's tag, may leave them out, as it uses the tag's transport
+    # (RFC 9143 §7.2, §7.3; `check_sdp` fills them in from the tag). Any it
+    # gives must be valid.
+    own = bundle_only or (bundle is not None and mid in bundle[1:])
     ufrag = _attribute("ice-ufrag", section, session, valid=lambda v: _matches(_ICE_UFRAG, v))
     _require(own or ufrag is not None, "Bad a=ice-ufrag")
     pwd = _attribute("ice-pwd", section, session, valid=lambda v: _matches(_ICE_PWD, v))
@@ -883,9 +894,6 @@ def _check_section(session: list[str], section: list[str]) -> MediaSection:
         not _attributes("candidate", session), "a=candidate is only allowed in a media section"
     )
     _require(all(_valid_candidate(c) for c in _attributes("candidate", section)), "Bad a=candidate")
-    # Every section has a MID, bundled or not (JSEP, RFC 9429 §5.2.1).
-    mid = _attribute("mid", section, valid=lambda v: _TOKEN.fullmatch(v) is not None)
-    _require(mid is not None, "A media section has no a=mid")
     candidates = tuple(
         _candidate_kind(c)
         for c in _attributes("candidate", section)
@@ -953,7 +961,8 @@ def check_sdp(sdp: str) -> list[MediaSection]:
     _require(
         bool(timings) and all(_TIMING.fullmatch(line) for line in timings), "Missing or bad t= line"
     )
-    sections = [_check_section(session, section) for section in media]
+    bundle = _bundle(session)
+    sections = [_check_section(session, section, bundle) for section in media]
     kinds = [section.kind for section in sections]
     _require(
         kinds.count("audio") == 1 and kinds.count("application") <= 1,
@@ -961,7 +970,6 @@ def check_sdp(sdp: str) -> list[MediaSection]:
     )
     mids = [section.mid for section in sections if section.mid is not None]
     _require(len(set(mids)) == len(mids), "Two media sections share a mid")
-    bundle = _bundle(session)
     _require(bundle is None or set(bundle) <= set(mids), "The BUNDLE group names a missing mid")
     # A bundle-only section uses the transport of its group's tag section (the
     # group's first mid), so it must be in the group and not be the tag.
@@ -973,16 +981,32 @@ def check_sdp(sdp: str) -> list[MediaSection]:
         ),
         "A bundle-only section must be bundled, and not be its group's tag",
     )
-    # A bundle-only section has its tag's transport, so the tag's DTLS role; and
-    # RTP on a BUNDLE transport always multiplexes RTCP (RFC 9143 §9.1).
+    # A bundled section other than the tag has the tag's transport: whatever ICE
+    # credentials, fingerprint or DTLS role it leaves out are the tag's. And RTP
+    # on a bundle-only section always multiplexes RTCP (RFC 9143 §9.1).
     tag = next((s for s in sections if bundle and s.mid == bundle[0]), None)
+
+    def on_tag(s: MediaSection) -> MediaSection:
+        assert tag is not None
+        transport = tuple(
+            mine if mine is not None else theirs
+            for mine, theirs in zip(s.transport, tag.transport, strict=True)
+        )
+        return replace(
+            s,
+            setup=s.setup or tag.setup,
+            transport=transport,
+            rtcp_mux=s.rtcp_mux or s.bundle_only,
+        )
+
     sections = [
-        replace(s, setup=s.setup or tag.setup, rtcp_mux=True)
-        if s.bundle_only and tag is not None
-        else s
-        for s in sections
+        on_tag(s) if tag is not None and bundle and s.mid in bundle[1:] else s for s in sections
     ]
     _require(all(s.setup is not None for s in sections), "Missing or bad a=setup (the DTLS role)")
+    _require(
+        all(None not in s.transport for s in sections),
+        "A media section has no ICE credentials or fingerprint",
+    )
     # WebRTC sends RTP and RTCP on one port (RFC 8834); a peer without it can't connect.
     _require(
         all(s.rtcp_mux for s in sections if s.kind == "audio"),

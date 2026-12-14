@@ -2114,6 +2114,94 @@ def test_an_answer_with_a_loopback_and_a_usable_candidate_is_sent(
     assert [r.url.path for r in sent] == ["/v1/realtime/calls"]
 
 
+def data_on_the_tags_transport(answer: str) -> str:
+    """The answer with the data channel's ICE credentials, fingerprint and DTLS
+    role left out: it is bundled with the audio, whose section (the tag) has them."""
+    head, data = answer.split("m=application", 1)
+    bare = re.sub(r"a=(ice-ufrag|ice-pwd|fingerprint|setup)(:[^\r]*)?\r\n", "", data)
+    assert bare != data
+    return head + "m=application" + bare
+
+
+def test_a_bundled_section_may_leave_its_transport_to_the_bundles_tag(
+    repo: FakeRepository,
+) -> None:
+    answer = data_on_the_tags_transport(BROWSER_ANSWER)
+    check_answer(answer, BROWSER_OFFER)
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(answer, sent))
+    response = call(client, start(client), BROWSER_OFFER)
+    assert response.status_code == 201
+    assert response.text == answer
+    assert [r.url.path for r in sent] == ["/v1/realtime/calls"]  # nothing hung up
+
+
+def test_a_section_outside_the_bundle_still_needs_a_transport_of_its_own(
+    repo: FakeRepository,
+) -> None:
+    answer = data_on_the_tags_transport(with_data_candidate(BROWSER_ANSWER)).replace(
+        "a=group:BUNDLE 0 1", "a=group:BUNDLE 0"
+    )
+    with pytest.raises(InvalidOfferError):
+        check_answer(answer, BROWSER_OFFER)
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(answer, sent))
+    assert call(client, start(client), BROWSER_OFFER).status_code == 502
+    assert [r.url.path for r in sent] == [
+        "/v1/realtime/calls",
+        "/v1/realtime/calls/rtc_13/hangup",
+    ]
+    assert len(repo.voice_calls) == 1
+
+
+# 20 is static but assigned no codec (RFC 3551): unmapped, it names none.
+UNASSIGNED = "20"
+
+
+def test_an_offer_listing_an_unassigned_static_payload_type_unmapped_is_400(
+    repo: FakeRepository,
+) -> None:
+    offer = BROWSER_OFFER.replace(
+        "m=audio 9 UDP/TLS/RTP/SAVPF 111 ", f"m=audio 9 UDP/TLS/RTP/SAVPF 111 {UNASSIGNED} ", 1
+    )
+    assert offer != BROWSER_OFFER
+    with pytest.raises(InvalidOfferError):
+        check_offer(offer)
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
+    assert call(client, start(client), offer).status_code == 400
+    assert sent == []
+    assert repo.voice_calls == {}  # refused before reserving
+
+
+def test_an_answer_selecting_an_unassigned_static_payload_type_unmapped_is_502_and_hung_up(
+    repo: FakeRepository,
+) -> None:
+    # The offer maps it (to DTMF); the answer selects it without a mapping.
+    offer = BROWSER_OFFER.replace(
+        "m=audio 9 UDP/TLS/RTP/SAVPF 111 ", f"m=audio 9 UDP/TLS/RTP/SAVPF 111 {UNASSIGNED} ", 1
+    ).replace(
+        "a=rtpmap:111 opus/48000/2\r\n",
+        f"a=rtpmap:111 opus/48000/2\r\na=rtpmap:{UNASSIGNED} telephone-event/8000\r\n",
+        1,
+    )
+    check_offer(offer)
+    answer = BROWSER_ANSWER.replace(
+        "m=audio 9 UDP/TLS/RTP/SAVPF 111 ", f"m=audio 9 UDP/TLS/RTP/SAVPF 111 {UNASSIGNED} ", 1
+    )
+    assert answer != BROWSER_ANSWER
+    with pytest.raises(InvalidOfferError):
+        check_sdp(answer)  # on its own: the type names no codec
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(answer, sent))
+    assert call(client, start(client), offer).status_code == 502
+    assert [r.url.path for r in sent] == [
+        "/v1/realtime/calls",
+        "/v1/realtime/calls/rtc_13/hangup",
+    ]
+    assert len(repo.voice_calls) == 1
+
+
 class Trickle(httpx.AsyncByteStream):
     """An answer that keeps the connection busy and never ends (never reaching the size cap)."""
 
@@ -3081,9 +3169,9 @@ def test_more_than_two_media_sections_are_refused_before_any_is_checked(
     checked: list[list[str]] = []
     real = voice_agent._check_section
 
-    def counting(session: list[str], section: list[str]):
+    def counting(session: list[str], section: list[str], *args):
         checked.append(section)
-        return real(session, section)
+        return real(session, section, *args)
 
     monkeypatch.setattr(voice_agent, "_check_section", counting)
     check_offer(OFFER)
