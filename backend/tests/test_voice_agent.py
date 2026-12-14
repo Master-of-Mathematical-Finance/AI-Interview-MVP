@@ -1912,6 +1912,51 @@ def test_a_final_send_that_stalls_once_the_client_is_gone_is_hung_up(
     assert len(repo.voice_calls) == 1
 
 
+@pytest.mark.parametrize("stalls", ["start", "answer", "end"])
+def test_a_handover_send_that_stalls_with_the_browser_connected_is_hung_up_at_the_deadline(
+    repo: FakeRepository, monkeypatch: pytest.MonkeyPatch, stalls: str
+) -> None:
+    """A send that never returns while the browser stays connected doesn't hold
+    the request open: at the handover's deadline it is cancelled, the named call
+    is hung up, and its slot stays used."""
+    import app.routers.sessions as sessions_module
+
+    monkeypatch.setattr(sessions_module, "_HANDOVER_SECONDS", 0.2)
+    events: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        events.append(request.url.path)
+        return httpx.Response(201, text=ANSWER, headers={"Location": "/v1/realtime/calls/rtc_13"})
+
+    client = make_client(repo, handler)
+    session_id = start(client)
+    path = f"/api/v1/sessions/{session_id}/voice-call"
+
+    def stalling(message: dict) -> bool:
+        if message["type"] == "http.response.start":
+            return stalls == "start"
+        return stalls == ("answer" if message.get("more_body") else "end")
+
+    async def scenario() -> None:
+        incoming = [{"type": "http.request", "body": OFFER.encode(), "more_body": False}]
+
+        async def receive() -> dict:
+            if incoming:
+                return incoming.pop(0)
+            await asyncio.Event().wait()  # the browser stays
+            raise AssertionError("unreachable")
+
+        async def send(message: dict) -> None:
+            if stalling(message):
+                await asyncio.Event().wait()  # stalls until cancelled
+
+        await asyncio.wait_for(raw_call(client.app, path, OFFER, receive, send), 5)
+
+    asyncio.run(scenario())
+    assert events == ["/v1/realtime/calls", "/v1/realtime/calls/rtc_13/hangup"]
+    assert len(repo.voice_calls) == 1 and repo.held_calls == set(repo.voice_calls)
+
+
 @pytest.mark.parametrize("went", [False, True], ids=["the send fails", "the send goes"])
 def test_a_request_cancelled_during_the_final_send_waits_for_the_send_to_unwind(
     repo: FakeRepository, went: bool
@@ -4192,6 +4237,9 @@ BROKEN_ATTRIBUTES = {
     "rtcp-fb without a type": (r"a=rtcp-fb:111 \S+", "a=rtcp-fb:111"),
     "rtcp on port 70000": (r"a=rtcp:9 ", "a=rtcp:70000 "),
     "rtcp with a bad address type": (r"a=rtcp:9 IN IP4", "a=rtcp:9 IN IPX"),
+    "rtcp with an address of another family": (r"a=rtcp:9 IN IP4 \S+", "a=rtcp:9 IN IP4 ::1"),
+    # One a=rtpmap line per payload type, even repeated word for word.
+    "the same a=rtpmap line twice": (r"(a=rtpmap:111 [^\r]*\r\n)", r"\1\1"),
     "rtcp-mux with a value": (r"a=rtcp-mux\r\n", "a=rtcp-mux:yes\r\n"),
     "SDES keys": (
         r"a=rtcp-mux\r\n",
@@ -4266,6 +4314,14 @@ def test_an_answer_with_a_broken_browser_attribute_is_502_and_hung_up(
 # Candidates a browser can't use: an unspecified address to send to, or a
 # numeric extension Chromium can't read.
 BAD_CANDIDATES = {
+    # Related address and port: given by a reflexive or relayed candidate, never
+    # by a host one (RFC 8839 §5.1).
+    "server-reflexive without a related address": "1 1 udp 1677729535 203.0.113.7 3478 typ srflx",
+    "relayed without a related address": "1 1 udp 16777215 203.0.113.7 3478 typ relay",
+    "peer-reflexive without a related address": "1 1 udp 1845501695 203.0.113.7 3478 typ prflx",
+    "host with a related address": (
+        "1 1 udp 2130706431 192.0.2.10 3478 typ host raddr 0.0.0.0 rport 0"
+    ),
     "unspecified IPv4 address": "1 1 udp 2130706431 0.0.0.0 3478 typ host",
     "unspecified IPv6 address": "1 1 udp 2130706431 :: 3478 typ host",
     "limited broadcast address": "1 1 udp 2130706431 255.255.255.255 3478 typ host",
@@ -4295,8 +4351,8 @@ def test_placeholder_addresses_and_numeric_extensions_that_parse_are_allowed() -
     check_offer(
         with_candidates(
             BROWSER_OFFER,
-            f"{SERVER_CANDIDATE} raddr 0.0.0.0 rport 0 generation 4294967295"
-            " network-id 65535 network-cost 999",
+            "1 1 udp 1677729535 192.0.2.10 3478 typ srflx raddr 0.0.0.0 rport 0"
+            " generation 4294967295 network-id 65535 network-cost 999",
         )
     )
 

@@ -360,6 +360,10 @@ _SETTLE_STEPS = 5
 # How long the final send may take to return once the client is reported gone
 # (seconds): the report may only mean the response is complete.
 _FINAL_SEND_GRACE = 1.0
+# The whole handover (the answer, then the end of the response) has this long:
+# a send that stalls with the browser still connected doesn't hold the request,
+# and its call, open forever.
+_HANDOVER_SECONDS = 10.0
 
 
 class _HandOver(Response):
@@ -386,6 +390,7 @@ class _HandOver(Response):
         # cancellation that lands just after can't make a delivered answer's
         # call look undelivered.
         self.delivered = False
+        self.deadline = 0.0  # set when the handover starts
 
     async def _send(self, send: Any, message: dict, *, final: bool = False) -> bool:
         """Sends `message` unless the browser is seen to leave first: a send that
@@ -396,7 +401,8 @@ class _HandOver(Response):
         went, whatever the server reports meanwhile (it reports the client gone
         as soon as a whole response is sent, even before the send returns).
         Seen gone while it is under way, it is given `_FINAL_SEND_GRACE` to
-        return before it is cancelled."""
+        return before it is cancelled. Every send ends by the handover's
+        deadline: one still under way then is cancelled, and didn't go."""
         if self.gone.done():
             return False
 
@@ -411,8 +417,11 @@ class _HandOver(Response):
 
         sending = asyncio.ensure_future(deliver())
         try:
-            await asyncio.wait({sending, self.gone}, return_when=asyncio.FIRST_COMPLETED)
-            if final and not sending.done():
+            remaining = max(0.0, self.deadline - asyncio.get_running_loop().time())
+            await asyncio.wait(
+                {sending, self.gone}, timeout=remaining, return_when=asyncio.FIRST_COMPLETED
+            )
+            if final and not sending.done() and self.gone.done():
                 await asyncio.wait({sending}, timeout=_FINAL_SEND_GRACE)
         except BaseException:
             # Cancelled mid-send: nothing is decided until the send has unwound,
@@ -439,6 +448,7 @@ class _HandOver(Response):
         return not self.gone.done()
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        self.deadline = asyncio.get_running_loop().time() + _HANDOVER_SECONDS
         try:
             start = {
                 "type": "http.response.start",

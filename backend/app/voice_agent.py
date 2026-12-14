@@ -265,7 +265,7 @@ _TOKEN = re.compile(r"[!#$%&'*+\-.0-9A-Z^_`a-z{|}~]{1,32}")
 _CANDIDATE = re.compile(
     r"(?P<foundation>[A-Za-z0-9+/]{1,32}) (?P<component>[0-9]{1,3}) (?P<transport>[A-Za-z]{3})"
     r" (?P<priority>[0-9]{1,10}) (?P<address>\S+) (?P<port>[0-9]{1,5})"
-    r" typ (?:host|srflx|prflx|relay)(?P<extensions>(?: [!-~]+ [!-~]+)*)"
+    r" typ (?P<type>host|srflx|prflx|relay)(?P<extensions>(?: [!-~]+ [!-~]+)*)"
 )
 # RFC 8866 §9: each time is 0, or an NTP time (a nonzero digit, then at least
 # nine more digits).
@@ -375,7 +375,9 @@ _GRAMMAR = {
     # a=rtcp-fb:<payload type or *> <type> [<parameters>] (RFC 4585)
     "rtcp-fb": re.compile(rf"(?P<format>{_PT}|\*) [!-~]+(?: {_PRINTABLE})?"),
     # a=rtcp:<port> [<nettype> <addrtype> <address>] (RFC 3605)
-    "rtcp": re.compile(r"(?P<port>[0-9]{1,5})(?: IN IP[46] [!-~]+)?"),
+    "rtcp": re.compile(
+        r"(?P<port>[0-9]{1,5})(?: IN (?P<rtcp_family>IP[46]) (?P<rtcp_address>[!-~]+))?"
+    ),
     "rtcp-xr": re.compile(_PRINTABLE),
     "ice-options": re.compile(r"[!-~]+(?: [!-~]+)*"),
     "max-message-size": re.compile(_U32),
@@ -465,6 +467,12 @@ def _check_attributes(
             _require(int(value) < 2**32, "Bad a=max-message-size")
         if groups.get("port") is not None:
             _require(int(groups["port"]) <= 65535, "Bad a=rtcp")
+            # Its address, if given, is one of the family it declares.
+            _require(
+                groups.get("rtcp_address") is None
+                or _valid_address(groups["rtcp_address"], groups["rtcp_family"]),
+                "Bad a=rtcp address",
+            )
         if groups.get("format") not in (None, "*"):
             _require(groups["format"] in formats, "a=rtcp-fb names a format not offered")
     return extensions
@@ -662,7 +670,9 @@ def _valid_candidate(value: str) -> bool:
         and _valid_candidate_port(match["transport"].upper(), match["port"], extensions)
         and ("raddr" not in extensions or _valid_address(extensions["raddr"]))
         and ("rport" not in extensions or _valid_port(extensions["rport"], zero=True))
-        and ("raddr" in extensions) == ("rport" in extensions)
+        # A reflexive or relayed candidate gives the address it was derived
+        # from; a host candidate gives none (RFC 8839 §5.1).
+        and ("raddr" in extensions) == ("rport" in extensions) == (match["type"] != "host")
     )
 
 
@@ -870,7 +880,10 @@ def _codecs(section: list[str], formats: tuple[str, ...]) -> tuple[tuple[str, st
         _require(number not in _NOT_AUDIO_TYPES, "A static payload type isn't an audio codec")
         static = _STATIC_CODECS.get(number)
         _require(static is None or static == codec, "A static payload type has another codec")
-        _require(mapped.setdefault(match["type"], codec) == codec, "A payload type has two codecs")
+        # At most one mapping per payload type (RFC 8866 §6.6), even one repeated
+        # word for word: the description is passed on as written.
+        _require(match["type"] not in mapped, "A payload type is mapped twice")
+        mapped[match["type"]] = codec
     codecs = []
     for kind in formats:
         number = int(kind)
