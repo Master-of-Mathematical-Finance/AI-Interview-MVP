@@ -117,6 +117,10 @@ class VoiceAgentError(Exception):
 
 # Any line break (those str.splitlines knows), with the blanks around it.
 _LINE_BREAKS = re.compile(r"[ \t]*[\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029]+[ \t]*")
+# Blank lines at the start or the end of the text: the spacing that begins
+# its first line (or ends its last) stays.
+_BREAK = r"[\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029]"
+_EDGE_BREAKS = re.compile(rf"^(?:[ \t]*{_BREAK})+|(?:{_BREAK}[ \t]*)+$")
 
 
 def quoted(text: str, limit: int = MAX_QUESTION_CHARS) -> str:
@@ -128,12 +132,16 @@ def quoted(text: str, limit: int = MAX_QUESTION_CHARS) -> str:
     The «…» quotes mark it as data for the model; any in the text are swapped
     for ordinary quotes so it can't close the quote and talk to the model, and
     line breaks (and the spaces around them) are folded into one space so it
-    can't start a new line of the prompt. Other spacing is kept as written.
+    can't start a new line of the prompt (dropped at either end). Other spacing,
+    leading and trailing included, is kept as written, and the bound cuts the
+    text as it is.
     """
     text = text.replace("«", '"').replace("»", '"')
-    text = _LINE_BREAKS.sub(" ", text).strip()
+    # Line breaks at either end (and the blanks beside them) go; inside, each
+    # run becomes one space. Spacing on a line, leading or trailing, is kept.
+    text = _LINE_BREAKS.sub(" ", _EDGE_BREAKS.sub("", text))
     if len(text) > limit:
-        text = text[:limit].rstrip() + "…"
+        text = text[:limit] + "…"
     return f"«{text}»"
 
 
@@ -1131,6 +1139,14 @@ def check_sdp(sdp: str, *, answer: bool = False) -> list[MediaSection]:
         all(s.rtcp_mux for s in sections if s.kind == "audio"),
         "Audio must multiplex RTCP (a=rtcp-mux)",
     )
+    # A lite agent never opens a connection: its TCP candidates can only be
+    # passive (RFC 6544 §7.2). An active (or simultaneous-open) one would wait
+    # for a peer that waits for it.
+    _require(
+        not _ice_lite(sdp)
+        or all(kind in ("udp", "tcp-passive") for s in sections for kind, _ in s.candidates),
+        "An ICE-lite agent's TCP candidates must be passive",
+    )
     return sections
 
 
@@ -1480,92 +1496,119 @@ class VoiceAgentClient:
             if phase == "started" and step in _SENDING_STEPS and method != b"CONNECT":
                 sent()
 
+        # What the request came to, kept for when closing the client fails after it.
+        started: StartedCall | None = None
+        failure: VoiceAgentError | None = None
         try:
             async with self._client() as client:
-                client.event_hooks["response"] = [refuse_redirects]
                 try:
-                    # httpx's timeout bounds each wait, not the whole: a reply that
-                    # trickles in could hold the request (and its slot) for ever.
-                    async with asyncio.timeout(self.open_deadline):
-                        async with client.stream(
-                            "POST",
-                            "/realtime/calls",
-                            files=form,
-                            headers=headers,
-                            extensions={"trace": trace},
-                        ) as response:
-                            sent()
-                            if _surely_refused(response.status_code):
-                                refusal = response.status_code
-                                on_refused()
-                            if not 200 <= response.status_code < 300:
-                                logger.warning(
-                                    "OpenAI realtime call failed with status %s",
-                                    response.status_code,
+                    client.event_hooks["response"] = [refuse_redirects]
+                    try:
+                        # httpx's timeout bounds each wait, not the whole: a reply that
+                        # trickles in could hold the request (and its slot) for ever.
+                        async with asyncio.timeout(self.open_deadline):
+                            async with client.stream(
+                                "POST",
+                                "/realtime/calls",
+                                files=form,
+                                headers=headers,
+                                extensions={"trace": trace},
+                            ) as response:
+                                sent()
+                                if _surely_refused(response.status_code):
+                                    refusal = response.status_code
+                                    on_refused()
+                                if not 200 <= response.status_code < 300:
+                                    logger.warning(
+                                        "OpenAI realtime call failed with status %s",
+                                        response.status_code,
+                                    )
+                                    # A failure that may have opened the call: if OpenAI
+                                    # named it, end it (the slot stays used either way).
+                                    if not _surely_refused(response.status_code):
+                                        location = response.headers.get("location")
+                                        await self._hang_up_at(client, location)
+                                    raise VoiceAgentError(
+                                        f"OpenAI returned {response.status_code}",
+                                        call_may_exist=not _surely_refused(response.status_code),
+                                    )
+                                location = response.headers.get("location")
+                                encoding = (
+                                    response.headers.get("content-encoding", "identity")
+                                    .strip()
+                                    .lower()
                                 )
-                                # A failure that may have opened the call: if OpenAI
-                                # named it, end it (the slot stays used either way).
-                                if not _surely_refused(response.status_code):
-                                    location = response.headers.get("location")
-                                    await self._hang_up_at(client, location)
-                                raise VoiceAgentError(
-                                    f"OpenAI returned {response.status_code}",
-                                    call_may_exist=not _surely_refused(response.status_code),
+                                # Compressed despite asking: never inflated (it could be any size).
+                                body = (
+                                    await _read_at_most(response, MAX_OFFER_BYTES)
+                                    if encoding in ("", "identity")
+                                    else None
                                 )
-                            location = response.headers.get("location")
-                            encoding = (
-                                response.headers.get("content-encoding", "identity").strip().lower()
-                            )
-                            # Compressed despite asking: never inflated (it could be any size).
-                            body = (
-                                await _read_at_most(response, MAX_OFFER_BYTES)
-                                if encoding in ("", "identity")
-                                else None
-                            )
-                except _Redirected as exc:
-                    logger.warning("OpenAI realtime call failed with status %s", exc.status)
-                    raise VoiceAgentError(str(exc)) from exc
-                except (httpx.HTTPError, TimeoutError) as exc:
-                    # TimeoutError: the whole opening took too long (`open_deadline`).
-                    if refusal is not None:
-                        # Refused, then closing that response failed: still no call.
-                        logger.warning("OpenAI realtime call failed with status %s", refusal)
-                        raise VoiceAgentError(f"OpenAI returned {refusal}") from exc
-                    # Failed before sending anything to OpenAI: no call. A
-                    # connect-class error says so only until the request may
-                    # have gone out; after that (say, a named answer's response
-                    # breaking as it closes) the call may exist like any other.
-                    connecting = isinstance(
-                        exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
-                    )
-                    if not sending and (connecting or traced):
-                        # Say, an HTTPS proxy refused the tunnel.
-                        raise VoiceAgentError("Could not reach OpenAI") from exc
-                    # Sent, but no (whole) answer came back: a call may have started.
-                    await self._hang_up_at(client, location)
-                    raise VoiceAgentError("No answer from OpenAI", call_may_exist=True) from exc
-                try:
-                    if body is None:
-                        raise InvalidOfferError("The answer is too big")
-                    answer = body.decode()
-                    check_answer(answer, offer_sdp, largest_message=session_update_bytes(session))
-                except (InvalidOfferError, UnicodeDecodeError) as exc:
-                    await self._hang_up_at(client, location)
-                    raise VoiceAgentError(
-                        "OpenAI returned an unusable answer", call_may_exist=True
-                    ) from exc
-                call_id = self._call_id(location)
-                if call_id is None:
-                    # A call we couldn't name could never be hung up (say, if the
-                    # interview ends before it is handed over): it isn't used.
-                    logger.warning("OpenAI opened a realtime call without naming it")
-                    raise VoiceAgentError("OpenAI didn't name the call", call_may_exist=True)
-                return StartedCall(answer=answer, call_id=call_id)
+                    except _Redirected as exc:
+                        logger.warning("OpenAI realtime call failed with status %s", exc.status)
+                        raise VoiceAgentError(str(exc)) from exc
+                    except (httpx.HTTPError, TimeoutError) as exc:
+                        # TimeoutError: the whole opening took too long (`open_deadline`).
+                        if refusal is not None:
+                            # Refused, then closing that response failed: still no call.
+                            logger.warning("OpenAI realtime call failed with status %s", refusal)
+                            raise VoiceAgentError(f"OpenAI returned {refusal}") from exc
+                        # Failed before sending anything to OpenAI: no call. A
+                        # connect-class error says so only until the request may
+                        # have gone out; after that (say, a named answer's response
+                        # breaking as it closes) the call may exist like any other.
+                        connecting = isinstance(
+                            exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+                        )
+                        if not sending and (connecting or traced):
+                            # Say, an HTTPS proxy refused the tunnel.
+                            raise VoiceAgentError("Could not reach OpenAI") from exc
+                        # Sent, but no (whole) answer came back: a call may have started.
+                        await self._hang_up_at(client, location)
+                        raise VoiceAgentError("No answer from OpenAI", call_may_exist=True) from exc
+                    try:
+                        if body is None:
+                            raise InvalidOfferError("The answer is too big")
+                        answer = body.decode()
+                        check_answer(
+                            answer, offer_sdp, largest_message=session_update_bytes(session)
+                        )
+                    except (InvalidOfferError, UnicodeDecodeError) as exc:
+                        await self._hang_up_at(client, location)
+                        raise VoiceAgentError(
+                            "OpenAI returned an unusable answer", call_may_exist=True
+                        ) from exc
+                    call_id = self._call_id(location)
+                    if call_id is None:
+                        # A call we couldn't name could never be hung up (say, if the
+                        # interview ends before it is handed over): it isn't used.
+                        logger.warning("OpenAI opened a realtime call without naming it")
+                        raise VoiceAgentError("OpenAI didn't name the call", call_may_exist=True)
+                    started = StartedCall(answer=answer, call_id=call_id)
+                except VoiceAgentError as exc:
+                    failure = exc
+                    raise
         except asyncio.CancelledError:
             # Cancelled once OpenAI may have opened the call (say, while its
             # answer streams in): end it if its id is known, then go on cancelling.
             await self.hang_up_regardless(self._call_id(location))
             raise
+        except (httpx.HTTPError, OSError) as exc:
+            # Closing the client failed (its connections, after the request was
+            # handled): the request's own outcome stands. A usable, named call
+            # is handed over; a failure is reported as it was classified.
+            if failure is not None:
+                raise failure from exc
+            if started is not None:
+                logger.warning(
+                    "Closing the OpenAI client failed after call %s opened", started.call_id
+                )
+                return started
+            # Anything else failed first: a call may exist, so it is ended if named.
+            await self.hang_up_regardless(self._call_id(location))
+            raise VoiceAgentError("No answer from OpenAI", call_may_exist=True) from exc
+        assert started is not None
+        return started
 
     async def hang_up_regardless(self, call_id: str | None) -> None:
         """Hangs up the call in its own task, shielded from the caller's

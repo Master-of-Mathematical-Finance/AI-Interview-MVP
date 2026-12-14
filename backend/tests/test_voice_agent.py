@@ -1503,6 +1503,50 @@ def test_a_named_answer_whose_response_fails_to_close_keeps_its_slot_and_is_hung
     assert call(client, session_id, BROWSER_OFFER).status_code == 429  # still counted
 
 
+class TransportFailsToClose(httpx.MockTransport):
+    """OpenAI as `handler`, through a transport whose connections break as the
+    client closes it (after the request was handled)."""
+
+    async def aclose(self) -> None:
+        raise httpx.ConnectError("connection pool broke while closing")
+
+
+def test_a_named_answer_whose_client_fails_to_close_is_handed_over_and_held(
+    repo: FakeRepository,
+) -> None:
+    """Closing the client's connections fails after OpenAI's usable, named
+    answer: the call is fine, so it is handed over (201) and counts."""
+    sent: list[httpx.Request] = []
+    client = make_client(
+        repo,
+        TransportFailsToClose(openai_answers(BROWSER_ANSWER, sent)),
+        realtime_calls_per_session_hour=1,
+    )
+    session_id = start(client)
+    response = call(client, session_id, BROWSER_OFFER)
+    assert response.status_code == 201
+    assert response.text == BROWSER_ANSWER
+    assert [r.url.path for r in sent] == ["/v1/realtime/calls"]
+    assert len(repo.voice_calls) == 1
+    assert call(client, session_id, BROWSER_OFFER).status_code == 429  # held: it counts
+
+
+def test_a_refusal_whose_client_fails_to_close_is_still_a_refusal_and_frees_its_slot(
+    repo: FakeRepository,
+) -> None:
+    sent: list[httpx.Request] = []
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(403, json={"error": "refused"})
+
+    client = make_client(repo, TransportFailsToClose(refuse), realtime_calls_per_session_hour=1)
+    session_id = start(client)
+    assert call(client, session_id, BROWSER_OFFER).status_code == 502
+    assert repo.voice_calls == {}
+    assert call(client, session_id, BROWSER_OFFER).status_code == 502  # the slot was free: not 429
+
+
 def test_a_failed_opening_stops_watching_for_the_browser_to_leave(repo: FakeRepository) -> None:
     """OpenAI fails (502 to the browser) while the server would still be
     listening for a disconnect: the watcher is stopped before the request ends."""
@@ -2555,6 +2599,63 @@ def test_a_lite_answer_to_a_lite_offer_is_502_hung_up_and_keeps_its_slot(
         "/v1/realtime/calls/rtc_13/hangup",
     ]
     assert len(repo.voice_calls) == 1
+
+
+LITE_TCP = {
+    "active": "2 1 tcp 1518280447 192.0.2.20 9 typ host tcptype active",
+    "simultaneous-open": "2 1 tcp 1518280447 192.0.2.20 50000 typ host tcptype so",
+}
+
+
+@pytest.mark.parametrize("tcptype", LITE_TCP)
+def test_a_lite_offer_with_only_non_passive_tcp_candidates_is_400_before_reserving(
+    repo: FakeRepository, tcptype: str
+) -> None:
+    """A lite agent never connects out: an active (or simultaneous-open) TCP
+    candidate is one it can't use, though it pairs with a passive peer."""
+    offer = lite_offer().replace(LITE_CANDIDATE, LITE_TCP[tcptype])
+    assert offer.count(LITE_TCP[tcptype]) == 2
+    check_offer(offer.replace("a=ice-lite\r\n", ""))  # fine from a full agent
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
+    assert call(client, start(client), offer).status_code == 400
+    assert sent == []
+    assert repo.voice_calls == {}
+
+
+@pytest.mark.parametrize("tcptype", LITE_TCP)
+def test_a_lite_answer_with_only_non_passive_tcp_candidates_is_502_hung_up(
+    repo: FakeRepository, tcptype: str
+) -> None:
+    answer = ice_lite(BROWSER_ANSWER).replace(
+        SERVER_CANDIDATE, LITE_TCP[tcptype].replace("2 1", "1 1", 1)
+    )
+    assert "tcptype" in answer
+    # The browser offers TCP candidates it would pair with, from a full agent.
+    offer = with_candidates(
+        BROWSER_OFFER,
+        "3 1 tcp 1518280447 192.0.2.5 5000 typ host tcptype passive",
+        "4 1 tcp 1518280447 192.0.2.5 5001 typ host tcptype so",
+    )
+    check_answer(answer.replace("a=ice-lite\r\n", ""), offer)  # fine from a full agent
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(answer, sent))
+    assert call(client, start(client), offer).status_code == 502
+    assert [r.url.path for r in sent] == [
+        "/v1/realtime/calls",
+        "/v1/realtime/calls/rtc_13/hangup",
+    ]
+    assert len(repo.voice_calls) == 1
+
+
+def test_a_lite_answer_with_a_passive_tcp_candidate_is_sent(repo: FakeRepository) -> None:
+    passive = "1 1 tcp 1518280447 192.0.2.10 443 typ host tcptype passive"
+    offer = with_candidates(BROWSER_OFFER, "3 1 tcp 1518280447 192.0.2.5 9 typ host tcptype active")
+    answer = ice_lite(BROWSER_ANSWER).replace(SERVER_CANDIDATE, passive)
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(answer, sent))
+    response = call(client, start(client), offer)
+    assert response.status_code == 201, response.text
 
 
 @pytest.mark.parametrize("carried", ["96/96", "111/96", "63/111", "111/x"])
@@ -4695,6 +4796,12 @@ def test_spacing_inside_a_line_is_kept_and_only_line_breaks_are_folded() -> None
         "«First line second third fourth»"
     )
     assert "\n" not in quoted("a\x0bb\x0cc\x85d\u2029e")
+
+
+def test_a_single_line_question_keeps_its_indentation_and_trailing_spacing() -> None:
+    assert quoted("    x = 1;  ") == "«    x = 1;  »"
+    assert quoted("\n  \n    indented\n") == "«    indented»"  # only the breaks at the ends go
+    assert quoted("ab  cd", limit=4) == "«ab  …»"  # cut as written, not trimmed
 
 
 def test_a_brain_teaser_with_compact_maths_reads_as_written() -> None:
