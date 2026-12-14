@@ -794,6 +794,9 @@ def _codecs(section: list[str], formats: tuple[str, ...]) -> tuple[tuple[str, st
         # A static payload type can only be mapped to its own codec (RFC 3551),
         # and a reserved or video one to none.
         number = int(match["type"])
+        # A mapping for a type the m= line doesn't list maps nothing: refused,
+        # so every mapping sent on is one that was checked (and compared).
+        _require(match["type"] in formats, "An a=rtpmap names a payload type not listed")
         _require(number not in _NOT_AUDIO_TYPES, "A static payload type isn't an audio codec")
         static = _STATIC_CODECS.get(number)
         _require(static is None or static == codec, "A static payload type has another codec")

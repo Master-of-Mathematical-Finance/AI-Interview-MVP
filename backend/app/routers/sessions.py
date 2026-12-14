@@ -10,7 +10,12 @@ from fastapi import APIRouter, HTTPException, Request, Response, status
 from starlette.requests import ClientDisconnect
 
 from app.auth import CurrentUser, CurrentUserDep
-from app.repository import InterviewNotActiveError, Repository, RepositoryDep
+from app.repository import (
+    InterviewNotActiveError,
+    Repository,
+    RepositoryDep,
+    VoiceCallTimeoutError,
+)
 from app.schemas import (
     DEFAULT_VOICE,
     Feedback,
@@ -515,6 +520,13 @@ async def start_voice_call(
         except InterviewNotActiveError as exc:
             # It finished after voice_material() looked.
             raise HTTPException(status.HTTP_409_CONFLICT, detail=NOT_ACTIVE) from exc
+        except VoiceCallTimeoutError as exc:
+            # The database was too slow to record the call: none is started.
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="The voice interviewer is busy. Try again shortly.",
+                headers={"Retry-After": "5"},
+            ) from exc
         if reservation.call_id is None:
             raise HTTPException(
                 status.HTTP_429_TOO_MANY_REQUESTS,

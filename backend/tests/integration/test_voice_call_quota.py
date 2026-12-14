@@ -14,7 +14,8 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 
-from app.repository import InterviewNotActiveError, SqlRepository
+from app import repository
+from app.repository import InterviewNotActiveError, SqlRepository, VoiceCallTimeoutError
 from tests.integration.conftest import DATABASE_URL
 
 
@@ -285,3 +286,46 @@ async def test_a_reservation_whose_commit_lands_but_reports_failure_is_released(
     # The slot is free: the cap still allows three.
     granted = [await reserve(engines[1], user_id, session_id) for _ in range(4)]
     assert [r.call_id is not None for r in granted] == [True, True, True, False]
+
+
+async def test_a_reservation_held_up_by_a_lock_past_the_deadline_gives_up_recording_nothing(
+    engines, interview, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another transaction holds the student's lock: the reservation is cancelled
+    in the database at the deadline, not left waiting, and records nothing."""
+    user_id, session_id = interview
+    monkeypatch.setattr(repository, "VOICE_CALL_SECONDS", 0.3)
+    async with engines[1].begin() as holder:
+        await holder.execute(
+            text("select pg_advisory_xact_lock(hashtextextended('voice_calls:' || :u, 0))"),
+            {"u": str(user_id)},
+        )
+        began = asyncio.get_running_loop().time()
+        with pytest.raises(VoiceCallTimeoutError):
+            await reserve(engines[0], user_id, session_id)
+        assert asyncio.get_running_loop().time() - began < 3
+    async with engines[1].connect() as conn:
+        stored = await conn.scalar(
+            text("select count(*) from public.voice_calls where session_id = :id"),
+            {"id": session_id},
+        )
+    assert stored == 0
+
+
+async def test_a_release_held_up_by_a_lock_past_the_deadline_gives_up(
+    engines, interview, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user_id, session_id = interview
+    granted = await reserve(engines[0], user_id, session_id)
+    assert granted.call_id is not None
+    monkeypatch.setattr(repository, "VOICE_CALL_SECONDS", 0.3)
+    async with engines[1].begin() as holder:
+        await holder.execute(
+            text("select id from public.voice_calls where id = :id for update"),
+            {"id": granted.call_id},
+        )
+        began = asyncio.get_running_loop().time()
+        async with AsyncSession(engines[0]) as db:
+            with pytest.raises(DBAPIError):
+                await SqlRepository(db).release_voice_call(call_id=granted.call_id)
+        assert asyncio.get_running_loop().time() - began < 3

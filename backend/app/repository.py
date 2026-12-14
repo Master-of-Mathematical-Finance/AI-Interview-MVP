@@ -1,5 +1,6 @@
 """Data access for tracks, questions, sessions and turns."""
 
+import asyncio
 import json
 import logging
 import uuid
@@ -44,6 +45,36 @@ class InterviewNotActiveError(Exception):
 
 # Postgres' object_not_in_prerequisite_state: reserve_voice_call's "not active".
 NOT_ACTIVE = "55000"
+
+
+class VoiceCallTimeoutError(TimeoutError):
+    """A voice call's slot couldn't be reserved in time: a lock or the database stalled."""
+
+
+# How long recording or releasing a voice call may wait on a lock, or run (in
+# the database), and how long its commit may take (in the driver): a stalled
+# lock or commit can't hold a request, and its connection, for ever.
+VOICE_CALL_SECONDS = 5.0
+# Postgres' lock_not_available and query_canceled (statement_timeout).
+_TIMED_OUT = {"55P03", "57014"}
+
+
+async def _bounded(db: AsyncSession) -> None:
+    """Bounds the rest of this transaction's lock waits and statements, in the database."""
+    limit = f"{int(VOICE_CALL_SECONDS * 1000)}ms"
+    await db.execute(
+        text(
+            "select set_config('lock_timeout', :limit, true),"
+            " set_config('statement_timeout', :limit, true)"
+        ),
+        {"limit": limit},
+    )
+
+
+async def _commit_in_time(db: AsyncSession) -> None:
+    """Commits, giving up (TimeoutError: the outcome is unknown) after VOICE_CALL_SECONDS."""
+    async with asyncio.timeout(VOICE_CALL_SECONDS):
+        await db.commit()
 
 
 class Repository(Protocol):
@@ -718,6 +749,7 @@ class SqlRepository:
         # caps hold across every API process and survive restarts (#86). The
         # function holds the interview row, so it can't finish meanwhile.
         try:
+            await _bounded(self.db)
             row = (
                 await self.db.execute(
                     text(
@@ -737,11 +769,15 @@ class SqlRepository:
             ).one()
         except DBAPIError as exc:
             await self.db.rollback()
-            if getattr(exc.orig, "sqlstate", None) == NOT_ACTIVE:
+            state = getattr(exc.orig, "sqlstate", None)
+            if state == NOT_ACTIVE:
                 raise InterviewNotActiveError from exc
+            if state in _TIMED_OUT:
+                # Nothing was recorded: the statement was cancelled in the database.
+                raise VoiceCallTimeoutError from exc
             raise
         try:
-            await self.db.commit()
+            await _commit_in_time(self.db)
         except Exception:
             # The commit's outcome is unknown (the connection failed as it was
             # acknowledged; cancellation is the route's to handle): the call may be
@@ -759,18 +795,20 @@ class SqlRepository:
         engine = self.db.bind
         try:
             async with AsyncSession(engine) as fresh:
+                await _bounded(fresh)
                 await fresh.execute(
                     text("delete from public.voice_calls where id = :call_id"), {"call_id": call_id}
                 )
-                await fresh.commit()
+                await _commit_in_time(fresh)
         except Exception:  # the original failure is what the caller hears of
             logger.warning("Could not release voice call %s after a failed commit", call_id)
 
     async def release_voice_call(self, *, call_id: int) -> None:
+        await _bounded(self.db)
         await self.db.execute(
             text("delete from public.voice_calls where id = :call_id"), {"call_id": call_id}
         )
-        await self.db.commit()
+        await _commit_in_time(self.db)
 
     async def confirm_voice_call(self, *, session_id: uuid.UUID) -> bool:
         # FOR SHARE conflicts with the lock an UPDATE of the row takes: a

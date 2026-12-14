@@ -17,7 +17,7 @@ from pydantic import SecretStr
 from app.auth import current_user, get_signing_key_resolver
 from app.config import Settings
 from app.main import create_app
-from app.repository import get_repository
+from app.repository import VoiceCallTimeoutError, get_repository
 from app.routers import sessions as sessions_router
 from app.routers.sessions import read_capped
 from app.schemas import InterviewMaterial, Question, ScoringQuestion
@@ -1901,12 +1901,12 @@ def test_an_answer_must_fit_its_offer() -> None:
     # Codec names are case-insensitive, and a static type keeps its codec unwritten.
     check_answer(ANSWER.replace("opus/48000/2", "OPUS/48000/2"), OFFER)
     pcmu_offer = sdp(AUDIO.replace("SAVPF 111", "SAVPF 111 0") + "a=rtpmap:0 PCMU/8000\r\n", DATA)
-    check_answer(ANSWER.replace("SAVPF 111", "SAVPF 0"), pcmu_offer)
+    pcmu_answer = ANSWER.replace("SAVPF 111", "SAVPF 0").replace(
+        "a=rtpmap:111 opus/48000/2\r\n", ""
+    )
+    check_answer(pcmu_answer, pcmu_offer)
     with pytest.raises(InvalidOfferError):
-        check_answer(
-            ANSWER.replace("SAVPF 111", "SAVPF 0"),
-            pcmu_offer.replace("PCMU/8000", "PCMA/8000"),
-        )
+        check_answer(pcmu_answer, pcmu_offer.replace("PCMU/8000", "PCMA/8000"))
     # An answer can only bundle what the offer bundled, and only mids it has.
     bundled_offer = OFFER.replace("t=0 0\r\n", "t=0 0\r\na=group:BUNDLE 0 1\r\n")
     check_answer(ANSWER.replace("t=0 0\r\n", "t=0 0\r\na=group:BUNDLE 0 1\r\n"), bundled_offer)
@@ -2490,6 +2490,56 @@ def test_an_offer_listing_an_unmapped_reserved_or_video_type_is_400_before_reser
     sent: list[httpx.Request] = []
     client = make_client(repo, recording(sent))
     assert call(client, start(client), offer).status_code == 400
+    assert sent == []
+    assert repo.voice_calls == {}
+
+
+def test_an_offer_mapping_a_payload_type_its_m_line_doesnt_list_is_400_before_reserving(
+    repo: FakeRepository,
+) -> None:
+    offer = BROWSER_OFFER.replace(
+        "a=rtpmap:111 opus/48000/2\r\n", "a=rtpmap:111 opus/48000/2\r\na=rtpmap:96 PCMA/8000\r\n"
+    )
+    assert offer != BROWSER_OFFER
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
+    assert call(client, start(client), offer).status_code == 400
+    assert sent == []
+    assert repo.voice_calls == {}
+
+
+def test_an_answer_mapping_a_payload_type_its_m_line_doesnt_list_is_502_hung_up(
+    repo: FakeRepository,
+) -> None:
+    """An extra mapping would escape the comparison with the offer."""
+    answer = BROWSER_ANSWER.replace(
+        "a=rtpmap:111 opus/48000/2\r\n", "a=rtpmap:111 opus/48000/2\r\na=rtpmap:96 PCMA/8000\r\n"
+    )
+    assert answer != BROWSER_ANSWER
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(answer, sent))
+    assert call(client, start(client), BROWSER_OFFER).status_code == 502
+    assert [r.url.path for r in sent] == [
+        "/v1/realtime/calls",
+        "/v1/realtime/calls/rtc_13/hangup",
+    ]
+    assert len(repo.voice_calls) == 1
+
+
+def test_a_reservation_the_database_cant_make_in_time_is_503_without_calling_openai(
+    repo: FakeRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
+    session_id = start(client)
+
+    async def stalled(**kwargs):
+        raise VoiceCallTimeoutError  # the lock wait was cancelled in the database
+
+    monkeypatch.setattr(repo, "reserve_voice_call", stalled)
+    response = call(client, session_id, OFFER)
+    assert response.status_code == 503
+    assert response.headers["retry-after"] == "5"
     assert sent == []
     assert repo.voice_calls == {}
 
@@ -3635,15 +3685,20 @@ def test_a_port_zero_section_not_riding_on_its_bundle_is_400_without_calling_ope
     assert repo.voice_calls == {}  # no reservation used
 
 
-def test_a_browser_offer_with_one_speech_codec_is_accepted() -> None:
+def only_formats(offer: str, *kinds: str) -> str:
+    """The offer with its audio m= line listing just `kinds`, and only their attributes."""
     only = "m=audio 9 UDP/TLS/RTP/SAVPF 111 63 9 0 8 13 110 126"
-    without_red = BROWSER_OFFER.replace("a=fmtp:63 111/111\r\n", "")
-    check_offer(without_red.replace(only, "m=audio 9 UDP/TLS/RTP/SAVPF 111"))  # Opus
-    check_offer(  # PCMU on its static type
-        without_red.replace(only, "m=audio 9 UDP/TLS/RTP/SAVPF 0")
-        .replace("a=fmtp:111 minptime=10;useinbandfec=1\r\n", "")
-        .replace("a=rtcp-fb:111 transport-cc\r\n", "")
+    kept = offer.replace(only, "m=audio 9 UDP/TLS/RTP/SAVPF " + " ".join(kinds))
+    lines = kept.split("\r\n")
+    per_format = re.compile(r"a=(?:rtpmap|fmtp|rtcp-fb):([0-9]+) ")
+    return "\r\n".join(
+        line for line in lines if not (m := per_format.match(line)) or m.group(1) in kinds
     )
+
+
+def test_a_browser_offer_with_one_speech_codec_is_accepted() -> None:
+    check_offer(only_formats(BROWSER_OFFER, "111"))  # Opus
+    check_offer(only_formats(BROWSER_OFFER, "0"))  # PCMU on its static type
 
 
 def test_a_browser_offer_gets_the_browser_answer(repo: FakeRepository) -> None:
