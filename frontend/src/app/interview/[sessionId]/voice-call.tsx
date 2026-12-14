@@ -307,6 +307,8 @@ export function VoiceCallScreen({
   // when its speech began: "Ask again" moves without a new visit.
   const moveTimes = useRef<{ at: number; moves: number }[]>([]);
   const responseMoves = useRef(new Map<string, number>());
+  // Replies the app asked for from more than one screen at once: their tool calls are refused.
+  const mixedReplies = useRef(new Set<string>());
   // The connection's opening message (`ready`, `resumed`) has reached the
   // server. A response begun before then (to speech while connecting) was made
   // without it: its tool calls are stale, so the screen can't move before the
@@ -447,6 +449,7 @@ export function VoiceCallScreen({
 
   /** A connection closed mid-call: keep what was heard of its turns, and save it where it belongs. */
   const connectionClosedRef = useRef(() => {});
+  const saveLeftBehindRef = useRef(() => {});
   const forgetResponsesRef = useRef(() => {});
   const settleResponsesRef = useRef<(giveUp?: boolean) => void>(() => {});
   useEffect(() => {
@@ -455,7 +458,10 @@ export function VoiceCallScreen({
       saveLeftBehind();
       void saveLater(callRef.current.current);
     };
+    saveLeftBehindRef.current = saveLeftBehind;
   });
+  // A typed answer held for order on a question left meanwhile has no other event to save it.
+  useEffect(() => log.whenOrdered(() => saveLeftBehindRef.current()), [log]);
 
   /**
    * Saves everything; while some of it can't be saved, shows "Try again" and
@@ -925,6 +931,7 @@ export function VoiceCallScreen({
    */
   const isStale = (call?: ToolCall) => {
     if (call?.responseId !== undefined && beforeOpening.current.has(call.responseId)) return true;
+    if (call?.responseId !== undefined && mixedReplies.current.has(call.responseId)) return true;
     const at = call?.responseId === undefined ? undefined : responseMoves.current.get(call.responseId);
     return at === undefined || at !== moves.current;
   };
@@ -1046,8 +1053,11 @@ export function VoiceCallScreen({
         log.interim(id, text, callRef.current.current);
         rerender();
       },
-      responseStarted(id, requested, afterMessage, stamp) {
+      responseStarted(id, requested, afterMessage, stamp, mixed) {
         if (!opened.current) beforeOpening.current.add(id);
+        // One reply for requests from different screens (a typed answer, then a
+        // jump): it may answer the earlier one, so it can't move the screen.
+        if (mixed) mixedReplies.current.add(id);
         // A reply to a turn begun on an earlier visit answers that visit: its
         // tool calls are stale, whatever the server has heard since. Which visit
         // that is may wait for the candidate to place the turn. A reply the app
@@ -1178,8 +1188,8 @@ export function VoiceCallScreen({
       answerApplied: (at) => events().answerApplied?.(at),
       transcriptFailed: (id) => events().transcriptFailed?.(id),
       candidateDraft: (id, t) => events().candidateDraft?.(id, t),
-      responseStarted: (id, requested, afterMessage, stamp) =>
-        events().responseStarted?.(id, requested, afterMessage, stamp),
+      responseStarted: (id, requested, afterMessage, stamp, mixed) =>
+        events().responseStarted?.(id, requested, afterMessage, stamp, mixed),
       responseAudioDone: (id) => events().responseAudioDone?.(id),
       responseItem: (r, i) => events().responseItem?.(r, i),
       disconnected: () => events().disconnected?.(),

@@ -338,6 +338,26 @@ describe("the voice-agent interview", () => {
     });
   });
 
+  it("after a reload of rows saved with no attempt ids, an answer adds to the legacy attempt as a reload reads it", async () => {
+    const api = fakeInterviewApi();
+    await api.saveTurns("s1", [
+      { speaker: "interviewer", content: askedText(CALL_QUESTIONS[0]), question_id: "q1", attempt_id: null },
+      { speaker: "candidate", content: "Answer one.", question_id: "q1", attempt_id: null },
+      { speaker: "interviewer", content: askedText(CALL_QUESTIONS[1]), question_id: "q2", attempt_id: null },
+      { speaker: "candidate", content: "Part one.", question_id: "q2", attempt_id: null },
+      { speaker: "interviewer", content: askedText(CALL_QUESTIONS[2]), question_id: "q5", attempt_id: null },
+    ]);
+    const { voice } = await connected({ api });
+    expect(progress()).toHaveTextContent("Question 3 of 3");
+    act(() => voice.candidateSays("Answer three."));
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    await waitFor(() => expect(api.complete).toHaveBeenCalledWith("s1"));
+    const turns = await api.turns("s1");
+    // Saved under the legacy marker it carries on, not an id a reload can't place.
+    expect(turns.find((t) => t.content === "Answer three.")?.attempt_id ?? null).toBeNull();
+    expect(answersFromTurns(turns, CALL_QUESTIONS)).toEqual({ q1: "Answer one.", q2: "Part one.", q5: "Answer three." });
+  });
+
   it("picking a question in the list tells the agent to ask it", async () => {
     const { voice } = await connected();
     await userEvent.click(within(rail()).getAllByRole("button")[2]);
@@ -763,6 +783,31 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     await waitFor(() => expect(api.complete).toHaveBeenCalled());
     const saved = await api.turns("s1");
     expect(saved.find((t) => t.content === "Nice, that's right for the first one.")?.question_id).toBe("q1");
+  });
+
+  it("one reply owed for a typed answer on question 1 and a jump to question 2 can't move the screen", async () => {
+    const { voice } = await connected();
+    await userEvent.click(screen.getByRole("button", { name: /Type instead/ }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Type your answer" }), "Typed on question 1.");
+    await userEvent.click(screen.getByRole("button", { name: /Send answer/ }));
+    await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2
+    expect(progress()).toHaveTextContent("Question 2 of 3");
+    const stamp = voice.session.say.mock.lastCall?.[2];
+    // Both were asked for behind a reply under way: one reply, stamped for question 2, answers both.
+    act(() => voice.respondsToApp("resp_both", voice.said, stamp, true));
+    act(() => voice.agentSays("Right for the first one. Next.", "resp_both"));
+    let result: unknown;
+    await act(async () => {
+      result = await voice.handlers.nextQuestion("answered", { responseId: "resp_both" });
+    });
+    expect(result).toEqual(toolResults.stale(1, CALL_QUESTIONS[1], 3)); // it may answer question 1's typed answer
+    expect(progress()).toHaveTextContent("Question 2 of 3");
+    // The same reply, for question 2's jump alone, moves it.
+    act(() => voice.respondsToApp("resp_jump", voice.said, stamp));
+    await act(async () => {
+      result = await voice.handlers.nextQuestion("answered", { responseId: "resp_jump" });
+    });
+    expect(progress()).toHaveTextContent("Question 3 of 3");
   });
 
   it("speech transcribed before the connection is reported up counts for question 1, through a drop and a reload", async () => {
@@ -2709,6 +2754,37 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
       expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS).q1).toBe(
         "So. The expected value is three and a half, and to add",
       );
+    } finally {
+      clock.restore();
+    }
+  });
+
+  it.each([
+    ["echoed at once", false],
+    ["echoed after the move's save", true],
+  ])("a typed answer %s, left before its ordering hold ends, is saved when the hold ends, with no other event", async (_, late) => {
+    const clock = stubClock(850);
+    try {
+      const voice = new FakeVoice();
+      voice.answerAt = 870;
+      voice.holdTyped = late;
+      const { api } = await connected({ voice });
+      clock.at(3000);
+      await userEvent.click(screen.getByRole("button", { name: /Type instead/ }));
+      await userEvent.type(screen.getByRole("textbox", { name: "Type your answer" }), "My typed answer.");
+      clock.at(5000);
+      await userEvent.click(screen.getByRole("button", { name: /Send answer/ })); // sent at 5000
+      clock.at(5050);
+      await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2: question 1 is saved
+      await new Promise((r) => setTimeout(r, 20));
+      const saved = () => vi.mocked(api.saveTurns).mock.calls.flatMap(([, turns]) => turns.map((t) => t.content));
+      expect(saved()).not.toContain("My typed answer."); // not echoed yet, or held for order
+      if (late) {
+        clock.at(5100);
+        act(() => voice.releaseTyped()); // the echo, inside the ordering hold
+      }
+      await waitFor(() => expect(saved()).toContain("My typed answer."), { timeout: 3000 });
+      expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS).q1).toBe("My typed answer.");
     } finally {
       clock.restore();
     }

@@ -32,6 +32,9 @@ const APP_RESPONSE = { metadata: { [APP_RESPONSE_KEY]: "interview_app" } };
 const AFTER_MESSAGE_KEY = "after_message";
 // The app's stamp for the request (`say`, `sendText`): the screen it was asked from.
 const STAMP_KEY = "app_stamp";
+// Marks a reply owed for requests asked from different screens (a typed answer,
+// then a jump): it answers more than one screen, so it may not move this one.
+const MIXED_KEY = "app_mixed";
 export interface ToolCall {
   responseId?: string;
 }
@@ -78,9 +81,11 @@ export interface VoiceEvents {
    * The model began a response; tool calls name the response they came from.
    * One the app asked for reports the latest app message it answers (one the
    * server had confirmed when it was asked for), and the
-   * stamp the app gave the request (`say`, `sendText`), if it gave one.
+   * stamp the app gave the request (`say`, `sendText`), if it gave one, and
+   * (`mixed`, passed only when true) whether it answers requests asked from
+   * different screens, merged into one reply: its tool calls can't move the screen.
    */
-  responseStarted(responseId: string, requested?: boolean, afterMessage?: number, stamp?: number): void;
+  responseStarted(responseId: string, requested?: boolean, afterMessage?: number, stamp?: number, mixed?: boolean): void;
   /** A response added a message (a spoken line) to the conversation. */
   responseItem(responseId: string, itemId: string): void;
   /** A response's audio played to the end in the browser (`output_audio_buffer.stopped`). */
@@ -298,21 +303,28 @@ function openSession(
   // confirmation isn't one: a reply asked for meanwhile (to a typed answer)
   // never claims it, however late it starts. For the reply owed, and for the
   // latest asked for (asked again if the server refuses it). Requests merged
-  // into one reply take the latest of each: that reply answers them all.
-  type Ask = { stamp?: number; message: number };
+  // into one reply take the latest of each: that reply answers them all. Merged
+  // from different screens' stamps, it is `mixed`: it may answer the earlier
+  // screen's input (a typed answer) while the later one is shown, so its tool
+  // calls are refused rather than applied to the screen it didn't answer.
+  type Ask = { stamp?: number; message: number; mixed?: boolean };
   let owedAsk: Ask | undefined;
   let askedAsk: Ask | undefined;
   // The latest app message the server has (confirmed, or sent without waiting).
   let heard = 0;
   const later = (a?: number, b?: number) => (a === undefined ? b : b === undefined ? a : Math.max(a, b));
-  const merge = (a: Ask | undefined, b: Ask): Ask =>
-    a ? { stamp: later(a.stamp, b.stamp), message: Math.max(a.message, b.message) } : b;
+  const merge = (a: Ask | undefined, b: Ask): Ask => {
+    if (!a) return b;
+    const mixed = a.mixed || b.mixed || (a.stamp !== undefined && b.stamp !== undefined && a.stamp !== b.stamp);
+    return { stamp: later(a.stamp, b.stamp), message: Math.max(a.message, b.message), ...(mixed ? { mixed } : {}) };
+  };
   const requestReply = (ask: Ask) => {
     owed = false;
     owedAsk = undefined;
     askedAsk = ask;
     const metadata: Record<string, string> = { ...APP_RESPONSE.metadata, [AFTER_MESSAGE_KEY]: String(ask.message) };
     if (ask.stamp !== undefined) metadata[STAMP_KEY] = String(ask.stamp);
+    if (ask.mixed) metadata[MIXED_KEY] = "1";
     const response = { metadata };
     if (session.transport.requestResponse) session.transport.requestResponse(response);
     else session.transport.sendEvent({ type: "response.create", response });
@@ -392,12 +404,14 @@ function openSession(
       const after = Number(response?.metadata?.[AFTER_MESSAGE_KEY]);
       const stamp = response?.metadata?.[STAMP_KEY];
       const stamped = requested && typeof stamp === "string" && stamp !== "" ? Number(stamp) : NaN;
+      const mixed = requested && response?.metadata?.[MIXED_KEY] === "1";
       if (response?.id)
         events.responseStarted?.(
           response.id,
           requested,
           requested && Number.isInteger(after) ? after : undefined,
           Number.isInteger(stamped) ? stamped : undefined,
+          ...(mixed ? [true] : []),
         );
     } else if (event.type === "response.output_item.added") {
       const { response_id: responseId, item } = event as { response_id?: string; item?: { id?: string; type?: string } };

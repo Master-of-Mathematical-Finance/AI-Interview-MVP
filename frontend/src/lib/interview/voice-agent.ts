@@ -223,6 +223,9 @@ function labelled(choices: TurnChoice[]): { question: number; label: string }[] 
   });
 }
 
+/** The prefix of an attempt restored from rows saved with no attempt id. */
+const LEGACY_ATTEMPT = "legacy:";
+
 export class TranscriptLog {
   private lines = new Map<string, Line>();
   private seq = 0;
@@ -245,6 +248,8 @@ export class TranscriptLog {
   private saved = new Set<string>();
   private failed = new Set<string>();
   private listeners = new Set<() => void>();
+  // Told when a typed answer's ordering hold ends: it can be saved now, wherever it was left.
+  private orderedListeners = new Set<() => void>();
 
   /**
    * Records the official question text when a question is put on screen: a new
@@ -280,14 +285,14 @@ export class TranscriptLog {
       if (question === undefined) continue;
       let attempt: string;
       if (t.speaker === "interviewer" && asked.get(t.question_id!) === t.content) {
-        attempt = t.attempt_id ?? `restored:${unnamed++}`;
+        attempt = t.attempt_id ?? `${LEGACY_ATTEMPT}${unnamed++}`;
         opened.set(question, attempt);
       } else {
-        attempt = t.attempt_id ?? opened.get(question) ?? `restored-before:${question}`;
+        attempt = t.attempt_id ?? opened.get(question) ?? `${LEGACY_ATTEMPT}before:${question}`;
         if (t.speaker === "candidate") {
           answered.set(question, attempt);
           // Older rows with no attempt and no marker are whole answers, each replacing the last.
-          if (attempt.startsWith("restored-before:")) {
+          if (attempt.startsWith(`${LEGACY_ATTEMPT}before:`)) {
             for (const [key, line] of this.lines) if (line.attempt === attempt) this.lines.delete(key);
           }
         }
@@ -298,6 +303,12 @@ export class TranscriptLog {
     }
     for (const [question, attempt] of new Map([...answered, ...opened])) this.attempts.set(question, attempt); // a marker wins
     this.notify();
+  }
+
+  /** Calls `listener` each time a typed answer's ordering hold ends; returns the unsubscribe. */
+  whenOrdered(listener: () => void): () => void {
+    this.orderedListeners.add(listener);
+    return () => void this.orderedListeners.delete(listener);
   }
 
   /** Whether the question has an attempt under way (asked, or restored). */
@@ -680,7 +691,9 @@ export class TranscriptLog {
     if (wait <= 0) return;
     this.ordering.add(key);
     setTimeout(() => {
-      if (this.ordering.delete(key)) this.notify();
+      if (!this.ordering.delete(key)) return;
+      this.notify();
+      for (const listener of [...this.orderedListeners]) listener();
     }, wait);
   }
 
@@ -728,7 +741,10 @@ export class TranscriptLog {
         speaker: line.speaker,
         content: line.text,
         question_id: questions[line.question]?.id ?? null,
-        attempt_id: line.attempt,
+        // An attempt restored from rows saved without one (an interview begun
+        // before attempts were stored) is saved without one too: a reload reads
+        // it as part of that question's latest marker, the attempt it carries on.
+        attempt_id: line.attempt.startsWith(LEGACY_ATTEMPT) ? null : line.attempt,
       });
     }
     return { turns, keys };

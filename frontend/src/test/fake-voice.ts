@@ -233,10 +233,12 @@ export class FakeVoice {
   /**
    * The model starts a response the app asked for (an app message or a typed
    * answer), asked for once `afterMessage` app messages had been said (by default, all so far),
-   * with the `stamp` the app gave the request (none by default).
+   * with the `stamp` the app gave the request (none by default); `mixed` when
+   * it answers requests from different screens, merged into one reply.
    */
-  respondsToApp(responseId: string, afterMessage = this.said, stamp?: number) {
-    this.events.responseStarted?.(responseId, true, afterMessage, stamp);
+  respondsToApp(responseId: string, afterMessage = this.said, stamp?: number, mixed?: boolean) {
+    if (mixed) this.events.responseStarted?.(responseId, true, afterMessage, stamp, true);
+    else this.events.responseStarted?.(responseId, true, afterMessage, stamp);
   }
 
   /** The candidate says a whole line. */

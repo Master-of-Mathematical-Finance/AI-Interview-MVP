@@ -514,6 +514,26 @@ describe("realtimeVoiceSession", () => {
     expect(stamps()).toEqual(["2", "4", "5", "5", "6"]);
   });
 
+  it("a reply owed for a typed answer and a jump, from different screens, is marked mixed; one screen's alone isn't", () => {
+    const { voice, session, events } = build();
+    const meta = () => (session.requests.at(-1) as { metadata: Record<string, string> }).metadata;
+    session.listeners.transport_event({ type: "response.created", response: { id: "resp_busy" } });
+    voice.sendText("A typed answer on question 1.", "typed_1", 3);
+    voice.sendText("And more, on question 1.", "typed_2", 3);
+    session.listeners.transport_event({ type: "response.done" });
+    expect(meta().app_stamp).toBe("3");
+    expect(meta().app_mixed).toBeUndefined(); // one screen's requests
+    session.listeners.transport_event({ type: "response.created", response: { id: "resp_same", metadata: meta() } });
+    expect(events.responseStarted).toHaveBeenLastCalledWith("resp_same", true, 0, 3);
+    // Behind it: a typed answer on question 1, then a jump to question 2.
+    voice.sendText("Another typed answer.", "typed_3", 3);
+    voice.say("[Interview app] jumped to question 2", undefined, 4);
+    session.listeners.transport_event({ type: "response.done" });
+    expect(meta()).toMatchObject({ app_stamp: "4", app_mixed: "1" });
+    session.listeners.transport_event({ type: "response.created", response: { id: "resp_mixed", metadata: meta() } });
+    expect(events.responseStarted).toHaveBeenLastCalledWith("resp_mixed", true, expect.any(Number), 4, true);
+  });
+
   it("a typed answer's queued reply never claims an app message still awaiting its confirmation", () => {
     const { voice, session, events } = build();
     const after = () => session.requests.map((r) => (r as { metadata: Record<string, string> }).metadata.after_message);
