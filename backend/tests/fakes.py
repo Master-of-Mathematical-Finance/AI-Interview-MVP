@@ -3,6 +3,7 @@
 import uuid
 from datetime import UTC, datetime
 
+from app.repository import InterviewNotActiveError
 from app.schemas import (
     CatalogSummary,
     Feedback,
@@ -24,6 +25,7 @@ from app.schemas import (
     TopicProgress,
     Track,
     TurnIn,
+    VoiceCallReservation,
 )
 
 
@@ -39,6 +41,15 @@ class FakeRepository:
         self.session_questions: dict[uuid.UUID, list[uuid.UUID]] = {}
         self.events: list[str] = []
         self.profiles: dict[uuid.UUID, dict] = {}
+        # Voice calls in the current window: call id -> (session id, user id). The
+        # window itself (expiry, retry time) is tested against Postgres.
+        self.voice_calls: dict[int, tuple[uuid.UUID, uuid.UUID]] = {}
+        # The calls held (they may have started); the rest are pending
+        # reservations, whose lapse is tested against Postgres.
+        self.held_calls: set[int] = set()
+        # Reservations whose pending window has lapsed: they can no longer be held.
+        self.lapsed_calls: set[int] = set()
+        self._next_call_id = 1
         self.marks: dict[tuple[uuid.UUID, uuid.UUID], QuestionMark] = {}  # (user, question)
         self.submissions: list[tuple[uuid.UUID, SubmissionCreate]] = []
 
@@ -260,3 +271,37 @@ class FakeRepository:
                 for t, v in sorted(topics.items())
             ],
         )
+
+    async def reserve_voice_call(
+        self,
+        *,
+        session_id: uuid.UUID,
+        user_id: uuid.UUID,
+        per_session: int,
+        per_user: int,
+    ) -> VoiceCallReservation:
+        _, session = self.sessions[session_id]
+        if session.status != "active":
+            raise InterviewNotActiveError
+        calls = self.voice_calls.values()
+        if (
+            sum(s == session_id for s, _ in calls) >= per_session
+            or sum(u == user_id for _, u in calls) >= per_user
+        ):
+            return VoiceCallReservation(retry_after=3600)
+        call_id = self._next_call_id
+        self._next_call_id += 1
+        self.voice_calls[call_id] = (session_id, user_id)
+        return VoiceCallReservation(call_id=call_id)
+
+    async def release_voice_call(self, *, call_id: int) -> None:
+        self.voice_calls.pop(call_id, None)
+
+    async def hold_voice_call(self, *, call_id: int) -> bool:
+        if call_id not in self.voice_calls or call_id in self.lapsed_calls:
+            return False
+        self.held_calls.add(call_id)
+        return True
+
+    async def confirm_voice_call(self, *, session_id: uuid.UUID) -> bool:
+        return session_id in self.sessions and self.sessions[session_id][1].status == "active"

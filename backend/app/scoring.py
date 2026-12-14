@@ -130,52 +130,84 @@ def asked_text(question: Question) -> str:
     return plain_text(f"{question.title}. {question.prompt}" if question.title else question.prompt)
 
 
+def marker_texts(question: Question) -> set[str]:
+    """Every text a saved marker for `question` may have (the frontend's
+    `markerTexts`): the current one, and the one the earlier read-aloud call
+    saved, which read the prompt as HTML (tags dropped, `&amp;` `&lt;` `&gt;`
+    `&nbsp;` decoded) before the same maths rules."""
+    source = f"{question.title}. {question.prompt}" if question.title else question.prompt
+    legacy = re.sub(r"<[^>]+>", " ", source)
+    for entity, char in (("&nbsp;", " "), ("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">")):
+        legacy = legacy.replace(entity, char)
+    return {plain_text(source), plain_text(legacy)}
+
+
 def graded_transcript(questions: list[Question], transcript: list[TurnIn]) -> list[TurnIn]:
-    """The transcript with only each question's latest answer: candidate turns of
-    an attempt the question was put on screen for again (a revisit, an answer
-    edited after the voice call fell back to read-aloud) are left out, so a
-    replaced answer is never graded. Grouped as the app restores answers
+    """The transcript with only each question's latest answer: its latest attempt
+    with words (the one whose marker came last; with none marked, the one
+    answered last). Candidate turns of an attempt replaced by a later one with
+    words (a revisit answered again, an answer edited after the voice call fell
+    back to read-aloud) are left out, so a replaced answer is never graded; a
+    visit with nothing said keeps the answer before it. Grouped as the app restores answers
     (`answersFromTurns`): the question's marker opens an attempt (its
     `attempt_id`, or an unnamed one); a candidate turn that names its attempt
     belongs to it wherever it was saved, one that doesn't belongs to the attempt
     open where it was saved; rows with no attempt under no marker we recognise
     (an earlier format) are whole answers, the latest replacing the others.
     Interviewer lines and turns under no question are kept as they are."""
-    asked = {q.id: asked_text(q) for q in questions}
-    # Each question's latest marker's attempt: the one it was last put on screen
-    # for. Without any, the attempt of its latest answer.
+    asked = {q.id: marker_texts(q) for q in questions}
+    # Each question's latest marker's attempt: turns that name none join it.
     opened: dict[uuid.UUID, str] = {}
-    answered: dict[uuid.UUID, str] = {}
+    # Where each attempt stands: its latest marker, and its latest answer.
+    marked_at: dict[str, int] = {}
+    answered_at: dict[str, int] = {}
+    # Each question's attempts with words.
+    with_words: dict[uuid.UUID, set[str]] = {}
     attempts: list[str | None] = []  # each candidate turn's attempt
+    # Each attempt's last turn with words: of answers under no marker (`before:`),
+    # each replacing the last, only that one is graded; a blank one replaces nothing.
+    last_of: dict[str, int] = {}
     unnamed = 0
-    for turn in transcript:
+    for i, turn in enumerate(transcript):
         attempt = None
         if turn.question_id is not None:
-            if turn.speaker == "interviewer" and asked.get(turn.question_id) == turn.content:
+            if turn.speaker == "interviewer" and turn.content in asked.get(turn.question_id, ()):
                 if turn.attempt_id is None:
                     unnamed += 1
-                marker = str(turn.attempt_id) if turn.attempt_id else f"unnamed:{unnamed}"
+                # Keyed by question too: an id reused on another question is
+                # another attempt there.
+                marker = f"{turn.question_id}:{turn.attempt_id or f'unnamed:{unnamed}'}"
                 opened[turn.question_id] = marker
+                marked_at[marker] = i
             elif turn.speaker == "candidate":
                 # Only a marker opens an attempt for turns that name none: before
                 # any, such a turn is a whole answer of its own.
                 attempt = (
-                    str(turn.attempt_id)
+                    f"{turn.question_id}:{turn.attempt_id}"
                     if turn.attempt_id
                     else opened.get(turn.question_id, f"before:{turn.question_id}")
                 )
-                answered[turn.question_id] = attempt
+                if turn.content.strip():
+                    answered_at[attempt] = i
+                    last_of[attempt] = i
+                    with_words.setdefault(turn.question_id, set()).add(attempt)
         attempts.append(attempt)
-    latest = answered | opened
-    last_of = {attempt: i for i, attempt in enumerate(attempts) if attempt is not None}
+    latest: dict[uuid.UUID, str] = {}
+    for question, candidates in with_words.items():
+        marked = [a for a in candidates if a in marked_at]
+        latest[question] = (
+            max(marked, key=marked_at.__getitem__)
+            if marked
+            else max(candidates, key=answered_at.__getitem__)
+        )
     return [
         turn
         for i, (turn, attempt) in enumerate(zip(transcript, attempts, strict=True))
         if attempt is None
         or (
             turn.question_id is not None
-            and attempt == latest[turn.question_id]
-            and (not attempt.startswith("before:") or last_of[attempt] == i)
+            and attempt == latest.get(turn.question_id)
+            and (not attempt.startswith("before:") or last_of.get(attempt) == i)
         )
     ]
 

@@ -25,6 +25,7 @@ from app.scoring import (
     asked_text,
     build_scoring_input,
     get_scoring_client,
+    marker_texts,
 )
 from tests.fakes import FakeRepository
 from tests.test_sessions_api import ALICE, BOB
@@ -498,6 +499,77 @@ def test_a_revisited_question_is_graded_on_its_latest_attempt_only() -> None:
     )
 
 
+def test_a_revisit_with_nothing_said_keeps_the_earlier_answer() -> None:
+    first, second, third = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    kept = [marker(first), said("First try.", first), marker(second)]
+    assert candidate_lines(build_scoring_input(material(), kept)) == [on("First try.")]
+    # A blank turn says nothing: it doesn't replace the answer.
+    blank = [*kept, said("  ", second)]
+    assert candidate_lines(build_scoring_input(material(), blank)) == [on("First try.")]
+    # A late turn of the earlier attempt joins it.
+    late = [*kept, said("More.", first)]
+    assert candidate_lines(build_scoring_input(material(), late)) == [
+        on("First try."),
+        on("More."),
+    ]
+    # A later visit with words replaces it.
+    again = [*kept, marker(third), said("Third.", third)]
+    assert candidate_lines(build_scoring_input(material(), again)) == [on("Third.")]
+
+
+def test_a_marker_the_earlier_read_aloud_call_saved_is_recognised() -> None:
+    """That call read the prompt as HTML: tags dropped, entities decoded."""
+    question = Question(
+        id=uuid.uuid4(), topic="probability", difficulty=2, prompt="Is <b>x</b> &lt; y &amp; z?"
+    )
+    legacy = "Is x < y & z?"
+    assert marker_texts(question) == {asked_text(question), legacy}
+    old = TurnIn(speaker="interviewer", content=legacy, question_id=question.id)
+    transcript = [
+        old,
+        said("First.", question=question),
+        old,
+        said("Second.", question=question),
+        said("More.", question=question),
+    ]
+    # Recognised, the second marker opens an attempt of two turns; unrecognised,
+    # each turn would be a whole answer, and only "More." would be graded.
+    assert candidate_lines(build_scoring_input(material(question), transcript)) == [
+        on("Second.", question),
+        on("More.", question),
+    ]
+
+
+def test_a_blank_answer_under_no_marker_doesnt_erase_the_one_before_it() -> None:
+    transcript = [said("A real answer."), said("   ")]
+    assert candidate_lines(build_scoring_input(material(), transcript)) == [on("A real answer.")]
+
+
+def test_an_attempt_id_reused_on_another_question_is_another_attempt() -> None:
+    """A marker on another question with the same id doesn't make an older
+    attempt here the latest one."""
+    q2 = Question(id=uuid.uuid4(), topic="probability", difficulty=2, prompt="Three heads?")
+    first, second = uuid.uuid4(), uuid.uuid4()
+    transcript = [
+        marker(first),
+        said("First try.", first),
+        marker(second),
+        said("Second.", second),
+        marker(first, q2),
+    ]
+    assert candidate_lines(build_scoring_input(material(Q1, q2), transcript)) == [on("Second.")]
+
+
+def test_an_older_answer_under_no_marker_stands_until_a_marked_visit_has_words() -> None:
+    visit = uuid.uuid4()
+    transcript = [said("Before any marker."), marker(visit)]
+    assert candidate_lines(build_scoring_input(material(), transcript)) == [
+        on("Before any marker.")
+    ]
+    transcript = [*transcript, said("On the visit.", visit)]
+    assert candidate_lines(build_scoring_input(material(), transcript)) == [on("On the visit.")]
+
+
 def test_an_answer_edited_after_a_fallback_replaces_the_spoken_one() -> None:
     spoken, edited = uuid.uuid4(), uuid.uuid4()
     transcript = [
@@ -653,11 +725,11 @@ async def test_the_scorer_receives_only_the_latest_answer(repo: FakeRepository) 
     assert candidate_lines(prompt) == [on("Edited.")]
 
 
-async def test_a_session_whose_latest_attempt_is_empty_is_still_scored(
+async def test_a_session_whose_latest_attempt_is_empty_is_scored_on_the_earlier_answer(
     repo: FakeRepository,
 ) -> None:
-    """The candidate spoke (an earlier attempt), so the interview is scored; the
-    question they left unanswered on the revisit has no answer to grade."""
+    """Opening a question again doesn't erase its answer: a revisit with
+    nothing said keeps the earlier one, and it is graded."""
     upstream = Upstream(responses_api_reply(model_output()))
     session = await repo.create_session(user_id=ALICE.id, track_id=TRACK.id, mode="voice")
     first, again = uuid.uuid4(), uuid.uuid4()
@@ -668,7 +740,7 @@ async def test_a_session_whose_latest_attempt_is_empty_is_still_scored(
     response = client_for(repo, upstream).post(f"/api/v1/sessions/{session.id}/complete")
     assert response.status_code == 200
     [request] = upstream.requests
-    assert candidate_lines(json.loads(request.content)["input"]) == []
+    assert candidate_lines(json.loads(request.content)["input"]) == [on("An answer.")]
 
 
 def test_an_unnamed_answer_before_any_marker_is_whole_even_after_a_named_one() -> None:
@@ -735,8 +807,13 @@ def test_the_marker_text_follows_the_frontends_whitespace_rules(prompt: str, ask
     transcript = [
         TurnIn(speaker="interviewer", content=asked, question_id=question.id),
         said("Old.", question=question),
-        TurnIn(
-            speaker="interviewer", content=asked, question_id=question.id
-        ),  # revisited, nothing said
+        TurnIn(speaker="interviewer", content=asked, question_id=question.id),  # revisited
+        said("New.", question=question),
+        said("More.", question=question),
     ]
-    assert candidate_lines(build_scoring_input(material(question), transcript)) == []
+    # Recognised, the second marker opens an attempt of two turns; unrecognised,
+    # each turn would be a whole answer, and only "More." would be graded.
+    assert candidate_lines(build_scoring_input(material(question), transcript)) == [
+        on("New.", question),
+        on("More.", question),
+    ]

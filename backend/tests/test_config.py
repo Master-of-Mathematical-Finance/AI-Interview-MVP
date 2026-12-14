@@ -119,5 +119,15 @@ def test_engine_is_disposed_on_shutdown(monkeypatch: pytest.MonkeyPatch) -> None
     assert disposed == [True]
 
 
-def test_no_realtime_settings_remain() -> None:
-    assert not [name for name in Settings.model_fields if "realtime" in name]
+def test_realtime_voice_interviewer_defaults() -> None:
+    settings = Settings(environment="test")
+    assert settings.realtime_model == "gpt-realtime-2.1"
+    assert settings.realtime_transcription_model == "gpt-live-transcribe"
+    assert settings.realtime_reasoning_effort == "low"
+
+
+def test_a_blank_reasoning_effort_turns_reasoning_off() -> None:
+    assert (
+        Settings(environment="test", realtime_reasoning_effort=" ").realtime_reasoning_effort
+        is None
+    )
