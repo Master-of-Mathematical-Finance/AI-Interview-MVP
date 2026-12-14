@@ -127,18 +127,35 @@ begin
 end;
 $$;
 
--- Holds a reservation: it counts for its whole hour from now on, whatever its
--- pending window. Returns whether the call is recorded (false: never recorded,
--- or already released or pruned). Idempotent.
+-- Holds a reservation still pending: it counts for its whole hour from now
+-- on. Returns whether it is held: false if it was never recorded, was released
+-- or pruned, or lapsed (it stopped counting, so its slot may have gone to
+-- another call: holding it now could put the student over a cap, so the API
+-- treats it as a call it couldn't admit). Under the student's lock, like
+-- reserve_voice_call, so a hold and a reservation never interleave.
+-- Idempotent: holding a held call says true again.
 create function public.hold_voice_call(p_call_id bigint)
 returns boolean
-language sql
+language plpgsql
 set search_path = ''
 as $$
-  with held as (
-    update public.voice_calls set pending_until = null where id = p_call_id returning 1
-  )
-  select exists (select 1 from held);
+declare
+  owner uuid;
+  held integer;
+begin
+  select v.user_id into owner from public.voice_calls v where v.id = p_call_id;
+  if not found then
+    return false;
+  end if;
+  perform pg_advisory_xact_lock(hashtextextended('voice_calls:' || owner::text, 0));
+  -- Read again after the lock: a reservation committed meanwhile is seen, and
+  -- a lapse is judged against now.
+  update public.voice_calls v set pending_until = null
+    where v.id = p_call_id
+      and (v.pending_until is null or v.pending_until > clock_timestamp());
+  get diagnostics held = row_count;
+  return held = 1;
+end;
 $$;
 
 revoke execute on function public.hold_voice_call(bigint) from public, anon, authenticated;

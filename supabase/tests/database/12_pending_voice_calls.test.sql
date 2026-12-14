@@ -2,7 +2,7 @@
 -- the start, but stops counting by itself once its window lapses unheld, so a
 -- call OpenAI refused frees its slot even if the API can't release it.
 begin;
-select plan(14);
+select plan(17);
 
 select has_column('public', 'voice_calls', 'pending_until', 'a call records when its reservation lapses');
 select ok(
@@ -80,6 +80,26 @@ select is(
   (select count(*)::int from public.voice_calls
    where user_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' and pending_until is not null and pending_until < clock_timestamp()),
   1, 'a lapsed reservation is kept until its hour is up (the pruner clears it)'
+);
+
+-- A late hold can't put the student over a cap: the lapsed reservation's slot
+-- went to another call, so the hold is refused and the lapsed call stays uncounted.
+delete from public.voice_calls where user_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+delete from reserved;
+insert into reserved
+  select call_id from public.reserve_voice_call('a0000000-0000-0000-0000-000000000001', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 1, 5);
+update public.voice_calls set pending_until = clock_timestamp() - interval '1 second'
+  where id = (select id from reserved);
+select isnt(
+  (select call_id from public.reserve_voice_call('a0000000-0000-0000-0000-000000000001', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 1, 5)),
+  null, 'another call takes the lapsed reservation''s slot'
+);
+select is(public.hold_voice_call((select id from reserved)), false, 'a lapsed reservation can''t be held');
+select is(
+  (select count(*)::int from public.voice_calls
+   where user_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+     and (pending_until is null or pending_until > clock_timestamp())),
+  1, 'so only one call counts against the cap of one'
 );
 
 select * from finish();
