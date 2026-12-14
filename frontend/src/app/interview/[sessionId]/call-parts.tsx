@@ -82,6 +82,7 @@ export function QuestionRail({
   answerText,
   onPick,
   disabled = false,
+  disabledTitle = "Saving your answer…",
 }: {
   questions: BankQuestion[];
   call: CallState;
@@ -92,6 +93,8 @@ export function QuestionRail({
   onPick: (index: number) => void;
   /** While an answer is being saved: the screen can't move until it is in. */
   disabled?: boolean;
+  /** Why the questions can't be picked now, shown on each. */
+  disabledTitle?: string;
 }) {
   return (
     <aside className="call__rail">
@@ -118,7 +121,7 @@ export function QuestionRail({
               tabIndex={0}
               aria-current={now}
               aria-disabled={disabled && !now ? true : undefined}
-              title={now ? "Current question" : disabled ? "Saving your answer…" : "Go to this question"}
+              title={now ? "Current question" : disabled ? disabledTitle : "Go to this question"}
               onClick={pick}
               onKeyDown={(e) => {
                 if (e.key !== "Enter" && e.key !== " ") return;

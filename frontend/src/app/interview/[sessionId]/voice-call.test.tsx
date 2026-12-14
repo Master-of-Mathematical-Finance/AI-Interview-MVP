@@ -635,6 +635,28 @@ describe("the voice-agent interview", () => {
     await waitFor(() => expect(api.complete).toHaveBeenCalled());
   });
 
+  it("the question list can't be used while connecting or once the interview is ending", async () => {
+    const voice = new FakeVoice();
+    let up!: () => void;
+    voice.connectWaitsFor = new Promise<void>((r) => (up = r));
+    await renderVoiceCall({ voice });
+    const other = () => within(rail()).getAllByRole("button")[1];
+    expect(other()).toHaveAttribute("aria-disabled", "true");
+    expect(other()).toHaveAttribute("title", "Connecting…");
+    await act(async () => up());
+    await waitFor(() => expect(other()).not.toHaveAttribute("aria-disabled"));
+    expect(other()).toHaveAttribute("title", "Go to this question");
+
+    await act(async () => {
+      await voice.handlers.endInterview();
+    });
+    expect(screen.getByText("Wrapping up…")).toBeInTheDocument();
+    expect(other()).toHaveAttribute("aria-disabled", "true");
+    expect(other()).toHaveAttribute("title", "The interview is ending");
+    await userEvent.click(other());
+    expect(progress()).toHaveTextContent("Question 1 of 3"); // nothing happens
+  });
+
   it("Type instead mutes the microphone and Unmute still works", async () => {
     const { voice } = await connected();
     await userEvent.click(screen.getByRole("button", { name: "Type instead" }));
@@ -3402,6 +3424,41 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
       const saved = await api.turns("s1");
       expect(saved.map((t) => t.content)).not.toContain("Mumbled aside.");
       expect(answersFromTurns(saved, CALL_QUESTIONS)).toEqual({ q1: "Answer one." });
+    } finally {
+      clock.restore();
+    }
+  });
+
+  it("a drop with a turn waiting to be placed saves the complete answers first: leaving at the prompt loses none, and scores nothing", async () => {
+    const clock = stubClock(700); // connecting began at 700, connected at 1000; in fact the audio began at 800
+    try {
+      const api = fakeInterviewApi();
+      const save = api.saveTurns;
+      let n = 0;
+      api.saveTurns = vi.fn(async (id: string, turns: TurnIn[], options?: SaveOptions) => {
+        if (++n === 1) throw new Error("offline"); // the move's save of question 1 fails
+        return save(id, turns, options);
+      });
+      const voice = new FakeVoice();
+      voice.whileConnecting = () => clock.at(1000);
+      const { unmount } = await connected({ api, voice });
+      act(() => voice.candidateSays("Answer one."));
+      clock.at(5000);
+      await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2 at 5000
+      await waitFor(() => expect(api.saveTurns).toHaveBeenCalledTimes(1));
+      clock.at(5600);
+      let id = "";
+      act(() => {
+        id = voice.candidateStarts(4150); // could be either question
+      });
+      act(() => voice.transcribed(id, "Mumbled aside."));
+      act(() => voice.events.disconnected?.());
+      expect(await screen.findByText(/Choose a question for the answer above/)).toBeInTheDocument();
+      await waitFor(async () => expect((await api.turns("s1")).map((t) => t.content)).toContain("Answer one."));
+      unmount(); // left at the prompt
+      await new Promise((r) => setTimeout(r, 20));
+      expect(api.complete).not.toHaveBeenCalled();
+      expect((await api.turns("s1")).map((t) => t.content)).not.toContain("Mumbled aside."); // never placed
     } finally {
       clock.restore();
     }

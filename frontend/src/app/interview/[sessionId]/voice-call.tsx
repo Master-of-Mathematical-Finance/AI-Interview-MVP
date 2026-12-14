@@ -544,6 +544,9 @@ export function VoiceCallScreen({
   /** The end of the ending: everything placed and saved, then the result handed on. */
   const complete = async () => {
     // Turns no signal could place wait for the candidate to say where they go.
+    // What is complete ahead of them is saved meanwhile: the candidate may leave
+    // the page at the prompt, and then nothing else would save it.
+    if (log.unplaced().length) void save();
     await log.placed();
     if (!(await saveOrWait())) {
       unfinished.current = true;
@@ -621,6 +624,8 @@ export function VoiceCallScreen({
     // A turn no signal could place waits for the candidate before the answers are handed on.
     if (log.unplaced().length) {
       setPhase("ending");
+      // What is complete ahead of it is saved meanwhile (the candidate may leave at the prompt).
+      void save();
       void log.placed().then(() => handOver(reason));
     } else handOver(reason);
   };
@@ -1433,6 +1438,9 @@ export function VoiceCallScreen({
         label={label}
         answerText={(i) => log.answerText(i)}
         onPick={pick}
+        // No question can be picked unless the call is live: the pick would be ignored.
+        disabled={!live}
+        disabledTitle={phase === "connecting" ? "Connecting…" : "The interview is ending"}
       />
 
       <div className="call__stage">
