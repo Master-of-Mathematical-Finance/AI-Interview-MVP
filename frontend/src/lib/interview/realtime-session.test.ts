@@ -251,9 +251,11 @@ describe("realtimeVoiceSession", () => {
       expect(items()).toHaveLength(2); // sent again, as a new item
       expect(items()[1].content[0].text).toBe("[Interview app] lost");
       expect(items()[1].id).not.toBe(items()[0].id);
-      // The second's confirmation counts.
+      expect(session.requested).toBe(1); // the resend asks for no reply of its own
+      // The second's confirmation counts: the first was lost, with its request, so the reply is asked for now.
       session.listeners.transport_event({ type: "conversation.item.added", item: { id: items()[1].id } });
       expect(unconfirmed).toHaveBeenCalledTimes(1);
+      expect(session.requested).toBe(2);
 
       const lost = vi.fn();
       voice.say("[Interview app] gone", lost);
@@ -291,6 +293,30 @@ describe("realtimeVoiceSession", () => {
     }
   });
 
+  it("a late confirmation after a resend gets one reply, and the duplicate is taken out of the conversation", () => {
+    vi.useFakeTimers();
+    try {
+      const { voice, session } = build();
+      const items = () =>
+        session.sent
+          .filter((e) => (e as { type: string }).type === "conversation.item.create")
+          .map((e) => (e as { item: { id: string } }).item);
+      voice.say("[Interview app] The candidate is ready.", vi.fn());
+      expect(session.requested).toBe(1);
+      vi.advanceTimersByTime(APP_MESSAGE_ACK_MS); // the confirmation is late: sent again
+      expect(items()).toHaveLength(2);
+      expect(session.requested).toBe(1); // but no second reply asked for
+      // The server had the first all along: its confirmation, then the resend's.
+      session.listeners.transport_event({ type: "conversation.item.added", item: { id: items()[0].id } });
+      session.listeners.transport_event({ type: "conversation.item.added", item: { id: items()[1].id } });
+      expect(session.requested).toBe(1); // one spoken prompt
+      expect(session.sent).toContainEqual({ type: "conversation.item.delete", item_id: items()[1].id });
+      expect(session.sent.filter((e) => (e as { type: string }).type === "conversation.item.delete")).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("never sends a superseded app message again: a newer jump confirmed first stands", () => {
     vi.useFakeTimers();
     try {
@@ -317,7 +343,7 @@ describe("realtimeVoiceSession", () => {
       voice.say("[Interview app] question 4", vi.fn());
       voice.say("[Interview app] question 5", vi.fn());
       vi.advanceTimersByTime(APP_MESSAGE_ACK_MS);
-      expect(session.requested).toBe(replies + 3); // the two new messages, and the newer one's resend
+      expect(session.requested).toBe(replies + 2); // the two new messages (a resend asks for none)
       expect(items().map((i) => i.content[0].text).slice(2)).toEqual([
         "[Interview app] question 4",
         "[Interview app] question 5",

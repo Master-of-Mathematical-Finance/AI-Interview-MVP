@@ -2042,6 +2042,35 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     }
   });
 
+  it("a held follow-up keeps its place before what the candidate says next, once they place the turn it answers", async () => {
+    const clock = stubClock(700); // connecting began at 700, connected at 1000; in fact the audio began at 800
+    try {
+      const { api, voice } = await connectedBetween(clock, 1000);
+      clock.at(5000);
+      await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2 at 5000
+      clock.at(5600);
+      let turn = "";
+      act(() => {
+        turn = voice.candidateStarts(4150); // could be question 1 or 2
+      });
+      act(() => voice.transcribed(turn, "Three point five."));
+      act(() => voice.responds("resp_amb")); // the reply to that turn, held
+      act(() => voice.agentSays("Why does symmetry apply here?", "resp_amb"));
+      clock.at(7000);
+      act(() => voice.candidateSays("Because the die is fair.")); // on question 2, before the choice
+      await userEvent.click(within(placeChooser()).getByRole("button", { name: "Question 2" }));
+      await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+      await waitFor(() => expect(api.complete).toHaveBeenCalled());
+      const order = (await api.turns("s1")).map((t) => t.content);
+      const at = (text: string) => order.indexOf(text);
+      expect(at("Three point five.")).toBeGreaterThanOrEqual(0);
+      expect(at("Three point five.")).toBeLessThan(at("Why does symmetry apply here?"));
+      expect(at("Why does symmetry apply here?")).toBeLessThan(at("Because the die is fair."));
+    } finally {
+      clock.restore();
+    }
+  });
+
   it.each([
     { chosen: "Question 2", screen: "Question 3 of 3", question: "q2" },
     { chosen: "Question 1", screen: "Question 2 of 3", question: "q1" },
@@ -2773,6 +2802,34 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     expect(voice.said).toBe(before); // the server goes on by itself after the tool: nothing to ask for
     act(() => voice.agentReplies("resp_bye", "Thanks for your time, good luck.")); // the tool's own continuation
     await waitFor(() => expect(api.complete).toHaveBeenCalled());
+  });
+
+  it("a typed answer's reply that plays during the wrap-up while the candidate speaks doesn't bring the goodbye on", async () => {
+    const { api, voice } = await connected();
+    act(() => voice.candidateSays("My answer."));
+    await userEvent.click(screen.getByRole("button", { name: /Type instead/ }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Type your answer" }), "One more point.");
+    await userEvent.click(screen.getByRole("button", { name: /Send answer/ })); // its reply is queued
+    const typedAsked = voice.said;
+    await act(async () => {
+      await voice.handlers.endInterview();
+    });
+    let turn = "";
+    act(() => {
+      turn = voice.candidateStarts(); // the candidate speaks during the wrap-up, and goes on
+    });
+    const said = voice.said;
+    act(() => voice.appReplies("resp_typed", "Good point.", typedAsked)); // the queued reply plays out meanwhile
+    await new Promise((r) => setTimeout(r, 20));
+    expect(voice.said).toBe(said); // the goodbye isn't asked for: the speech has no reply yet
+    expect(voice.session.mute).not.toHaveBeenCalledWith(true); // they aren't cut off
+    expect(screen.queryByText("Saving your answers…")).not.toBeInTheDocument();
+    act(() => voice.transcribed(turn, "And one last thing about scoring."));
+    act(() => voice.agentReplies("resp_answer", "You'll see the feedback next.")); // the reply to the speech
+    expect(lastSaid(voice)).toMatch(/^\[Interview app\] The interview is over\. Close it now/);
+    act(() => voice.appReplies("resp_bye", "Thanks for your time, good luck."));
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+    expect((await api.turns("s1")).map((t) => t.content)).toContain("And one last thing about scoring.");
   });
 
   it("after Skip on the last question, a typed answer's reply asked for before the skip isn't the goodbye", async () => {

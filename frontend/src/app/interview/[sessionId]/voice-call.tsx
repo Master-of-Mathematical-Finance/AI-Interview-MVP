@@ -989,8 +989,13 @@ export function VoiceCallScreen({
         const c = closing.current;
         // Begun before the server knew the interview is over: neither the goodbye nor a reply to watch.
         if (c && !c.confirmed) return;
-        if (c?.heard) c.reply = id;
-        else if (c) {
+        if (c?.heard) {
+          // The reply to the candidate's speech: the server's own, or one the
+          // app asked for once the goodbye's request was said (it has heard
+          // them). A reply asked for earlier (to a typed answer) answers that,
+          // not the speech: the goodbye isn't asked for when it ends.
+          if (!requested || (c.request !== undefined && (afterMessage ?? 0) >= c.request)) c.reply = id;
+        } else if (c) {
           // Begun by the server on its own while the app's request for the
           // goodbye is on its way: a reply to speech already in flight. Nor is
           // a reply asked for before that request (to a typed answer).

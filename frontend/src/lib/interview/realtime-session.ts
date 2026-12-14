@@ -294,7 +294,10 @@ function openSession(
   // App messages the server hasn't confirmed yet, by item id: which message each
   // is, and what to do once it is confirmed. A message's sends share one entry:
   // the server confirming any of them (an earlier one, late) confirms it.
-  const unconfirmed = new Map<string, { message: number; confirm: () => void; stop: () => void }>();
+  const unconfirmed = new Map<string, { message: number; confirm: (itemId?: string) => void; stop: () => void }>();
+  // Copies of a message already confirmed under another send's id: one that
+  // shows up after all is deleted from the conversation, so the agent has it once.
+  const copies = new Set<string>();
   let said = 0;
   // How many app messages have been said: only the latest is ever sent again.
   let messages = 0;
@@ -303,12 +306,14 @@ function openSession(
     if (event.type === "conversation.item.added" || event.type === "conversation.item.created") {
       const itemId = (event as { item?: { id?: string } }).item?.id;
       const confirmed = itemId ? unconfirmed.get(itemId) : undefined;
-      if (confirmed) {
+      if (itemId && copies.delete(itemId)) {
+        session.transport.sendEvent({ type: "conversation.item.delete", item_id: itemId });
+      } else if (confirmed) {
         // The server has handled every older message by now (the channel is
         // ordered): those still waiting were superseded by this one, which
         // describes the screen as it is. Told too, in order, and let go.
         for (const older of [...unconfirmed.values()]) if (older.message < confirmed.message) older.confirm();
-        confirmed.confirm();
+        confirmed.confirm(itemId);
       }
     } else if (event.type === "input_audio_buffer.speech_started") {
       speaking = true;
@@ -385,11 +390,20 @@ function openSession(
       let confirmed = false;
       const entry = {
         message,
-        confirm: () => {
+        confirm: (itemId?: string) => {
           if (confirmed) return;
           confirmed = true;
-          for (const id of ids) unconfirmed.delete(id);
+          for (const id of ids) {
+            unconfirmed.delete(id);
+            if (id !== itemId) copies.add(id);
+          }
           clearTimeout(timer);
+          // Only the first send asked for a reply: the server has the message
+          // through a resend, so the first was lost (with its request): ask now.
+          if (itemId !== undefined && itemId !== ids[0]) {
+            if (responding) owed = true;
+            else requestReply();
+          }
           received?.();
         },
         stop: () => clearTimeout(timer),
@@ -421,6 +435,10 @@ function openSession(
           type: "conversation.item.create",
           item: { id: itemId, type: "message", role: "system", content: [{ type: "input_text", text: appMessage }] },
         });
+        // A resend asks for no reply: the first send's request stands if the
+        // server had it (a late confirmation), and one is asked for on the
+        // resend's confirmation otherwise. The agent speaks to it once.
+        if (tries > 1) return;
         // Asked for once the reply under way is done, if one is.
         if (responding) owed = true;
         else requestReply();

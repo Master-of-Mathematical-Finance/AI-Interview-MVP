@@ -408,17 +408,21 @@ export class TranscriptLog {
 
   /**
    * Files a line held among choices (`reserveUnplaced`), or one not seen yet,
-   * under `question` as `reserve` would. A line already filed stays where it is.
+   * under `question` as `reserve` would. A held line takes the place it kept
+   * for that question's attempt, so lines said after it stay after it. A line
+   * already filed stays where it is.
    */
   file(itemId: string, question: number, before?: number, attempt?: string, speaker: Line["speaker"] = "interviewer") {
     const line = this.lines.get(itemId);
     if (!line) return this.reserve(itemId, question, before, attempt, speaker);
     if (!line.choices) return;
+    const filedAttempt = attempt ?? this.attemptOf(question);
+    const kept = line.choices.find((c) => c.question === question && c.attempt === filedAttempt);
     this.lines.set(itemId, {
       ...line,
       question,
-      attempt: attempt ?? this.attemptOf(question),
-      seq: this.slot(before),
+      attempt: filedAttempt,
+      seq: kept ? kept.seq : this.slot(before),
       choices: undefined,
     });
     this.notify();
