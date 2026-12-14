@@ -363,6 +363,33 @@ describe("realtimeVoiceSession", () => {
     }
   });
 
+  it("an older jump confirmed after a newer one was sent asks for no reply: only the newer one is answered", () => {
+    vi.useFakeTimers();
+    try {
+      const { voice, session } = build();
+      const items = () =>
+        session.sent
+          .filter((e) => (e as { type: string }).type === "conversation.item.create")
+          .map((e) => (e as { item: { id: string } }).item);
+      const first = vi.fn();
+      const second = vi.fn();
+      voice.say("[Interview app] question 2", first, 1);
+      voice.say("[Interview app] question 3", second, 2);
+      const [older, newer] = items();
+      // Confirmed in the order they were sent, after both were sent.
+      session.listeners.transport_event({ type: "conversation.item.added", item: { id: older.id } });
+      expect(first).toHaveBeenCalledTimes(1);
+      expect(session.requests).toEqual([]); // question 2 is already superseded: nobody should read it
+      session.listeners.transport_event({ type: "conversation.item.added", item: { id: newer.id } });
+      expect(second).toHaveBeenCalledTimes(1);
+      expect(session.requests).toEqual([
+        { metadata: { requested_by: "interview_app", after_message: "2", app_stamp: "2" } },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("lets a superseded app message go once a newer one is confirmed, telling it then; closing lets every one go", () => {
     vi.useFakeTimers();
     try {

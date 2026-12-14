@@ -290,4 +290,43 @@ describe("the WebRTC call the browser opens", () => {
     expect(updates()).toHaveLength(1);
     voice.close();
   });
+
+  it.each(["during the microphone prompt", "before the microphone is asked for"] as const)(
+    "a call closed %s never sends an offer, and stops a microphone granted after",
+    async (when) => {
+      const track = { kind: "audio", enabled: true, stop: vi.fn() };
+      let grant!: () => void;
+      const getUserMedia = vi.fn(
+        () =>
+          new Promise<{ getAudioTracks: () => (typeof track)[] }>((resolve) => {
+            grant = () => resolve({ getAudioTracks: () => [track] });
+          }),
+      );
+      const fetch = vi.fn<typeof globalThis.fetch>();
+      const createOffer = vi.spyOn(FakePeerConnection.prototype, "createOffer");
+      vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
+      vi.stubGlobal("fetch", fetch);
+      vi.stubGlobal("navigator", { ...navigator, mediaDevices: { getUserMedia } });
+
+      const voice = realtimeVoiceSession(VOICE_SETUP, { nextQuestion: vi.fn(), endInterview: vi.fn() }, {});
+      const connecting = voice.connect().then(
+        () => "settled",
+        () => "settled",
+      );
+      if (when === "during the microphone prompt") {
+        await vi.waitFor(() => expect(getUserMedia).toHaveBeenCalled()); // the browser is asking
+        voice.close(); // End, or the read-aloud fallback
+        grant(); // the candidate allows the microphone afterwards
+      } else {
+        voice.close(); // before the SDK has got as far as the microphone
+      }
+      expect(await connecting).toBe("settled"); // the caller isn't left waiting
+      await new Promise((r) => setTimeout(r, 20));
+      expect(createOffer).not.toHaveBeenCalled();
+      expect(fetch).not.toHaveBeenCalled(); // no call is opened on our server
+      if (when === "during the microphone prompt") expect(track.stop).toHaveBeenCalled(); // the mic light goes off
+      else expect(getUserMedia).not.toHaveBeenCalled();
+      createOffer.mockRestore();
+    },
+  );
 });

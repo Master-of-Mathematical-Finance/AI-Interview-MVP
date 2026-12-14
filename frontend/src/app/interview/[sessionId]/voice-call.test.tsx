@@ -894,6 +894,27 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     expect(saved.filter((t) => t.content === "Half a thought")).toHaveLength(1); // once
   });
 
+  it.each(["interviewer", "candidate"] as const)(
+    "a connection retired while the %s is speaking shows no one speaking on the one that replaces it",
+    async (who) => {
+      const { voice, hide, show } = await connected();
+      act(() => {
+        if (who === "interviewer") voice.agentSays("Let me rephrase that.");
+        else void voice.candidateStarts();
+      });
+      expect(screen.getByRole("region", { name: "Mock interview" })).toHaveAttribute(
+        "data-state",
+        who === "interviewer" ? "speaking" : "listening",
+      );
+      hide();
+      show(); // a new connection: nobody has said anything on it yet
+      await waitFor(() => expect(voice.session.say).toHaveBeenCalledTimes(2));
+      expect(screen.getByRole("region", { name: "Mock interview" })).toHaveAttribute("data-state", "idle");
+      expect(screen.queryByText(/Interviewer speaking/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/Listening/)).not.toBeInTheDocument();
+    },
+  );
+
   it("a connection let go when the call was hidden can't touch the call that replaces it", async () => {
     const { voice, hide, show } = await connected();
     const old = { handlers: voice.handlers, events: voice.events };
@@ -2190,6 +2211,73 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
       } finally {
         clock.restore();
       }
+    },
+  );
+
+  it("a reply begun before a jump reached the server, to a turn placed in the new question, is saved there but can't act on it", async () => {
+    const clock = stubClock(700); // connecting began at 700, connected at 1000; in fact the audio began at 800
+    try {
+      const { api, voice } = await connectedBetween(clock, 1000);
+      clock.at(5000);
+      voice.holdAppMessages = true; // the jump is on its way to the server
+      await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2 at 5000
+      clock.at(5600);
+      let turn = "";
+      act(() => {
+        turn = voice.candidateStarts(4150); // could be question 1 or 2
+      });
+      act(() => voice.transcribed(turn, "Three point five, because of symmetry."));
+      act(() => voice.responds("resp_amb")); // begun before the server has the jump
+      act(() => voice.agentSays("Why does symmetry apply here?", "resp_amb"));
+      let result: string | undefined;
+      let call!: Promise<string>;
+      act(() => {
+        call = voice.handlers.nextQuestion("answered", { responseId: "resp_amb" });
+        void call.then((r) => (result = r));
+      });
+      await userEvent.click(within(placeChooser()).getByRole("button", { name: "Question 2" }));
+      await act(async () => void (await call));
+      // It began without the jump: it can't move the screen on from question 2…
+      expect(result).toBe(toolResults.stale(1, CALL_QUESTIONS[1], 3));
+      expect(progress()).toHaveTextContent("Question 2 of 3");
+      act(() => voice.confirmAppMessages());
+      voice.holdAppMessages = false;
+      // …but it answered the speech on question 2: its follow-up is saved there.
+      await userEvent.click(within(rail()).getAllByRole("button")[2]); // leaving question 2 saves it
+      await waitFor(async () =>
+        expect((await api.turns("s1")).find((t) => t.content === "Why does symmetry apply here?")?.question_id).toBe("q2"),
+      );
+    } finally {
+      clock.restore();
+    }
+  });
+
+  it.each(["before", "during"] as const)(
+    "a reply to speech that began before Ask again can't move the screen, even begun after the repeat reached the server (speech ended %s it)",
+    async (when) => {
+      const { voice } = await connected();
+      let turn = "";
+      act(() => {
+        turn = voice.candidateStarts();
+      });
+      if (when === "before") act(() => voice.transcribed(turn, "Hmm, could you say that again?"));
+      await new Promise((r) => setTimeout(r, 5));
+      await userEvent.click(screen.getByRole("button", { name: /Ask again/ })); // confirmed at once
+      if (when === "during") act(() => voice.transcribed(turn, "Hmm, could you say that again?"));
+      act(() => voice.responds("resp_speech")); // the server's reply to that speech
+      let result = "";
+      await act(async () => {
+        result = await voice.handlers.nextQuestion("answered", { responseId: "resp_speech" });
+      });
+      expect(result).toBe(toolResults.stale(0, CALL_QUESTIONS[0], 3));
+      expect(progress()).toHaveTextContent("Question 1 of 3");
+      // Speech after the repeat is answered as usual.
+      act(() => voice.candidateSays("Thirty-five."));
+      act(() => voice.responds("resp_answer"));
+      await act(async () => {
+        result = await voice.handlers.nextQuestion("answered", { responseId: "resp_answer" });
+      });
+      expect(progress()).toHaveTextContent("Question 2 of 3");
     },
   );
 

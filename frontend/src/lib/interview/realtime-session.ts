@@ -450,9 +450,12 @@ function openSession(
           // The reply is asked for once the server has the message, and once
           // only: never with a send it may yet confirm under another id, so a
           // resend can't make the agent answer twice. One superseded by a newer
-          // message (no id of its own) needs none: the newer one's reply covers it.
+          // message needs none, whether it is let go by the newer one's
+          // confirmation (no id of its own) or confirmed itself after the newer
+          // one was sent: the newer one's reply covers it, and a reply to it
+          // would read out a screen that is already gone.
           heard = Math.max(heard, message);
-          if (itemId !== undefined) askReply({ stamp, message });
+          if (itemId !== undefined && message === messages) askReply({ stamp, message });
           received?.();
         },
         stop: () => clearTimeout(timer),

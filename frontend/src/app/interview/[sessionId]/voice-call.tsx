@@ -57,6 +57,8 @@ interface Visit {
 interface TurnOrigin {
   itemId: string;
   visits: number[];
+  /** The earliest its speech can have begun (performance.now()): a reply to it answers no newer a screen. */
+  from: number;
 }
 
 /** A response whose visit waits on turns the candidate hasn't placed yet. */
@@ -273,6 +275,9 @@ export function VoiceCallScreen({
   // again); a tool call from a response that began before the latest bump is
   // stale (`responseMoves` notes each response's).
   const moves = useRef(0);
+  // When each move was made (performance.now()), so a turn knows the moves made
+  // when its speech began: "Ask again" moves without a new visit.
+  const moveTimes = useRef<{ at: number; moves: number }[]>([]);
   const responseMoves = useRef(new Map<string, number>());
   // The connection's opening message (`ready`, `resumed`) has reached the
   // server. A response begun before then (to speech while connecting) was made
@@ -620,6 +625,21 @@ export function VoiceCallScreen({
     });
   };
 
+  /** Moves the screen on (a new question, or the question again), noting when. */
+  const bump = () => {
+    moves.current += 1;
+    moveTimes.current.push({ at: performance.now(), moves: moves.current });
+  };
+
+  /** The moves made by `at` (performance.now()). */
+  const movesAt = (at: number) => {
+    let made = moves.current;
+    for (let i = moveTimes.current.length - 1; i >= 0 && moveTimes.current[i].at > at; i--) {
+      made = moveTimes.current[i].moves - 1;
+    }
+    return made;
+  };
+
   /** Tells the agent something; once the server has it, it knows the screen as it is now. */
   const tell = (message: string, then?: () => void): number | undefined => {
     const at = moves.current;
@@ -667,7 +687,7 @@ export function VoiceCallScreen({
    */
   const reserveTurn = (itemId: string, audioStartMs?: number) => {
     const visits = shown.current;
-    turnOrigin.current = visits.length ? { itemId, visits: [visits.length - 1] } : null;
+    turnOrigin.current = visits.length ? { itemId, visits: [visits.length - 1], from: performance.now() } : null;
     if (!visits.length) return log.reserve(itemId, callRef.current.current);
     const clock = audioClock.current;
     // Without a place in the audio, the turn began some time after the one
@@ -683,7 +703,7 @@ export function VoiceCallScreen({
     }
     lastTurnFrom.current = Math.max(lastTurnFrom.current, span.from);
     const placed = placement(span);
-    turnOrigin.current = { itemId, visits: placed.visits };
+    turnOrigin.current = { itemId, visits: placed.visits, from: span.from };
     if (placed.visits.some((k) => visits[k].shownBy === undefined)) {
       provisionalTurns.current.set(itemId, { span, visits: placed.visits });
     }
@@ -801,9 +821,22 @@ export function VoiceCallScreen({
     // it hasn't been told of yet doesn't own the reply. A reply to an earlier
     // visit's turn belongs to that visit: its tools and its lines alike.
     const heard = earlier === undefined ? origin.serverMoves : Math.min(earlier, origin.serverMoves);
-    if (!giveUp && !origin.retired) responseMoves.current.set(id, heard);
+    // Its tools answer no newer a screen than the speech it replies to: a turn
+    // begun before "Ask again" can't move the screen on once the server has the
+    // repeat, though the visit is the same.
+    // A turn placed in a visit began no earlier than that visit.
+    const turnMoves = origin.turns.flatMap((t, i) => {
+      const v = resolved[i];
+      return typeof v === "number" ? [movesAt(Math.max(t.from, visits[v]?.at ?? t.from))] : [];
+    });
+    const toolMoves = Math.min(heard, ...turnMoves);
+    if (!giveUp && !origin.retired) responseMoves.current.set(id, toolMoves);
+    // Its lines answer the speech: they go with the visit the candidate's turn
+    // was placed in, even one the server hadn't heard of when the reply began.
+    // A reply to no speech goes with the screen as the server last heard of it.
     let k = Math.min(origin.latest, visits.length - 1);
-    while (k > 0 && visits[k].moves > heard) k--;
+    if (ended !== null) k = Math.min(ended, k);
+    else while (k > 0 && visits[k].moves > heard) k--;
     responseVisits.current.set(id, k);
     for (const itemId of responseItems.current.get(id) ?? []) fileReply(id, itemId, visits);
     origin.waiting.forEach((go) => go());
@@ -839,7 +872,7 @@ export function VoiceCallScreen({
   /** Moves the screen to a question and records that it was asked: a new attempt at it. */
   const show = (next: CallState) => {
     const from = callRef.current.current;
-    if (next.finished || next.current !== from) moves.current += 1;
+    if (next.finished || next.current !== from) bump();
     setCallState(next);
     saveLater(from);
     if (!next.finished && next.current !== from) {
@@ -1200,6 +1233,10 @@ export function VoiceCallScreen({
       connected.current = false;
       flowing.current = false;
       carrying.current = false;
+      // Nobody is speaking on the connection that replaces this one until it says so.
+      speakingRef.current = false;
+      setAgentSpeaking(false);
+      setCandidateSpeaking(false);
       // The goodbye's fallback timer must not end the interview from a page that's gone.
       if (closing.current) clearTimeout(closing.current.timer);
       clearTimeout(deadline);
@@ -1265,7 +1302,7 @@ export function VoiceCallScreen({
     voiceSession.interrupt();
     // The interrupted reply's tool calls are stale: it must not move on or end
     // while the candidate is asking to hear the question again.
-    moves.current += 1;
+    bump();
     const at = callRef.current.current;
     tell(appMessages.repeat(at, questions[at], count));
   };
