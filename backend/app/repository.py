@@ -58,6 +58,12 @@ class VoiceCallTimeoutError(TimeoutError):
 VOICE_CALL_SECONDS = 5.0
 # Postgres' lock_not_available and query_canceled (statement_timeout).
 _TIMED_OUT = {"55P03", "57014"}
+# Postgres' undefined_function: a database without #113's migration yet.
+UNDEFINED_FUNCTION = "42883"
+# The reservation functions, newest first. Before #113's migration only
+# reserve_voice_call exists, and the calls it records are held from the start
+# (they count for their hour, so they need no hold).
+_RESERVE_FUNCTIONS = ("reserve_pending_voice_call", "reserve_voice_call")
 
 
 async def _bounded(db: AsyncSession) -> None:
@@ -777,39 +783,45 @@ class SqlRepository:
         # Checked and recorded in one statement under a per-student lock, so the
         # caps hold across every API process and survive restarts (#86). The
         # function holds the interview row, so it can't finish meanwhile.
-        try:
-            async with asyncio.timeout(_app_deadline()):
-                await _bounded(self.db)
-                row = await self.db.execute(
-                    text(
-                        """
-                        select call_id, retry_after
-                        from public.reserve_pending_voice_call(
-                          :session_id, :user_id, :per_session, :per_user)
-                        """
-                    ),
-                    {
-                        "session_id": session_id,
-                        "user_id": user_id,
-                        "per_session": per_session,
-                        "per_user": per_user,
-                    },
-                )
-            row = row.one()
-        except TimeoutError as exc:
-            # Stalled before the commit (getting a connection, or the result):
-            # nothing was committed, so nothing is recorded.
-            await _abandon(self.db)
-            raise VoiceCallTimeoutError from exc
-        except DBAPIError as exc:
-            await self.db.rollback()
-            state = getattr(exc.orig, "sqlstate", None)
-            if state == NOT_ACTIVE:
-                raise InterviewNotActiveError from exc
-            if state in _TIMED_OUT:
-                # Nothing was recorded: the statement was cancelled in the database.
+        for function in _RESERVE_FUNCTIONS:
+            try:
+                async with asyncio.timeout(_app_deadline()):
+                    await _bounded(self.db)
+                    row = await self.db.execute(
+                        text(
+                            f"""
+                            select call_id, retry_after
+                            from public.{function}(
+                              :session_id, :user_id, :per_session, :per_user)
+                            """
+                        ),
+                        {
+                            "session_id": session_id,
+                            "user_id": user_id,
+                            "per_session": per_session,
+                            "per_user": per_user,
+                        },
+                    )
+                row = row.one()
+            except TimeoutError as exc:
+                # Stalled before the commit (getting a connection, or the result):
+                # nothing was committed, so nothing is recorded.
+                await _abandon(self.db)
                 raise VoiceCallTimeoutError from exc
-            raise
+            except DBAPIError as exc:
+                await self.db.rollback()
+                state = getattr(exc.orig, "sqlstate", None)
+                if state == UNDEFINED_FUNCTION and function != _RESERVE_FUNCTIONS[-1]:
+                    # Deployed before #113's migration ran: the older function
+                    # records the call held, as it always has.
+                    continue
+                if state == NOT_ACTIVE:
+                    raise InterviewNotActiveError from exc
+                if state in _TIMED_OUT:
+                    # Nothing was recorded: the statement was cancelled in the database.
+                    raise VoiceCallTimeoutError from exc
+                raise
+            break
         try:
             await _commit_in_time(self.db)
         except Exception as exc:
@@ -871,6 +883,13 @@ class SqlRepository:
                 )
             await _commit_in_time(self.db)
             return bool(held)
+        except DBAPIError as exc:
+            await _abandon(self.db)
+            if getattr(exc.orig, "sqlstate", None) == UNDEFINED_FUNCTION:
+                # Before #113's migration: reserve_voice_call recorded the call
+                # held from the start, so it already counts for its hour.
+                return True
+            raise
         except Exception:
             # Ready for another try in a fresh transaction (the caller retries).
             await _abandon(self.db)
