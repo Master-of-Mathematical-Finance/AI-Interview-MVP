@@ -1381,6 +1381,11 @@ def check_answer(answer: str, offer: str, *, largest_message: int = 0) -> None:
     lite = _ice_lite(offer)
 
     def usable(candidate: tuple[str, str | None], mine: MediaSection) -> bool:
+        # OpenAI is reached over the internet: a candidate of its on a link-local
+        # address (on a link of its own, not the browser's) or a host name (an
+        # mDNS one resolves only on its own link) is never one the browser can use.
+        if candidate[1] in (None, "6-link-local"):
+            return False
         # A final list (a=end-of-candidates, a lite agent's, or one from an
         # agent that doesn't trickle: it gave them all) must hold a pair. Until
         # then the browser may still gather one that pairs with any candidate

@@ -2571,6 +2571,7 @@ SERVER_UDP_MAPPED = "1 1 udp 2130706431 ::ffff:192.0.2.10 3478 typ host"
 UDP_LINK_LOCAL = "1 1 udp 2122260223 fe80::1 54321 typ host"
 SERVER_UDP_V6 = "1 1 udp 2130706431 2001:db8::2 3478 typ host"
 SERVER_UDP_LINK_LOCAL = "1 1 udp 2130706431 fe80::2 3478 typ host"
+SERVER_MDNS = "1 1 udp 2130706431 9c0e7d4a-5b6f-4e2d-8a1c-3f7b2e6d9a0c.local 3478 typ host"
 
 
 GATHERED = "a=end-of-candidates"
@@ -2589,6 +2590,11 @@ GATHERED = "a=end-of-candidates"
         # Link-local is reachable only on the same link: never assumed usable.
         ((), SERVER_UDP_LINK_LOCAL, False, 502),
         ((UDP_V4,), SERVER_UDP_LINK_LOCAL, False, 502),
+        # OpenAI is on a link of its own: a link-local pair can't connect, and an
+        # mDNS host name resolves only on its own link.
+        ((UDP_LINK_LOCAL,), SERVER_UDP_LINK_LOCAL, True, 502),
+        ((MDNS,), SERVER_MDNS, True, 502),
+        ((), SERVER_MDNS, False, 502),
         ((), SERVER_CANDIDATE, False, 201),  # before gathering: UDP is always usable
         ((), SERVER_TCP_PASSIVE_V4, False, 201),
         ((UDP_V4,), SERVER_CANDIDATE, True, 201),
@@ -2596,7 +2602,6 @@ GATHERED = "a=end-of-candidates"
         ((TCP_ACTIVE_V6,), SERVER_TCP_PASSIVE_V6, True, 201),
         ((UDP_MAPPED,), SERVER_CANDIDATE, True, 201),
         ((UDP_V4,), SERVER_UDP_MAPPED, True, 201),
-        ((UDP_LINK_LOCAL,), SERVER_UDP_LINK_LOCAL, True, 201),
         ((UDP_V6,), SERVER_UDP_V6, True, 201),
         # Gathering still under way (trickle ICE): the browser may yet find a pair.
         ((UDP_V6,), SERVER_CANDIDATE, False, 201),
@@ -2612,6 +2617,9 @@ GATHERED = "a=end-of-candidates"
         "link-local IPv6 only, global IPv6 offered, gathering complete",
         "link-local IPv6 only, no offered candidates",
         "link-local IPv6 only, IPv4 offered so far",
+        "link-local IPv6, link-local IPv6 offered",
+        "mDNS only, mDNS offered",
+        "mDNS only, no offered candidates",
         "UDP, no offered candidates",
         "passive TCP, no offered candidates",
         "UDP, UDP offered",
@@ -2619,7 +2627,6 @@ GATHERED = "a=end-of-candidates"
         "passive TCP, active TCP offered",
         "IPv4 only, IPv4-mapped offered",
         "IPv4-mapped only, IPv4 offered",
-        "link-local IPv6, link-local IPv6 offered",
         "global IPv6, global IPv6 offered",
         "IPv4 only, IPv6 offered so far",
         "passive TCP on IPv4, active TCP on IPv6 offered so far",
