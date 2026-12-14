@@ -1,6 +1,7 @@
 """Data access for tracks, questions, sessions and turns."""
 
 import asyncio
+import contextlib
 import json
 import logging
 import uuid
@@ -804,11 +805,18 @@ class SqlRepository:
             logger.warning("Could not release voice call %s after a failed commit", call_id)
 
     async def release_voice_call(self, *, call_id: int) -> None:
-        await _bounded(self.db)
-        await self.db.execute(
-            text("delete from public.voice_calls where id = :call_id"), {"call_id": call_id}
-        )
-        await _commit_in_time(self.db)
+        try:
+            await _bounded(self.db)
+            await self.db.execute(
+                text("delete from public.voice_calls where id = :call_id"), {"call_id": call_id}
+            )
+            await _commit_in_time(self.db)
+        except Exception:
+            # Ready for another try in a fresh transaction (the caller retries).
+            with contextlib.suppress(Exception):
+                async with asyncio.timeout(VOICE_CALL_SECONDS):
+                    await self.db.rollback()
+            raise
 
     async def confirm_voice_call(self, *, session_id: uuid.UUID) -> bool:
         # FOR SHARE conflicts with the lock an UPDATE of the row takes: a

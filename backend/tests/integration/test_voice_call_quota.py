@@ -329,3 +329,30 @@ async def test_a_release_held_up_by_a_lock_past_the_deadline_gives_up(
             with pytest.raises(DBAPIError):
                 await SqlRepository(db).release_voice_call(call_id=granted.call_id)
         assert asyncio.get_running_loop().time() - began < 3
+
+
+async def test_a_release_whose_commit_fails_can_be_tried_again_in_a_fresh_transaction(
+    engines, interview
+) -> None:
+    user_id, session_id = interview
+    granted = await reserve(engines[0], user_id, session_id)
+    assert granted.call_id is not None
+    async with AsyncSession(engines[0]) as db:
+        commit = db.commit
+        failures = [ConnectionResetError("the acknowledgement was lost")]
+
+        async def fails_once() -> None:
+            if failures:
+                raise failures.pop()
+            await commit()
+
+        db.commit = fails_once  # type: ignore[method-assign]
+        repo = SqlRepository(db)
+        with pytest.raises(ConnectionResetError):
+            await repo.release_voice_call(call_id=granted.call_id)
+        await repo.release_voice_call(call_id=granted.call_id)  # the retry, same session
+    async with engines[1].connect() as conn:
+        stored = await conn.scalar(
+            text("select count(*) from public.voice_calls where id = :id"), {"id": granted.call_id}
+        )
+    assert stored == 0

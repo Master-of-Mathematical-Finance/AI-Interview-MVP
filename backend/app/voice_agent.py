@@ -384,6 +384,9 @@ _VALUED = {
 # Attributes allowed only in a media section (RFC 8866 §6, RFC 5888, RFC 8841),
 # and those allowed only in one kind of section.
 _MEDIA_ONLY = ("rtpmap", "fmtp", "sctp-port", "mid", "rtcp-fb")
+# Attributes allowed only at the session level (RFC 8839 §5.3, RFC 5888 §5):
+# a lite agent is the whole peer, and a group spans sections.
+_SESSION_ONLY = ("ice-lite", "group")
 _SECTION_ONLY = {"rtpmap": "audio", "rtcp-fb": "audio", "sctp-port": "application"}
 # Attributes a voice call over DTLS-SRTP never carries: SDES keys, the old
 # SCTP mapping, and video simulcast.
@@ -737,9 +740,10 @@ def _bundle(session: list[str]) -> tuple[str, ...] | None:
 
 def _ice_lite(sdp: str) -> bool:
     """Whether the description's ICE agent is lite (`a=ice-lite`, RFC 8839 §5.3):
-    it answers connectivity checks but never starts them. Read at any level."""
-    session, media = _sdp_sections(sdp)
-    return any("a=ice-lite" in lines for lines in (session, *media))
+    it answers connectivity checks but never starts them. Session-level only
+    (a media section can't declare it: refused by the checks)."""
+    session, _ = _sdp_sections(sdp)
+    return "a=ice-lite" in session
 
 
 # What a data channel can carry when its section gives no a=max-message-size (RFC 8841 §6).
@@ -868,6 +872,8 @@ def _check_section(
     # are allowed (`_codecs`, the a=fmtp check below, the SCTP port above).
     for name in _MEDIA_ONLY:
         _require(not _named(name, session), f"a={name} is only allowed in a media section")
+    for name in _SESSION_ONLY:
+        _require(not _named(name, section), f"a={name} is only allowed at the session level")
     for name, only in _SECTION_ONLY.items():
         _require(kind == only or not _named(name, section), f"a={name} isn't allowed in {kind}")
     # A section sends one track, which may belong to several streams: every

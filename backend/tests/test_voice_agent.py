@@ -1494,6 +1494,93 @@ def test_a_failed_opening_stops_watching_for_the_browser_to_leave(repo: FakeRepo
     assert left_running == []
 
 
+def test_a_refusal_whose_release_fails_once_is_still_502_and_frees_the_slot(
+    repo: FakeRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """OpenAI refuses the call; the first release fails (a transient database
+    error): it is tried again, the browser still gets the 502, and the slot is free."""
+    sent: list[httpx.Request] = []
+    client = make_client(
+        repo,
+        recording(sent, lambda request: httpx.Response(400)),
+        realtime_calls_per_session_hour=1,
+    )
+    session_id = start(client)
+    release = repo.release_voice_call
+    tries: list[int] = []
+
+    async def fails_once(**kwargs) -> None:
+        tries.append(kwargs["call_id"])
+        if len(tries) == 1:
+            raise ConnectionResetError("the database connection dropped")
+        await release(**kwargs)
+
+    monkeypatch.setattr(repo, "release_voice_call", fails_once)
+    assert call(client, session_id).status_code == 502
+    assert len(tries) == 2
+    assert repo.voice_calls == {}
+    assert call(client, session_id).status_code == 502  # the slot was free: not 429
+
+
+def test_a_refusal_whose_release_keeps_failing_is_still_502_and_logged(
+    repo: FakeRepository, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    client = make_client(repo, lambda request: httpx.Response(400))
+    session_id = start(client)
+
+    async def always_fails(**kwargs) -> None:
+        raise ConnectionResetError("the database is down")
+
+    monkeypatch.setattr(repo, "release_voice_call", always_fails)
+    with caplog.at_level("WARNING", logger="app.routers.sessions"):
+        assert call(client, session_id).status_code == 502
+    assert "Could not free voice call" in caplog.text
+    assert len(repo.voice_calls) == 1  # still counted, until its hour is up
+
+
+def test_a_request_cancelled_just_after_the_final_send_keeps_its_call(
+    repo: FakeRepository,
+) -> None:
+    """The whole answer went to the browser; the request is cancelled before the
+    response code resumes: the call is the browser's, and isn't hung up."""
+    sent: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(201, text=ANSWER, headers={"Location": "/v1/realtime/calls/rtc_13"})
+
+    client = make_client(repo, handler)
+    session_id = start(client)
+    path = f"/api/v1/sessions/{session_id}/voice-call"
+    messages: list[dict] = []
+
+    async def scenario() -> None:
+        incoming = [{"type": "http.request", "body": OFFER.encode(), "more_body": False}]
+        request: asyncio.Task | None = None
+
+        async def receive() -> dict:
+            if incoming:
+                return incoming.pop(0)
+            await asyncio.Event().wait()  # the browser stays
+            raise AssertionError("unreachable")
+
+        async def send(message: dict) -> None:
+            messages.append(message)
+            if message["type"] == "http.response.body" and not message.get("more_body"):
+                assert request is not None
+                request.cancel()  # the final send went; the request is cancelled now
+
+        request = asyncio.ensure_future(raw_call(client.app, path, OFFER, receive, send))
+        with contextlib.suppress(asyncio.CancelledError):
+            await asyncio.wait_for(request, 5)
+
+    asyncio.run(scenario())
+    assert messages[0]["status"] == 201
+    assert messages[-1] == {"type": "http.response.body", "body": b""}
+    assert [r.url.path for r in sent] == ["/v1/realtime/calls"]  # never hung up
+    assert len(repo.voice_calls) == 1
+
+
 def test_a_malformed_redirect_is_a_refusal_that_frees_the_slot(repo: FakeRepository) -> None:
     """A 3xx is classified before httpx reads its Location: a malformed one
     can't make it look like a call that may have started."""
@@ -2290,6 +2377,38 @@ def test_a_lite_answer_to_a_lite_offer_is_502_hung_up_and_keeps_its_slot(
     sent: list[httpx.Request] = []
     client = make_client(repo, openai_answers(answer, sent))
     assert call(client, start(client), offer).status_code == 502
+    assert [r.url.path for r in sent] == [
+        "/v1/realtime/calls",
+        "/v1/realtime/calls/rtc_13/hangup",
+    ]
+    assert len(repo.voice_calls) == 1
+
+
+def media_lite(description: str) -> str:
+    """The description with `a=ice-lite` misplaced in its first media section."""
+    return description.replace("a=mid:0\r\n", "a=mid:0\r\na=ice-lite\r\n", 1)
+
+
+def test_an_offer_declaring_ice_lite_in_a_media_section_is_400_before_reserving(
+    repo: FakeRepository,
+) -> None:
+    offer = media_lite(BROWSER_OFFER)
+    assert offer != BROWSER_OFFER
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
+    assert call(client, start(client), offer).status_code == 400
+    assert sent == []
+    assert repo.voice_calls == {}
+
+
+def test_an_answer_declaring_ice_lite_in_a_media_section_is_502_hung_up(
+    repo: FakeRepository,
+) -> None:
+    answer = media_lite(BROWSER_ANSWER)
+    assert answer != BROWSER_ANSWER
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(answer, sent))
+    assert call(client, start(client), BROWSER_OFFER).status_code == 502
     assert [r.url.path for r in sent] == [
         "/v1/realtime/calls",
         "/v1/realtime/calls/rtc_13/hangup",

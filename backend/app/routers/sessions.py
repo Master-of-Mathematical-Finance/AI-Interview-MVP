@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import logging
 import random
 import re
 import uuid
@@ -263,11 +264,38 @@ async def _wait_out(future: asyncio.Future) -> None:
         raise asyncio.CancelledError
 
 
+logger = logging.getLogger(__name__)
+
+# Tries at freeing a slot no call used, and the pause before each retry (seconds).
+RELEASE_TRIES = 3
+RELEASE_BACKOFF = 0.05
+
+
+async def _release(repo: Repository, call_id: int) -> None:
+    """Frees a slot no call used, trying again (each try in a fresh transaction)
+    if the database fails. Never raises: a slot that can't be freed stays used
+    until its hour is up, and is logged; the caller's own outcome stands."""
+    for attempt in range(RELEASE_TRIES):
+        try:
+            await repo.release_voice_call(call_id=call_id)
+            return
+        except Exception:
+            if attempt == RELEASE_TRIES - 1:
+                logger.warning(
+                    "Could not free voice call %s after %d tries",
+                    call_id,
+                    RELEASE_TRIES,
+                    exc_info=True,
+                )
+                return
+            await asyncio.sleep(RELEASE_BACKOFF * 2**attempt)
+
+
 async def _give_back(reserving: asyncio.Future, repo: Repository) -> None:
     """Releases a reservation nobody will use, once it has been made."""
     reservation = await reserving
     if reservation.call_id is not None:
-        await repo.release_voice_call(call_id=reservation.call_id)
+        await _release(repo, reservation.call_id)
 
 
 async def _abandon(opening: asyncio.Future, agent: VoiceAgentClient) -> None:
@@ -319,8 +347,12 @@ class _HandOver(Response):
         self.call_id = started.call_id
         self.agent = agent
         self.gone = gone
+        # Set by the task that sends the final message, as soon as it went: a
+        # cancellation that lands just after can't make a delivered answer's
+        # call look undelivered.
+        self.delivered = False
 
-    async def _send(self, send: Any, message: dict) -> bool:
+    async def _send(self, send: Any, message: dict, *, final: bool = False) -> bool:
         """Sends `message` unless the browser is seen to leave first: a send that
         stalls (the connection is gone, its buffer full) is then cancelled
         rather than waited on. True once it was sent."""
@@ -333,7 +365,10 @@ class _HandOver(Response):
             # departure seen by the time the send returns means it didn't go.
             # Read before anything else runs: the server also reports the
             # client gone once a whole response is sent.
-            return not self.gone.done()
+            went = not self.gone.done()
+            if final and went:
+                self.delivered = True
+            return went
 
         sending = asyncio.ensure_future(deliver())
         try:
@@ -354,7 +389,6 @@ class _HandOver(Response):
         return not self.gone.done()
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
-        delivered = False
         try:
             start = {
                 "type": "http.response.start",
@@ -372,10 +406,10 @@ class _HandOver(Response):
                 and await self._send(send, body)
                 and await self._still_here()
             ):
-                delivered = await self._send(send, {"type": "http.response.body", "body": b""})
+                await self._send(send, {"type": "http.response.body", "body": b""}, final=True)
         finally:
             self.gone.cancel()
-            if not delivered:
+            if not self.delivered:
                 await _to_the_end(self.agent.hang_up_regardless(self.call_id))
 
 
@@ -413,14 +447,13 @@ async def _open_voice_call(
             # is free again.
             # To the end, even if cancelled again: the request's database
             # session is torn down only once this task is done.
-            with contextlib.suppress(Exception):
-                await _to_the_end(repo.release_voice_call(call_id=reservation_id))
+            await _to_the_end(_release(repo, reservation_id))
         raise
     except VoiceAgentError as exc:
         # Give the slot back only when no call can have started: to the end,
         # even if the browser leaves (and this is cancelled) meanwhile.
         if not exc.call_may_exist:
-            await _to_the_end(repo.release_voice_call(call_id=reservation_id))
+            await _to_the_end(_release(repo, reservation_id))
         raise HTTPException(
             status.HTTP_502_BAD_GATEWAY, detail="Could not start the voice interviewer"
         ) from exc
