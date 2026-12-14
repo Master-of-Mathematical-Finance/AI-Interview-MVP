@@ -69,9 +69,7 @@ describe("CommandPalette", () => {
 
   it("searches the question bank only when signed in", async () => {
     const load = vi.fn().mockResolvedValue(QUESTIONS);
-    const { unmount } = render(
-      <CommandPalette signedIn={false} onClose={vi.fn()} loadQuestions={load} />,
-    );
+    const { unmount } = render(<CommandPalette signedIn={false} onClose={vi.fn()} loadQuestions={load} />);
     expect(load).not.toHaveBeenCalled();
     unmount();
 

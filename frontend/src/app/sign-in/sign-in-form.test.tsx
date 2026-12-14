@@ -121,10 +121,7 @@ describe("SignInForm", () => {
     render(<SignInForm auth={fakeAuth()} />);
 
     expect(screen.getByRole("heading", { level: 1, name: "Welcome back." })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Create an account" })).toHaveAttribute(
-      "href",
-      "/sign-in?mode=create",
-    );
+    expect(screen.getByRole("link", { name: "Create an account" })).toHaveAttribute("href", "/sign-in?mode=create");
     expect(screen.queryByLabelText("Name")).not.toBeInTheDocument();
   });
 
@@ -145,9 +142,7 @@ describe("SignInForm", () => {
     const auth = fakeAuth();
     render(<SignInForm mode="signup" auth={auth} />);
 
-    expect(
-      screen.getByRole("heading", { level: 1, name: "Create your account." }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Create your account." })).toBeInTheDocument();
     await userEvent.type(screen.getByLabelText("Name"), "  Alice Chen ");
     await userEvent.type(screen.getByLabelText("UofT email"), "Alice@mail.utoronto.ca");
     await userEvent.click(screen.getByRole("combobox", { name: "Cohort" }));

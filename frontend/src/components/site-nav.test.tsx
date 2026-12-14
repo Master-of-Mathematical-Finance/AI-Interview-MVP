@@ -23,13 +23,8 @@ describe("SiteNav", () => {
     pathname = "/questions/abc";
     render(<SiteNav account={null} />);
 
-    expect(screen.getByRole("link", { name: "Interview questions" })).toHaveAttribute(
-      "aria-current",
-      "page",
-    );
-    expect(screen.getByRole("link", { name: "Mock interview" })).not.toHaveAttribute(
-      "aria-current",
-    );
+    expect(screen.getByRole("link", { name: "Interview questions" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("link", { name: "Mock interview" })).not.toHaveAttribute("aria-current");
   });
 
   it("links to sign-in when signed out", () => {

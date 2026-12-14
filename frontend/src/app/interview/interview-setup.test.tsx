@@ -133,8 +133,24 @@ describe("InterviewSetup", () => {
     const api = fakeInterviewApi({
       progress: vi.fn(async () => ({
         sessions: [
-          { session_id: "a", track_name: "Quant", started_at: "2026-12-01T10:00:00Z", overall_score: 6.2, topic_scores: {}, question_count: 5, answered_count: 4 },
-          { session_id: "b", track_name: "Mixed", started_at: "2026-12-10T10:00:00Z", overall_score: 8.1, topic_scores: {}, question_count: 1, answered_count: 1 },
+          {
+            session_id: "a",
+            track_name: "Quant",
+            started_at: "2026-12-01T10:00:00Z",
+            overall_score: 6.2,
+            topic_scores: {},
+            question_count: 5,
+            answered_count: 4,
+          },
+          {
+            session_id: "b",
+            track_name: "Mixed",
+            started_at: "2026-12-10T10:00:00Z",
+            overall_score: 8.1,
+            topic_scores: {},
+            question_count: 1,
+            answered_count: 1,
+          },
         ],
         topics: [],
       })),

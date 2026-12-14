@@ -80,7 +80,9 @@ describe("InterviewCall", () => {
     await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
     await waitFor(() => expect(api.complete).toHaveBeenCalledWith("s1"));
     expect(router.replace).not.toHaveBeenCalled();
-    expect(answersFromTurns(await api.turns("s1"), (await api.session("s1")).questions)).toEqual({ [first.id]: "Answer one." });
+    expect(answersFromTurns(await api.turns("s1"), (await api.session("s1")).questions)).toEqual({
+      [first.id]: "Answer one.",
+    });
   });
 
   it("a reload whose saved answers never load offers Try again, which loads them and starts the call", async () => {
@@ -118,7 +120,9 @@ describe("InterviewCall", () => {
       { speaker: "interviewer", content: askedText(first), question_id: first.id, attempt_id: "a2" }, // revisited, nothing said
     ]);
     await renderCall({ api });
-    expect(answersFromTurns(await api.turns("s1"), (await api.session("s1")).questions)).toEqual({ [first.id]: "Answer one." });
+    expect(answersFromTurns(await api.turns("s1"), (await api.session("s1")).questions)).toEqual({
+      [first.id]: "Answer one.",
+    });
     await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
     await waitFor(() => expect(api.complete).toHaveBeenCalledWith("s1"));
     expect(router.replace).not.toHaveBeenCalled(); // not sent back to set-up: the candidate did speak
@@ -163,10 +167,14 @@ describe("InterviewCall", () => {
 
     await waitFor(() => expect(progress()).toHaveTextContent("Question 2 of 3"));
     const attempt = expect.any(String); // a new attempt, named by both
-    expect(api.saveTurns).toHaveBeenCalledWith("s1", [
-      { speaker: "interviewer", content: "Tell me about yourself.", question_id: "q1", attempt_id: attempt },
-      { speaker: "candidate", content: "I lead with results.", question_id: "q1", attempt_id: attempt },
-    ], expect.objectContaining({ batchId: expect.any(String) }));
+    expect(api.saveTurns).toHaveBeenCalledWith(
+      "s1",
+      [
+        { speaker: "interviewer", content: "Tell me about yourself.", question_id: "q1", attempt_id: attempt },
+        { speaker: "candidate", content: "I lead with results.", question_id: "q1", attempt_id: attempt },
+      ],
+      expect.objectContaining({ batchId: expect.any(String) }),
+    );
     const [marker, answer] = vi.mocked(api.saveTurns).mock.calls[0][1];
     expect(answer.attempt_id).toBe(marker.attempt_id);
     expect(within(rail()).getAllByRole("button")[0]).toHaveTextContent("I lead with results.");
@@ -189,41 +197,44 @@ describe("InterviewCall", () => {
   it.each([
     ["never reaches the server", false],
     ["is stored but its response is lost", true],
-  ])("a submitted answer whose save stalls (%s) is given up at the deadline, then sent again as it was and stored once", async (_case, stored) => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    try {
-      const api = fakeInterviewApi();
-      const save = api.saveTurns;
-      let n = 0;
-      api.saveTurns = vi.fn(async (id: string, turns: TurnIn[], options?: SaveOptions) => {
-        if (++n === 1) {
-          if (stored) await save(id, turns, options);
-          return new Promise<void>(() => {}); // no answer ever comes back
-        }
-        return save(id, turns, options);
-      });
-      await renderCall({ api });
-      await userEvent.type(answerBox(), "I lead with results.");
-      await userEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
-      await waitFor(() => expect(api.saveTurns).toHaveBeenCalledTimes(1));
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(SAVE_TIMEOUT_MS + 100);
-      });
-      expect(await screen.findByText(/Couldn't save that answer/)).toBeInTheDocument();
-      expect(screen.getByRole("button", { name: /Submit answer/ })).toBeEnabled(); // not held for ever
-      expect(progress()).toHaveTextContent("Question 1 of 3");
+  ])(
+    "a submitted answer whose save stalls (%s) is given up at the deadline, then sent again as it was and stored once",
+    async (_case, stored) => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const api = fakeInterviewApi();
+        const save = api.saveTurns;
+        let n = 0;
+        api.saveTurns = vi.fn(async (id: string, turns: TurnIn[], options?: SaveOptions) => {
+          if (++n === 1) {
+            if (stored) await save(id, turns, options);
+            return new Promise<void>(() => {}); // no answer ever comes back
+          }
+          return save(id, turns, options);
+        });
+        await renderCall({ api });
+        await userEvent.type(answerBox(), "I lead with results.");
+        await userEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
+        await waitFor(() => expect(api.saveTurns).toHaveBeenCalledTimes(1));
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(SAVE_TIMEOUT_MS + 100);
+        });
+        expect(await screen.findByText(/Couldn't save that answer/)).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: /Submit answer/ })).toBeEnabled(); // not held for ever
+        expect(progress()).toHaveTextContent("Question 1 of 3");
 
-      await userEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
-      await waitFor(() => expect(progress()).toHaveTextContent("Question 2 of 3"));
-      const [first, again] = vi.mocked(api.saveTurns).mock.calls;
-      expect(again[2]?.batchId).toBe(first[2]?.batchId); // the same batch
-      expect(again[1]).toEqual(first[1]); // the same attempt and payload
-      const saved = await api.turns("s1");
-      expect(saved.filter((t) => t.content === "I lead with results.")).toHaveLength(1);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+        await userEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
+        await waitFor(() => expect(progress()).toHaveTextContent("Question 2 of 3"));
+        const [first, again] = vi.mocked(api.saveTurns).mock.calls;
+        expect(again[2]?.batchId).toBe(first[2]?.batchId); // the same batch
+        expect(again[1]).toEqual(first[1]); // the same attempt and payload
+        const saved = await api.turns("s1");
+        expect(saved.filter((t) => t.content === "I lead with results.")).toHaveLength(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("a timed-out submission that commits after a changed answer is sent can't replace it", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -484,15 +495,25 @@ describe("InterviewCall", () => {
 
     FakeRecognition.last!.say("So um I built a pricing model.");
     FakeRecognition.last!.say("and it worked", false);
-    expect(screen.getByLabelText("Your answer so far")).toHaveTextContent("So um I built a pricing model. and it worked");
+    expect(screen.getByLabelText("Your answer so far")).toHaveTextContent(
+      "So um I built a pricing model. and it worked",
+    );
     expect(screen.getByText("um").tagName).toBe("MARK");
 
     await userEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
     await waitFor(() =>
-      expect(api.saveTurns).toHaveBeenCalledWith("s1", [
-        expect.objectContaining({ speaker: "interviewer" }),
-        expect.objectContaining({ speaker: "candidate", content: "So um I built a pricing model. and it worked", question_id: "q1" }),
-      ], expect.anything()),
+      expect(api.saveTurns).toHaveBeenCalledWith(
+        "s1",
+        [
+          expect.objectContaining({ speaker: "interviewer" }),
+          expect.objectContaining({
+            speaker: "candidate",
+            content: "So um I built a pricing model. and it worked",
+            question_id: "q1",
+          }),
+        ],
+        expect.anything(),
+      ),
     );
   });
 
@@ -515,10 +536,14 @@ describe("InterviewCall", () => {
 
     act(() => FakeRecognition.last!.onend?.()); // the browser finishes stopping
     await waitFor(() =>
-      expect(api.saveTurns).toHaveBeenCalledWith("s1", [
-        expect.objectContaining({ speaker: "interviewer" }),
-        expect.objectContaining({ speaker: "candidate", content: "A spoken answer.", question_id: "q1" }),
-      ], expect.anything()),
+      expect(api.saveTurns).toHaveBeenCalledWith(
+        "s1",
+        [
+          expect.objectContaining({ speaker: "interviewer" }),
+          expect.objectContaining({ speaker: "candidate", content: "A spoken answer.", question_id: "q1" }),
+        ],
+        expect.anything(),
+      ),
     );
     await waitFor(() => expect(progress()).toHaveTextContent("Question 2 of"));
     expect(api.complete).not.toHaveBeenCalled();
@@ -580,10 +605,7 @@ describe("InterviewCall", () => {
   });
 
   it("offers a retry when scoring fails", async () => {
-    const complete = vi
-      .fn()
-      .mockRejectedValueOnce(new ApiError(502, "Scoring failed"))
-      .mockResolvedValueOnce(FEEDBACK);
+    const complete = vi.fn().mockRejectedValueOnce(new ApiError(502, "Scoring failed")).mockResolvedValueOnce(FEEDBACK);
     const api = fakeInterviewApi({ complete, session: vi.fn(async () => session({ status: "failed" })) });
     render(
       <ToastProvider>

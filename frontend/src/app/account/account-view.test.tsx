@@ -21,7 +21,12 @@ const mark = (id: string, solved: boolean, saved: boolean, savedAt: string | nul
 
 function fakeAccountApi(overrides: Partial<AccountApi> = {}): AccountApi {
   return {
-    profile: vi.fn(async () => ({ id: "u1", email: "ada.lovelace@mail.utoronto.ca", display_name: "Ada Lovelace", cohort: "MMF ’27" })),
+    profile: vi.fn(async () => ({
+      id: "u1",
+      email: "ada.lovelace@mail.utoronto.ca",
+      display_name: "Ada Lovelace",
+      cohort: "MMF ’27",
+    })),
     marks: vi.fn(async () => [
       mark("q1", true, false),
       mark("q2", true, true, "2026-12-02T00:00:00Z"),
@@ -31,8 +36,24 @@ function fakeAccountApi(overrides: Partial<AccountApi> = {}): AccountApi {
     questions: vi.fn(async () => [...INTERVIEW, ...TEASERS]),
     progress: vi.fn(async () => ({
       sessions: [
-        { session_id: "s1", track_name: "Quant", started_at: "2026-12-01T10:00:00Z", overall_score: 6.5, topic_scores: {}, question_count: 5, answered_count: 4 },
-        { session_id: "s2", track_name: "Mixed", started_at: "2026-12-09T10:00:00Z", overall_score: 8, topic_scores: {}, question_count: 1, answered_count: 1 },
+        {
+          session_id: "s1",
+          track_name: "Quant",
+          started_at: "2026-12-01T10:00:00Z",
+          overall_score: 6.5,
+          topic_scores: {},
+          question_count: 5,
+          answered_count: 4,
+        },
+        {
+          session_id: "s2",
+          track_name: "Mixed",
+          started_at: "2026-12-09T10:00:00Z",
+          overall_score: 8,
+          topic_scores: {},
+          question_count: 1,
+          answered_count: 1,
+        },
       ],
       topics: [],
     })),

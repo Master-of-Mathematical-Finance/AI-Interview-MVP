@@ -93,8 +93,17 @@ describe("placeTurn", () => {
   it("a move asked for but not yet on screen is uncertain until it is", () => {
     // Visit 1 was asked for at 5000 and shown at 5400; visit 2 not shown yet.
     const shownBy = [0, 5400, Infinity];
-    expect(placeTurn({ from: 5100, at: 5200, to: 5300 }, starts, shownBy)).toMatchObject({ ambiguous: true, visits: [0, 1] });
-    expect(placeTurn({ from: 5500, at: 5600, to: 5700 }, starts, shownBy)).toMatchObject({ ambiguous: false, visits: [1] });
-    expect(placeTurn({ from: 9100, at: 9200, to: 9300 }, starts, shownBy)).toMatchObject({ ambiguous: true, visits: [1, 2] });
+    expect(placeTurn({ from: 5100, at: 5200, to: 5300 }, starts, shownBy)).toMatchObject({
+      ambiguous: true,
+      visits: [0, 1],
+    });
+    expect(placeTurn({ from: 5500, at: 5600, to: 5700 }, starts, shownBy)).toMatchObject({
+      ambiguous: false,
+      visits: [1],
+    });
+    expect(placeTurn({ from: 9100, at: 9200, to: 9300 }, starts, shownBy)).toMatchObject({
+      ambiguous: true,
+      visits: [1, 2],
+    });
   });
 });

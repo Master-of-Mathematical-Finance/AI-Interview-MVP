@@ -55,10 +55,7 @@ export interface Dictation {
   reset(): void;
 }
 
-export function useDictation(
-  Ctor: RecognitionConstructor | null,
-  onFatalError: () => void,
-): Dictation {
+export function useDictation(Ctor: RecognitionConstructor | null, onFatalError: () => void): Dictation {
   const [listening, setListening] = useState(false);
   const [finalText, setFinalText] = useState("");
   const [interim, setInterim] = useState("");

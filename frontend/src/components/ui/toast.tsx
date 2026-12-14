@@ -44,12 +44,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
               <Icon name={ICON[toast.kind]} />
             </span>
             <p className="toast__msg">{toast.message}</p>
-            <button
-              className="toast__close"
-              type="button"
-              aria-label="Dismiss"
-              onClick={() => setVisible(false)}
-            >
+            <button className="toast__close" type="button" aria-label="Dismiss" onClick={() => setVisible(false)}>
               <Icon name="x" />
             </button>
           </>

@@ -33,7 +33,14 @@ async function renderVoiceCall({ api = fakeInterviewApi(), voice = new FakeVoice
   const ui = (mode: "visible" | "hidden") => (
     <ToastProvider>
       <Activity mode={mode}>
-        <InterviewCall sessionId="s1" voice="cedar" api={api} speaker={speaker} recognition={null} voiceSession={voice.factory} />
+        <InterviewCall
+          sessionId="s1"
+          voice="cedar"
+          api={api}
+          speaker={speaker}
+          recognition={null}
+          voiceSession={voice.factory}
+        />
       </Activity>
     </ToastProvider>
   );
@@ -115,11 +122,15 @@ describe("the voice-agent interview", () => {
     expect(within(first).getByRole("img", { name: "Answered" })).toBeInTheDocument();
     expect(first).toHaveTextContent("I led a team of four");
     await waitFor(() =>
-      expect(api.saveTurns).toHaveBeenCalledWith("s1", [
-        turn("interviewer", CALL_QUESTIONS[0].prompt, "q1"),
-        turn("interviewer", "Hi. Tell me about a time you led a team.", "q1"),
-        turn("candidate", "I led a team of four on a trading project.", "q1"),
-      ], expect.objectContaining({ signal: expect.any(AbortSignal), batchId: expect.any(String) })),
+      expect(api.saveTurns).toHaveBeenCalledWith(
+        "s1",
+        [
+          turn("interviewer", CALL_QUESTIONS[0].prompt, "q1"),
+          turn("interviewer", "Hi. Tell me about a time you led a team.", "q1"),
+          turn("candidate", "I led a team of four on a trading project.", "q1"),
+        ],
+        expect.objectContaining({ signal: expect.any(AbortSignal), batchId: expect.any(String) }),
+      ),
     );
   });
 
@@ -394,7 +405,11 @@ describe("the voice-agent interview", () => {
     const marker = turns.findLast((t) => t.question_id === "q5" && t.content === askedText(CALL_QUESTIONS[2]));
     expect(marker?.attempt_id).toBeTruthy();
     expect(turns.find((t) => t.content === "Answer three.")?.attempt_id).toBe(marker?.attempt_id);
-    expect(answersFromTurns(turns, CALL_QUESTIONS)).toEqual({ q1: "Answer one.", q2: "Part one.", q5: "Answer three." });
+    expect(answersFromTurns(turns, CALL_QUESTIONS)).toEqual({
+      q1: "Answer one.",
+      q2: "Part one.",
+      q5: "Answer three.",
+    });
   });
 
   it("after a reload of rows saved with no attempt ids, End with nothing new said saves nothing again", async () => {
@@ -440,7 +455,11 @@ describe("the voice-agent interview", () => {
     expect(turns.map((t) => [t.speaker, t.content, t.question_id, t.attempt_id ?? null])).toEqual(
       legacy.map((t) => [t.speaker, t.content, t.question_id, null]),
     );
-    expect(answersFromTurns(turns, CALL_QUESTIONS)).toEqual({ q1: "Answer one.", q2: "Answer two.", q5: "Second visit." });
+    expect(answersFromTurns(turns, CALL_QUESTIONS)).toEqual({
+      q1: "Answer one.",
+      q2: "Answer two.",
+      q5: "Second visit.",
+    });
   });
 
   it("after a reload of rows with no attempt ids, the interviewer speaking alone doesn't save the old answer again", async () => {
@@ -461,9 +480,9 @@ describe("the voice-agent interview", () => {
     await waitFor(() => expect(api.complete).toHaveBeenCalledWith("s1"));
     const turns = await api.turns("s1");
     // The legacy rows stand, and only the greeting is new: no marker, no copied answer.
-    expect(turns.slice(0, legacy.length).map((t) => [t.speaker, t.content, t.question_id, t.attempt_id ?? null])).toEqual(
-      legacy.map((t) => [t.speaker, t.content, t.question_id, null]),
-    );
+    expect(
+      turns.slice(0, legacy.length).map((t) => [t.speaker, t.content, t.question_id, t.attempt_id ?? null]),
+    ).toEqual(legacy.map((t) => [t.speaker, t.content, t.question_id, null]));
     expect(turns.slice(legacy.length).map((t) => [t.speaker, t.content])).toEqual([
       ["interviewer", "Welcome back, carry on whenever you're ready."],
     ]);
@@ -510,10 +529,16 @@ describe("the voice-agent interview", () => {
     expect(revisit).toBeTruthy();
     expect(resumed).not.toBe(revisit);
     expect(turns.find((t) => t.content === "Part two.")?.attempt_id).toBe(resumed);
-    expect(turns.findIndex((t) => t.attempt_id === revisit)).toBeGreaterThan(turns.findIndex((t) => t.content === "Part two."));
+    expect(turns.findIndex((t) => t.attempt_id === revisit)).toBeGreaterThan(
+      turns.findIndex((t) => t.content === "Part two."),
+    );
     // A reload reads each revisit with nothing said as keeping the answer
     // before it: question 1's, and question 3's resumed one with its late words.
-    expect(answersFromTurns(turns, CALL_QUESTIONS)).toEqual({ q1: "Answer one.", q2: "Answer two.", q5: "Part one. Part two." });
+    expect(answersFromTurns(turns, CALL_QUESTIONS)).toEqual({
+      q1: "Answer one.",
+      q2: "Answer two.",
+      q5: "Part one. Part two.",
+    });
   });
 
   it("after a reload of an answer saved with no marker followed by a blank row, the answer stands and End scores it", async () => {
@@ -553,7 +578,9 @@ describe("the voice-agent interview", () => {
     const { voice } = await connected();
     await userEvent.click(within(rail()).getAllByRole("button")[2]);
     expect(voice.session.interrupt).toHaveBeenCalled();
-    expect(lastSaid(voice)).toContain(`picked question 3 of 3 on screen. Read it now, as written: «${CALL_QUESTIONS[2].prompt}»`);
+    expect(lastSaid(voice)).toContain(
+      `picked question 3 of 3 on screen. Read it now, as written: «${CALL_QUESTIONS[2].prompt}»`,
+    );
     expect(progress()).toHaveTextContent("Question 3 of 3");
   });
 
@@ -791,7 +818,14 @@ describe("the voice-agent interview", () => {
     const ui = (mode: "visible" | "hidden") => (
       <ToastProvider>
         <Activity mode={mode}>
-          <InterviewCall sessionId="s1" voice="cedar" api={api} speaker={fakeSpeaker()} recognition={null} voiceSession={voice.factory} />
+          <InterviewCall
+            sessionId="s1"
+            voice="cedar"
+            api={api}
+            speaker={fakeSpeaker()}
+            recognition={null}
+            voiceSession={voice.factory}
+          />
         </Activity>
       </ToastProvider>
     );
@@ -870,7 +904,9 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
   });
 
   const savedCandidate = (api: ReturnType<typeof fakeInterviewApi>, content: string) =>
-    vi.mocked(api.saveTurns).mock.calls.findIndex(([, turns]) => turns.some((t) => t.speaker === "candidate" && t.content === content));
+    vi
+      .mocked(api.saveTurns)
+      .mock.calls.findIndex(([, turns]) => turns.some((t) => t.speaker === "candidate" && t.content === content));
 
   it("End keeps the line open until the candidate's last words are transcribed, and saves them before scoring", async () => {
     const { api, voice } = await connected();
@@ -893,7 +929,9 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     expect(voice.session.close).toHaveBeenCalled();
     const saved = savedCandidate(api, "My only answer.");
     expect(saved).toBeGreaterThanOrEqual(0);
-    expect(vi.mocked(api.saveTurns).mock.invocationCallOrder[saved]).toBeLessThan(vi.mocked(api.complete).mock.invocationCallOrder[0]);
+    expect(vi.mocked(api.saveTurns).mock.invocationCallOrder[saved]).toBeLessThan(
+      vi.mocked(api.complete).mock.invocationCallOrder[0],
+    );
   });
 
   it("End keeps listening for speech whose start the server hasn't reported yet, and saves it before scoring", async () => {
@@ -950,7 +988,13 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     const { voice } = await connected({ api });
     act(() => voice.candidateSays("My last words."));
     await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
-    await waitFor(() => expect(api.saveTurns).toHaveBeenCalledWith("s1", expect.arrayContaining([expect.objectContaining({ content: "My last words." })]), expect.objectContaining({ signal: expect.any(AbortSignal), batchId: expect.any(String) })));
+    await waitFor(() =>
+      expect(api.saveTurns).toHaveBeenCalledWith(
+        "s1",
+        expect.arrayContaining([expect.objectContaining({ content: "My last words." })]),
+        expect.objectContaining({ signal: expect.any(AbortSignal), batchId: expect.any(String) }),
+      ),
+    );
     expect(voice.session.mute).toHaveBeenLastCalledWith(true);
     expect(voice.session.close).not.toHaveBeenCalled(); // the save is still in flight
     expect(api.complete).not.toHaveBeenCalled();
@@ -1146,7 +1190,11 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     const edited = turns.find((t) => t.content === "Edited answer.")!;
     expect(edited.attempt_id).toEqual(expect.any(String));
     expect(edited.attempt_id).not.toBe(spoken.attempt_id); // a new attempt: it replaces the spoken one
-    expect(turns[turns.indexOf(edited) - 1]).toMatchObject({ speaker: "interviewer", question_id: "q1", attempt_id: edited.attempt_id });
+    expect(turns[turns.indexOf(edited) - 1]).toMatchObject({
+      speaker: "interviewer",
+      question_id: "q1",
+      attempt_id: edited.attempt_id,
+    });
     expect(answersFromTurns(turns, CALL_QUESTIONS)).toEqual({ q1: "Edited answer." });
   });
 
@@ -2185,7 +2233,9 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     await act(async () => {
       result = await voice.handlers.nextQuestion("answered", { responseId: "resp_old" });
     });
-    expect(result).toMatch(/^Ignored: the candidate has since used the on-screen controls \(now on question 3 of 3\)\./);
+    expect(result).toMatch(
+      /^Ignored: the candidate has since used the on-screen controls \(now on question 3 of 3\)\./,
+    );
     expect(progress()).toHaveTextContent("Question 3 of 3");
     await act(async () => {
       result = await voice.handlers.endInterview({ responseId: "resp_old" });
@@ -2229,9 +2279,7 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
       result = await voice.handlers.nextQuestion("answered", { responseId: "resp_two" });
     });
     expect(progress()).toHaveTextContent("Question 3 of 3");
-    await waitFor(async () =>
-      expect((await api.turns("s1")).map((t) => t.content)).toContain("Why three point five?"),
-    );
+    await waitFor(async () => expect((await api.turns("s1")).map((t) => t.content)).toContain("Why three point five?"));
     const followUp = (await api.turns("s1")).find((t) => t.content === "Why three point five?");
     expect(followUp?.question_id).toBe(CALL_QUESTIONS[0].id);
   });
@@ -2395,7 +2443,9 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
       await waitFor(() => expect(api.complete).toHaveBeenCalled());
       const saved = (await api.turns("s1")).filter((t) => t.speaker === "candidate").map((t) => t.content);
       expect(saved).toEqual(["First part.", "Second part.", "Third part."]);
-      expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "First part. Second part. Third part." });
+      expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({
+        q1: "First part. Second part. Third part.",
+      });
     } finally {
       vi.useRealTimers();
     }
@@ -2678,7 +2728,9 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
       // …but it answered the speech on question 2: its follow-up is saved there.
       await userEvent.click(within(rail()).getAllByRole("button")[2]); // leaving question 2 saves it
       await waitFor(async () =>
-        expect((await api.turns("s1")).find((t) => t.content === "Why does symmetry apply here?")?.question_id).toBe("q2"),
+        expect((await api.turns("s1")).find((t) => t.content === "Why does symmetry apply here?")?.question_id).toBe(
+          "q2",
+        ),
       );
     } finally {
       clock.restore();
@@ -2780,7 +2832,9 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
       await userEvent.click(within(placeChooser()).getByRole("button", { name: "Question 1" })); // the earlier visit
       expect(progress()).toHaveTextContent("Question 2 of 3"); // the refused tool moved nothing
       await waitFor(async () =>
-        expect((await api.turns("s1")).find((t) => t.content === "Why does symmetry apply here?")?.question_id).toBe("q1"),
+        expect((await api.turns("s1")).find((t) => t.content === "Why does symmetry apply here?")?.question_id).toBe(
+          "q1",
+        ),
       );
       await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
       await waitFor(() => expect(api.complete).toHaveBeenCalled());
@@ -2821,7 +2875,9 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
           await screen.findByText(/Switched to read-aloud mode/);
         }
         await waitFor(async () =>
-          expect((await api.turns("s1")).find((t) => t.content === "Could you say that again?")?.question_id).toBe("q2"),
+          expect((await api.turns("s1")).find((t) => t.content === "Could you say that again?")?.question_id).toBe(
+            "q2",
+          ),
         );
       } finally {
         clock.restore();
@@ -3165,7 +3221,9 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
       await userEvent.click(await screen.findByRole("button", { name: "Question 3 (visit 1)" }));
       await waitFor(() => expect(api.complete).toHaveBeenCalledWith("s1"));
       const turns = await api.turns("s1");
-      const [, resumed, revisit] = turns.filter((t) => t.content === askedText(CALL_QUESTIONS[2])).map((t) => t.attempt_id);
+      const [, resumed, revisit] = turns
+        .filter((t) => t.content === askedText(CALL_QUESTIONS[2]))
+        .map((t) => t.attempt_id);
       expect(resumed).toBeTruthy();
       expect(revisit).toBeTruthy();
       expect(turns.find((t) => t.content === "Part two.")?.attempt_id).toBe(resumed);
@@ -3249,33 +3307,36 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
   it.each([
     ["echoed at once", false],
     ["echoed after the move's save", true],
-  ])("a typed answer %s, left before its ordering hold ends, is saved when the hold ends, with no other event", async (_, late) => {
-    const clock = stubClock(850);
-    try {
-      const voice = new FakeVoice();
-      voice.answerAt = 870;
-      voice.holdTyped = late;
-      const { api } = await connected({ voice });
-      clock.at(3000);
-      await userEvent.click(screen.getByRole("button", { name: /Type instead/ }));
-      await userEvent.type(screen.getByRole("textbox", { name: "Type your answer" }), "My typed answer.");
-      clock.at(5000);
-      await userEvent.click(screen.getByRole("button", { name: /Send answer/ })); // sent at 5000
-      clock.at(5050);
-      await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2: question 1 is saved
-      await new Promise((r) => setTimeout(r, 20));
-      const saved = () => vi.mocked(api.saveTurns).mock.calls.flatMap(([, turns]) => turns.map((t) => t.content));
-      expect(saved()).not.toContain("My typed answer."); // not echoed yet, or held for order
-      if (late) {
-        clock.at(5100);
-        act(() => voice.releaseTyped()); // the echo, inside the ordering hold
+  ])(
+    "a typed answer %s, left before its ordering hold ends, is saved when the hold ends, with no other event",
+    async (_, late) => {
+      const clock = stubClock(850);
+      try {
+        const voice = new FakeVoice();
+        voice.answerAt = 870;
+        voice.holdTyped = late;
+        const { api } = await connected({ voice });
+        clock.at(3000);
+        await userEvent.click(screen.getByRole("button", { name: /Type instead/ }));
+        await userEvent.type(screen.getByRole("textbox", { name: "Type your answer" }), "My typed answer.");
+        clock.at(5000);
+        await userEvent.click(screen.getByRole("button", { name: /Send answer/ })); // sent at 5000
+        clock.at(5050);
+        await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2: question 1 is saved
+        await new Promise((r) => setTimeout(r, 20));
+        const saved = () => vi.mocked(api.saveTurns).mock.calls.flatMap(([, turns]) => turns.map((t) => t.content));
+        expect(saved()).not.toContain("My typed answer."); // not echoed yet, or held for order
+        if (late) {
+          clock.at(5100);
+          act(() => voice.releaseTyped()); // the echo, inside the ordering hold
+        }
+        await waitFor(() => expect(saved()).toContain("My typed answer."), { timeout: 3000 });
+        expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS).q1).toBe("My typed answer.");
+      } finally {
+        clock.restore();
       }
-      await waitFor(() => expect(saved()).toContain("My typed answer."), { timeout: 3000 });
-      expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS).q1).toBe("My typed answer.");
-    } finally {
-      clock.restore();
-    }
-  });
+    },
+  );
 
   it("speech begun once the move is on screen is filed under the new question", async () => {
     const clock = stubClock(850);
@@ -3357,7 +3418,12 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
       });
       act(() => voice.transcribed(late, "First thoughts."));
       const choices = within(placeChooser()).getAllByRole("button");
-      expect(choices.map((b) => b.textContent)).toEqual(["Question 1 (visit 1)", "Question 2", "Question 1 (visit 2)", "Leave it out"]);
+      expect(choices.map((b) => b.textContent)).toEqual([
+        "Question 1 (visit 1)",
+        "Question 2",
+        "Question 1 (visit 2)",
+        "Leave it out",
+      ]);
       await userEvent.click(choices[0]);
       expect(screen.getByLabelText("Your answer so far")).toHaveTextContent("Second try.");
       expect(screen.getByLabelText("Your answer so far")).not.toHaveTextContent("First thoughts.");
@@ -3416,7 +3482,9 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
       });
       act(() => voice.transcribed(id, "Mumbled aside."));
       await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
-      expect(await screen.findByText("Choose a question for the answer above, or leave it out, to finish.")).toBeInTheDocument();
+      expect(
+        await screen.findByText("Choose a question for the answer above, or leave it out, to finish."),
+      ).toBeInTheDocument();
       await new Promise((r) => setTimeout(r, 20));
       expect(api.complete).not.toHaveBeenCalled();
       await userEvent.click(within(placeChooser()).getByRole("button", { name: "Leave it out" }));
@@ -3487,9 +3555,12 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
       expect(progress()).toHaveTextContent("Question 2 of 3");
       expect(screen.getByRole("textbox", { name: "Your answer" })).toHaveValue("");
       await new Promise((r) => setTimeout(r, 20));
-      expect(vi.mocked(api.saveTurns).mock.calls.flatMap(([, turns]) => turns).map((t) => t.content)).not.toContain(
-        "Mumbled aside.",
-      );
+      expect(
+        vi
+          .mocked(api.saveTurns)
+          .mock.calls.flatMap(([, turns]) => turns)
+          .map((t) => t.content),
+      ).not.toContain("Mumbled aside.");
     } finally {
       clock.restore();
     }

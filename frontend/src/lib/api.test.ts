@@ -5,9 +5,7 @@ import { ApiError, apiFetch, apiUrl } from "./api";
 describe("apiUrl", () => {
   it("joins the base URL and path without doubling slashes", () => {
     expect(apiUrl("/health", "http://localhost:8000/")).toBe("http://localhost:8000/health");
-    expect(apiUrl("api/v1/tracks", "http://localhost:8000")).toBe(
-      "http://localhost:8000/api/v1/tracks",
-    );
+    expect(apiUrl("api/v1/tracks", "http://localhost:8000")).toBe("http://localhost:8000/api/v1/tracks");
   });
 
   it("throws when no base URL is configured", () => {

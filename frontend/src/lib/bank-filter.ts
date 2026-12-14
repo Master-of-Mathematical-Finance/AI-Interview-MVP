@@ -93,8 +93,8 @@ export function countBy(
 
 /** Firms in the bank, A to Z (case-insensitive). */
 export function firmsOf(questions: readonly BankQuestion[]): string[] {
-  return [...new Set(questions.map((q) => q.firm).filter((f): f is string => Boolean(f)))].sort(
-    (a, b) => a.localeCompare(b, "en", { sensitivity: "base" }),
+  return [...new Set(questions.map((q) => q.firm).filter((f): f is string => Boolean(f)))].sort((a, b) =>
+    a.localeCompare(b, "en", { sensitivity: "base" }),
   );
 }
 
@@ -105,9 +105,7 @@ export function activeChips(filters: BankFilters): Chip[] {
   return [
     ...[...filters.topics].map((t) => ({ key: `topic:${t}`, label: topicName(t) })),
     ...[...filters.firms].map((f) => ({ key: `firm:${f}`, label: f })),
-    ...(filters.status !== "all"
-      ? [{ key: `status:${filters.status}`, label: STATUS_LABEL[filters.status] }]
-      : []),
+    ...(filters.status !== "all" ? [{ key: `status:${filters.status}`, label: STATUS_LABEL[filters.status] }] : []),
     ...(filters.query.trim() ? [{ key: "q:", label: `“${filters.query.trim()}”` }] : []),
   ];
 }

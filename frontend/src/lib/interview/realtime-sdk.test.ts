@@ -54,7 +54,11 @@ async function connectedSession() {
         },
       }),
   );
-  voice = factory(VOICE_SETUP, { nextQuestion: vi.fn(async () => "next"), endInterview: vi.fn(async () => "ended") }, {});
+  voice = factory(
+    VOICE_SETUP,
+    { nextQuestion: vi.fn(async () => "next"), endInterview: vi.fn(async () => "ended") },
+    {},
+  );
   await voice.connect();
   await vi.waitFor(() => expect(sockets[0]?.sent.some((e) => e.type === "session.update")).toBe(true));
   return sockets[0];
@@ -68,38 +72,38 @@ function expectedSession() {
   const server = VOICE_SETUP.session;
   const pcm = { type: "audio/pcm", rate: 24000 };
   return {
-      ...server,
-      audio: {
-        input: { ...server.audio?.input, format: pcm },
-        output: { ...server.audio?.output, format: pcm, speed: 1 },
+    ...server,
+    audio: {
+      input: { ...server.audio?.input, format: pcm },
+      output: { ...server.audio?.output, format: pcm, speed: 1 },
+    },
+    tools: [
+      {
+        type: "function",
+        name: NEXT_QUESTION_TOOL.name,
+        description: NEXT_QUESTION_TOOL.description,
+        parameters: {
+          $schema: "http://json-schema.org/draft-07/schema#",
+          type: "object",
+          properties: { reason: { type: "string", enum: ["answered", "skipped"] } },
+          required: ["reason"],
+          additionalProperties: false,
+        },
       },
-      tools: [
-        {
-          type: "function",
-          name: NEXT_QUESTION_TOOL.name,
-          description: NEXT_QUESTION_TOOL.description,
-          parameters: {
-            $schema: "http://json-schema.org/draft-07/schema#",
-            type: "object",
-            properties: { reason: { type: "string", enum: ["answered", "skipped"] } },
-            required: ["reason"],
-            additionalProperties: false,
-          },
+      {
+        type: "function",
+        name: END_INTERVIEW_TOOL.name,
+        description: END_INTERVIEW_TOOL.description,
+        parameters: {
+          $schema: "http://json-schema.org/draft-07/schema#",
+          type: "object",
+          properties: {},
+          required: [],
+          additionalProperties: false,
         },
-        {
-          type: "function",
-          name: END_INTERVIEW_TOOL.name,
-          description: END_INTERVIEW_TOOL.description,
-          parameters: {
-            $schema: "http://json-schema.org/draft-07/schema#",
-            type: "object",
-            properties: {},
-            required: [],
-            additionalProperties: false,
-          },
-        },
-      ],
-    };
+      },
+    ],
+  };
 }
 
 describe("the session the SDK opens", () => {
@@ -140,8 +144,18 @@ describe("the session the SDK opens", () => {
       arguments: '{"reason":"answered"}',
       status: "completed",
     };
-    fromServer({ type: "response.output_item.done", event_id: "e1", response_id: "r1", output_index: 0, item: toolCall });
-    fromServer({ type: "response.done", event_id: "e2", response: { id: "r1", status: "completed", output: [toolCall] } });
+    fromServer({
+      type: "response.output_item.done",
+      event_id: "e1",
+      response_id: "r1",
+      output_index: 0,
+      item: toolCall,
+    });
+    fromServer({
+      type: "response.done",
+      event_id: "e2",
+      response: { id: "r1", status: "completed", output: [toolCall] },
+    });
     // The tool ran and its output went back: the whole path a call takes was exercised.
     await vi.waitFor(() =>
       expect(socket.sent).toContainEqual(
@@ -228,11 +242,12 @@ describe("the WebRTC call the browser opens", () => {
 
   it("posts the offer to our API's call URL with the student's token, never to OpenAI, and applies our answer", async () => {
     const track = { kind: "audio", enabled: true, stop: vi.fn() };
-    const fetch = vi.fn<typeof globalThis.fetch>(async () =>
-      new Response("v=0\r\n(the answer)", {
-        status: 201,
-        headers: { "Content-Type": "application/sdp", Location: "/v1/realtime/calls/rtc_1" },
-      }),
+    const fetch = vi.fn<typeof globalThis.fetch>(
+      async () =>
+        new Response("v=0\r\n(the answer)", {
+          status: 201,
+          headers: { "Content-Type": "application/sdp", Location: "/v1/realtime/calls/rtc_1" },
+        }),
     );
     vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
     vi.stubGlobal("fetch", fetch);
@@ -274,8 +289,18 @@ describe("the WebRTC call the browser opens", () => {
       arguments: '{"reason":"answered"}',
       status: "completed",
     };
-    peer.channel.receive({ type: "response.output_item.done", event_id: "e2", response_id: "r1", output_index: 0, item: toolCall });
-    peer.channel.receive({ type: "response.done", event_id: "e3", response: { id: "r1", status: "completed", output: [toolCall] } });
+    peer.channel.receive({
+      type: "response.output_item.done",
+      event_id: "e2",
+      response_id: "r1",
+      output_index: 0,
+      item: toolCall,
+    });
+    peer.channel.receive({
+      type: "response.done",
+      event_id: "e3",
+      response: { id: "r1", status: "completed", output: [toolCall] },
+    });
     await vi.waitFor(() =>
       expect(peer.channel.sent).toContainEqual(
         expect.objectContaining({
@@ -330,7 +355,8 @@ describe("the WebRTC call the browser opens", () => {
       await new Promise((r) => setTimeout(r, 20));
       expect(createOffer).not.toHaveBeenCalled();
       expect(fetch).not.toHaveBeenCalled(); // no call is opened on our server
-      if (when === "during the microphone prompt") expect(track.stop).toHaveBeenCalled(); // the mic light goes off
+      if (when === "during the microphone prompt")
+        expect(track.stop).toHaveBeenCalled(); // the mic light goes off
       else expect(getUserMedia).not.toHaveBeenCalled();
       createOffer.mockRestore();
     },

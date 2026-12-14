@@ -22,8 +22,22 @@ export function question(overrides: Partial<BankQuestion> & { id: string }): Ban
 }
 
 export const INTERVIEW: BankQuestion[] = [
-  question({ id: "q1", topic: "behavioral", firm: "AON", role: "Intern", round: "Round 1", prompt: "Tell me about yourself." }),
-  question({ id: "q2", topic: "quant", firm: "RBC", role: "Quant Analyst", round: "Superday", prompt: "Price a call option." }),
+  question({
+    id: "q1",
+    topic: "behavioral",
+    firm: "AON",
+    role: "Intern",
+    round: "Round 1",
+    prompt: "Tell me about yourself.",
+  }),
+  question({
+    id: "q2",
+    topic: "quant",
+    firm: "RBC",
+    role: "Quant Analyst",
+    round: "Superday",
+    prompt: "Price a call option.",
+  }),
   question({ id: "q3", topic: "markets", firm: "RBC", prompt: "Where are rates going?" }),
   question({ id: "q4", topic: "quant", firm: "TD", prompt: "Expected flips until two heads?" }),
 ];
@@ -64,9 +78,7 @@ export function fakeBankApi({
   marks = [mark("q2", true, false), mark("q3", false, true)],
 }: { marks?: QuestionMark[] } = {}) {
   return {
-    questions: vi.fn(async (source: QuestionSource) =>
-      source === "brainteaser" ? TEASERS : INTERVIEW,
-    ),
+    questions: vi.fn(async (source: QuestionSource) => (source === "brainteaser" ? TEASERS : INTERVIEW)),
     marks: vi.fn(async () => marks),
     setMark: vi.fn(async (id: string, update: { solved?: boolean; saved?: boolean }) =>
       mark(id, Boolean(update.solved), Boolean(update.saved)),

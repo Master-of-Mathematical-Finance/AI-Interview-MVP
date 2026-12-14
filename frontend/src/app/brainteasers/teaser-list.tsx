@@ -12,18 +12,14 @@ import { Icon } from "@/components/ui/icons";
 import { originOf, useMarkAction } from "@/components/use-mark-action";
 import { type BankApi, bankApi, useBank } from "@/lib/use-bank";
 
-const PHOTO =
-  "https://images.unsplash.com/photo-1586165368502-1bad197a6461?auto=format&fit=crop&q=80&w=900";
+const PHOTO = "https://images.unsplash.com/photo-1586165368502-1bad197a6461?auto=format&fit=crop&q=80&w=900";
 
 export function TeaserList({ api = bankApi }: { api?: BankApi }) {
   const router = useRouter();
   const params = useParams<{ id?: string }>();
   const bank = useBank("brainteaser", api);
   const mark = useMarkAction(bank);
-  const teasers = useMemo(
-    () => (bank.load.state === "ready" ? bank.load.questions : []),
-    [bank.load],
-  );
+  const teasers = useMemo(() => (bank.load.state === "ready" ? bank.load.questions : []), [bank.load]);
   const solved = teasers.filter((q) => bank.marks.solved.has(q.id)).length;
   const open = params?.id ? teasers.find((q) => q.id === params.id) : undefined;
 
@@ -42,12 +38,9 @@ export function TeaserList({ api = bankApi }: { api?: BankApi }) {
           <div>
             <DisplayTitle>Brain teasers.</DisplayTitle>
             <p className="lede">
-              The classics trading and research desks still ask. Try each one before you open the
-              solution.
+              The classics trading and research desks still ask. Try each one before you open the solution.
             </p>
-            <p className="bt-count">
-              {bank.load.state === "ready" ? `${solved} of ${teasers.length} solved` : ""}
-            </p>
+            <p className="bt-count">{bank.load.state === "ready" ? `${solved} of ${teasers.length} solved` : ""}</p>
           </div>
           <img className="page-head__img" src={PHOTO} alt="" />
         </header>

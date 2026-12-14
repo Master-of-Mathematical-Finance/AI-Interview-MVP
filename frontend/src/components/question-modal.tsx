@@ -12,29 +12,14 @@ import type { MarkSets } from "@/lib/bank-filter";
 import type { MarkKind } from "@/lib/use-bank";
 
 /** A hint or solution: blurred and hidden from assistive tech until the student opens it. */
-function Reveal({
-  kind,
-  html,
-}: {
-  kind: "hint" | "solution";
-  html: string;
-}) {
+function Reveal({ kind, html }: { kind: "hint" | "solution"; html: string }) {
   const [open, setOpen] = useState(false);
   return (
     <div className={`reveal reveal--${kind}${open ? "" : " is-locked"}`}>
-      <button
-        className="reveal__head"
-        type="button"
-        aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
-      >
+      <button className="reveal__head" type="button" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
         <Icon name={kind === "hint" ? "bulb" : "check"} /> {kind === "hint" ? "Hint" : "Solution"}
         <span className="reveal__hint">
-          {open
-            ? "Click to hide"
-            : kind === "hint"
-              ? "Click to reveal"
-              : "Try it first, then click to reveal"}
+          {open ? "Click to hide" : kind === "hint" ? "Click to reveal" : "Try it first, then click to reveal"}
         </span>
       </button>
       <div className="reveal__body" aria-hidden={!open} inert={!open}>
@@ -96,15 +81,7 @@ export function FollowUps({ items }: { items: string[] }) {
   );
 }
 
-export function QuestionModal({
-  question: q,
-  pool,
-  marks,
-  onToggle,
-  onGo,
-  onPractise,
-  onClose,
-}: QuestionModalProps) {
+export function QuestionModal({ question: q, pool, marks, onToggle, onGo, onPractise, onClose }: QuestionModalProps) {
   const index = pool.findIndex((o) => o.id === q.id);
   const prev = index > 0 ? pool[index - 1] : undefined;
   const next = index >= 0 ? pool[index + 1] : undefined;

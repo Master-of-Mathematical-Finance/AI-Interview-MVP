@@ -86,7 +86,8 @@ export type MoveReason = "answered" | "skipped";
  * solutions are HTML), so `<` and `>` are maths and stay as written.
  */
 export function spokenQuestion(question: BankQuestion): string {
-  const raw = question.title && question.source === "brainteaser" ? `${question.title}. ${question.prompt}` : question.prompt;
+  const raw =
+    question.title && question.source === "brainteaser" ? `${question.title}. ${question.prompt}` : question.prompt;
   const text = raw.replace(/«/g, '"').replace(/»/g, '"').replace(/\s+/g, " ").trim();
   return `«${text}»`;
 }
@@ -197,7 +198,9 @@ function readItem(item: HistoryItem): { speaker: Line["speaker"]; text: string; 
     .trim();
   if (item.role === "user") {
     // A spoken turn is pending until its (asynchronous) transcript arrives.
-    const waiting = parts.some((c) => c.type === "input_audio" && (c.transcript === null || c.transcript === undefined));
+    const waiting = parts.some(
+      (c) => c.type === "input_audio" && (c.transcript === null || c.transcript === undefined),
+    );
     return { speaker: "candidate", text, pending: waiting };
   }
   return { speaker: "interviewer", text, pending: item.status === "in_progress" };
@@ -287,7 +290,17 @@ export class TranscriptLog {
     if (provisional) this.provisional.add(attempt);
     const key = `asked:${index}:${this.seq}`;
     const text = askedText(question);
-    this.lines.set(key, { key, seq: this.seq++, question: index, attempt, speaker: "interviewer", text, pending: false, interim: "", marker: true });
+    this.lines.set(key, {
+      key,
+      seq: this.seq++,
+      question: index,
+      attempt,
+      speaker: "interviewer",
+      text,
+      pending: false,
+      interim: "",
+      marker: true,
+    });
     this.notify();
     return attempt;
   }
@@ -326,7 +339,17 @@ export class TranscriptLog {
         }
       }
       const key = `restored:${this.seq}`;
-      this.lines.set(key, { key, seq: this.seq++, question, attempt, speaker: t.speaker, text: t.content, pending: false, interim: "", ...(marker ? { marker } : {}) });
+      this.lines.set(key, {
+        key,
+        seq: this.seq++,
+        question,
+        attempt,
+        speaker: t.speaker,
+        text: t.content,
+        pending: false,
+        interim: "",
+        ...(marker ? { marker } : {}),
+      });
       this.saved.add(key);
     }
     for (const [question, attempt] of new Map([...answered, ...opened])) this.attempts.set(question, attempt); // a marker wins
@@ -440,13 +463,7 @@ export class TranscriptLog {
    * to an earlier attempt: it keeps that attempt (saved with it, it reads back
    * with it) and is shown just before the line at `before` (the next attempt's marker).
    */
-  reserve(
-    itemId: string,
-    current: number,
-    before?: number,
-    attempt?: string,
-    speaker: Line["speaker"] = "candidate",
-  ) {
+  reserve(itemId: string, current: number, before?: number, attempt?: string, speaker: Line["speaker"] = "candidate") {
     if (this.lines.has(itemId)) return;
     this.lines.set(itemId, {
       key: itemId,
@@ -677,7 +694,8 @@ export class TranscriptLog {
       const read = readItem(item);
       if (!read) continue;
       const known = this.lines.get(item.itemId);
-      if (this.unechoed.delete(item.itemId) && known?.sentAt !== undefined) this.holdForOrder(item.itemId, known.sentAt);
+      if (this.unechoed.delete(item.itemId) && known?.sentAt !== undefined)
+        this.holdForOrder(item.itemId, known.sentAt);
       const failed = this.failed.has(item.itemId);
       const pending = read.pending && !failed;
       this.lines.set(item.itemId, {
@@ -690,7 +708,11 @@ export class TranscriptLog {
         // one for the candidate: the words shown as they were heard stand.
         text:
           read.text ||
-          (failed ? (known?.text ?? "") : read.speaker === "candidate" && !pending ? known?.interim || known?.text || "" : ""),
+          (failed
+            ? (known?.text ?? "")
+            : read.speaker === "candidate" && !pending
+              ? known?.interim || known?.text || ""
+              : ""),
         pending,
         interim: pending ? (known?.interim ?? "") : "",
         choices: known?.choices,
@@ -742,7 +764,11 @@ export class TranscriptLog {
     const attempt = this.attempts.get(index);
     return this.ordered().some(
       (line) =>
-        line.question === index && line.attempt !== attempt && !line.choices && line.speaker === "candidate" && !!line.text.trim(),
+        line.question === index &&
+        line.attempt !== attempt &&
+        !line.choices &&
+        line.speaker === "candidate" &&
+        !!line.text.trim(),
     );
   }
 
@@ -895,7 +921,13 @@ export class TranscriptLog {
         // A turn of it still being transcribed may join it: the question's
         // later lines (a revisit's marker) wait, as behind any pending line.
         if (!force && line.speaker === "candidate" && line.pending && !line.choices) blocked.add(line.question);
-        if (!force || line.speaker !== "interviewer" || line.key.startsWith("carried:") || line.key.startsWith("asked:")) continue;
+        if (
+          !force ||
+          line.speaker !== "interviewer" ||
+          line.key.startsWith("carried:") ||
+          line.key.startsWith("asked:")
+        )
+          continue;
       }
       // An unplaced turn waits for the candidate. Until it is placed (or left
       // out), later lines of every question it could belong to wait too: saved
@@ -938,7 +970,10 @@ export class TranscriptLog {
   private isVerbatimReading(line: Line, questions: BankQuestion[]): boolean {
     const question = questions[line.question];
     return (
-      line.speaker === "interviewer" && !line.key.startsWith("asked:") && !!question && markerTexts(question).has(line.text)
+      line.speaker === "interviewer" &&
+      !line.key.startsWith("asked:") &&
+      !!question &&
+      markerTexts(question).has(line.text)
     );
   }
 
@@ -999,7 +1034,8 @@ export function answersFromTurns(turns: TurnIn[], questions: BankQuestion[]): Re
   // Each question's answer is its latest attempt with words: a visit with
   // nothing said keeps the answer before it.
   const byQuestion = new Map<string, string[]>();
-  for (const [attempt, question] of questionOf) byQuestion.set(question, [...(byQuestion.get(question) ?? []), attempt]);
+  for (const [attempt, question] of questionOf)
+    byQuestion.set(question, [...(byQuestion.get(question) ?? []), attempt]);
   const answers: Record<string, string> = {};
   for (const [question, attempts] of byQuestion) {
     answers[question] = parts.get(currentAttempt(attempts, markedAt, answeredAt)!)!.join(" ");
@@ -1018,7 +1054,10 @@ function currentAttempt(
   answeredAt: Map<string, number>,
 ): string | undefined {
   const latest = (among: string[], at: Map<string, number>) =>
-    among.reduce<string | undefined>((best, a) => (best === undefined || at.get(a)! > at.get(best)! ? a : best), undefined);
+    among.reduce<string | undefined>(
+      (best, a) => (best === undefined || at.get(a)! > at.get(best)! ? a : best),
+      undefined,
+    );
   const marked = attempts.filter((a) => markedAt.has(a));
   return marked.length ? latest(marked, markedAt) : latest(attempts, answeredAt);
 }

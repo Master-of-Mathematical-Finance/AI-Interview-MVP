@@ -105,7 +105,7 @@ Full lists with defaults: `backend/.env.example` and `frontend/.env.example`.
 ## Tests
 
 ```bash
-cd frontend && npm run lint && npm run typecheck && npm run test
+cd frontend && npm run format:check && npm run lint && npm run typecheck && npm run test   # `npm run format` formats
 cd backend && uv run ruff check . && uv run ruff format --check . && uv run pytest
 npx supabase@3.6.0 test db       # pgTAP: schema, row-level security, sign-up hook
 ```

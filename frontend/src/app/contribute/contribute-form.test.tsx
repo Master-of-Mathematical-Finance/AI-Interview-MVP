@@ -143,7 +143,19 @@ describe("ContributeForm", () => {
     });
     expect(cohortsFor(2026)).toEqual(["MMF ’27", "MMF ’26", "MMF ’25", "MMF ’24"]);
     // An untouched year is this year; a cleared one is left out.
-    const base = { title: "T", prompt: "P", topic: "quant", firm: "F", role: "", round: "", difficulty: "", solution: "", followUps: "", cohort: "", anonymous: true };
+    const base = {
+      title: "T",
+      prompt: "P",
+      topic: "quant",
+      firm: "F",
+      role: "",
+      round: "",
+      difficulty: "",
+      solution: "",
+      followUps: "",
+      cohort: "",
+      anonymous: true,
+    };
     expect(toSubmission({ ...base, year: null }, 2026).year_asked).toBe(2026);
     expect(toSubmission({ ...base, year: "" }, 2026).year_asked).toBeNull();
   });

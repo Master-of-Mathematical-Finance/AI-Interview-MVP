@@ -45,13 +45,7 @@ export function SiteNav({ account }: { account: Account | null }) {
  * The nav itself. `pathname` is null in the prerendered shell (before the URL is
  * known), which just means no link is marked as current yet.
  */
-export function SiteNavView({
-  account,
-  pathname,
-}: {
-  account: Account | null;
-  pathname: string | null;
-}) {
+export function SiteNavView({ account, pathname }: { account: Account | null; pathname: string | null }) {
   // The menu belongs to the page it was opened on, so it closes when the page changes.
   const [menuOpenOn, setMenuOpenOn] = useState<string | null>(null);
   const here = pathname ?? "";

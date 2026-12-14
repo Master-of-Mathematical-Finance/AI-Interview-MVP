@@ -11,8 +11,8 @@ export async function SiteFooter() {
       <div className="container footer__simple">
         <div className="footer__bottom">
           <p className="footer__note">
-            © {new Date().getFullYear()} Superday. Run by UofT students. Not affiliated with the
-            University of Toronto or any employer.
+            © {new Date().getFullYear()} Superday. Run by UofT students. Not affiliated with the University of Toronto
+            or any employer.
           </p>
           <a
             className="mmf-logo mmf-logo--footer"

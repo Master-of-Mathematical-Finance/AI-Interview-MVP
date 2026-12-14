@@ -456,7 +456,13 @@ export function CallScreen({
 
   // Saving an answer, or ending: the controls that change the answers wait.
   const busy = saving || ending || movingOn;
-  const orbMode: OrbMode = saving ? "thinking" : mode === "asking" ? "speaking" : mode === "listening" ? "listening" : "idle";
+  const orbMode: OrbMode = saving
+    ? "thinking"
+    : mode === "asking"
+      ? "speaking"
+      : mode === "listening"
+        ? "listening"
+        : "idle";
   const canSubmit = mode !== "asking" && !busy && answerText.length > 0;
   const answered = Boolean(call.answers[call.current]);
   const meta = [topicName(question.topic), question.firm, question.round].filter(Boolean);
@@ -482,10 +488,7 @@ export function CallScreen({
             <span>{meta.map((m) => ` · ${m}`).join("")}</span>
           </p>
           <div className="call__ai">
-            <Orb
-              mode={orbMode}
-              onLevel={(level) => callRef.current?.style.setProperty("--you", level.toFixed(3))}
-            />
+            <Orb mode={orbMode} onLevel={(level) => callRef.current?.style.setProperty("--you", level.toFixed(3))} />
             <span className="call__ainame">AI interviewer</span>
           </div>
         </div>

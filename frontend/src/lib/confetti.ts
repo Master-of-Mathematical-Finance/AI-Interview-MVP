@@ -3,7 +3,12 @@
 const COLORS = ["#2B54E0", "#F2B544", "#0E9C8A", "#8B5CF6", "#FF7A72"];
 const rand = (a: number, b: number) => a + Math.random() * (b - a);
 
-export function confetti({ x, y, count = 90, spread = 70 }: { x?: number; y?: number; count?: number; spread?: number } = {}) {
+export function confetti({
+  x,
+  y,
+  count = 90,
+  spread = 70,
+}: { x?: number; y?: number; count?: number; spread?: number } = {}) {
   if (typeof window === "undefined") return;
   if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
   const canvas = document.createElement("canvas");

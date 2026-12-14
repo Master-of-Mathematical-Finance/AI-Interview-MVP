@@ -11,7 +11,16 @@ const sdk = vi.hoisted(() => ({
     useInsecureApiKey: boolean;
     changePeerConnection: (pc: unknown) => unknown;
   }[],
-  agents: [] as { name: string; instructions: string; voice: string; tools: { name: string; parameters: unknown; execute: (a: unknown, context?: unknown, details?: unknown) => Promise<string> }[] }[],
+  agents: [] as {
+    name: string;
+    instructions: string;
+    voice: string;
+    tools: {
+      name: string;
+      parameters: unknown;
+      execute: (a: unknown, context?: unknown, details?: unknown) => Promise<string>;
+    }[];
+  }[],
   sessions: [] as {
     agent: unknown;
     options: { model: string; config: unknown; tracingDisabled: boolean; transport: unknown };
@@ -73,7 +82,14 @@ vi.mock("@openai/agents/realtime", () => {
   return { OpenAIRealtimeWebRTC, RealtimeAgent, RealtimeSession, tool };
 });
 
-import { APP_MESSAGE_ACK_MS, APP_MESSAGE_TRIES, COMMIT_RETRIES, COMMIT_RETRY_MS, realtimeVoiceSession, voiceCallSupported } from "./realtime-session";
+import {
+  APP_MESSAGE_ACK_MS,
+  APP_MESSAGE_TRIES,
+  COMMIT_RETRIES,
+  COMMIT_RETRY_MS,
+  realtimeVoiceSession,
+  voiceCallSupported,
+} from "./realtime-session";
 import { sessionConfig } from "./voice-agent";
 
 function build() {
@@ -149,11 +165,21 @@ describe("realtimeVoiceSession", () => {
     expect(session.sent).toEqual([
       {
         type: "conversation.item.create",
-        item: { id: expect.stringMatching(/^app_1_/), type: "message", role: "system", content: [{ type: "input_text", text: "[Interview app] hello" }] },
+        item: {
+          id: expect.stringMatching(/^app_1_/),
+          type: "message",
+          role: "system",
+          content: [{ type: "input_text", text: "[Interview app] hello" }],
+        },
       },
       {
         type: "conversation.item.create",
-        item: { id: expect.stringMatching(/^app_2_/), type: "message", role: "system", content: [{ type: "input_text", text: "[Interview app] again" }] },
+        item: {
+          id: expect.stringMatching(/^app_2_/),
+          type: "message",
+          role: "system",
+          content: [{ type: "input_text", text: "[Interview app] again" }],
+        },
       },
     ]);
     const ids = (session.sent as { item: { id: string } }[]).map((e) => e.item.id);
@@ -211,9 +237,11 @@ describe("realtimeVoiceSession", () => {
   it("a reply owed to an app message isn't asked for once a newer message is said; one owed to a typed answer is", () => {
     const { voice, session } = build();
     const lastCreate = () =>
-      (session.sent.filter((e) => (e as { type: string }).type === "conversation.item.create").at(-1) as {
-        item: { id: string };
-      }).item.id;
+      (
+        session.sent.filter((e) => (e as { type: string }).type === "conversation.item.create").at(-1) as {
+          item: { id: string };
+        }
+      ).item.id;
     const meta = () => (session.requests.at(-1) as { metadata: Record<string, string> }).metadata;
     session.listeners.transport_event({ type: "response.created", response: { id: "resp_busy" } });
     voice.say("[Interview app] ask question 1 again", vi.fn(), 1);
@@ -314,7 +342,9 @@ describe("realtimeVoiceSession", () => {
       vi.advanceTimersByTime(APP_MESSAGE_ACK_MS * APP_MESSAGE_TRIES);
       expect(lost).not.toHaveBeenCalled();
       expect(items().filter((i) => i.content[0].text === "[Interview app] gone")).toHaveLength(APP_MESSAGE_TRIES);
-      expect(events.error).toHaveBeenCalledWith(expect.objectContaining({ code: "app_message_unconfirmed", fatal: true }));
+      expect(events.error).toHaveBeenCalledWith(
+        expect.objectContaining({ code: "app_message_unconfirmed", fatal: true }),
+      );
     } finally {
       vi.useRealTimers();
     }
@@ -366,7 +396,10 @@ describe("realtimeVoiceSession", () => {
         // The server had the original all along; either confirmation may be seen first.
         session.listeners.transport_event({ type: "conversation.item.added", item: { id: items()[first].id } });
         expect(session.requested).toBe(1);
-        session.listeners.transport_event({ type: "response.created", response: { id: "resp_1", metadata: { requested_by: "interview_app", after_message: "1" } } });
+        session.listeners.transport_event({
+          type: "response.created",
+          response: { id: "resp_1", metadata: { requested_by: "interview_app", after_message: "1" } },
+        });
         session.listeners.transport_event({ type: "conversation.item.added", item: { id: items()[second].id } });
         session.listeners.transport_event({ type: "response.done" });
         expect(session.requested).toBe(1); // one spoken prompt, nothing owed
@@ -397,7 +430,10 @@ describe("realtimeVoiceSession", () => {
       expect(replies).toBe(1); // the newer one's reply: it covers the older (superseded) one
       vi.advanceTimersByTime(APP_MESSAGE_ACK_MS * APP_MESSAGE_TRIES);
       // The older jump isn't sent again, asks for no reply, and doesn't fail the call.
-      expect(items().map((i) => i.content[0].text)).toEqual(["[Interview app] question 2", "[Interview app] question 3"]);
+      expect(items().map((i) => i.content[0].text)).toEqual([
+        "[Interview app] question 2",
+        "[Interview app] question 3",
+      ]);
       expect(session.requested).toBe(replies);
       expect(events.error).not.toHaveBeenCalled();
       // Superseded before either is confirmed: only the newer one is sent again.
@@ -405,11 +441,11 @@ describe("realtimeVoiceSession", () => {
       voice.say("[Interview app] question 5", vi.fn());
       vi.advanceTimersByTime(APP_MESSAGE_ACK_MS);
       expect(session.requested).toBe(replies); // none asked for until the server has one
-      expect(items().map((i) => i.content[0].text).slice(2)).toEqual([
-        "[Interview app] question 4",
-        "[Interview app] question 5",
-        "[Interview app] question 5",
-      ]);
+      expect(
+        items()
+          .map((i) => i.content[0].text)
+          .slice(2),
+      ).toEqual(["[Interview app] question 4", "[Interview app] question 5", "[Interview app] question 5"]);
     } finally {
       vi.useRealTimers();
     }
@@ -509,14 +545,34 @@ describe("realtimeVoiceSession", () => {
 
     session.listeners.transport_event({ type: "input_audio_buffer.speech_started" });
     expect(events.candidateSpeaking).toHaveBeenLastCalledWith(true, undefined);
-    session.listeners.transport_event({ type: "conversation.item.input_audio_transcription.delta", item_id: "u1", delta: "Three " });
-    session.listeners.transport_event({ type: "conversation.item.input_audio_transcription.delta", item_id: "u1", delta: "point five" });
+    session.listeners.transport_event({
+      type: "conversation.item.input_audio_transcription.delta",
+      item_id: "u1",
+      delta: "Three ",
+    });
+    session.listeners.transport_event({
+      type: "conversation.item.input_audio_transcription.delta",
+      item_id: "u1",
+      delta: "point five",
+    });
     // Each turn's draft is reported with its item id, so it stays with its turn.
     expect(events.candidateDraft).toHaveBeenLastCalledWith("u1", "Three point five");
-    session.listeners.transport_event({ type: "conversation.item.input_audio_transcription.delta", item_id: "u2", delta: "And" });
+    session.listeners.transport_event({
+      type: "conversation.item.input_audio_transcription.delta",
+      item_id: "u2",
+      delta: "And",
+    });
     expect(events.candidateDraft).toHaveBeenLastCalledWith("u2", "And");
 
-    const history = [{ itemId: "u1", type: "message", role: "user", status: "completed", content: [{ type: "input_audio", transcript: "Three point five." }] }];
+    const history = [
+      {
+        itemId: "u1",
+        type: "message",
+        role: "user",
+        status: "completed",
+        content: [{ type: "input_audio", transcript: "Three point five." }],
+      },
+    ];
     session.listeners.history_updated(history);
     expect(events.history).toHaveBeenLastCalledWith(history);
 
@@ -562,7 +618,10 @@ describe("realtimeVoiceSession", () => {
     voice.sendText("A third.", "typed_3", 5);
     session.listeners.error({
       type: "error",
-      error: { type: "error", error: { type: "invalid_request_error", code: "conversation_already_has_active_response", message: "busy" } },
+      error: {
+        type: "error",
+        error: { type: "invalid_request_error", code: "conversation_already_has_active_response", message: "busy" },
+      },
     });
     session.listeners.transport_event({ type: "response.done" });
     expect(stamps()).toEqual(["2", "4", "5", "5"]);
@@ -600,13 +659,19 @@ describe("realtimeVoiceSession", () => {
     const busy = () =>
       session.listeners.error({
         type: "error",
-        error: { type: "error", error: { type: "invalid_request_error", code: "conversation_already_has_active_response", message: "busy" } },
+        error: {
+          type: "error",
+          error: { type: "invalid_request_error", code: "conversation_already_has_active_response", message: "busy" },
+        },
       });
     // The server has begun a reply to speech; the app hasn't heard yet. A typed
     // answer on question 1, then a jump to question 2: both asked for at once.
     voice.sendText("A typed answer on question 1.", "typed_1", 3);
     voice.say("[Interview app] jumped to question 2", undefined, 4);
-    expect(session.requests.map((r) => (r as { metadata: Record<string, string> }).metadata.app_stamp)).toEqual(["3", "4"]);
+    expect(session.requests.map((r) => (r as { metadata: Record<string, string> }).metadata.app_stamp)).toEqual([
+      "3",
+      "4",
+    ]);
     busy(); // the typed answer's request, refused
     busy(); // the jump's, refused
     session.listeners.transport_event({ type: "response.created", response: { id: "resp_speech" } });
@@ -627,7 +692,10 @@ describe("realtimeVoiceSession", () => {
     voice.say("[Interview app] jumped to question 2", undefined, 4);
     session.listeners.error({
       type: "error",
-      error: { type: "error", error: { type: "invalid_request_error", code: "conversation_already_has_active_response", message: "busy" } },
+      error: {
+        type: "error",
+        error: { type: "invalid_request_error", code: "conversation_already_has_active_response", message: "busy" },
+      },
     });
     session.listeners.transport_event({ type: "response.created", response: { id: "resp_other" } });
     session.listeners.transport_event({ type: "response.done" });
@@ -645,7 +713,13 @@ describe("realtimeVoiceSession", () => {
     session.listeners.transport_event({ type: "response.done" });
     // The typed answer's reply is asked for now: it answers no app message yet.
     expect(after()).toEqual(["0"]);
-    const item = (session.sent.find((e) => (e as { type: string }).type === "conversation.item.create" && (e as { item: { role: string } }).item.role === "system") as { item: { id: string } }).item;
+    const item = (
+      session.sent.find(
+        (e) =>
+          (e as { type: string }).type === "conversation.item.create" &&
+          (e as { item: { role: string } }).item.role === "system",
+      ) as { item: { id: string } }
+    ).item;
     session.listeners.transport_event({ type: "conversation.item.added", item: { id: item.id } });
     expect(skipped).toHaveBeenCalled();
     // The typed reply starts only after the skip's confirmation: it still reports the earlier message.
@@ -663,7 +737,11 @@ describe("realtimeVoiceSession", () => {
       type: "error",
       error: { type: "error", error: { type: "invalid_request_error", code, message } },
     });
-    for (const code of ["response_cancel_not_active", "conversation_already_has_active_response", "input_audio_buffer_commit_empty"]) {
+    for (const code of [
+      "response_cancel_not_active",
+      "conversation_already_has_active_response",
+      "input_audio_buffer_commit_empty",
+    ]) {
       session.listeners.error(serverError(code));
       expect(events.error).toHaveBeenLastCalledWith({ code, message: code, fatal: false });
     }
@@ -688,7 +766,10 @@ describe("realtimeVoiceSession", () => {
     done({
       id: "r4",
       status: "failed",
-      status_details: { type: "failed", error: { type: "server_error", code: "internal_error", message: "Something broke" } },
+      status_details: {
+        type: "failed",
+        error: { type: "server_error", code: "internal_error", message: "Something broke" },
+      },
     });
     expect(events.error).toHaveBeenLastCalledWith({ code: "internal_error", message: "Something broke", fatal: true });
     done({ id: "r5", status: "failed", status_details: { type: "failed" } }); // no details from the server
@@ -742,19 +823,39 @@ describe("realtimeVoiceSession", () => {
 
   it("reports the spoken lines each response adds, not its tool calls", () => {
     const { session, events } = build();
-    session.listeners.transport_event({ type: "response.output_item.added", response_id: "resp_1", item: { id: "a1", type: "message" } });
-    session.listeners.transport_event({ type: "response.output_item.added", response_id: "resp_1", item: { id: "f1", type: "function_call" } });
+    session.listeners.transport_event({
+      type: "response.output_item.added",
+      response_id: "resp_1",
+      item: { id: "a1", type: "message" },
+    });
+    session.listeners.transport_event({
+      type: "response.output_item.added",
+      response_id: "resp_1",
+      item: { id: "f1", type: "function_call" },
+    });
     expect(events.responseItem).toHaveBeenCalledTimes(1);
     expect(events.responseItem).toHaveBeenCalledWith("resp_1", "a1");
   });
 
   it("reports a failed transcription and drops its draft", () => {
     const { session, events } = build();
-    session.listeners.transport_event({ type: "conversation.item.input_audio_transcription.delta", item_id: "u1", delta: "Half" });
-    session.listeners.transport_event({ type: "conversation.item.input_audio_transcription.failed", item_id: "u1", error: {} });
+    session.listeners.transport_event({
+      type: "conversation.item.input_audio_transcription.delta",
+      item_id: "u1",
+      delta: "Half",
+    });
+    session.listeners.transport_event({
+      type: "conversation.item.input_audio_transcription.failed",
+      item_id: "u1",
+      error: {},
+    });
     expect(events.transcriptFailed).toHaveBeenCalledWith("u1");
     // Its draft starts afresh if the item ever gets more deltas.
-    session.listeners.transport_event({ type: "conversation.item.input_audio_transcription.delta", item_id: "u1", delta: "Again" });
+    session.listeners.transport_event({
+      type: "conversation.item.input_audio_transcription.delta",
+      item_id: "u1",
+      delta: "Again",
+    });
     expect(events.candidateDraft).toHaveBeenLastCalledWith("u1", "Again");
   });
 
@@ -795,7 +896,14 @@ describe("realtimeVoiceSession", () => {
       const commit = { type: "input_audio_buffer.commit" };
       const empty = {
         type: "error",
-        error: { type: "error", error: { type: "invalid_request_error", code: "input_audio_buffer_commit_empty", message: "buffer too small" } },
+        error: {
+          type: "error",
+          error: {
+            type: "invalid_request_error",
+            code: "input_audio_buffer_commit_empty",
+            message: "buffer too small",
+          },
+        },
       };
       session.listeners.transport_event({ type: "input_audio_buffer.speech_started", item_id: "u1" });
       voice.endTurn();

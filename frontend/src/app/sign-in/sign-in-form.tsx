@@ -224,11 +224,7 @@ export function SignInForm({ mode = "signin", next, auth }: SignInFormProps) {
             />
           </label>
           {errorMessage}
-          <button
-            className="btn btn--primary btn--lg auth__submit"
-            type="submit"
-            disabled={pending || !code.trim()}
-          >
+          <button className="btn btn--primary btn--lg auth__submit" type="submit" disabled={pending || !code.trim()}>
             {pending ? "Signing in…" : "Sign in"}
           </button>
           <p className="auth__switch">
