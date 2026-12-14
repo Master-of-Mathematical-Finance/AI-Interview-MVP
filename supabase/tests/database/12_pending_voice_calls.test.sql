@@ -2,7 +2,7 @@
 -- the start, but stops counting by itself once its window lapses unheld, so a
 -- call OpenAI refused frees its slot even if the API can't release it.
 begin;
-select plan(17);
+select plan(18);
 
 select has_column('public', 'voice_calls', 'pending_until', 'a call records when its reservation lapses');
 select ok(
@@ -101,6 +101,15 @@ select is(
      and (pending_until is null or pending_until > clock_timestamp())),
   1, 'so only one call counts against the cap of one'
 );
+
+-- The API connects as postgres (backend DATABASE_URL), as it does to reserve.
+set local role postgres;
+select is(
+  public.hold_voice_call((select id from public.voice_calls
+    where user_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' and pending_until > clock_timestamp())),
+  true, 'the API''s database role can hold the call that took the slot'
+);
+reset role;
 
 select * from finish();
 rollback;
