@@ -247,8 +247,9 @@ export class TranscriptLog {
   private ordering = new Set<string>();
   private saved = new Set<string>();
   // Attempts `restore` carried on from a legacy one, nothing new said in them
-  // yet: their copied lines (and marker) are saved only once something joins.
-  private carried = new Set<string>();
+  // yet, by question: their copied lines (and marker) are saved only once
+  // something joins, and never once a newer attempt's marker is saved.
+  private carried = new Map<string, number>();
   private failed = new Set<string>();
   private listeners = new Set<() => void>();
   // Told when a typed answer's ordering hold ends: it can be saved now, wherever it was left.
@@ -320,7 +321,7 @@ export class TranscriptLog {
         this.saved.delete(line.key);
       }
       const fresh = this.asked(question, questions[question]);
-      this.carried.add(fresh);
+      this.carried.set(fresh, question);
       for (const line of carried) {
         if (line.speaker === "interviewer" && line.text === askedText(questions[question])) continue; // its old marker
         const key = `carried:${this.seq}`;
@@ -810,7 +811,7 @@ export class TranscriptLog {
     const blocked = new Set<number>();
     // A carried attempt's copies wait until a line of its own joins it (once
     // joined, it stays so: its copies go before that line).
-    for (const attempt of [...this.carried]) {
+    for (const attempt of [...this.carried.keys()]) {
       const joined = [...this.lines.values()].some(
         (l) => l.attempt === attempt && !l.key.startsWith("carried:") && !l.key.startsWith("asked:"),
       );
@@ -845,9 +846,28 @@ export class TranscriptLog {
         if (line.pending || !force) continue;
       }
       if (!line.text || this.saved.has(line.key)) continue;
+      // A newer attempt's marker goes out: a carried attempt of its question
+      // never had its copies saved, and now never will. Saved after this
+      // marker, its marker would read as the newer one (`answersFromTurns`);
+      // a late turn of it is still saved under its id, which keeps it out of
+      // the newer answer.
+      if (line.key.startsWith("asked:")) this.dropCarried(line.question);
       ready.push(line);
     }
     return ready;
+  }
+
+  /** A question's carried attempts give up their unsaved copies: the legacy rows stand for them. */
+  private dropCarried(question: number) {
+    for (const [attempt, of] of [...this.carried]) {
+      if (of !== question) continue;
+      this.carried.delete(attempt);
+      for (const line of this.lines.values()) {
+        if (line.attempt === attempt && (line.key.startsWith("carried:") || line.key.startsWith("asked:"))) {
+          this.saved.add(line.key);
+        }
+      }
+    }
   }
 
   /** A question's lines in its current attempt, in order. */

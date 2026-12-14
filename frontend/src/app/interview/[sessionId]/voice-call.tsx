@@ -1113,6 +1113,14 @@ export function VoiceCallScreen({
           // After a tool call, the goodbye is the server's own going on: a reply
           // the app asked for earlier (to a typed answer), started first, isn't.
           if (!c.requested && requested) return;
+          // One reply for the goodbye's request and an earlier one (a typed
+          // answer): it may answer only that. Once it has played, the goodbye
+          // is asked for on its own, as after a reply to speech.
+          if (mixed) {
+            c.heard = true;
+            c.reply = id;
+            return;
+          }
           c.goodbye = id;
           c.played = false;
         }

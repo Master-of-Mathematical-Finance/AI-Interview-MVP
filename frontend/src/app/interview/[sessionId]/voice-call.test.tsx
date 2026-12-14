@@ -295,6 +295,29 @@ describe("the voice-agent interview", () => {
     await waitFor(() => expect(api.complete).toHaveBeenCalled());
   });
 
+  it("after Skip on the last question, one reply to both a typed answer and the skip isn't the goodbye: the goodbye is asked for after it", async () => {
+    const { api, voice } = await connected();
+    await userEvent.click(within(rail()).getAllByRole("button")[2]);
+    await userEvent.click(screen.getByRole("button", { name: /Type instead/ }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Type your answer" }), "Typed on three.");
+    await userEvent.click(screen.getByRole("button", { name: /Send answer/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Skip" }));
+    expect(screen.getByText("Wrapping up…")).toBeInTheDocument();
+    // Both requests were queued behind a reply under way: the server answers them with one reply.
+    act(() => {
+      voice.respondsToApp("resp_both", voice.said, undefined, true);
+      voice.agentSays("Good point about the typed answer. Anything to add?", "resp_both");
+      voice.agentStops();
+      voice.audioDone("resp_both");
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(api.complete).not.toHaveBeenCalled(); // it may only answer the typed answer
+    expect(voice.session.close).not.toHaveBeenCalled();
+    expect(lastSaid(voice)).toBe(appMessages.wrapUp()); // the goodbye, asked for on its own
+    act(() => voice.appReplies("resp_bye", "That's the interview, thanks for your time."));
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+  });
+
   /** Turns an earlier page saved: each question's marker and answer, in one attempt. */
   const savedAnswers = (answers: Record<string, string>): TurnIn[] =>
     CALL_QUESTIONS.flatMap((q) =>
@@ -2869,6 +2892,50 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
       expect(reply?.question_id).toBe("q1");
       expect(reply?.attempt_id).toBe(answer?.attempt_id);
       expect(turns.filter((t) => t.question_id === "q2")).toEqual([]);
+    } finally {
+      clock.restore();
+    }
+  });
+
+  it("after a reload of rows with no attempt ids, a start reported only after a revisit's answer was saved keeps that answer current", async () => {
+    const api = fakeInterviewApi();
+    await api.saveTurns("s1", [
+      { speaker: "interviewer", content: askedText(CALL_QUESTIONS[0]), question_id: "q1", attempt_id: null },
+      { speaker: "candidate", content: "Answer one.", question_id: "q1", attempt_id: null },
+      { speaker: "interviewer", content: askedText(CALL_QUESTIONS[1]), question_id: "q2", attempt_id: null },
+      { speaker: "candidate", content: "Answer two.", question_id: "q2", attempt_id: null },
+      { speaker: "interviewer", content: askedText(CALL_QUESTIONS[2]), question_id: "q5", attempt_id: null },
+      { speaker: "candidate", content: "Part one.", question_id: "q5", attempt_id: null },
+    ]);
+    const clock = stubClock(850);
+    try {
+      const voice = new FakeVoice();
+      voice.answerAt = 870;
+      await connected({ api, voice });
+      expect(progress()).toHaveTextContent("Question 3 of 3");
+      clock.at(3000);
+      await userEvent.click(within(rail()).getAllByRole("button")[0]); // away
+      clock.at(3500);
+      await userEvent.click(within(rail()).getAllByRole("button")[2]); // and back: a fresh attempt
+      clock.at(4000);
+      act(() => voice.candidateSays("New answer."));
+      clock.at(4500);
+      await userEvent.click(within(rail()).getAllByRole("button")[0]); // left: question 3 is saved
+      await waitFor(async () => expect((await api.turns("s1")).some((t) => t.content === "New answer.")).toBe(true));
+      clock.at(5000);
+      let late = "";
+      act(() => {
+        late = voice.candidateStarts(1000); // began on the resumed attempt, reported only now
+      });
+      act(() => voice.transcribed(late, "Late words."));
+      await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+      await waitFor(() => expect(api.complete).toHaveBeenCalledWith("s1"));
+      const turns = await api.turns("s1");
+      const fresh = turns.find((t) => t.content === "New answer.")?.attempt_id;
+      const lateAttempt = turns.find((t) => t.content === "Late words.")?.attempt_id;
+      expect(lateAttempt).toBeTruthy();
+      expect(lateAttempt).not.toBe(fresh); // kept with the attempt it began in
+      expect(answersFromTurns(turns, CALL_QUESTIONS).q5).toBe("New answer."); // the revisit's answer stands
     } finally {
       clock.restore();
     }
