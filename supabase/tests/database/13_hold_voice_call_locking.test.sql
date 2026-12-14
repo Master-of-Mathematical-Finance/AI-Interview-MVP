@@ -58,16 +58,12 @@ select extensions.dblink_exec('setup', $$
     ('f5000000-0000-0000-0000-000000000001', 'f5f5f5f5-0000-0000-0000-000000000005', (select id from public.tracks where slug = 'mixed'));
 $$);
 
--- A reservation with a second of its window left.
+-- A live reservation (its whole window ahead).
 create temporary table lapsing on commit drop as
   select call_id from extensions.dblink('setup', $$
     select call_id from public.reserve_pending_voice_call(
       'f5000000-0000-0000-0000-000000000001', 'f5f5f5f5-0000-0000-0000-000000000005', 1, 5)
   $$) as t(call_id bigint);
-select extensions.dblink_exec('setup', format(
-  'update public.voice_calls set pending_until = clock_timestamp() + interval ''1 second'' where id = %s',
-  (select call_id from lapsing)
-));
 
 -- Another transaction has the student's lock (a reservation under way).
 select extensions.dblink_exec('lock', 'begin');
@@ -79,7 +75,11 @@ select ok(
   pg_temp.waits_for_lock((select pid from hold_pid)),
   'a hold started while the reservation is live waits for the student''s lock'
 );
-select pg_sleep(1.5); -- the reservation lapses meanwhile
+-- Only now, with the hold already waiting, the reservation lapses.
+select extensions.dblink_exec('setup', format(
+  'update public.voice_calls set pending_until = clock_timestamp() - interval ''1 second'' where id = %s',
+  (select call_id from lapsing)
+));
 select extensions.dblink_exec('lock', 'commit');
 select is(pg_temp.held('hold'), false, 'it lapsed before the lock came free: the hold is refused');
 select is(
@@ -89,6 +89,8 @@ select is(
    )) as t(n integer)),
   0, 'and the lapsed reservation stays uncounted'
 );
+-- Out of the way, as if pruned: the next reservation has the slot.
+select extensions.dblink_exec('setup', format('delete from public.voice_calls where id = %s', (select call_id from lapsing)));
 
 -- The same, but the lock comes free while the reservation is still live.
 create temporary table live on commit drop as
