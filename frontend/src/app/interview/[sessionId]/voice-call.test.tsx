@@ -463,12 +463,15 @@ describe("the voice-agent interview", () => {
       act(() => voice.candidateStops(late));
       await userEvent.click(within(rail()).getAllByRole("button")[0]); // away
       await userEvent.click(within(rail()).getAllByRole("button")[2]); // and back: a fresh attempt
-      // The transcript is slow: the revisit's marker waits for it, since it may
-      // join the resumed attempt (as behind any turn still being transcribed).
+      // The transcript is slow: the revisit put question 3 on screen again, so
+      // the resumed attempt's marker and copied answer are saved, before the
+      // revisit's marker, which waits behind the turn still being transcribed.
       await act(async () => {
         await vi.advanceTimersByTimeAsync(5000);
       });
-      expect((await api.turns("s1")).some((t) => t.content === askedText(CALL_QUESTIONS[2]) && t.attempt_id)).toBe(false);
+      const saving = await api.turns("s1");
+      expect(saving.filter((t) => t.content === askedText(CALL_QUESTIONS[2]) && t.attempt_id)).toHaveLength(1);
+      expect(saving.at(-1)).toMatchObject({ speaker: "candidate", content: "Part one." });
       act(() => voice.transcribed(late, "Part two.")); // reported only now
     } finally {
       vi.useRealTimers();
@@ -1689,8 +1692,16 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     await screen.findByText(/Switched to read-aloud mode/);
     expect(progress()).toHaveTextContent("Question 1 of 3");
     expect(within(within(rail()).getAllByRole("button")[0]).getByRole("img")).toHaveAccessibleName("Answered");
+    // The editor holds the answer that stands, to edit.
+    const box = screen.getByRole("textbox", { name: "Your answer" });
+    expect(box).toHaveValue("Answer one.");
     await waitFor(() => expect(savedCandidate(api, "Answer one.")).toBeGreaterThanOrEqual(0));
     expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "Answer one." }); // what a reload restores
+    await userEvent.type(box, " With a correction.");
+    await userEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
+    await waitFor(async () =>
+      expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "Answer one. With a correction." }),
+    );
     await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
     await waitFor(() => expect(api.complete).toHaveBeenCalledWith("s1")); // something was said: still scored
   });
@@ -3026,6 +3037,53 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
       expect(lateAttempt).toBeTruthy();
       expect(lateAttempt).not.toBe(fresh); // kept with the attempt it began in
       expect(answersFromTurns(turns, CALL_QUESTIONS).q5).toBe("New answer."); // the revisit's answer stands
+    } finally {
+      clock.restore();
+    }
+  });
+
+  it("after a reload of rows with no attempt ids, a start reported only after an empty revisit was saved joins the resumed answer", async () => {
+    const api = fakeInterviewApi();
+    await api.saveTurns("s1", [
+      { speaker: "interviewer", content: askedText(CALL_QUESTIONS[0]), question_id: "q1", attempt_id: null },
+      { speaker: "candidate", content: "Answer one.", question_id: "q1", attempt_id: null },
+      { speaker: "interviewer", content: askedText(CALL_QUESTIONS[1]), question_id: "q2", attempt_id: null },
+      { speaker: "candidate", content: "Answer two.", question_id: "q2", attempt_id: null },
+      { speaker: "interviewer", content: askedText(CALL_QUESTIONS[2]), question_id: "q5", attempt_id: null },
+      { speaker: "candidate", content: "Part one.", question_id: "q5", attempt_id: null },
+    ]);
+    const clock = stubClock(850);
+    try {
+      const voice = new FakeVoice();
+      voice.answerAt = 870;
+      await connected({ api, voice });
+      expect(progress()).toHaveTextContent("Question 3 of 3");
+      clock.at(3000);
+      await userEvent.click(within(rail()).getAllByRole("button")[0]); // away
+      clock.at(3500);
+      await userEvent.click(within(rail()).getAllByRole("button")[2]); // and back: a fresh attempt
+      clock.at(4500);
+      await userEvent.click(within(rail()).getAllByRole("button")[0]); // left with nothing said: its marker is saved
+      await waitFor(async () =>
+        expect((await api.turns("s1")).filter((t) => t.content === askedText(CALL_QUESTIONS[2]))).toHaveLength(3),
+      );
+      clock.at(5000);
+      let late = "";
+      act(() => {
+        late = voice.candidateStarts(1000); // began on the resumed attempt, reported only now
+      });
+      act(() => voice.transcribed(late, "Part two."));
+      await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+      // Nothing said since bounds it: the candidate says it was the resumed visit.
+      await userEvent.click(await screen.findByRole("button", { name: "Question 3 (visit 1)" }));
+      await waitFor(() => expect(api.complete).toHaveBeenCalledWith("s1"));
+      const turns = await api.turns("s1");
+      const [, resumed, revisit] = turns.filter((t) => t.content === askedText(CALL_QUESTIONS[2])).map((t) => t.attempt_id);
+      expect(resumed).toBeTruthy();
+      expect(revisit).toBeTruthy();
+      expect(turns.find((t) => t.content === "Part two.")?.attempt_id).toBe(resumed);
+      // The empty revisit keeps the resumed answer, its late words included, as a reload and grading read it.
+      expect(answersFromTurns(turns, CALL_QUESTIONS).q5).toBe("Part one. Part two.");
     } finally {
       clock.restore();
     }

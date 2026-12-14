@@ -249,8 +249,9 @@ export class TranscriptLog {
   private ordering = new Set<string>();
   private saved = new Set<string>();
   // Attempts `restore` carried on from a legacy one, nothing new said in them
-  // yet, by question: their copied lines (and marker) are saved only once
-  // something joins, and never once a newer attempt's marker is saved.
+  // yet, by question: their copied lines (and marker) are saved only once a
+  // candidate turn joins, or the question is put on screen again (before the
+  // newer marker, so a late turn of it still joins it).
   private carried = new Map<string, number>();
   private failed = new Set<string>();
   private listeners = new Set<() => void>();
@@ -847,7 +848,14 @@ export class TranscriptLog {
           !l.choices &&
           !!l.text.trim(),
       );
-      if (joined) this.carried.delete(attempt);
+      // Put on screen again: its marker and copies go before the newer marker,
+      // so a turn of it reported late joins it there and its answer reads in
+      // order. Unsaved, the late turn would stand alone, under no marker.
+      const of = this.carried.get(attempt)!;
+      const revisited = [...this.lines.values()].some(
+        (l) => l.marker && l.question === of && l.attempt !== attempt && !this.provisional.has(l.attempt),
+      );
+      if (joined || revisited) this.carried.delete(attempt);
     }
     for (const line of this.ordered()) {
       // Never joined by the end, a carried attempt's own interviewer lines are
@@ -885,28 +893,9 @@ export class TranscriptLog {
         if (line.pending || !force) continue;
       }
       if (!line.text || this.saved.has(line.key)) continue;
-      // A newer attempt's marker goes out: a carried attempt of its question
-      // never had its copies saved, and now never will. Saved after this
-      // marker, its marker would read as the newer one (`answersFromTurns`);
-      // a late turn of it is still saved under its id, which keeps it out of
-      // the newer answer.
-      if (line.key.startsWith("asked:")) this.dropCarried(line.question);
       ready.push(line);
     }
     return ready;
-  }
-
-  /** A question's carried attempts give up their unsaved copies: the legacy rows stand for them. */
-  private dropCarried(question: number) {
-    for (const [attempt, of] of [...this.carried]) {
-      if (of !== question) continue;
-      this.carried.delete(attempt);
-      for (const line of this.lines.values()) {
-        if (line.attempt === attempt && (line.key.startsWith("carried:") || line.key.startsWith("asked:"))) {
-          this.saved.add(line.key);
-        }
-      }
-    }
   }
 
   /** A question's lines in its current attempt, in order. */
@@ -956,13 +945,16 @@ export function answersFromTurns(turns: TurnIn[], questions: BankQuestion[]): Re
   turns.forEach((t, i) => {
     if (!t.question_id) return;
     if (t.speaker === "interviewer" && asked.get(t.question_id) === t.content) {
-      const attempt = t.attempt_id ?? `unnamed:${unnamed++}`;
+      // Keyed by question too: an id reused on another question is another attempt.
+      const attempt = `${t.question_id}:${t.attempt_id ?? `unnamed:${unnamed++}`}`;
       opened.set(t.question_id, attempt);
       markedAt.set(attempt, i);
     } else if (t.speaker === "candidate") {
       // Only a marker opens an attempt for turns that name none: before any,
       // such a turn is a whole answer of its own.
-      const attempt = t.attempt_id ?? opened.get(t.question_id) ?? `before:${t.question_id}`;
+      const attempt = t.attempt_id
+        ? `${t.question_id}:${t.attempt_id}`
+        : (opened.get(t.question_id) ?? `before:${t.question_id}`);
       if (!t.content.trim()) return;
       questionOf.set(attempt, t.question_id);
       answeredAt.set(attempt, i);

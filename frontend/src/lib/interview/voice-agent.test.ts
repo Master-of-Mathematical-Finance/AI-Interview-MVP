@@ -408,6 +408,13 @@ describe("answersFromTurns", () => {
     expect(
       answersFromTurns([marker("t1"), said("First try.", "t1"), marker("t2"), marker("t3"), said("Third.", "t3")], Q),
     ).toEqual({ a: "Third." });
+    // An attempt id reused on another question is another attempt there.
+    const other = { speaker: "interviewer" as const, content: askedText(Q[1]), question_id: "b", attempt_id: "t1" };
+    expect(
+      answersFromTurns([marker("t1"), said("First try.", "t1"), marker("t2"), said("Second.", "t2"), other], Q),
+    ).toEqual({ a: "Second." });
+    // A blank whole answer under no marker doesn't erase the one before it.
+    expect(answersFromTurns([said("Before any marker.", null), said(" ", null)], Q)).toEqual({ a: "Before any marker." });
     // An older answer under no marker stands until a marked visit has words.
     expect(answersFromTurns([said("Before any marker.", null), marker("t1")], Q)).toEqual({ a: "Before any marker." });
     expect(answersFromTurns([said("Before any marker.", null), marker("t1"), said("On it.", "t1")], Q)).toEqual({

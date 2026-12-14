@@ -643,7 +643,8 @@ export function VoiceCallScreen({
     // sent (what was said there is in their answers already).
     const drafts: Record<number, string> = {};
     questions.forEach((_, i) => {
-      const said = i === state.current ? log.candidateText(i) : "";
+      // The current question's answer, an earlier one if this visit has none yet.
+      const said = i === state.current ? log.answerText(i) : "";
       const text = [said, typed[i]?.trim()].filter(Boolean).join(" ");
       if (text) drafts[i] = text;
     });
