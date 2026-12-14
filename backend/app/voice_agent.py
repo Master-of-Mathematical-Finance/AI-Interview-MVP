@@ -1178,9 +1178,11 @@ def check_sdp(sdp: str, *, answer: bool = False) -> list[MediaSection]:
         )
 
     sections = [
-        on_tag(s)
-        if tag is not None and bundle and s.mid in bundle[1:] and (answer or s.bundle_only)
-        else s
+        (
+            on_tag(s)
+            if tag is not None and bundle and s.mid in bundle[1:] and (answer or s.bundle_only)
+            else s
+        )
         for s in sections
     ]
     _require(all(s.setup is not None for s in sections), "Missing or bad a=setup (the DTLS role)")

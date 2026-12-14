@@ -253,17 +253,13 @@ class SqlRepository:
 
     async def list_tracks(self) -> list[Track]:
         """Tracks that hold questions, in display order."""
-        rows = await self.db.execute(
-            text(
-                f"""
+        rows = await self.db.execute(text(f"""
                 select {TRACK_COLUMNS}, count(tq.question_id)::int as question_count
                 from public.tracks t
                 join public.track_questions tq on tq.track_id = t.id
                 group by t.id
                 order by t.position, t.name
-                """
-            )
-        )
+                """))
         return [Track.model_validate(row) for row in rows.mappings()]
 
     async def list_questions(
@@ -277,8 +273,7 @@ class SqlRepository:
         # Bank order: the position in the Mixed track follows the source files (grouped by
         # firm, role and round). Questions outside the bank come last.
         rows = await self.db.execute(
-            text(
-                f"""
+            text(f"""
                 select {QUESTION_COLUMNS}
                 from public.questions q
                 left join public.track_questions mixed
@@ -296,8 +291,7 @@ class SqlRepository:
                     )
                   )
                 order by mixed.position nulls last, q.topic, q.difficulty, q.created_at, q.id
-                """
-            ),
+                """),
             {
                 "track": track_slug,
                 "topic": topic,
@@ -308,11 +302,7 @@ class SqlRepository:
         return [Question.model_validate(row) for row in rows.mappings()]
 
     async def catalog_summary(self) -> CatalogSummary:
-        row = (
-            (
-                await self.db.execute(
-                    text(
-                        """
+        row = (await self.db.execute(text("""
                         select
                           count(*) filter (where source = 'interview')::int
                             as interview_questions,
@@ -323,13 +313,7 @@ class SqlRepository:
                             '{}'
                           ) as firms
                         from public.questions
-                        """
-                    )
-                )
-            )
-            .mappings()
-            .one()
-        )
+                        """))).mappings().one()
         summary = CatalogSummary.model_validate(row)
         # Alphabetical as people read it, whatever the database collation.
         summary.firms.sort(key=str.casefold)
@@ -353,13 +337,11 @@ class SqlRepository:
 
     async def list_marks(self, *, user_id: uuid.UUID) -> list[QuestionMark]:
         rows = await self.db.execute(
-            text(
-                f"""
+            text(f"""
                 select {MARK_COLUMNS} from public.question_marks
                 where user_id = :user_id and (solved_at is not null or saved_at is not null)
                 order by updated_at desc
-                """
-            ),
+                """),
             {"user_id": user_id},
         )
         return [QuestionMark.model_validate(row) for row in rows.mappings()]
@@ -370,8 +352,7 @@ class SqlRepository:
         # A field left out (null) keeps its value; true stamps it now (unless already set);
         # false clears it.
         result = await self.db.execute(
-            text(
-                f"""
+            text(f"""
                 insert into public.question_marks (user_id, question_id, solved_at, saved_at)
                 values (
                   :user_id, :question_id,
@@ -389,8 +370,7 @@ class SqlRepository:
                   end,
                   updated_at = now()
                 returning {MARK_COLUMNS}
-                """
-            ),
+                """),
             {
                 "user_id": user_id,
                 "question_id": question_id,
@@ -407,8 +387,7 @@ class SqlRepository:
     ) -> Submission:
         data = submission.model_dump()
         result = await self.db.execute(
-            text(
-                """
+            text("""
                 insert into public.question_submissions
                   (user_id, title, prompt, topic, firm, role, round, difficulty, solution,
                    follow_ups, year_asked, cohort, anonymous)
@@ -416,8 +395,7 @@ class SqlRepository:
                   (:user_id, :title, :prompt, :topic, :firm, :role, :round, :difficulty,
                    :solution, cast(:follow_ups as jsonb), :year_asked, :cohort, :anonymous)
                 returning id, status, created_at
-                """
-            ),
+                """),
             {**data, "user_id": user_id, "follow_ups": json.dumps(data["follow_ups"])},
         )
         created = Submission.model_validate(result.mappings().one())
@@ -432,12 +410,10 @@ class SqlRepository:
 
     async def track_question_ids(self, track_id: uuid.UUID) -> list[uuid.UUID]:
         result = await self.db.execute(
-            text(
-                """
+            text("""
                 select question_id from public.track_questions
                 where track_id = :track_id order by position, question_id
-                """
-            ),
+                """),
             {"track_id": track_id},
         )
         return list(result.scalars())
@@ -446,12 +422,10 @@ class SqlRepository:
         self, *, track_id: uuid.UUID, question_ids: list[uuid.UUID]
     ) -> bool:
         result = await self.db.execute(
-            text(
-                """
+            text("""
                 select count(*) from public.track_questions
                 where track_id = :track_id and question_id = any(:ids)
-                """
-            ),
+                """),
             {"track_id": track_id, "ids": question_ids},
         )
         return result.scalar() == len(set(question_ids))
@@ -465,24 +439,20 @@ class SqlRepository:
         question_ids: list[uuid.UUID] | None = None,
     ) -> Session:
         result = await self.db.execute(
-            text(
-                """
+            text("""
                 insert into public.interview_sessions (user_id, track_id, mode)
                 values (:user_id, :track_id, cast(:mode as public.session_mode))
                 returning id
-                """
-            ),
+                """),
             {"user_id": user_id, "track_id": track_id, "mode": mode},
         )
         session_id = result.scalar_one()
         if question_ids:
             await self.db.execute(
-                text(
-                    """
+                text("""
                     insert into public.session_questions (session_id, question_id, position)
                     values (:session_id, :question_id, :position)
-                    """
-                ),
+                    """),
                 [
                     {"session_id": session_id, "question_id": qid, "position": i}
                     for i, qid in enumerate(question_ids)
@@ -495,12 +465,10 @@ class SqlRepository:
 
     async def get_session(self, *, user_id: uuid.UUID, session_id: uuid.UUID) -> Session | None:
         result = await self.db.execute(
-            text(
-                f"""
+            text(f"""
                 select {SESSION_COLUMNS} from public.interview_sessions
                 where id = :id and user_id = :user_id
-                """
-            ),
+                """),
             {"id": session_id, "user_id": user_id},
         )
         row = result.mappings().one_or_none()
@@ -509,13 +477,11 @@ class SqlRepository:
     async def has_batch(self, *, session_id: uuid.UUID, batch_id: uuid.UUID) -> bool:
         return bool(
             await self.db.scalar(
-                text(
-                    """
+                text("""
                     select exists (
                       select 1 from public.session_turn_batches
                       where session_id = :session_id and batch_id = :batch_id)
-                    """
-                ),
+                    """),
                 {"session_id": session_id, "batch_id": batch_id},
             )
         )
@@ -529,28 +495,24 @@ class SqlRepository:
         finds it stored; if the first failed, its batch wasn't recorded either."""
         if batch_id is not None:
             recorded = await self.db.execute(
-                text(
-                    """
+                text("""
                     insert into public.session_turn_batches (session_id, batch_id)
                     values (:session_id, :batch_id)
                     on conflict do nothing
                     returning batch_id
-                    """
-                ),
+                    """),
                 {"session_id": session_id, "batch_id": batch_id},
             )
             if recorded.first() is None:
                 await self.db.commit()
                 return 0
         await self.db.execute(
-            text(
-                """
+            text("""
                 insert into public.session_turns
                   (session_id, speaker, content, question_id, attempt_id)
                 values (:session_id, cast(:speaker as public.turn_speaker), :content,
                         :question_id, :attempt_id)
-                """
-            ),
+                """),
             [
                 {
                     "session_id": session_id,
@@ -569,14 +531,12 @@ class SqlRepository:
         track_row = (
             (
                 await self.db.execute(
-                    text(
-                        """
+                    text("""
                         select t.id, t.slug, t.name, t.kind, t.description, t.position
                         from public.interview_sessions s
                         join public.tracks t on t.id = s.track_id
                         where s.id = :session_id
-                        """
-                    ),
+                        """),
                     {"session_id": session_id},
                 )
             )
@@ -587,8 +547,7 @@ class SqlRepository:
         # the session's chosen (or randomly drawn) questions if it has any, otherwise
         # the track's default set.
         question_rows = await self.db.execute(
-            text(
-                f"""
+            text(f"""
                 with chosen as (
                   select sq.question_id, sq.position
                   from public.session_questions sq where sq.session_id = :session_id
@@ -608,8 +567,7 @@ class SqlRepository:
                 from picked p
                 join public.questions q on q.id = p.question_id
                 order by p.position, q.id
-                """
-            ),
+                """),
             {
                 "session_id": session_id,
                 "track_id": track_row["id"],
@@ -636,8 +594,7 @@ class SqlRepository:
 
     async def set_session_status(self, *, session_id: uuid.UUID, status: SessionStatus) -> Session:
         result = await self.db.execute(
-            text(
-                f"""
+            text(f"""
                 update public.interview_sessions
                 set status = cast(:status as public.session_status),
                     ended_at = coalesce(
@@ -645,8 +602,7 @@ class SqlRepository:
                     )
                 where id = :id
                 returning {SESSION_COLUMNS}
-                """
-            ),
+                """),
             {"id": session_id, "status": status},
         )
         session = Session.model_validate(result.mappings().one())
@@ -655,12 +611,10 @@ class SqlRepository:
 
     async def get_transcript(self, *, session_id: uuid.UUID) -> list[TurnIn]:
         rows = await self.db.execute(
-            text(
-                """
+            text("""
                 select speaker::text as speaker, content, question_id, attempt_id
                 from public.session_turns where session_id = :id order by id
-                """
-            ),
+                """),
             {"id": session_id},
         )
         return [TurnIn.model_validate(row) for row in rows.mappings()]
@@ -670,8 +624,7 @@ class SqlRepository:
     ) -> Feedback:
         data = draft.model_dump(mode="json")
         result = await self.db.execute(
-            text(
-                f"""
+            text(f"""
                 insert into public.feedback
                   (session_id, overall_score, summary, question_scores, next_steps, model)
                 values (:session_id, :overall_score, :summary,
@@ -684,8 +637,7 @@ class SqlRepository:
                   model = excluded.model,
                   created_at = now()
                 returning {FEEDBACK_COLUMNS}
-                """
-            ),
+                """),
             {
                 "session_id": session_id,
                 "overall_score": data["overall_score"],
@@ -697,13 +649,11 @@ class SqlRepository:
         )
         feedback = Feedback.model_validate(result.mappings().one())
         await self.db.execute(
-            text(
-                """
+            text("""
                 update public.interview_sessions
                 set status = 'scored', ended_at = coalesce(ended_at, now())
                 where id = :id
-                """
-            ),
+                """),
             {"id": session_id},
         )
         await self.db.commit()
@@ -719,8 +669,7 @@ class SqlRepository:
 
     async def get_progress(self, *, user_id: uuid.UUID) -> Progress:
         sessions = await self.db.execute(
-            text(
-                """
+            text("""
                 select s.id as session_id, t.name as track_name, s.started_at,
                        f.overall_score::float as overall_score,
                        coalesce(
@@ -747,13 +696,11 @@ class SqlRepository:
                 join public.feedback f on f.session_id = s.id
                 where s.user_id = :user_id and f.overall_score is not null
                 order by s.started_at
-                """
-            ),
+                """),
             {"user_id": user_id, "default_size": DEFAULT_INTERVIEW_QUESTIONS},
         )
         topics = await self.db.execute(
-            text(
-                """
+            text("""
                 select qs ->> 'topic' as topic,
                        round(avg((qs ->> 'score')::numeric), 2)::float as average_score,
                        count(*)::int as attempts
@@ -763,8 +710,7 @@ class SqlRepository:
                 where s.user_id = :user_id
                 group by qs ->> 'topic'
                 order by topic
-                """
-            ),
+                """),
             {"user_id": user_id},
         )
         return Progress(
@@ -788,13 +734,11 @@ class SqlRepository:
                 async with asyncio.timeout(_app_deadline()):
                     await _bounded(self.db)
                     row = await self.db.execute(
-                        text(
-                            f"""
+                        text(f"""
                             select call_id, retry_after
                             from public.{function}(
                               :session_id, :user_id, :per_session, :per_user)
-                            """
-                        ),
+                            """),
                         {
                             "session_id": session_id,
                             "user_id": user_id,
