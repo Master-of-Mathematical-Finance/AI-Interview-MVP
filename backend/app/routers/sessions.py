@@ -232,7 +232,7 @@ def _keep(task: asyncio.Future) -> asyncio.Future:
     return task
 
 
-async def _to_the_end(work: Coroutine[Any, Any, None]) -> None:
+async def _to_the_end[T](work: Coroutine[Any, Any, T]) -> T:
     """Runs `work` in its own task to its end, even if this task is cancelled
     meanwhile: then the cancellation goes on once it is done. The caller's
     clean-up is over when this returns, so whoever awaits the caller can tear
@@ -248,7 +248,7 @@ async def _to_the_end(work: Coroutine[Any, Any, None]) -> None:
             break  # it failed: raised below, unless this task is being cancelled
     if interrupted:
         raise asyncio.CancelledError
-    task.result()
+    return task.result()
 
 
 async def _wait_out(future: asyncio.Future) -> None:
@@ -291,26 +291,33 @@ async def _release(repo: Repository, call_id: int) -> None:
             await asyncio.sleep(RELEASE_BACKOFF * 2**attempt)
 
 
-async def _hold(repo: Repository, call_id: int) -> None:
+async def _hold(repo: Repository, call_id: int) -> bool:
     """Counts a call that may have started for its whole hour, trying again
-    (each try in a fresh transaction) if the database fails. Never raises: a
-    call that can't be held stops counting when its reservation lapses (it
-    started, but goes uncounted after that), and is logged."""
+    (each try in a fresh transaction) if the database fails, and says whether it
+    is held. Never raises. A call that isn't held (its reservation lapsed, or the
+    database failed every try, which is logged) stops counting when its
+    reservation lapses, so it must not be handed to the browser: without OpenAI's
+    answer the browser can't connect it, and it carries no audio."""
     for attempt in range(RELEASE_TRIES):
         try:
-            await repo.hold_voice_call(call_id=call_id)
-            return
+            held = await repo.hold_voice_call(call_id=call_id)
         except Exception:
             if attempt == RELEASE_TRIES - 1:
                 logger.warning(
-                    "Could not hold voice call %s after %d tries: it stops counting"
-                    " when its reservation lapses",
+                    "Could not hold voice call %s after %d tries: it is not handed over",
                     call_id,
                     RELEASE_TRIES,
                     exc_info=True,
                 )
-                return
+                return False
             await asyncio.sleep(RELEASE_BACKOFF * 2**attempt)
+            continue
+        if not held:
+            logger.warning(
+                "Voice call %s lapsed before it was held: it is not handed over", call_id
+            )
+        return held
+    return False
 
 
 async def _give_back(reserving: asyncio.Future, repo: Repository) -> None:
@@ -485,13 +492,21 @@ async def _open_voice_call(
         raise HTTPException(
             status.HTTP_502_BAD_GATEWAY, detail="Could not start the voice interviewer"
         ) from exc
-    # OpenAI opened the call: it counts for its hour, whatever happens next. The
-    # hold runs to its end; a request cancelled meanwhile hangs the call up.
+    # OpenAI opened the call: it is handed over only once it counts for its hour.
+    # The hold runs to its end; a request cancelled meanwhile hangs the call up,
+    # and so does a hold that fails or comes too late (the reservation lapsed and
+    # its slot may have gone to another call): the browser never gets the answer,
+    # so the call can't connect.
     try:
-        await _to_the_end(_hold(repo, reservation_id))
+        held = await _to_the_end(_hold(repo, reservation_id))
     except BaseException:
         await agent.hang_up_regardless(started.call_id)
         raise
+    if not held:
+        await agent.hang_up_regardless(started.call_id)
+        raise HTTPException(
+            status.HTTP_502_BAD_GATEWAY, detail="Could not start the voice interviewer"
+        )
     # The interview may have finished while OpenAI opened the call (the reservation
     # had already committed). Read again under the interview row's lock: a
     # completion either committed first, and the call is hung up, or waits for

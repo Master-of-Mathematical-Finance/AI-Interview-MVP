@@ -47,6 +47,8 @@ class FakeRepository:
         # The calls held (they may have started); the rest are pending
         # reservations, whose lapse is tested against Postgres.
         self.held_calls: set[int] = set()
+        # Reservations whose pending window has lapsed: they can no longer be held.
+        self.lapsed_calls: set[int] = set()
         self._next_call_id = 1
         self.marks: dict[tuple[uuid.UUID, uuid.UUID], QuestionMark] = {}  # (user, question)
         self.submissions: list[tuple[uuid.UUID, SubmissionCreate]] = []
@@ -295,9 +297,11 @@ class FakeRepository:
     async def release_voice_call(self, *, call_id: int) -> None:
         self.voice_calls.pop(call_id, None)
 
-    async def hold_voice_call(self, *, call_id: int) -> None:
-        if call_id in self.voice_calls:
-            self.held_calls.add(call_id)
+    async def hold_voice_call(self, *, call_id: int) -> bool:
+        if call_id not in self.voice_calls or call_id in self.lapsed_calls:
+            return False
+        self.held_calls.add(call_id)
+        return True
 
     async def confirm_voice_call(self, *, session_id: uuid.UUID) -> bool:
         return session_id in self.sessions and self.sessions[session_id][1].status == "active"

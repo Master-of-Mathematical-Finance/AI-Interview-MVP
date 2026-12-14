@@ -1558,20 +1558,52 @@ def test_a_call_that_may_have_started_is_held_and_a_refused_one_is_released(
     assert len(repo.voice_calls) == 1  # the refusal's reservation was released
 
 
-def test_an_opened_call_that_cant_be_held_is_still_handed_over_and_logged(
+def test_an_opened_call_that_cant_be_held_is_502_hung_up_and_logged(
     repo: FakeRepository, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Held or not, the call is open: the browser gets it. Unheld, it stops
-    counting when its reservation lapses, which is logged."""
-    client = make_client(repo, openai_answers(BROWSER_ANSWER, []))
+    """A call that doesn't count for its hour is never handed over: the browser
+    doesn't get OpenAI's answer, so the call can't connect, and it is hung up."""
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(BROWSER_ANSWER, sent))
+    tries = 0
 
-    async def always_fails(**kwargs) -> None:
+    async def always_fails(**kwargs) -> bool:
+        nonlocal tries
+        tries += 1
         raise ConnectionResetError("the database is down")
 
     monkeypatch.setattr(repo, "hold_voice_call", always_fails)
     with caplog.at_level("WARNING", logger="app.routers.sessions"):
-        assert call(client, start(client), BROWSER_OFFER).status_code == 201
+        response = call(client, start(client), BROWSER_OFFER)
+    assert response.status_code == 502
+    assert "v=0" not in response.text
+    assert tries == 3
+    assert [r.url.path for r in sent] == ["/v1/realtime/calls", "/v1/realtime/calls/rtc_13/hangup"]
     assert "Could not hold voice call" in caplog.text
+
+
+def test_an_opened_call_whose_reservation_lapsed_is_502_hung_up_and_not_held(
+    repo: FakeRepository, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The reservation lapsed before the hold (its slot may be another call's):
+    the hold is refused and the call is hung up rather than handed over uncounted."""
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(BROWSER_ANSWER, sent))
+    session_id = start(client)
+    reserve = repo.reserve_voice_call
+
+    async def lapsing(**kwargs):
+        reservation = await reserve(**kwargs)
+        repo.lapsed_calls.add(reservation.call_id)
+        return reservation
+
+    monkeypatch.setattr(repo, "reserve_voice_call", lapsing)
+    with caplog.at_level("WARNING", logger="app.routers.sessions"):
+        response = call(client, session_id, BROWSER_OFFER)
+    assert response.status_code == 502
+    assert [r.url.path for r in sent] == ["/v1/realtime/calls", "/v1/realtime/calls/rtc_13/hangup"]
+    assert repo.held_calls == set()
+    assert "lapsed before it was held" in caplog.text
 
 
 def test_a_request_cancelled_just_after_the_final_send_keeps_its_call(
@@ -2118,6 +2150,9 @@ TCP_ACTIVE_V6 = "2 1 tcp 1518280447 2001:db8::1 9 typ host tcptype active"
 SERVER_TCP_ACTIVE = "1 1 tcp 1518280447 192.0.2.10 9 typ host tcptype active"
 SERVER_TCP_PASSIVE_V4 = "1 1 tcp 1518280447 192.0.2.10 3478 typ host tcptype passive"
 SERVER_TCP_PASSIVE_V6 = "1 1 tcp 1518280447 2001:db8::2 3478 typ host tcptype passive"
+# IPv4-mapped IPv6 addresses (RFC 4291 §2.5.5.2) are used as the IPv4 address they map.
+UDP_MAPPED = "1 1 udp 2122260223 ::ffff:203.0.113.7 54321 typ host"
+SERVER_UDP_MAPPED = "1 1 udp 2130706431 ::ffff:192.0.2.10 3478 typ host"
 
 
 GATHERED = "a=end-of-candidates"
@@ -2130,11 +2165,14 @@ GATHERED = "a=end-of-candidates"
         ((UDP_V4,), SERVER_TCP_ACTIVE, False, 502),
         ((UDP_V6,), SERVER_CANDIDATE, True, 502),  # IPv4 can't pair with IPv6
         ((TCP_ACTIVE_V6,), SERVER_TCP_PASSIVE_V4, True, 502),
+        ((UDP_MAPPED,), "1 1 udp 2130706431 2001:db8::2 3478 typ host", True, 502),
         ((), SERVER_CANDIDATE, False, 201),  # before gathering: UDP is always usable
         ((), SERVER_TCP_PASSIVE_V4, False, 201),
         ((UDP_V4,), SERVER_CANDIDATE, True, 201),
         ((MDNS,), SERVER_CANDIDATE, True, 201),  # a hostname may be either family
         ((TCP_ACTIVE_V6,), SERVER_TCP_PASSIVE_V6, True, 201),
+        ((UDP_MAPPED,), SERVER_CANDIDATE, True, 201),
+        ((UDP_V4,), SERVER_UDP_MAPPED, True, 201),
         # Gathering still under way (trickle ICE): the browser may yet find a pair.
         ((UDP_V6,), SERVER_CANDIDATE, False, 201),
         ((TCP_ACTIVE_V6,), SERVER_TCP_PASSIVE_V4, False, 201),
@@ -2144,11 +2182,14 @@ GATHERED = "a=end-of-candidates"
         "active TCP only, UDP offered",
         "IPv4 only, IPv6 offered, gathering complete",
         "passive TCP on IPv4, active TCP on IPv6 offered, gathering complete",
+        "IPv6 only, IPv4-mapped offered, gathering complete",
         "UDP, no offered candidates",
         "passive TCP, no offered candidates",
         "UDP, UDP offered",
         "IPv4 UDP, mDNS offered",
         "passive TCP, active TCP offered",
+        "IPv4 only, IPv4-mapped offered",
+        "IPv4-mapped only, IPv4 offered",
         "IPv4 only, IPv6 offered so far",
         "passive TCP on IPv4, active TCP on IPv6 offered so far",
     ],
@@ -3468,6 +3509,14 @@ BROKEN_ATTRIBUTES = {
     "bandwidth past an int": (r"(c=IN IP4 \S+\r\n)", r"\1b=AS:4294967296\r\n"),
     "bandwidth type given twice": (r"(c=IN IP4 \S+\r\n)", r"\1b=AS:30\r\nb=AS:40\r\n"),
     "negative bandwidth": (r"(c=IN IP4 \S+\r\n)", r"\1b=TIAS:-1\r\n"),
+    "zero application bandwidth": (r"(c=IN IP4 \S+\r\n)", r"\1b=AS:0\r\n"),
+    "zero transport bandwidth": (r"(c=IN IP4 \S+\r\n)", r"\1b=TIAS:0\r\n"),
+    # One a=fmtp line per format (RFC 8866 §6.15), even if they'd agree.
+    "two a=fmtp lines for one format": (
+        r"(a=fmtp:111 [^\r]*\r\n)",
+        r"\1a=fmtp:111 minptime=20\r\n",
+    ),
+    "the same a=fmtp line twice": (r"(a=fmtp:111 [^\r]*\r\n)", r"\1\1"),
 }
 
 
@@ -3674,6 +3723,10 @@ def test_bandwidth_lines_with_a_number_are_allowed() -> None:
         BROWSER_OFFER.replace(
             "c=IN IP4 0.0.0.0\r\n", "c=IN IP4 0.0.0.0\r\nb=AS:30\r\nb=TIAS:30000\r\n", 1
         )
+    )
+    # RTCP bandwidth may be zero: that only turns RTCP reports off (RFC 3556).
+    check_offer(
+        BROWSER_OFFER.replace("c=IN IP4 0.0.0.0\r\n", "c=IN IP4 0.0.0.0\r\nb=RR:0\r\nb=RS:0\r\n", 1)
     )
 
 
@@ -4427,6 +4480,17 @@ def test_long_text_is_trimmed() -> None:
 )
 def test_question_text_is_read_exactly_as_written(text: str) -> None:
     assert quoted(text) == f"«{text}»"
+
+
+def test_spacing_inside_a_line_is_kept_and_only_line_breaks_are_folded() -> None:
+    """Spacing can carry meaning (a matrix row, indented working): kept as
+    written. Line breaks, of any kind, become one space so the text stays on
+    its line of the prompt."""
+    assert quoted("Rows:  1   0\t2") == "«Rows:  1   0\t2»"
+    assert quoted("First line  \n\n  second\r\nthird\u2028fourth") == (
+        "«First line second third fourth»"
+    )
+    assert "\n" not in quoted("a\x0bb\x0cc\x85d\u2029e")
 
 
 def test_a_brain_teaser_with_compact_maths_reads_as_written() -> None:

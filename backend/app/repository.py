@@ -196,10 +196,12 @@ class Repository(Protocol):
         """Uncounts a call that surely never started."""
         ...
 
-    async def hold_voice_call(self, *, call_id: int) -> None:
-        """Counts a call that may have started for its whole hour. A reservation
-        is pending until then: unheld, it stops counting by itself shortly
-        after it was made (a refused call whose release failed)."""
+    async def hold_voice_call(self, *, call_id: int) -> bool:
+        """Counts a call that may have started for its whole hour, and says
+        whether it does. A reservation is pending until then: unheld, it stops
+        counting by itself shortly after it was made (a refused call whose
+        release failed), and once it has lapsed it can't be held (its slot may
+        have gone to another call)."""
         ...
 
     async def confirm_voice_call(self, *, session_id: uuid.UUID) -> bool:
@@ -860,14 +862,15 @@ class SqlRepository:
         except Exception:  # the original failure is what the caller hears of
             logger.warning("Could not release voice call %s after a failed commit", call_id)
 
-    async def hold_voice_call(self, *, call_id: int) -> None:
+    async def hold_voice_call(self, *, call_id: int) -> bool:
         try:
             async with asyncio.timeout(_app_deadline()):
                 await _bounded(self.db)
-                await self.db.execute(
+                held = await self.db.scalar(
                     text("select public.hold_voice_call(:call_id)"), {"call_id": call_id}
                 )
             await _commit_in_time(self.db)
+            return bool(held)
         except Exception:
             # Ready for another try in a fresh transaction (the caller retries).
             await _abandon(self.db)

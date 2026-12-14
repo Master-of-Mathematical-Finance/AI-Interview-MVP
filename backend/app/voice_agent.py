@@ -115,6 +115,10 @@ class VoiceAgentError(Exception):
         self.call_may_exist = call_may_exist
 
 
+# Any line break (those str.splitlines knows), with the blanks around it.
+_LINE_BREAKS = re.compile(r"[ \t]*[\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029]+[ \t]*")
+
+
 def quoted(text: str, limit: int = MAX_QUESTION_CHARS) -> str:
     """Text as one bounded, quoted line, LaTeX kept for reading.
 
@@ -123,10 +127,11 @@ def quoted(text: str, limit: int = MAX_QUESTION_CHARS) -> str:
     and `>` are kept as written: `a<b>c` is maths, not a tag.
     The «…» quotes mark it as data for the model; any in the text are swapped
     for ordinary quotes so it can't close the quote and talk to the model, and
-    line breaks are folded so it can't start a new line of the prompt.
+    line breaks (and the spaces around them) are folded into one space so it
+    can't start a new line of the prompt. Other spacing is kept as written.
     """
     text = text.replace("«", '"').replace("»", '"')
-    text = re.sub(r"\s+", " ", text).strip()
+    text = _LINE_BREAKS.sub(" ", text).strip()
     if len(text) > limit:
         text = text[:limit].rstrip() + "…"
     return f"«{text}»"
@@ -649,7 +654,8 @@ def _candidate_kind(value: str) -> tuple[str, str | None]:
         extensions = dict(zip(fields[8::2], fields[9::2], strict=False))
         transport = f"tcp-{extensions.get('tcptype', '').lower()}"
     try:
-        family: str | None = str(ipaddress.ip_address(fields[4]).version)
+        # An IPv4-mapped address is used as the IPv4 address it maps.
+        family: str | None = str(_as_used(ipaddress.ip_address(fields[4])).version)
     except ValueError:
         family = None
     return transport, family
@@ -724,9 +730,15 @@ def _check_order(lines: list[str], order: str, once: set[str], part: str) -> Non
         last = rank
 
 
+# Bandwidth types that cap what may be sent: zero would leave the audio no room.
+# (RR and RS size RTCP: zero turns RTCP reports off, RFC 3556, and is allowed.)
+_SENDING_BANDWIDTH = {"AS", "TIAS", "CT"}
+
+
 def _check_bandwidth(lines: list[str], part: str) -> None:
     """Every `b=<type>:<value>` line (RFC 8866 §5.8) has a token type and a
-    decimal value Chromium can read as an int, and gives each type once."""
+    decimal value Chromium can read as an int, gives each type once, and never
+    caps what may be sent at zero."""
     types: set[str] = set()
     for line in lines:
         if not line.startswith("b="):
@@ -735,6 +747,10 @@ def _check_bandwidth(lines: list[str], part: str) -> None:
         _require(match is not None and int(match["value"]) < 2**31, f"Bad b= line in the {part}")
         assert match is not None
         _require(match["type"] not in types, f"A bandwidth type is set twice in the {part}")
+        _require(
+            match["type"].upper() not in _SENDING_BANDWIDTH or int(match["value"]) > 0,
+            f"A zero bandwidth in the {part}",
+        )
         types.add(match["type"])
 
 
@@ -911,11 +927,16 @@ def _check_section(
     # RED (RFC 2198) carries other formats: its parameters list them
     # ("111/111"), and each must be a format of this section with a codec of
     # its own, not RED, or the stream it describes can't be decoded.
+    # At most one a=fmtp line per format (RFC 8866 §6.15): two could be read
+    # differently by the two peers.
     red = {kind for kind, codec in codecs if codec.startswith("red/")}
+    described: set[str] = set()
     for value in _attributes("fmtp", section):
         fmtp = _FMTP.fullmatch(value)
         _require(fmtp is not None and fmtp["format"] in formats, "Bad a=fmtp")
         assert fmtp is not None
+        _require(fmtp["format"] not in described, "A format has two a=fmtp lines")
+        described.add(fmtp["format"])
         if fmtp["format"] in red:
             carried = fmtp["parameters"].split("/")
             _require(

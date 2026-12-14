@@ -517,7 +517,7 @@ async def test_a_refused_call_whose_release_never_lands_stops_counting_once_it_l
             session_id=session_id, user_id=user_id, per_session=1, per_user=10
         )
         assert opened.call_id is not None
-        await repo.hold_voice_call(call_id=opened.call_id)  # OpenAI opened this one
+        assert await repo.hold_voice_call(call_id=opened.call_id)  # OpenAI opened this one
     await lapse(engines[0], opened.call_id)  # nothing to lapse: it is held
     async with AsyncSession(engines[1]) as db:
         still = await SqlRepository(db).reserve_voice_call(
@@ -525,3 +525,36 @@ async def test_a_refused_call_whose_release_never_lands_stops_counting_once_it_l
         )
     assert still.call_id is None
     assert still.retry_after is not None and still.retry_after > 3500  # held for its hour
+
+
+async def test_a_late_hold_of_a_lapsed_reservation_is_refused_and_the_cap_holds(
+    engines, interview
+) -> None:
+    """A worker stalled past its reservation's window: another call took the
+    slot meanwhile, so the late hold says no (the route hangs that call up)
+    and only one call counts against the cap of one."""
+    user_id, session_id = interview
+    async with AsyncSession(engines[0]) as db:
+        stalled = await SqlRepository(db).reserve_voice_call(
+            session_id=session_id, user_id=user_id, per_session=1, per_user=10
+        )
+    assert stalled.call_id is not None
+    await lapse(engines[0], stalled.call_id)
+    async with AsyncSession(engines[1]) as db:
+        repo = SqlRepository(db)
+        other = await repo.reserve_voice_call(
+            session_id=session_id, user_id=user_id, per_session=1, per_user=10
+        )
+        assert other.call_id is not None
+        assert await repo.hold_voice_call(call_id=other.call_id) is True
+    async with AsyncSession(engines[0]) as db:
+        assert await SqlRepository(db).hold_voice_call(call_id=stalled.call_id) is False
+    async with engines[0].connect() as conn:
+        counting = await conn.scalar(
+            text(
+                "select count(*) from public.voice_calls where user_id = :user"
+                " and (pending_until is null or pending_until > clock_timestamp())"
+            ),
+            {"user": user_id},
+        )
+    assert counting == 1
