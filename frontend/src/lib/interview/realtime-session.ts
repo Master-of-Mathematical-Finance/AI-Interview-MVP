@@ -368,6 +368,20 @@ function openSession(
       events.candidateSpeaking?.(false, typeof endMs === "number" ? endMs : undefined);
     } else if (event.type === "response.done") {
       responding = false;
+      // A reply that failed (not one cut short by an interruption: that is
+      // "cancelled") leaves the candidate waiting for an interviewer who won't
+      // speak: reported like any other server error.
+      const response = (event as { response?: { status?: string; status_details?: unknown } }).response;
+      if (response?.status === "failed") {
+        const details = response.status_details as { error?: unknown } | undefined;
+        // As the SDK's error event carries a server error: { type: "error", error }.
+        const failure = voiceError({ error: { type: "error", error: details?.error ?? {} } });
+        events.error?.({
+          code: failure.code ?? "response_failed",
+          message: failure.code ? failure.message : "The voice interviewer's reply failed",
+          fatal: failure.fatal,
+        });
+      }
       if (owed) requestReply(owedAsk ?? { message: heard });
     } else if (event.type === "response.created") {
       responding = true;

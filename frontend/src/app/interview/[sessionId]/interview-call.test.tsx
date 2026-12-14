@@ -7,7 +7,7 @@ import { ToastProvider } from "@/components/ui/toast";
 import { ApiError } from "@/lib/api";
 import type { SaveOptions, TurnIn } from "@/lib/interview/api";
 import type { Recognition, RecognitionEvent } from "@/lib/interview/use-dictation";
-import { answersFromTurns } from "@/lib/interview/voice-agent";
+import { answersFromTurns, askedText } from "@/lib/interview/voice-agent";
 import { CALL_QUESTIONS, FEEDBACK, fakeInterviewApi, fakeSpeaker, session } from "@/test/fake-interview";
 
 import { InterviewCall } from "./interview-call";
@@ -66,6 +66,21 @@ describe("InterviewCall", () => {
     expect(speaker.play).toHaveBeenCalledWith(expect.any(Blob));
     expect(document.querySelector(".call__question")).toHaveTextContent("Tell me about yourself.");
     expect(document.body).toHaveClass("in-call");
+  });
+
+  it("a reload mid-interview picks up after the saved answers, and End scores them though nothing new was said", async () => {
+    const api = fakeInterviewApi();
+    const [first] = (await api.session("s1")).questions;
+    await api.saveTurns("s1", [
+      { speaker: "interviewer", content: askedText(first), question_id: first.id, attempt_id: "before" },
+      { speaker: "candidate", content: "Answer one.", question_id: first.id, attempt_id: "before" },
+    ]);
+    await renderCall({ api });
+    await waitFor(() => expect(progress()).toHaveTextContent("Question 2 of 3"));
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    await waitFor(() => expect(api.complete).toHaveBeenCalledWith("s1"));
+    expect(router.replace).not.toHaveBeenCalled();
+    expect(answersFromTurns(await api.turns("s1"), (await api.session("s1")).questions)).toEqual({ [first.id]: "Answer one." });
   });
 
   it("uses the browser's voice when the server can't speak", async () => {

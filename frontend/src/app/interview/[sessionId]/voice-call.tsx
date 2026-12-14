@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 
 import { Orb, type OrbMode } from "@/components/interview/orb";
 import { Icon } from "@/components/ui/icons";
@@ -165,6 +165,24 @@ function statusMessage(
  * asks follow-ups and moves through the questions itself (`next_question`).
  * The screen follows it, files what was said under each question and saves it.
  */
+/**
+ * Where a reloaded interview picks up: each question's saved answer (from the
+ * restored log), on the first question with none, or on the last if every
+ * question has one. With nothing restored, the start of the call.
+ */
+function resumeCall(count: number, log: TranscriptLog): CallState {
+  const state = startCall(count);
+  const answers = state.answers.map((_, i) => {
+    const text = log.candidateText(i);
+    return text ? { text, typed: false } : undefined;
+  });
+  const visited = answers.flatMap((a, i) => (a || log.hasAttempt(i) ? [i] : []));
+  if (!visited.length) return state;
+  const open = answers.findIndex((a) => !a);
+  const current = open === -1 ? count - 1 : open;
+  return { ...state, current, answers, seen: [...new Set([...visited, current])] };
+}
+
 export function VoiceCallScreen({
   session,
   label,
@@ -173,6 +191,7 @@ export function VoiceCallScreen({
   connect,
   onFinish,
   onFallback,
+  saved,
 }: {
   session: InterviewSession;
   label: string;
@@ -182,14 +201,22 @@ export function VoiceCallScreen({
   onFinish: (result: CallResult) => void;
   /** The voice call couldn't start or dropped: carry on in the read-aloud call. */
   onFallback: (handoff: Handoff) => void;
+  /** What the interview already saved, when it is reloaded mid-interview: the call carries on from it. */
+  saved?: TurnIn[];
 }) {
   const questions = session.questions;
   const count = questions.length;
-  const log = useMemo(() => new TranscriptLog(), []);
+  // Reloaded mid-interview: what was saved is in the log (never saved again),
+  // and the call picks up where it was, each question with its saved attempt.
+  const [log] = useState(() => {
+    const restored = new TranscriptLog();
+    if (saved?.length) restored.restore(saved, questions);
+    return restored;
+  });
   const [, rerender] = useReducer((n: number) => n + 1, 0);
 
   const [phase, setPhase] = useState<Phase>("connecting");
-  const [call, setCall] = useState<CallState>(() => startCall(count));
+  const [call, setCall] = useState<CallState>(() => resumeCall(count, log));
   const [agentSpeaking, setAgentSpeaking] = useState(false);
   const [candidateSpeaking, setCandidateSpeaking] = useState(false);
   const [muted, setMuted] = useState(false);
@@ -208,7 +235,8 @@ export function VoiceCallScreen({
   const callRef = useRef(call);
   const voiceRef = useRef<VoiceSession | null>(null);
   const startedAt = useRef(0);
-  const started = useRef(false);
+  // A reloaded interview already under way is picked up, not started over.
+  const started = useRef(call.answers.some(Boolean) || call.seen.length > 1);
   // Question 1 has been put to the candidate (its first attempt), once, before the first connection.
   const askedFirst = useRef(false);
   const ended = useRef(false);
@@ -824,10 +852,12 @@ export function VoiceCallScreen({
     // Its tools answer no newer a screen than the speech it replies to: a turn
     // begun before "Ask again" can't move the screen on once the server has the
     // repeat, though the visit is the same.
-    // A turn placed in a visit began no earlier than that visit.
-    const turnMoves = origin.turns.flatMap((t, i) => {
+    // A turn placed in a visit began no earlier than that visit. One left out
+    // (or never placed) counts from the earliest it can have begun: nobody says
+    // which screen it answered, so its reply can't act on one shown after.
+    const turnMoves = origin.turns.map((t, i) => {
       const v = resolved[i];
-      return typeof v === "number" ? [movesAt(Math.max(t.from, visits[v]?.at ?? t.from))] : [];
+      return movesAt(typeof v === "number" ? Math.max(t.from, visits[v]?.at ?? t.from) : t.from);
     });
     const toolMoves = Math.min(heard, ...turnMoves);
     if (!giveUp && !origin.retired) responseMoves.current.set(id, toolMoves);
@@ -1178,10 +1208,12 @@ export function VoiceCallScreen({
       {
         const at = callRef.current.current;
         const mark = log.mark();
-        // The first connection asks question 1 (its first attempt); a reconnect carries on with the one on screen.
+        // The first connection asks the question on screen (question 1, or where
+        // a reloaded interview was), as a new attempt unless it has a saved one
+        // to carry on with; a reconnect carries on with the one on screen.
         if (!askedFirst.current) {
           askedFirst.current = true;
-          log.asked(0, questions[0]);
+          if (!log.hasAttempt(at)) log.asked(at, questions[at]);
         }
         shown.current = [
           {

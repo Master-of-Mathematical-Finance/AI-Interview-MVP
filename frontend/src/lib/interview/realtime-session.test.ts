@@ -557,6 +557,27 @@ describe("realtimeVoiceSession", () => {
     expect(events.error).toHaveBeenLastCalledWith({ message: "Tool nope not found", fatal: false });
   });
 
+  it("reports a reply that failed as an error, but not one cut short by an interruption", () => {
+    const { session, events } = build();
+    const done = (response: object) => session.listeners.transport_event({ type: "response.done", response });
+    done({ id: "r1", status: "completed" });
+    done({ id: "r2", status: "cancelled", status_details: { type: "cancelled", reason: "turn_detected" } });
+    done({ id: "r3", status: "incomplete", status_details: { type: "incomplete", reason: "max_output_tokens" } });
+    expect(events.error).not.toHaveBeenCalled();
+    done({
+      id: "r4",
+      status: "failed",
+      status_details: { type: "failed", error: { type: "server_error", code: "internal_error", message: "Something broke" } },
+    });
+    expect(events.error).toHaveBeenLastCalledWith({ code: "internal_error", message: "Something broke", fatal: true });
+    done({ id: "r5", status: "failed", status_details: { type: "failed" } }); // no details from the server
+    expect(events.error).toHaveBeenLastCalledWith({
+      code: "response_failed",
+      message: "The voice interviewer's reply failed",
+      fatal: true,
+    });
+  });
+
   it("reports each candidate turn when speech starts, with its item id", () => {
     const { session, events } = build();
     session.listeners.transport_event({ type: "input_audio_buffer.speech_started", item_id: "u7", audio_start_ms: 10 });

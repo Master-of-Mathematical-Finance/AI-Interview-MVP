@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/components/ui/toast";
 import type { SaveOptions, TurnIn } from "@/lib/interview/api";
 import { CALL_QUESTIONS, FEEDBACK, VOICE_SETUP, fakeInterviewApi, fakeSpeaker } from "@/test/fake-interview";
-import { answersFromTurns, appMessages, toolResults } from "@/lib/interview/voice-agent";
+import { answersFromTurns, appMessages, askedText, toolResults } from "@/lib/interview/voice-agent";
 import { FakeVoice } from "@/test/fake-voice";
 
 import { InterviewCall } from "./interview-call";
@@ -279,6 +279,63 @@ describe("the voice-agent interview", () => {
     expect(screen.getByText("Wrapping up…")).toBeInTheDocument();
     act(() => voice.appReplies("resp_bye", "That's the interview, thanks for your time."));
     await waitFor(() => expect(api.complete).toHaveBeenCalled());
+  });
+
+  /** Turns an earlier page saved: each question's marker and answer, in one attempt. */
+  const savedAnswers = (answers: Record<string, string>): TurnIn[] =>
+    CALL_QUESTIONS.flatMap((q) =>
+      answers[q.id]
+        ? [
+            { speaker: "interviewer" as const, content: askedText(q), question_id: q.id, attempt_id: `before_${q.id}` },
+            { speaker: "candidate" as const, content: answers[q.id], question_id: q.id, attempt_id: `before_${q.id}` },
+          ]
+        : [],
+    );
+
+  it("a reload mid-interview picks up at the first unanswered question, and End without a word scores what was saved", async () => {
+    const api = fakeInterviewApi();
+    await api.saveTurns("s1", savedAnswers({ q1: "Answer one." }));
+    const { voice } = await connected({ api });
+    expect(progress()).toHaveTextContent("Question 2 of 3");
+    expect(lastSaid(voice)).toBe(appMessages.resumed(1, CALL_QUESTIONS[1], 3)); // not a fresh start
+    expect(within(rail()).getAllByRole("button")[0]).toHaveAccessibleName(/answered/i);
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    await waitFor(() => expect(api.complete).toHaveBeenCalledWith("s1"));
+    expect(router.replace).not.toHaveBeenCalled(); // not sent back to set-up as if nothing was said
+    const turns = await api.turns("s1");
+    expect(answersFromTurns(turns, CALL_QUESTIONS)).toEqual({ q1: "Answer one." });
+    // Nothing said before the reload is saved again.
+    expect(turns.filter((t) => t.content === "Answer one.")).toHaveLength(1);
+  });
+
+  it("a reload with every question answered picks up on the last, carrying on with its saved attempt: End keeps every answer", async () => {
+    const api = fakeInterviewApi();
+    const all = { q1: "Answer one.", q2: "Answer two.", q5: "Answer three." };
+    await api.saveTurns("s1", savedAnswers(all));
+    await connected({ api });
+    expect(progress()).toHaveTextContent("Question 3 of 3");
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    await waitFor(() => expect(api.complete).toHaveBeenCalledWith("s1"));
+    // No fresh attempt at question 3 replaced its answer with nothing.
+    expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual(all);
+  });
+
+  it("after a reload, an answer to the question on screen adds to its saved attempt", async () => {
+    const api = fakeInterviewApi();
+    await api.saveTurns("s1", savedAnswers({ q1: "Answer one.", q2: "Part one." }));
+    await api.saveTurns("s1", [
+      { speaker: "interviewer", content: askedText(CALL_QUESTIONS[2]), question_id: "q5", attempt_id: "before_q5" },
+    ]);
+    const { voice } = await connected({ api });
+    expect(progress()).toHaveTextContent("Question 3 of 3"); // asked, never answered
+    act(() => voice.candidateSays("Answer three."));
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    await waitFor(() => expect(api.complete).toHaveBeenCalledWith("s1"));
+    expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({
+      q1: "Answer one.",
+      q2: "Part one.",
+      q5: "Answer three.",
+    });
   });
 
   it("picking a question in the list tells the agent to ask it", async () => {
@@ -2251,6 +2308,43 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
       clock.restore();
     }
   });
+
+  it.each(["nextQuestion", "endInterview"] as const)(
+    "a reply to a turn spanning a jump that the candidate leaves out can't act on the new question (%s)",
+    async (tool) => {
+      const clock = stubClock(700); // connecting began at 700, connected at 1000; in fact the audio began at 800
+      try {
+        const { voice } = await connectedBetween(clock, 1000);
+        clock.at(5000);
+        await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2 at 5000, confirmed at once
+        clock.at(5600);
+        let turn = "";
+        act(() => {
+          turn = voice.candidateStarts(4150); // could be question 1 or 2
+        });
+        act(() => voice.transcribed(turn, "Three point five, because of symmetry."));
+        act(() => voice.responds("resp_amb")); // begun after the server has the jump
+        let result: string | undefined;
+        let call!: Promise<string>;
+        act(() => {
+          call =
+            tool === "nextQuestion"
+              ? voice.handlers.nextQuestion("answered", { responseId: "resp_amb" })
+              : voice.handlers.endInterview({ responseId: "resp_amb" });
+          void call.then((r) => (result = r));
+        });
+        await userEvent.click(within(placeChooser()).getByRole("button", { name: "Leave it out" }));
+        await act(async () => void (await call));
+        // Nobody says it answered question 2: it may have begun on question 1.
+        if (tool === "nextQuestion") expect(result).toBe(toolResults.stale(1, CALL_QUESTIONS[1], 3));
+        else expect(result).toMatch(/^Ignored:/);
+        expect(progress()).toHaveTextContent("Question 2 of 3");
+        expect(screen.queryByText("Wrapping up…")).not.toBeInTheDocument();
+      } finally {
+        clock.restore();
+      }
+    },
+  );
 
   it.each(["before", "during"] as const)(
     "a reply to speech that began before Ask again can't move the screen, even begun after the repeat reached the server (speech ended %s it)",

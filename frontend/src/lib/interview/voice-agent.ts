@@ -262,6 +262,49 @@ export class TranscriptLog {
     return attempt;
   }
 
+  /**
+   * Seeds the log with what an interview already saved (it is reloaded
+   * mid-interview): those lines are shown and count as said, are never saved
+   * again, and each question carries on with its latest attempt, read as
+   * `answersFromTurns` reads it. A question asked again from now on starts a
+   * fresh attempt, as usual.
+   */
+  restore(turns: TurnIn[], questions: BankQuestion[]) {
+    const index = new Map(questions.map((q, i) => [q.id, i] as const));
+    const asked = new Map(questions.map((q) => [q.id, askedText(q)] as const));
+    const opened = new Map<number, string>();
+    const answered = new Map<number, string>();
+    let unnamed = 0;
+    for (const t of turns) {
+      const question = t.question_id ? index.get(t.question_id) : undefined;
+      if (question === undefined) continue;
+      let attempt: string;
+      if (t.speaker === "interviewer" && asked.get(t.question_id!) === t.content) {
+        attempt = t.attempt_id ?? `restored:${unnamed++}`;
+        opened.set(question, attempt);
+      } else {
+        attempt = t.attempt_id ?? opened.get(question) ?? `restored-before:${question}`;
+        if (t.speaker === "candidate") {
+          answered.set(question, attempt);
+          // Older rows with no attempt and no marker are whole answers, each replacing the last.
+          if (attempt.startsWith("restored-before:")) {
+            for (const [key, line] of this.lines) if (line.attempt === attempt) this.lines.delete(key);
+          }
+        }
+      }
+      const key = `restored:${this.seq}`;
+      this.lines.set(key, { key, seq: this.seq++, question, attempt, speaker: t.speaker, text: t.content, pending: false, interim: "" });
+      this.saved.add(key);
+    }
+    for (const [question, attempt] of new Map([...answered, ...opened])) this.attempts.set(question, attempt); // a marker wins
+    this.notify();
+  }
+
+  /** Whether the question has an attempt under way (asked, or restored). */
+  hasAttempt(index: number): boolean {
+    return this.attempts.has(index);
+  }
+
   /** A provisional attempt's question reached the screen: its marker may be saved. */
   confirm(attempt: string) {
     if (this.provisional.delete(attempt)) this.notify();

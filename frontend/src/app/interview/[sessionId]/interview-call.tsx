@@ -604,6 +604,17 @@ type Phase =
   | { kind: "error"; message: string; canRetry: boolean };
 
 /** `/interview/[sessionId]`: the call while the interview is active, then its summary. */
+/** Where a reloaded interview picks up in the read-aloud call: its saved answers, on the first question with none. */
+function resumedState(turns: TurnIn[], questions: InterviewSession["questions"]): CallState | undefined {
+  const saved = answersFromTurns(turns, questions);
+  if (!Object.keys(saved).length) return undefined;
+  const answers = questions.map((q) => (saved[q.id] ? { text: saved[q.id], typed: false } : undefined));
+  const open = answers.findIndex((a) => !a);
+  const current = open === -1 ? questions.length - 1 : open;
+  const seen = [...new Set([...answers.flatMap((a, i) => (a ? [i] : [])), current])];
+  return { current, answers, seen, finished: false };
+}
+
 export function InterviewCall({
   sessionId,
   voice,
@@ -629,6 +640,8 @@ export function InterviewCall({
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [seconds, setSeconds] = useState<number | null>(null);
   const [retrying, setRetrying] = useState(false);
+  /** What an active interview had saved when this page loaded. */
+  const [saved, setSaved] = useState<TurnIn[]>([]);
   /** Set when the read-aloud call takes over from the voice agent. */
   const [classic, setClassic] = useState<{
     initial?: CallState;
@@ -665,6 +678,11 @@ export function InterviewCall({
       const track = tracks.find((t) => t.id === s.track_id);
       if (track) setLabel(s.questions.length === 1 ? "Single question" : track.name);
       if (s.status === "active") {
+        // Reloaded mid-interview: the call carries on from what was saved, so a
+        // question already answered keeps its answer and End still scores it.
+        const turns = await api.turns(sessionId);
+        if (!live) return;
+        setSaved(turns);
         setPhase({ kind: "call" });
         return;
       }
@@ -711,6 +729,7 @@ export function InterviewCall({
           voice={voice}
           api={api}
           connect={agent}
+          saved={saved}
           onFinish={onFinish}
           onFallback={({ state, startedAt, reason, drafts, saved, retrySave, spoke }) => {
             toast(`${reason} Switched to read-aloud mode.`, "error");
@@ -724,7 +743,7 @@ export function InterviewCall({
     return (
       <div className="iv-session">
         <CallScreen
-          initial={classic?.initial}
+          initial={classic?.initial ?? (session ? resumedState(saved, session.questions) : undefined)}
           startedAt={classic?.startedAt}
           drafts={classic?.drafts}
           pending={classic?.pending}
