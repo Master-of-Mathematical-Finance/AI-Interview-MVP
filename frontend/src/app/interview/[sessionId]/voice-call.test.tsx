@@ -205,6 +205,30 @@ describe("the voice-agent interview", () => {
     await waitFor(() => expect(api.complete).toHaveBeenCalled());
   });
 
+  it.each(["End", "a drop"])(
+    "on %s mid-way through an interviewer follow-up, the words it got to are saved",
+    async (ending) => {
+      const { api, voice } = await connected();
+      act(() => voice.candidateSays("The expected value is three point five."));
+      act(() => voice.responds("resp_follow"));
+      let line = "";
+      act(() => {
+        line = voice.agentLineStarts("resp_follow");
+      });
+      act(() => voice.agentLineSoFar(line, "Why does symmetry"));
+      if (ending === "End") await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+      else act(() => voice.events.disconnected?.());
+      // End waits a while (DRAIN_MS) for the line's transcript to complete; it never does.
+      await waitFor(
+        async () =>
+          expect((await api.turns("s1")).find((t) => t.content === "Why does symmetry")?.speaker).toBe("interviewer"),
+        { timeout: 8000 },
+      );
+      if (ending === "End") await waitFor(() => expect(api.complete).toHaveBeenCalled());
+    },
+    10_000,
+  );
+
   it("Skip tells the agent where the candidate went", async () => {
     const { voice } = await connected();
     await userEvent.click(screen.getByRole("button", { name: "Skip" }));
@@ -592,6 +616,21 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     expect(progress()).toHaveTextContent("Question 1 of 3");
     expect(screen.getByRole("textbox", { name: "Your answer" })).toHaveValue("Half an answer about leadership.");
     await waitFor(() => expect(savedCandidate(api, "Half an answer about leadership.")).toBeGreaterThanOrEqual(0));
+  });
+
+  it("a connection that drops while still coming up, after speech flowed, hands the answer over", async () => {
+    const voice = new FakeVoice();
+    let open!: () => void;
+    voice.connectWaitsFor = new Promise<void>((r) => (open = r));
+    const { api } = await renderVoiceCall({ voice });
+    await waitFor(() => expect(voice.session.connect).toHaveBeenCalled());
+    act(() => voice.candidateSays("Spoken while the call came up.")); // the audio is up first
+    voice.connectError = new Error("The voice connection dropped while connecting"); // the connect fails
+    await act(async () => open());
+    expect(await screen.findByText(/Switched to read-aloud mode/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Mute/ })).not.toBeInTheDocument(); // never live
+    expect(screen.getByRole("textbox", { name: "Your answer" })).toHaveValue("Spoken while the call came up.");
+    await waitFor(() => expect(savedCandidate(api, "Spoken while the call came up.")).toBeGreaterThanOrEqual(0));
   });
 
   it("speech transcribed before the connection is reported up counts for question 1, through a drop and a reload", async () => {
@@ -2348,6 +2387,42 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
       expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({
         q1: "So. The expected value is three and a half, and to add",
       });
+    } finally {
+      clock.restore();
+    }
+  });
+
+  it("speech begun before a typed follow-up stays before it when its start is reported after the echo and a jump", async () => {
+    const clock = stubClock(850);
+    try {
+      const voice = new FakeVoice();
+      voice.answerAt = 870;
+      const { api } = await connected({ voice });
+      clock.at(1000);
+      act(() => voice.transcribed(voice.candidateStarts(100), "So.")); // the audio began by 900
+      clock.at(3000);
+      await userEvent.click(screen.getByRole("button", { name: /Type instead/ }));
+      await userEvent.type(screen.getByRole("textbox", { name: "Type your answer" }), "and to add");
+      clock.at(5000);
+      await userEvent.click(screen.getByRole("button", { name: /Send answer/ })); // sent at 5000, echoed at once
+      clock.at(5050);
+      await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2: question 1 is saved
+      await new Promise((r) => setTimeout(r, 20));
+      const saved = () => vi.mocked(api.saveTurns).mock.calls.flatMap(([, turns]) => turns.map((t) => t.content));
+      expect(saved()).not.toContain("and to add"); // held while earlier speech may still be reported
+      clock.at(5300);
+      let spoken = "";
+      act(() => {
+        spoken = voice.candidateStarts(3000); // began by 4250 (3870-4250), on question 1: reported only now
+      });
+      act(() => voice.transcribed(spoken, "The expected value is three and a half,"));
+      await waitFor(() => expect(saved()).toContain("and to add"), { timeout: 3000 });
+      expect(saved().indexOf("The expected value is three and a half,")).toBeLessThan(saved().indexOf("and to add"));
+      await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+      await waitFor(() => expect(api.complete).toHaveBeenCalled());
+      expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS).q1).toBe(
+        "So. The expected value is three and a half, and to add",
+      );
     } finally {
       clock.restore();
     }

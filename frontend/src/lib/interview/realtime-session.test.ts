@@ -503,6 +503,25 @@ describe("realtimeVoiceSession", () => {
     expect(session.sent).toHaveLength(1);
   });
 
+  it("fails the connect when the connection drops before it is up, though the SDK's connect never settles", async () => {
+    const { voice, session, events } = build();
+    session.connect.mockImplementation(() => new Promise(() => {})); // never settles
+    const connecting = voice.connect();
+    session.transportListeners.connection_change("disconnected"); // speech may already have flowed
+    await expect(connecting).rejects.toThrow(/dropped while connecting/);
+    expect(events.disconnected).not.toHaveBeenCalled(); // the failed connect reports it, once
+  });
+
+  it("fails the connect when the connection drops before the SDK's connect resolves", async () => {
+    const { voice, session } = build();
+    let open!: () => void;
+    session.connect.mockImplementation(() => new Promise<void>((r) => (open = r)));
+    const connecting = voice.connect();
+    session.transportListeners.connection_change("disconnected");
+    open(); // resolves afterwards: the connection still isn't live
+    await expect(connecting).rejects.toThrow(/dropped while connecting/);
+  });
+
   it("reports a dropped connection, but not one it closed itself", async () => {
     const { voice, session, events } = build();
     await voice.connect();

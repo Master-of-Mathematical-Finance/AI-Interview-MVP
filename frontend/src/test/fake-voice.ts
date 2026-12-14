@@ -123,6 +123,11 @@ export class FakeVoice {
     this.push({ itemId, type: "message", role: "assistant", status: "completed", content: [{ type: "output_audio", transcript: text }] });
   }
 
+  /** A line still being spoken: the history has its transcript so far. */
+  agentLineSoFar(itemId: string, text: string) {
+    this.update(itemId, (i) => ({ ...i, status: "in_progress", content: [{ type: "output_audio", transcript: text }] }));
+  }
+
   agentLineDone(itemId: string, text: string) {
     this.update(itemId, (i) => ({ ...i, status: "completed", content: [{ type: "output_audio", transcript: text }] }));
   }

@@ -5,6 +5,7 @@ import type { TurnIn } from "@/lib/interview/api";
 import { VOICE_SETUP } from "@/test/fake-interview";
 
 import {
+  TYPED_ORDER_MS,
   TranscriptLog,
   askedText,
   answersFromTurns,
@@ -466,6 +467,37 @@ describe("TranscriptLog: turns reserved when speech starts", () => {
     expect(withoutAttempts(log.takeUnsaved(Q, undefined, { force: true }).turns)).toEqual([
       { speaker: "candidate", content: "Half about the die", question_id: "a" },
     ]);
+  });
+
+  it("keeps the words an interviewer line got to when the line is gone mid-reply", () => {
+    const log = new TranscriptLog();
+    log.observe([user("u1", "My answer.")], 0);
+    log.observe([user("u1", "My answer."), agent("a1", "Why does symmetry", "in_progress")], 0);
+    log.keepInterim();
+    expect(log.hasPending()).toBe(false);
+    expect(withoutAttempts(log.takeUnsaved(Q, undefined, { force: true }).turns)).toEqual([
+      { speaker: "candidate", content: "My answer.", question_id: "a" },
+      { speaker: "interviewer", content: "Why does symmetry", question_id: "a" },
+    ]);
+  });
+
+  it("holds an echoed typed answer until speech begun before its send would have been reported", () => {
+    vi.useFakeTimers();
+    try {
+      const log = new TranscriptLog();
+      const sentAt = performance.now();
+      log.typed("t1", 0, "Typed.", sentAt);
+      log.observe([{ itemId: "t1", type: "message", role: "user", status: "completed", content: [{ type: "input_text", text: "Typed." }] }], 0);
+      expect(log.hasPending(0)).toBe(true);
+      expect(log.hasUnsaved(Q, 0)).toBe(false);
+      vi.advanceTimersByTime(TYPED_ORDER_MS);
+      expect(log.hasPending(0)).toBe(false);
+      expect(withoutAttempts(log.takeUnsaved(Q, 0).turns)).toEqual([
+        { speaker: "candidate", content: "Typed.", question_id: "a" },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("tells whether one question still has lines to save", () => {

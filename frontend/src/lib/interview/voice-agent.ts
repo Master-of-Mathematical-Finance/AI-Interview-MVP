@@ -91,6 +91,13 @@ export function spokenQuestion(question: BankQuestion): string {
   return `«${text}»`;
 }
 
+/**
+ * How long after a typed answer is sent the server may still report speech
+ * that began before it (its voice detection lags the audio): the typed answer
+ * isn't saved before then.
+ */
+export const TYPED_ORDER_MS = 1000;
+
 const APP = "[Interview app]";
 const of = (index: number, count: number) => `question ${index + 1} of ${count}`;
 
@@ -230,6 +237,11 @@ export class TranscriptLog {
   // is ordered, so speech the server detected before it had the typed answer
   // is reported first, and placed before it (`typedAfter`).
   private unechoed = new Set<string>();
+  // Echoed typed answers still held: speech that began before one was sent may
+  // be detected (and reported) only after the server had it. Saved once that
+  // would have been reported (`TYPED_ORDER_MS` after the send), so such speech
+  // is placed before it, not saved after it.
+  private ordering = new Set<string>();
   private saved = new Set<string>();
   private failed = new Set<string>();
   private listeners = new Set<() => void>();
@@ -504,7 +516,8 @@ export class TranscriptLog {
    */
   keepInterim() {
     for (const line of this.lines.values()) {
-      if (!line.pending || !line.interim) continue;
+      // Either speaker: an interviewer line cut off mid-reply keeps the words it got to.
+      if (!line.pending || !(line.text || line.interim)) continue;
       this.failed.add(line.key);
       this.lines.set(line.key, { ...line, pending: false, text: line.text || line.interim, interim: "" });
     }
@@ -518,8 +531,9 @@ export class TranscriptLog {
    * with nothing heard is let go (it holds no save back, and asks nothing).
    */
   connectionClosed() {
-    // No echo will come: typed answers are saved as they are.
+    // No echo, and no report of earlier speech, will come: typed answers are saved as they are.
     this.unechoed.clear();
+    this.ordering.clear();
     for (const line of this.lines.values()) {
       if (!line.pending) continue;
       const text = line.text || line.interim;
@@ -540,8 +554,8 @@ export class TranscriptLog {
     for (const item of history) {
       const read = readItem(item);
       if (!read) continue;
-      this.unechoed.delete(item.itemId);
       const known = this.lines.get(item.itemId);
+      if (this.unechoed.delete(item.itemId) && known?.sentAt !== undefined) this.holdForOrder(item.itemId, known.sentAt);
       const failed = this.failed.has(item.itemId);
       const pending = read.pending && !failed;
       this.lines.set(item.itemId, {
@@ -608,7 +622,19 @@ export class TranscriptLog {
    * included) still await a transcript.
    */
   hasPending(index?: number): boolean {
-    return this.ordered().some((l) => (index === undefined || (l.question === index && !l.choices)) && l.pending);
+    return this.ordered().some(
+      (l) => (index === undefined || (l.question === index && !l.choices)) && (l.pending || this.ordering.has(l.key)),
+    );
+  }
+
+  /** Holds an echoed typed answer until speech begun before its send would have been reported. */
+  private holdForOrder(key: string, sentAt: number) {
+    const wait = sentAt + TYPED_ORDER_MS - performance.now();
+    if (wait <= 0) return;
+    this.ordering.add(key);
+    setTimeout(() => {
+      if (this.ordering.delete(key)) this.notify();
+    }, wait);
   }
 
   /** Waits until a question's lines (or, without `index`, all lines) are complete, or the timeout passes. */
@@ -703,7 +729,7 @@ export class TranscriptLog {
           continue;
         }
       }
-      if (line.pending || this.unechoed.has(line.key)) {
+      if (line.pending || this.unechoed.has(line.key) || this.ordering.has(line.key)) {
         if (!force) blocked.add(line.question);
         if (line.pending || !force) continue;
       }

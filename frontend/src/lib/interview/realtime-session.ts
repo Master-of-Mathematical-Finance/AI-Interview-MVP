@@ -347,12 +347,28 @@ function openSession(
   });
 
   let closed = false;
+  // While connecting: fails the connect if the connection drops before it is up
+  // (speech may flow by then, and the SDK's connect may never settle).
+  let dropWhileConnecting: (() => void) | null = null;
+  let live = false;
+  // Listened to from the start: a drop is never missed, however early.
+  session.transport.on("connection_change", (status) => {
+    if (status !== "disconnected" || closed) return;
+    if (dropWhileConnecting) dropWhileConnecting();
+    else if (live) events.disconnected?.();
+  });
   return {
     async connect() {
-      await session.connect({ apiKey: setup.token });
-      session.transport.on("connection_change", (status) => {
-        if (status === "disconnected" && !closed) events.disconnected?.();
+      const dropped = new Promise<never>((_, reject) => {
+        dropWhileConnecting = () => reject(new Error("The voice connection dropped while connecting"));
       });
+      dropped.catch(() => {});
+      try {
+        await Promise.race([session.connect({ apiKey: setup.token }), dropped]);
+      } finally {
+        dropWhileConnecting = null;
+      }
+      live = true;
     },
     say(appMessage, received) {
       let tries = 0;
