@@ -6,31 +6,26 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { InterviewSummary } from "@/components/interview/interview-summary";
 import { Orb, type OrbMode } from "@/components/interview/orb";
 import { MathText } from "@/components/math-text";
-import { RichText } from "@/components/rich-text";
 import { Icon } from "@/components/ui/icons";
 import { useToast } from "@/components/ui/toast";
-import { topicName, type BankQuestion } from "@/lib/bank";
+import { topicName } from "@/lib/bank";
 import {
   interviewApi,
   type Feedback,
   type InterviewApi,
   type InterviewSession,
   type SpeechIntro,
+  type TurnIn,
   type Voice,
 } from "@/lib/interview/api";
 import {
   INTRO_TEXT,
-  STAR_PARTS,
-  answeredCount,
-  formatClock,
   goToQuestion,
   hasMath,
   introFor,
   markFillers,
   plainText,
-  questionStatus,
   skipQuestion,
-  starCoverage,
   startCall,
   submitAnswer,
   type CallState,
@@ -39,44 +34,13 @@ import { browserSpeaker, type Speaker } from "@/lib/interview/speaker";
 import { browserRecognition, useDictation, type RecognitionConstructor } from "@/lib/interview/use-dictation";
 
 import { callHref } from "../interview-setup";
+import { QuestionRail, QuestionText, StarBoard } from "./call-parts";
+import { SaveRetry } from "./save-retry";
+import { VoiceCallScreen, withDeadline } from "./voice-call";
+import { realtimeVoiceSession, voiceCallSupported, type VoiceSessionFactory } from "@/lib/interview/realtime-session";
+import { answersFromTurns } from "@/lib/interview/voice-agent";
 
 type Mode = "asking" | "ready" | "listening" | "paused" | "typing";
-
-const STATUS_ARIA = { done: "Answered", skipped: "Skipped", now: "Current question", pending: "Not asked yet" };
-
-function QuestionText({ question }: { question: BankQuestion }) {
-  return question.source === "brainteaser" ? (
-    <RichText className="call__question" html={question.prompt} />
-  ) : (
-    <div className="call__question">
-      <MathText text={question.prompt} />
-    </div>
-  );
-}
-
-function StarBoard({ text }: { text: string }) {
-  const hit = starCoverage(text);
-  return (
-    <div className="star">
-      <div className="star__head">
-        <span>Answer with STAR</span>
-        <span>about 90 seconds</span>
-      </div>
-      <ol className="star__grid">
-        {STAR_PARTS.map((p) => (
-          <li key={p.key} className={`star__part${hit[p.key] ? " is-hit" : ""}`} data-k={p.key}>
-            <div className="star__top">
-              <b>{p.letter}</b>
-              <span>{p.name}</span>
-              <em>~{p.seconds}s</em>
-            </div>
-            <p>{p.hint}</p>
-          </li>
-        ))}
-      </ol>
-    </div>
-  );
-}
 
 function statusMessage(mode: Mode, answered: boolean): React.ReactNode {
   switch (mode) {
@@ -110,6 +74,8 @@ function statusMessage(mode: Mode, answered: boolean): React.ReactNode {
 export interface CallResult {
   /** Each answer, by question id. */
   answers: Record<string, string>;
+  /** The candidate said something, in any attempt (an answer left out by the candidate, or blank, leaves `answers` empty). */
+  spoke?: boolean;
   seconds: number;
 }
 
@@ -122,6 +88,12 @@ export function CallScreen({
   recognition,
   speaker,
   onFinish,
+  initial,
+  startedAt: callStart,
+  drafts,
+  pending,
+  retrySave,
+  spoke,
 }: {
   session: InterviewSession;
   label: string;
@@ -130,13 +102,29 @@ export function CallScreen({
   recognition: RecognitionConstructor | null;
   speaker: Speaker;
   onFinish: (result: CallResult) => void;
+  /** Where to pick up, when the live voice call dropped mid-interview. */
+  initial?: CallState;
+  /** When the interview began (ms), so the clock carries on after a switch. */
+  startedAt?: number;
+  /** Unsent words from the voice call, by question, to carry on from when the candidate gets there. */
+  drafts?: Record<number, string>;
+  /** The voice call's saves still in flight; scoring waits for them. Resolves `false` if some failed. */
+  pending?: Promise<boolean>;
+  /** Tries the voice call's failed saves again; resolves `true` once everything is saved. */
+  retrySave?: () => Promise<boolean>;
+  /** The candidate spoke in the voice call before it dropped (in any attempt). */
+  spoke?: boolean;
 }) {
   const toast = useToast();
   const questions = session.questions;
-  const [call, setCall] = useState<CallState>(() => startCall(questions.length));
-  const [mode, setMode] = useState<Mode>(recognition ? "ready" : "typing");
-  const [typed, setTyped] = useState(!recognition);
-  const [typedText, setTypedText] = useState("");
+  const [call, setCall] = useState<CallState>(() => initial ?? startCall(questions.length));
+  // Unsent words by question: the voice call's, then whatever is left typed on a question when moving away.
+  const draftsRef = useRef<Record<number, string>>({ ...drafts });
+  const draft = drafts?.[initial?.current ?? 0];
+  // A half-finished spoken answer carries on as text the candidate can edit or add to.
+  const [mode, setMode] = useState<Mode>(recognition && !draft ? "ready" : "typing");
+  const [typed, setTyped] = useState(!recognition || Boolean(draft));
+  const [typedText, setTypedText] = useState(draft ?? "");
   const [saving, setSaving] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const callRef = useRef<HTMLElement>(null);
@@ -145,6 +133,61 @@ export function CallScreen({
   const audioCache = useRef(new Map<string, Blob>());
   const startedAt = useRef(0);
   const finishing = useRef(false);
+  // End was pressed: nothing can change the answers any more (scoring waits
+  // only for the voice call's saves, so an edit now would never be saved first).
+  const [ending, setEnding] = useState(false);
+  // An answer is being submitted (from the press, through stopping dictation and saving).
+  const submitting = useRef(false);
+  // A jump or Skip is waiting for dictation to stop: held from the press, so End
+  // or a submission can't run under it (it would move the screen after them).
+  const moving = useRef(false);
+  const [movingOn, setMovingOn] = useState(false);
+  // The submission whose save failed or timed out, which may still land: sent
+  // again unchanged (same attempt, same batch id, stored once) before anything
+  // is saved after it or scored, so it can't land after a later answer.
+  const unsentSubmit = useRef<{
+    question: number;
+    text: string;
+    typed: boolean;
+    turns: TurnIn[];
+    batchId: string;
+  } | null>(null);
+  // The voice call's answers couldn't all be saved: scoring waits for "Try again".
+  const [unsaved, setUnsaved] = useState(false);
+  const retry = useRef<(() => void) | null>(null);
+  // The screen is gone: a save in flight may finish, but nothing may score from here.
+  const gone = useRef(false);
+  useEffect(() => {
+    gone.current = false;
+    return () => {
+      gone.current = true;
+      // A "Try again" wait would otherwise never end.
+      retry.current?.();
+    };
+  }, []);
+  // Whether everything said in the voice call is saved. Nothing saved here may go
+  // ahead of it (a reload reads the transcript in order), nor may scoring.
+  const voiceSaved = useRef(!pending);
+  const voiceSavesIn = async (): Promise<boolean> => {
+    if (voiceSaved.current) return true;
+    let ok = pending ? await pending : true;
+    if (!ok && retrySave) ok = await retrySave();
+    voiceSaved.current = ok;
+    return ok;
+  };
+
+  /** The submission given up on is stored (once), or the save fails again. */
+  const unsentIn = async (): Promise<boolean> => {
+    const batch = unsentSubmit.current;
+    if (!batch) return true;
+    try {
+      await withDeadline((signal) => api.saveTurns(session.id, batch.turns, { signal, batchId: batch.batchId }));
+    } catch {
+      return false;
+    }
+    if (unsentSubmit.current === batch) unsentSubmit.current = null;
+    return true;
+  };
 
   const switchToTyping = useCallback(() => {
     typedRef.current = true;
@@ -166,7 +209,8 @@ export function CallScreen({
 
   useEffect(() => {
     const reads = token;
-    startedAt.current = Date.now();
+    // Once per call: shown again after being hidden, the call has been going all along.
+    startedAt.current = callStart ?? (startedAt.current || Date.now());
     document.body.classList.add("in-call");
     const tick = setInterval(() => setElapsed((Date.now() - startedAt.current) / 1000), 500);
     return () => {
@@ -175,7 +219,7 @@ export function CallScreen({
       reads.current++;
       speaker.stop();
     };
-  }, [speaker]);
+  }, [speaker, callStart]);
 
   const yourTurn = useCallback(() => {
     if (typedRef.current) setMode("typing");
@@ -208,62 +252,190 @@ export function CallScreen({
     [api, questions, session.id, speaker, voice, yourTurn],
   );
 
-  // The interviewer opens with the first question.
+  // An ending cut short because the screen was hidden (Next.js keeps a route's
+  // state while it is away): it resumes when the screen is shown again.
+  const abandoned = useRef<CallState | null>(null);
+  // The interviewer opens with the first question (or the one the voice call
+  // stopped at), and reads the current one again when the screen is shown again.
+  const reading = useRef(initial?.current ?? 0);
   useEffect(() => {
-    const t = setTimeout(() => void readAloud(0, introFor(0, questions.length)), 0);
+    if (finishing.current || abandoned.current) return;
+    const index = reading.current;
+    const t = setTimeout(() => void readAloud(index, index ? "none" : introFor(0, questions.length)), 0);
     return () => clearTimeout(t);
   }, [readAloud, questions.length]);
 
-  const finish = async (state: CallState) => {
-    if (finishing.current) return;
+  const finish = async (requested: CallState) => {
+    if (finishing.current || submitting.current || moving.current) return;
     finishing.current = true;
+    // An answer whose save was given up on is stored before scoring (below),
+    // and is the latest to its question (every later submission waited for
+    // it): it is graded, so it is in the result, and in the state kept if the
+    // screen is left meanwhile.
+    const givenUp = unsentSubmit.current;
+    const state = givenUp
+      ? {
+          ...requested,
+          answers: requested.answers.with(givenUp.question, { text: givenUp.text, typed: givenUp.typed }),
+        }
+      : requested;
+    setEnding(true);
     token.current++;
     speaker.stop();
     await dictationRef.current.stop();
+    // Hidden or left while waiting: nothing is scored from a screen that is away.
+    // If it is shown again, the ending resumes there.
+    const away = () => {
+      finishing.current = false;
+      setEnding(false);
+      abandoned.current = state;
+      setUnsaved(false);
+    };
+    // Scoring reads the saved transcript: everything must be in first (an
+    // answer whose save was given up on, too: it may land yet).
+    while (!(await voiceSavesIn()) || !(await unsentIn())) {
+      if (gone.current) return away();
+      setUnsaved(true);
+      await new Promise<void>((resolve) => (retry.current = resolve));
+      retry.current = null;
+      if (gone.current) return away();
+      setUnsaved(false);
+    }
+    // Left the page while the saves were in flight: they are in, but nothing is scored.
+    if (gone.current) return away();
     const answers: Record<string, string> = {};
     state.answers.forEach((a, i) => {
       if (a) answers[questions[i].id] = a.text;
     });
-    onFinish({ answers, seconds: elapsed });
+    onFinish({ answers, spoke, seconds: elapsed });
+  };
+
+  const finishRef = useRef(finish);
+  useEffect(() => {
+    finishRef.current = finish;
+  });
+  // Shown again after an ending was cut short: it goes on (End was pressed).
+  useEffect(() => {
+    const state = abandoned.current;
+    if (!state) return;
+    abandoned.current = null;
+    void finishRef.current(state);
+  }, []);
+
+  /** Leaves the question on screen for another (a jump or Skip): what was typed there and not sent waits for the candidate's return. */
+  const leave = (next: CallState) => {
+    if (finishing.current || submitting.current || moving.current) return;
+    if (typed && typedText.trim()) draftsRef.current[call.current] = typedText;
+    else delete draftsRef.current[call.current];
+    void advance(next);
   };
 
   const advance = async (next: CallState) => {
+    // Ending, or an answer being submitted: the answers stay as they are.
+    if (finishing.current || submitting.current || moving.current) return;
     token.current++;
     speaker.stop();
-    if (dictationRef.current.listening) await dictationRef.current.stop();
+    if (dictationRef.current.listening) {
+      moving.current = true;
+      setMovingOn(true);
+      try {
+        await dictationRef.current.stop();
+      } finally {
+        moving.current = false;
+        setMovingOn(false);
+      }
+      if (finishing.current || submitting.current) return;
+    }
     setCall(next);
+    reading.current = next.current;
     if (next.finished) {
       await finish(next);
       return;
     }
     dictationRef.current.reset();
-    setTypedText("");
+    // Words left unsent on this question earlier carry on, as text to edit.
+    const kept = draftsRef.current[next.current];
+    if (kept) {
+      typedRef.current = true;
+      setTyped(true);
+    }
+    setTypedText(kept ?? "");
+    // Hidden meanwhile (a save finished while the screen was away): the next
+    // question is read when the screen is shown again (`reading`), not now.
+    if (gone.current) return;
     void readAloud(next.current, introFor(next.current, questions.length));
   };
 
   const submit = async () => {
-    if (saving) return;
+    if (submitting.current || finishing.current || moving.current) return;
+    // Held from the first moment (stopping dictation takes a while): End, a
+    // jump or Skip can't run until this answer is saved or given up.
+    submitting.current = true;
+    setSaving(true);
     let text = answerText;
     if (!typed && dictation.listening) text = await dictation.stop();
-    if (!text) return;
-    setSaving(true);
+    if (!text) {
+      submitting.current = false;
+      setSaving(false);
+      return;
+    }
+    // The call as this answer moves it on from: with an earlier answer the
+    // save stored on the way, if it did.
+    let from = call;
     try {
-      await api.saveTurns(session.id, [
-        {
-          speaker: "interviewer",
-          content: plainText(question.title ? `${question.title}. ${question.prompt}` : question.prompt),
-          question_id: question.id,
-        },
-        { speaker: "candidate", content: text, question_id: question.id },
-      ]);
+      // After a drop, the voice call's saves go first: an older turn arriving
+      // after this one would put the old answer back on a reload.
+      if (!(await voiceSavesIn())) throw new Error("The voice call's answers aren't saved yet.");
+      // The question asked again and its answer, as a new attempt of their own:
+      // it replaces every earlier attempt at the question (one carried over from
+      // the voice call included), and says so explicitly to whoever reads the
+      // transcript (`answersFromTurns`, scoring). A save that failed or timed
+      // out may have landed: the same answer is sent again as it was, under
+      // the same batch id, so it is stored once. A different one goes after
+      // it, once it is surely stored: it could otherwise land later, and its
+      // attempt would replace this one.
+      let batch = unsentSubmit.current;
+      if (batch && (batch.question !== call.current || batch.text !== text)) {
+        if (!(await unsentIn())) throw new Error("An earlier answer isn't saved yet.");
+        // Stored now, and the latest to its question: it is the answer there,
+        // on the rail and in the summary, as the transcript reads.
+        from = { ...from, answers: from.answers.with(batch.question, { text: batch.text, typed: batch.typed }) };
+        setCall(from);
+        batch = null;
+      }
+      if (!batch) {
+        const attempt = crypto.randomUUID();
+        batch = {
+          question: call.current,
+          text,
+          typed,
+          batchId: crypto.randomUUID(),
+          turns: [
+            {
+              speaker: "interviewer",
+              content: plainText(question.title ? `${question.title}. ${question.prompt}` : question.prompt),
+              question_id: question.id,
+              attempt_id: attempt,
+            },
+            { speaker: "candidate", content: text, question_id: question.id, attempt_id: attempt },
+          ],
+        };
+        unsentSubmit.current = batch;
+      }
+      const sending = batch;
+      await withDeadline((signal) => api.saveTurns(session.id, sending.turns, { signal, batchId: sending.batchId }));
+      unsentSubmit.current = null;
     } catch {
+      submitting.current = false;
       setSaving(false);
       setMode(typed ? "typing" : "paused");
       toast("Couldn't save that answer. Check your connection and try again.", "error");
       return;
     }
+    submitting.current = false;
     setSaving(false);
-    await advance(submitAnswer(call, { text, typed }));
+    delete draftsRef.current[call.current];
+    await advance(submitAnswer(from, { text, typed }));
   };
 
   const toggleMic = async () => {
@@ -282,67 +454,24 @@ export function CallScreen({
     setMode("listening");
   };
 
+  // Saving an answer, or ending: the controls that change the answers wait.
+  const busy = saving || ending || movingOn;
   const orbMode: OrbMode = saving ? "thinking" : mode === "asking" ? "speaking" : mode === "listening" ? "listening" : "idle";
-  const canSubmit = mode !== "asking" && !saving && answerText.length > 0;
+  const canSubmit = mode !== "asking" && !busy && answerText.length > 0;
   const answered = Boolean(call.answers[call.current]);
   const meta = [topicName(question.topic), question.firm, question.round].filter(Boolean);
 
   return (
     <section className="call" ref={callRef} data-state={orbMode} aria-label="Mock interview">
-      <aside className="call__rail">
-        <div className="call__railhead">
-          <span>Questions</span>
-          <span className="call__count">
-            {answeredCount(call)}/{questions.length}
-          </span>
-        </div>
-        <ol className="qlist" aria-label="Questions">
-          {questions.map((q, i) => {
-            const status = questionStatus(call, i);
-            const answer = call.answers[i]?.text.replace(/\s+/g, " ") ?? "";
-            const snippet = answer.length > 110 ? `${answer.slice(0, 110)}…` : answer;
-            const now = i === call.current;
-            return (
-              <li
-                key={q.id}
-                className={`qlist__item is-${status}${status === "done" && now ? " is-now" : ""}`}
-                role="button"
-                tabIndex={0}
-                aria-current={now}
-                title={now ? "Current question" : "Go to this question"}
-                onClick={() => !now && void advance(goToQuestion(call, i))}
-                onKeyDown={(e) => {
-                  if (e.key !== "Enter" && e.key !== " ") return;
-                  e.preventDefault();
-                  if (!now) void advance(goToQuestion(call, i));
-                }}
-              >
-                <div className="qlist__top">
-                  <span className="qlist__n">{String(i + 1).padStart(2, "0")}</span>
-                  <span className="qlist__box" role="img" aria-label={STATUS_ARIA[status]}>
-                    <svg viewBox="0 0 14 14" aria-hidden="true">
-                      <rect x="1" y="1" width="12" height="12" rx="3.5" />
-                      {status === "done" ? (
-                        <path className="qlist__draw" d="M3.5 7.5 6 10l4.5-5.5" pathLength={1} />
-                      ) : null}
-                    </svg>
-                  </span>
-                </div>
-                <p className="qlist__q">{plainText(q.title ?? q.prompt)}</p>
-                {snippet ? <p className="qlist__a">{snippet}</p> : null}
-                {status === "skipped" ? <p className="qlist__a">Skipped</p> : null}
-              </li>
-            );
-          })}
-        </ol>
-        <div className="call__railfoot">
-          <span className="call__meta">
-            <span className="call__rec" />
-            <span>{formatClock(elapsed)}</span>
-          </span>
-          <span className="call__meta">{label}</span>
-        </div>
-      </aside>
+      <QuestionRail
+        questions={questions}
+        call={call}
+        elapsed={elapsed}
+        label={label}
+        answerText={(i) => call.answers[i]?.text ?? ""}
+        disabled={busy}
+        onPick={(i) => leave(goToQuestion(call, i))}
+      />
 
       <div className="call__stage">
         <div className="call__top">
@@ -387,7 +516,7 @@ export function CallScreen({
                     : "Voice isn't available, so type your answer here. Write maths in LaTeX, e.g. $E[X] = \\mu$."
                 }
                 value={typedText}
-                disabled={saving}
+                disabled={busy}
                 onChange={(e) => {
                   setTypedText(e.target.value);
                   if (mode === "ready" || mode === "paused") setMode("typing");
@@ -410,17 +539,21 @@ export function CallScreen({
               </div>
             ) : null}
           </div>
-          <div className="call__status" aria-live="polite">
-            <span className="sweep" key={`${mode}${call.current}`}>
-              {saving ? "Saving your answer…" : statusMessage(mode, answered)}
-            </span>
-          </div>
+          {unsaved ? (
+            <SaveRetry onRetry={() => retry.current?.()} />
+          ) : (
+            <div className="call__status" aria-live="polite">
+              <span className="sweep" key={`${mode}${call.current}`}>
+                {saving ? "Saving your answer…" : statusMessage(mode, answered)}
+              </span>
+            </div>
+          )}
           <div className="call__controls">
             <button
               type="button"
               className={`call__mic${dictation.listening ? " is-recording" : ""}`}
               title={dictation.listening ? "Mute when you're done" : "Unmute and answer"}
-              disabled={!recognition || saving}
+              disabled={!recognition || busy}
               onClick={() => void toggleMic()}
             >
               <svg className="i i--mic" aria-hidden="true">
@@ -443,7 +576,7 @@ export function CallScreen({
             <button
               type="button"
               className="btn btn--ghost btn--sm call__skip"
-              disabled={saving}
+              disabled={busy}
               onClick={() => void readAloud(call.current, "none")}
             >
               <Icon name="volume" /> Read aloud
@@ -451,12 +584,12 @@ export function CallScreen({
             <button
               type="button"
               className="btn btn--ghost btn--sm call__skip"
-              disabled={saving}
-              onClick={() => void advance(skipQuestion(call))}
+              disabled={busy}
+              onClick={() => leave(skipQuestion(call))}
             >
               <Icon name="skip" /> Skip
             </button>
-            <button type="button" className="call__end" disabled={saving} onClick={() => void finish(call)}>
+            <button type="button" className="call__end" disabled={busy} onClick={() => void finish(call)}>
               <Icon name="logout" />
               End interview
             </button>
@@ -472,28 +605,35 @@ type Phase =
   | { kind: "call" }
   | { kind: "scoring" }
   | { kind: "summary"; feedback: Feedback }
-  | { kind: "error"; message: string; canRetry: boolean };
-
-/** Latest answer per question from a saved transcript. */
-function answersFromTurns(turns: { speaker: string; content: string; question_id: string | null }[]) {
-  const answers: Record<string, string> = {};
-  for (const t of turns) if (t.speaker === "candidate" && t.question_id) answers[t.question_id] = t.content;
-  return answers;
-}
+  | { kind: "error"; message: string; canRetry: boolean; retryLoad?: boolean };
 
 /** `/interview/[sessionId]`: the call while the interview is active, then its summary. */
+/** Where a reloaded interview picks up in the read-aloud call: its saved answers, on the first question with none. */
+function resumedState(turns: TurnIn[], questions: InterviewSession["questions"]): CallState | undefined {
+  const saved = answersFromTurns(turns, questions);
+  if (!Object.keys(saved).length) return undefined;
+  const answers = questions.map((q) => (saved[q.id] ? { text: saved[q.id], typed: false } : undefined));
+  const open = answers.findIndex((a) => !a);
+  const current = open === -1 ? questions.length - 1 : open;
+  const seen = [...new Set([...answers.flatMap((a, i) => (a ? [i] : [])), current])];
+  return { current, answers, seen, finished: false };
+}
+
 export function InterviewCall({
   sessionId,
   voice,
   api = interviewApi,
   recognition = browserRecognition(),
   speaker,
+  voiceSession,
 }: {
   sessionId: string;
   voice: Voice;
   api?: InterviewApi;
   recognition?: RecognitionConstructor | null;
   speaker?: Speaker;
+  /** The live voice agent; `null` uses the read-aloud call. Defaults to OpenAI's, where the browser supports it. */
+  voiceSession?: VoiceSessionFactory | null;
 }) {
   const router = useRouter();
   const toast = useToast();
@@ -501,11 +641,35 @@ export function InterviewCall({
   const [session, setSession] = useState<InterviewSession | null>(null);
   const [label, setLabel] = useState("Mock interview");
   const [phase, setPhase] = useState<Phase>({ kind: "loading" });
+  // Bumped by "Try again" after the saved answers couldn't be loaded: loads again.
+  const [loads, setLoads] = useState(0);
+  // The load that completed (by `loads`): shown again after being hidden, the
+  // page keeps the call it has rather than loading (and starting) another.
+  const loaded = useRef<number | null>(null);
+  // Set once the interview is being scored: a load still in flight can't take
+  // the page back to the call.
+  const scoring = useRef(false);
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [seconds, setSeconds] = useState<number | null>(null);
   const [retrying, setRetrying] = useState(false);
+  /** What an active interview had saved when this page loaded. */
+  const [saved, setSaved] = useState<TurnIn[]>([]);
+  /** Set when the read-aloud call takes over from the voice agent. */
+  const [classic, setClassic] = useState<{
+    initial?: CallState;
+    startedAt?: number;
+    drafts?: Record<number, string>;
+    pending?: Promise<boolean>;
+    retrySave?: () => Promise<boolean>;
+    spoke?: boolean;
+  } | null>(null);
+  const agent = useMemo(
+    () => (voiceSession !== undefined ? voiceSession : voiceCallSupported() ? realtimeVoiceSession : null),
+    [voiceSession],
+  );
 
   const score = useCallback(async () => {
+    scoring.current = true;
     setPhase({ kind: "scoring" });
     try {
       setPhase({ kind: "summary", feedback: await api.complete(sessionId) });
@@ -519,19 +683,41 @@ export function InterviewCall({
   }, [api, sessionId]);
 
   useEffect(() => {
+    if (loaded.current === loads) return;
     let live = true;
     (async () => {
       const [s, tracks] = await Promise.all([api.session(sessionId), api.tracks().catch(() => [])]);
-      if (!live) return;
+      if (!live || scoring.current) return;
       setSession(s);
       const track = tracks.find((t) => t.id === s.track_id);
       if (track) setLabel(s.questions.length === 1 ? "Single question" : track.name);
       if (s.status === "active") {
+        // Reloaded mid-interview: the call carries on from what was saved, so a
+        // question already answered keeps its answer and End still scores it.
+        // Neither call screen can start without them: a load that fails or
+        // stalls offers "Try again", and the interview stays open.
+        let turns: TurnIn[];
+        try {
+          turns = await withDeadline((signal) => api.turns(sessionId, signal));
+        } catch {
+          if (live)
+            setPhase({
+              kind: "error",
+              message: "We couldn't load your saved answers just now. Your interview is still open.",
+              canRetry: true,
+              retryLoad: true,
+            });
+          return;
+        }
+        if (!live || scoring.current) return;
+        loaded.current = loads;
+        setSaved(turns);
         setPhase({ kind: "call" });
         return;
       }
-      setAnswers(answersFromTurns(await api.turns(sessionId)));
-      if (!live) return;
+      setAnswers(answersFromTurns(await api.turns(sessionId), s.questions));
+      if (!live || scoring.current) return;
+      loaded.current = loads;
       if (s.status === "scored") setPhase({ kind: "summary", feedback: await api.feedback(sessionId) });
       else await score();
     })().catch(() => {
@@ -540,10 +726,10 @@ export function InterviewCall({
     return () => {
       live = false;
     };
-  }, [api, sessionId, score]);
+  }, [api, sessionId, score, loads]);
 
   const onFinish = (result: CallResult) => {
-    if (!Object.keys(result.answers).length) {
+    if (!Object.keys(result.answers).length && !result.spoke) {
       router.replace("/interview");
       return;
     }
@@ -564,10 +750,37 @@ export function InterviewCall({
     }
   };
 
+  if (phase.kind === "call" && session && agent && !classic) {
+    return (
+      <div className="iv-session">
+        <VoiceCallScreen
+          session={session}
+          label={label}
+          voice={voice}
+          api={api}
+          connect={agent}
+          saved={saved}
+          onFinish={onFinish}
+          onFallback={({ state, startedAt, reason, drafts, saved, retrySave, spoke }) => {
+            toast(`${reason} Switched to read-aloud mode.`, "error");
+            setClassic({ initial: state, startedAt, drafts, pending: saved, retrySave, spoke });
+          }}
+        />
+      </div>
+    );
+  }
   if (phase.kind === "call" && session) {
     return (
       <div className="iv-session">
         <CallScreen
+          initial={classic?.initial ?? (session ? resumedState(saved, session.questions) : undefined)}
+          startedAt={classic?.startedAt}
+          drafts={classic?.drafts}
+          pending={classic?.pending}
+          retrySave={classic?.retrySave}
+          // Reloaded straight into the read-aloud call: anything the candidate
+          // said before counts, though a revisit left its latest attempt empty.
+          spoke={classic ? classic.spoke : saved.some((t) => t.speaker === "candidate" && t.content.trim() !== "")}
           session={session}
           label={label}
           voice={voice}
@@ -602,7 +815,15 @@ export function InterviewCall({
           <p>{phase.message}</p>
           <div className="btns">
             {phase.canRetry ? (
-              <button type="button" className="btn btn--primary" onClick={() => void score()}>
+              <button
+                type="button"
+                className="btn btn--primary"
+                onClick={() => {
+                  if (!phase.retryLoad) return void score();
+                  setPhase({ kind: "loading" });
+                  setLoads((n) => n + 1);
+                }}
+              >
                 Try again
               </button>
             ) : null}

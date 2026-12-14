@@ -78,14 +78,13 @@ export const INTRO_TEXT: Record<SpeechIntro, string> = {
   last: "Last question. ",
 };
 
-/** Question HTML and `$maths$` as plain words, for the rail and for speech. */
-export function plainText(html: string): string {
-  return html
-    .replace(/<[^>]+>/g, " ")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
+/**
+ * A question's `$maths$` as plain words, for the rail and for speech. Prompts
+ * and titles are plain text (only brain-teaser solutions are HTML), so `<` and
+ * `>` are maths and stay as written.
+ */
+export function plainText(text: string): string {
+  return text
     .replace(/\$+/g, "")
     .replace(/\\[a-zA-Z]+/g, " ")
     .replace(/[{}_^]/g, " ")

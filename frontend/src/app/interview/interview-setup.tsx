@@ -9,6 +9,8 @@ import { useToast } from "@/components/ui/toast";
 import { MIXED, TOPICS, type BankTrack } from "@/lib/bank";
 import {
   MAX_QUESTIONS,
+  DEFAULT_VOICE,
+  RECOMMENDED_VOICES,
   VOICES,
   interviewApi,
   type InterviewApi,
@@ -16,10 +18,14 @@ import {
   type Voice,
 } from "@/lib/interview/api";
 import { estimateMinutes, scoreClass } from "@/lib/interview/call";
+import { voiceCallSupported } from "@/lib/interview/realtime-session";
 import { browserRecognition } from "@/lib/interview/use-dictation";
 
 const QUICK_PICKS = [3, 5, 8, 10];
-const VOICE_OPTIONS = VOICES.map((v) => ({ value: v, label: v[0].toUpperCase() + v.slice(1) }));
+const VOICE_OPTIONS = VOICES.map((v) => ({
+  value: v,
+  label: `${v[0].toUpperCase()}${v.slice(1)}${RECOMMENDED_VOICES.includes(v) ? " (recommended)" : ""}`,
+}));
 const SETUP_TOPICS = [MIXED, ...TOPICS];
 
 export const callHref = (sessionId: string, voice: Voice) =>
@@ -30,7 +36,8 @@ const noSubscribe = () => () => {};
 let supportSnapshot: Support | null = null;
 function readSupport(): Support {
   supportSnapshot ??= {
-    speech: Boolean(browserRecognition()),
+    // The live voice interviewer needs WebRTC and a mic; the read-aloud call needs speech recognition.
+    speech: voiceCallSupported() || Boolean(browserRecognition()),
     mic: Boolean(navigator.mediaDevices?.getUserMedia),
   };
   return supportSnapshot;
@@ -41,7 +48,7 @@ function SupportChecks() {
   const support = useSyncExternalStore(noSubscribe, readSupport, () => null);
   if (!support) return <ul className="setup__checks" />;
   const issues = [
-    !support.speech && "Voice answers need Chrome, Edge or Safari, so you'll type instead",
+    !support.speech && "Voice answers need a browser with microphone access (Chrome, Edge, Safari or Firefox), so you'll type instead",
     support.speech && !support.mic && "Allow microphone access when your browser asks",
   ].filter((x): x is string => Boolean(x));
   return (
@@ -128,7 +135,7 @@ export function InterviewSetup({ api = interviewApi }: { api?: InterviewApi }) {
   const [topic, setTopic] = useState(MIXED.id);
   const [length, setLength] = useState(3);
   const [draft, setDraft] = useState<string | null>(null);
-  const [voice, setVoice] = useState<Voice>("alloy");
+  const [voice, setVoice] = useState<Voice>(DEFAULT_VOICE);
   const [starting, setStarting] = useState(false);
   const practising = usePractise(api, tracks, voice);
   // Next.js keeps this route's state while another page is shown. Clear the
@@ -301,8 +308,8 @@ export function InterviewSetup({ api = interviewApi }: { api?: InterviewApi }) {
           </div>
           <p className="setup__fine">
             <span>
-              Speech is transcribed in your browser. Only the text of your answers goes to OpenAI for
-              grading.
+              The interview runs on OpenAI&apos;s realtime voice model, so your voice is sent to OpenAI
+              during the call. Your transcript is saved and graded after it.
             </span>
           </p>
         </div>
@@ -316,7 +323,8 @@ export function InterviewSetup({ api = interviewApi }: { api?: InterviewApi }) {
           <figcaption>
             <ol className="setup__how">
               <li>
-                <b>One question at a time.</b> The interviewer reads it out; unmute to answer.
+                <b>A live conversation.</b> The interviewer asks, listens and follows up. Talk any time
+                to interrupt.
               </li>
               <li>
                 <b>Jump around freely.</b> Pick any question from the list to go back.

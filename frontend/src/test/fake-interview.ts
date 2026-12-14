@@ -1,7 +1,7 @@
 import { vi } from "vitest";
 
 import type { BankTrack } from "@/lib/bank";
-import type { Feedback, InterviewApi, InterviewSession, TurnIn } from "@/lib/interview/api";
+import type { Feedback, InterviewApi, InterviewSession, SaveOptions, TurnIn, VoiceAgentSetup } from "@/lib/interview/api";
 import type { Speaker } from "@/lib/interview/speaker";
 
 import { INTERVIEW, question } from "./fake-bank";
@@ -70,19 +70,52 @@ export const FEEDBACK: Feedback = {
   created_at: "2026-12-12T10:20:00Z",
 };
 
+/** What the backend's `/voice-agent` returns (see backend/app/voice_agent.py). */
+export const VOICE_SETUP: VoiceAgentSetup = {
+  callUrl: "http://api.test/api/v1/sessions/s1/voice-call?voice=marin",
+  token: async () => "jwt-test",
+  session: {
+    type: "realtime",
+    model: "gpt-realtime-2.1",
+    instructions: "# Role & Objective\n- You are the interviewer.",
+    output_modalities: ["audio"],
+    audio: {
+      input: {
+        transcription: {
+          model: "gpt-live-transcribe",
+          prompt: "A mock job interview for quantitative finance roles.",
+          keywords: ["Black-Scholes"],
+          languages: ["en"],
+        },
+        noise_reduction: { type: "near_field" },
+        turn_detection: { type: "semantic_vad", eagerness: "low", create_response: true, interrupt_response: true },
+      },
+      output: { voice: "marin" },
+    },
+    reasoning: { effort: "low" },
+  },
+};
+
 export function fakeInterviewApi(overrides: Partial<InterviewApi> = {}) {
   const turns: TurnIn[] = [];
+  const batches = new Set<string>();
   const api = {
     tracks: vi.fn(async () => TRACKS),
     progress: vi.fn(async () => ({ sessions: [], topics: [] })),
     question: vi.fn(async (id: string) => [...INTERVIEW, ...CALL_QUESTIONS].find((q) => q.id === id) ?? null),
     createSession: vi.fn(async () => session({ id: "s-new" })),
     session: vi.fn(async () => session()),
-    saveTurns: vi.fn(async (_id: string, more: TurnIn[]) => {
+    // Like the backend: a batch already stored (by its id) stores nothing.
+    saveTurns: vi.fn(async (_id: string, more: TurnIn[], options?: SaveOptions) => {
+      if (options?.batchId) {
+        if (batches.has(options.batchId)) return;
+        batches.add(options.batchId);
+      }
       turns.push(...more);
     }),
     turns: vi.fn(async () => turns),
     speech: vi.fn(async () => new Blob(["mp3"], { type: "audio/mpeg" })),
+    voiceAgent: vi.fn(async () => VOICE_SETUP),
     complete: vi.fn(async () => FEEDBACK),
     feedback: vi.fn(async () => FEEDBACK),
     ...overrides,

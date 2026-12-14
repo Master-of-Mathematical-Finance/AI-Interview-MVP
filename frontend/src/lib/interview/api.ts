@@ -5,8 +5,56 @@ import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 
 /** Shapes from the mock interview API (`/api/v1/sessions`, `/api/v1/me/progress`). */
 
-export const VOICES = ["alloy", "ash", "coral", "echo", "sage", "shimmer", "verse"] as const;
+/** OpenAI's built-in realtime voices (the read-aloud fallback takes the same list). */
+export const VOICES = ["marin", "cedar", "alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse"] as const;
 export type Voice = (typeof VOICES)[number];
+/** OpenAI recommends marin and cedar for the best quality. */
+export const DEFAULT_VOICE: Voice = "marin";
+export const RECOMMENDED_VOICES: readonly Voice[] = ["marin", "cedar"];
+
+/**
+ * What the live voice interviewer needs. The browser holds no OpenAI credential:
+ * its WebRTC offer goes to `callUrl` on our API, which opens the call with the
+ * server's key and this same `session` config (OpenAI's snake_case shape).
+ */
+export interface VoiceAgentSetup {
+  session: RealtimeSessionPayload;
+  /** Where the browser's WebRTC offer goes (`POST /sessions/{id}/voice-call`). */
+  callUrl: string;
+  /** The bearer for that request: the student's own sign-in token. */
+  token: () => Promise<string>;
+}
+
+export interface RealtimeSessionPayload {
+  type: "realtime";
+  model: string;
+  instructions: string;
+  output_modalities?: ("audio" | "text")[];
+  audio?: {
+    input?: {
+      transcription?: {
+        model?: string;
+        prompt?: string;
+        language?: string;
+        languages?: string[];
+        keywords?: string[];
+      } | null;
+      noise_reduction?: { type: string } | null;
+      turn_detection?: {
+        type?: string;
+        eagerness?: "auto" | "low" | "medium" | "high";
+        create_response?: boolean;
+        interrupt_response?: boolean;
+        silence_duration_ms?: number;
+        prefix_padding_ms?: number;
+        threshold?: number;
+        idle_timeout_ms?: number;
+      } | null;
+    };
+    output?: { voice?: string; speed?: number };
+  };
+  reasoning?: { effort?: "minimal" | "low" | "medium" | "high" | "xhigh" };
+}
 
 /** What the interviewer says before reading a question. */
 export type SpeechIntro = "none" | "first" | "next" | "last";
@@ -63,6 +111,15 @@ export interface TurnIn {
   speaker: "interviewer" | "candidate";
   content: string;
   question_id: string | null;
+  /** The attempt (one visit to the question) the turn belongs to; absent for typed answers. */
+  attempt_id?: string | null;
+}
+
+export interface SaveOptions {
+  /** Aborts the request. */
+  signal?: AbortSignal;
+  /** Names the batch: resent after a timeout, it is stored once. */
+  batchId?: string;
 }
 
 export interface ProgressPoint {
@@ -94,18 +151,26 @@ export interface InterviewApi {
   question(id: string): Promise<BankQuestion | null>;
   createSession(input: NewSession): Promise<InterviewSession>;
   session(id: string): Promise<InterviewSession>;
-  saveTurns(sessionId: string, turns: TurnIn[]): Promise<void>;
-  turns(sessionId: string): Promise<TurnIn[]>;
+  /** Saves turns; with `batchId`, a batch the session already stored is stored again as nothing. */
+  saveTurns(sessionId: string, turns: TurnIn[], options?: SaveOptions): Promise<void>;
+  turns(sessionId: string, signal?: AbortSignal): Promise<TurnIn[]>;
   speech(sessionId: string, questionId: string, voice: Voice, intro: SpeechIntro): Promise<Blob>;
+  voiceAgent(sessionId: string, voice: Voice): Promise<VoiceAgentSetup>;
   complete(sessionId: string): Promise<Feedback>;
   feedback(sessionId: string): Promise<Feedback>;
 }
 
-/** POSTs as the signed-in user and returns the response body as a blob (audio). */
-async function authedBlob(path: string, body: unknown): Promise<Blob> {
+/** The signed-in student's access token for our API. */
+async function accessToken(): Promise<string> {
   const { data } = await getSupabaseBrowserClient().auth.getSession();
   const token = data.session?.access_token;
   if (!token) throw new ApiError(401, "You are signed out. Sign in again to continue.");
+  return token;
+}
+
+/** POSTs as the signed-in user and returns the response body as a blob (audio). */
+async function authedBlob(path: string, body: unknown): Promise<Blob> {
+  const token = await accessToken();
   const response = await fetch(apiUrl(path), {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
@@ -134,17 +199,25 @@ export const interviewApi: InterviewApi = {
       }),
     ),
   session: (id) => authedApiFetch<InterviewSession>(`/api/v1/sessions/${encodeURIComponent(id)}`),
-  async saveTurns(sessionId, turns) {
-    await authedApiFetch(`/api/v1/sessions/${encodeURIComponent(sessionId)}/turns`, post({ turns }));
+  async saveTurns(sessionId, turns, { signal, batchId } = {}) {
+    await authedApiFetch(`/api/v1/sessions/${encodeURIComponent(sessionId)}/turns`, {
+      ...post(batchId ? { turns, batch_id: batchId } : { turns }),
+      signal,
+    });
   },
-  turns: (sessionId) =>
-    authedApiFetch<TurnIn[]>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/turns`),
+  turns: (sessionId, signal) =>
+    authedApiFetch<TurnIn[]>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/turns`, { signal }),
   speech: (sessionId, questionId, voice, intro) =>
     authedBlob(`/api/v1/sessions/${encodeURIComponent(sessionId)}/speech`, {
       question_id: questionId,
       voice,
       intro,
     }),
+  async voiceAgent(sessionId, voice) {
+    const path = `/api/v1/sessions/${encodeURIComponent(sessionId)}`;
+    const { session } = await authedApiFetch<{ session: RealtimeSessionPayload }>(`${path}/voice-agent`, post({ voice }));
+    return { session, callUrl: apiUrl(`${path}/voice-call?voice=${encodeURIComponent(voice)}`), token: accessToken };
+  },
   complete: (sessionId) =>
     authedApiFetch<Feedback>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/complete`, post({})),
   feedback: (sessionId) =>

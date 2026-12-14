@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 
 import { PageHead } from "@/components/ui/display-title";
-import { VOICES, type Voice } from "@/lib/interview/api";
+import { DEFAULT_VOICE, VOICES, type Voice } from "@/lib/interview/api";
 
 import { InterviewCall } from "./interview-call";
 
@@ -18,7 +18,7 @@ async function Call({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const [{ sessionId }, query] = await Promise.all([params, searchParams]);
-  const voice = isVoice(query.voice) ? query.voice : "alloy";
+  const voice = isVoice(query.voice) ? query.voice : DEFAULT_VOICE;
   return <InterviewCall key={sessionId} sessionId={sessionId} voice={voice} />;
 }
 
@@ -26,7 +26,7 @@ export default function InterviewSessionPage({ params, searchParams }: PageProps
   return (
     <section className="view" data-view="interview">
       <div className="container">
-        <PageHead title="Mock interview." lede="Answer out loud. Get scored on the key points." />
+        <PageHead title="Mock interview." lede="Talk it through with a live AI interviewer. Get scored on the key points." />
         <Suspense fallback={null}>
           <Call params={params} searchParams={searchParams} />
         </Suspense>
