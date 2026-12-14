@@ -73,7 +73,7 @@ vi.mock("@openai/agents/realtime", () => {
   return { OpenAIRealtimeWebRTC, RealtimeAgent, RealtimeSession, tool };
 });
 
-import { APP_MESSAGE_ACK_MS, APP_MESSAGE_TRIES, realtimeVoiceSession, voiceCallSupported } from "./realtime-session";
+import { APP_MESSAGE_ACK_MS, APP_MESSAGE_TRIES, COMMIT_RETRIES, COMMIT_RETRY_MS, realtimeVoiceSession, voiceCallSupported } from "./realtime-session";
 import { sessionConfig } from "./voice-agent";
 
 function build() {
@@ -772,6 +772,60 @@ describe("realtimeVoiceSession", () => {
     session.listeners.transport_event({ type: "input_audio_buffer.speech_stopped", item_id: "u2" });
     voice.endTurn();
     expect(session.sent).toHaveLength(1);
+  });
+
+  it("tags the reply the SDK asks for after a tool's result, and reports it as a continuation", () => {
+    const { session, events } = build();
+    const { transport } = session as unknown as { transport: { requestResponse: () => void } };
+    transport.requestResponse(); // as the SDK does once a tool's result is sent
+    expect(session.requests.at(-1)).toEqual({ metadata: { requested_by: "tool_result" } });
+    session.listeners.transport_event({
+      type: "response.created",
+      response: { id: "resp_tool", metadata: { requested_by: "tool_result" } },
+    });
+    expect(events.responseStarted).toHaveBeenLastCalledWith("resp_tool", false, undefined, undefined, false, true);
+    session.listeners.transport_event({ type: "response.created", response: { id: "resp_server", metadata: null } });
+    expect(events.responseStarted).toHaveBeenLastCalledWith("resp_server", false, undefined, undefined);
+  });
+
+  it("endTurn sends its commit again, a bounded number of times, while the server refuses it as empty", () => {
+    vi.useFakeTimers();
+    try {
+      const { voice, session } = build();
+      const commit = { type: "input_audio_buffer.commit" };
+      const empty = {
+        type: "error",
+        error: { type: "error", error: { type: "invalid_request_error", code: "input_audio_buffer_commit_empty", message: "buffer too small" } },
+      };
+      session.listeners.transport_event({ type: "input_audio_buffer.speech_started", item_id: "u1" });
+      voice.endTurn();
+      session.listeners.error(empty); // the turn had only just begun
+      vi.advanceTimersByTime(COMMIT_RETRY_MS);
+      expect(session.sent).toEqual([commit, commit]); // sent again
+      session.listeners.transport_event({ type: "input_audio_buffer.committed", item_id: "u1" });
+      session.listeners.error(empty); // a late refusal of an older commit: the turn is committed
+      vi.advanceTimersByTime(COMMIT_RETRY_MS * 4);
+      expect(session.sent).toEqual([commit, commit]);
+
+      // Refused every time: given up after its retries.
+      session.listeners.transport_event({ type: "input_audio_buffer.speech_started", item_id: "u2" });
+      voice.endTurn();
+      for (let i = 0; i < COMMIT_RETRIES + 2; i++) {
+        session.listeners.error(empty);
+        vi.advanceTimersByTime(COMMIT_RETRY_MS);
+      }
+      expect(session.sent).toHaveLength(2 + 1 + COMMIT_RETRIES);
+
+      // Not retried once the call is closed.
+      session.listeners.transport_event({ type: "input_audio_buffer.speech_started", item_id: "u3" });
+      voice.endTurn();
+      session.listeners.error(empty);
+      voice.close();
+      vi.advanceTimersByTime(COMMIT_RETRY_MS * 4);
+      expect(session.sent).toHaveLength(2 + 1 + COMMIT_RETRIES + 1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("fails the connect when the connection drops before it is up, though the SDK's connect never settles", async () => {

@@ -737,6 +737,15 @@ export class TranscriptLog {
     return best === undefined ? "" : words.get(best)!.join(" ");
   }
 
+  /** Whether an earlier visit to the question (not its current attempt) has the candidate's words. */
+  answeredBefore(index: number): boolean {
+    const attempt = this.attempts.get(index);
+    return this.ordered().some(
+      (line) =>
+        line.question === index && line.attempt !== attempt && !line.choices && line.speaker === "candidate" && !!line.text.trim(),
+    );
+  }
+
   /** What is being transcribed right now for one question in its current attempt (not yet final). */
   interimText(index: number): string {
     return this.current(index)

@@ -235,6 +235,11 @@ export class FakeVoice {
     this.events.responseStarted?.(responseId, false);
   }
 
+  /** The model continues on its own after a tool's result (the SDK asked for the reply). */
+  continues(responseId: string) {
+    this.events.responseStarted?.(responseId, false, undefined, undefined, false, true);
+  }
+
   /**
    * The model starts a response the app asked for (an app message or a typed
    * answer), asked for once `afterMessage` app messages had been said (by default, all so far),

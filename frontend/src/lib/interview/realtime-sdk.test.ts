@@ -284,6 +284,12 @@ describe("the WebRTC call the browser opens", () => {
         }),
       ),
     );
+    // The SDK's own request for the reply after the tool's result is tagged as a continuation.
+    expect(peer.channel.sent).toContainEqual({
+      type: "response.create",
+      response: { metadata: { requested_by: "tool_result" } },
+      event_id: expect.any(String),
+    });
     // The tool learns which response called it, from the SDK itself: stale calls are told apart by it.
     expect(nextQuestion).toHaveBeenCalledTimes(1);
     expect(nextQuestion).toHaveBeenCalledWith("answered", { responseId: "r1" });

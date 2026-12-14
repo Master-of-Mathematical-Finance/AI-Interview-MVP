@@ -28,6 +28,9 @@ import {
 /** Marks the replies the app asks for (`response.create`): the server echoes it on `response.created`. */
 const APP_RESPONSE_KEY = "requested_by";
 const APP_RESPONSE = { metadata: { [APP_RESPONSE_KEY]: "interview_app" } };
+// The SDK asks for a reply on its own once a tool's result is sent: tagged, so
+// it isn't taken for the server's reply to the candidate's speech.
+const CONTINUATION = { metadata: { [APP_RESPONSE_KEY]: "tool_result" } };
 // The latest app message a reply the app asked for answers, one the server had by then (confirmed).
 const AFTER_MESSAGE_KEY = "after_message";
 // The app's stamp for the request (`say`, `sendText`): the screen it was asked from.
@@ -85,7 +88,14 @@ export interface VoiceEvents {
    * (`mixed`, passed only when true) whether it answers requests asked from
    * different screens, merged into one reply: its tool calls can't move the screen.
    */
-  responseStarted(responseId: string, requested?: boolean, afterMessage?: number, stamp?: number, mixed?: boolean): void;
+  responseStarted(
+    responseId: string,
+    requested?: boolean,
+    afterMessage?: number,
+    stamp?: number,
+    mixed?: boolean,
+    continuation?: boolean,
+  ): void;
   /** A response added a message (a spoken line) to the conversation. */
   responseItem(responseId: string, itemId: string): void;
   /** A response's audio played to the end in the browser (`output_audio_buffer.stopped`). */
@@ -167,6 +177,15 @@ function message(error: unknown): string {
  * nothing to cancel or commit (an interrupt races the end of a reply), or asking
  * for a reply while one is under way.
  */
+/**
+ * A commit `endTurn` sent that the server refused as empty (say, under its
+ * 100 ms minimum: the turn had only just begun) is sent again after this long,
+ * as audio keeps flowing (silence, once muted), at most `COMMIT_RETRIES` times,
+ * unless the server commits the turn meanwhile (its VAD may).
+ */
+export const COMMIT_RETRY_MS = 250;
+export const COMMIT_RETRIES = 2;
+
 const BENIGN_CODES = new Set([
   "response_cancel_not_active",
   "conversation_already_has_active_response",
@@ -346,8 +365,30 @@ function openSession(
     owed = true;
     owedAsk = merge(owedAsk, ask);
   };
+  // The SDK's own requests for a reply (after a tool's result) pass no response: tagged.
+  const sdkTransport = session.transport as { requestResponse?: (response?: unknown) => void };
+  if (sdkTransport.requestResponse) {
+    const request = sdkTransport.requestResponse.bind(sdkTransport);
+    sdkTransport.requestResponse = (response?: unknown) => request(response ?? CONTINUATION);
+  }
+  // The commit `endTurn` sent, until the server commits the buffer: retried if refused as empty.
+  let committing: { retries: number; timer?: ReturnType<typeof setTimeout> } | undefined;
+  const commitTaken = () => {
+    if (committing) clearTimeout(committing.timer);
+    committing = undefined;
+  };
   session.on("error", (e) => {
     const error = voiceError(e);
+    if (error.code === "input_audio_buffer_commit_empty" && committing) {
+      const c = committing;
+      if (c.retries > 0 && !closed) {
+        c.retries -= 1;
+        clearTimeout(c.timer);
+        c.timer = setTimeout(() => {
+          if (committing === c && !closed) session.transport.sendEvent({ type: "input_audio_buffer.commit" });
+        }, COMMIT_RETRY_MS);
+      } else commitTaken();
+    }
     if (error.code === "conversation_already_has_active_response") {
       owed = true;
       const refused = outstanding.shift();
@@ -383,6 +424,8 @@ function openSession(
         for (const older of [...unconfirmed.values()]) if (older.message < confirmed.message) older.confirm();
         confirmed.confirm(itemId);
       }
+    } else if (event.type === "input_audio_buffer.committed") {
+      commitTaken();
     } else if (event.type === "input_audio_buffer.speech_started") {
       speaking = true;
       // When the speech began, in ms of the call's audio (the server's `audio_start_ms`).
@@ -421,7 +464,9 @@ function openSession(
       const stamp = response?.metadata?.[STAMP_KEY];
       const stamped = requested && typeof stamp === "string" && stamp !== "" ? Number(stamp) : NaN;
       const mixed = requested && response?.metadata?.[MIXED_KEY] === "1";
-      if (response?.id)
+      const continuation = response?.metadata?.[APP_RESPONSE_KEY] === CONTINUATION.metadata[APP_RESPONSE_KEY];
+      if (response?.id && continuation) events.responseStarted?.(response.id, false, undefined, undefined, false, true);
+      else if (response?.id)
         events.responseStarted?.(
           response.id,
           requested,
@@ -566,6 +611,8 @@ function openSession(
     endTurn() {
       if (!speaking) return;
       speaking = false;
+      commitTaken();
+      committing = { retries: COMMIT_RETRIES };
       session.transport.sendEvent({ type: "input_audio_buffer.commit" });
     },
     mute(muted) {
@@ -573,6 +620,7 @@ function openSession(
     },
     close() {
       closed = true;
+      commitTaken();
       for (const { stop } of unconfirmed.values()) stop();
       unconfirmed.clear();
       session.close();

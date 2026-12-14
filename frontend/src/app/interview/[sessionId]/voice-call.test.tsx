@@ -710,6 +710,18 @@ describe("the voice-agent interview", () => {
     expect(screen.getByText("1/3")).toBeInTheDocument();
   });
 
+  it("a question answered, left through the list and gone back to, still shows its answer", async () => {
+    const { voice } = await connected();
+    act(() => voice.candidateSays("Answer one."));
+    const status = () => within(within(rail()).getAllByRole("button")[0]).getByRole("img");
+    await userEvent.click(within(rail()).getAllByRole("button")[1]); // no next_question
+    expect(status()).toHaveAccessibleName("Answered");
+    await userEvent.click(within(rail()).getAllByRole("button")[0]); // back to it
+    expect(status()).toHaveAccessibleName("Answered"); // nothing new said: the answer stands
+    expect(screen.getByText("1/3")).toBeInTheDocument();
+    expect(voice.session.say.mock.calls.at(-1)?.[0]).toBe(appMessages.jumped(0, CALL_QUESTIONS[0], 3, true));
+  });
+
   it("a question revisited and left with nothing said again keeps its answer, and a new answer replaces it", async () => {
     const { api, voice } = await connected();
     act(() => voice.candidateSays("Answer one."));
@@ -2247,6 +2259,21 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
       expect(saved.find((t) => t.content === "Good, that's right for one.")?.question_id).toBe("q1");
       expect(saved.find((t) => t.content === "Let's look at question two.")?.question_id).toBe("q2");
     });
+  });
+
+  it("a reply the SDK continues with after a tool's result doesn't take the speech before a jump: the server's reply to it is stale", async () => {
+    const { voice } = await connected();
+    act(() => voice.candidateSays("My answer to one.")); // ended on question 1; its reply not begun yet
+    await userEvent.click(within(rail()).getAllByRole("button")[1]); // jump to question 2
+    act(() => voice.continues("resp_tool")); // after an earlier tool call's result
+    act(() => voice.responds("resp_old")); // the server's own reply to the speech on question 1
+
+    let result = "";
+    await act(async () => {
+      result = await voice.handlers.nextQuestion("answered", { responseId: "resp_old" });
+    });
+    expect(result).toBe(toolResults.stale(1, CALL_QUESTIONS[1], 3));
+    expect(progress()).toHaveTextContent("Question 2 of 3");
   });
 
   it("Ask again makes the interrupted reply's tool calls stale", async () => {

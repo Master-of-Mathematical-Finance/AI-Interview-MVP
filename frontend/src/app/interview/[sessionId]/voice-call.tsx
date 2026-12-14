@@ -1075,7 +1075,7 @@ export function VoiceCallScreen({
         log.interim(id, text, callRef.current.current);
         rerender();
       },
-      responseStarted(id, requested, afterMessage, stamp, mixed) {
+      responseStarted(id, requested, afterMessage, stamp, mixed, continuation) {
         if (!opened.current) beforeOpening.current.add(id);
         // One reply for requests from different screens (a typed answer, then a
         // jump): it may answer the earlier one, so it can't move the screen.
@@ -1084,9 +1084,11 @@ export function VoiceCallScreen({
         // tool calls are stale, whatever the server has heard since. Which visit
         // that is may wait for the candidate to place the turn. A reply the app
         // asked for (to a jump, a skip, a typed answer) answers the app, not the
-        // speech: the turns stay for the server's own reply to them.
-        const turns = requested ? [] : endedTurns.current;
-        if (!requested) endedTurns.current = [];
+        // speech: the turns stay for the server's own reply to them. So does
+        // the SDK's own continuation after a tool's result.
+        const ownReply = !requested && !continuation;
+        const turns = ownReply ? endedTurns.current : [];
+        if (ownReply) endedTurns.current = [];
         unsettled.current.set(id, {
           turns,
           // A reply the app asked for answers the screen it was asked from (its
@@ -1218,8 +1220,8 @@ export function VoiceCallScreen({
       answerApplied: (at) => events().answerApplied?.(at),
       transcriptFailed: (id) => events().transcriptFailed?.(id),
       candidateDraft: (id, t) => events().candidateDraft?.(id, t),
-      responseStarted: (id, requested, afterMessage, stamp, mixed) =>
-        events().responseStarted?.(id, requested, afterMessage, stamp, mixed),
+      responseStarted: (id, requested, afterMessage, stamp, mixed, continuation) =>
+        events().responseStarted?.(id, requested, afterMessage, stamp, mixed, continuation),
       responseAudioDone: (id) => events().responseAudioDone?.(id),
       responseItem: (r, i) => events().responseItem?.(r, i),
       disconnected: () => events().disconnected?.(),
@@ -1352,11 +1354,11 @@ export function VoiceCallScreen({
    * behind is answered once its words are in, even if they landed after the
    * move (the move only saw what was transcribed by then); one revisited with
    * nothing said again keeps its earlier answer. The one on screen counts once
-   * it has been answered.
+   * it has been answered, or while an earlier visit's answer stands.
    */
   const answerOf = (state: CallState, i: number): CallState["answers"][number] => {
     const text = log.answerText(i);
-    if (!text || (i === state.current && !state.answers[i])) return undefined;
+    if (!text || (i === state.current && !state.answers[i] && !log.answeredBefore(i))) return undefined;
     return { text, typed: state.answers[i]?.typed ?? false };
   };
 
