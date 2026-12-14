@@ -3452,6 +3452,9 @@ BAD_CANDIDATES = {
     "unspecified IPv4 address": "1 1 udp 2130706431 0.0.0.0 3478 typ host",
     "unspecified IPv6 address": "1 1 udp 2130706431 :: 3478 typ host",
     "limited broadcast address": "1 1 udp 2130706431 255.255.255.255 3478 typ host",
+    "IPv4-mapped unspecified address": "1 1 udp 2130706431 ::ffff:0.0.0.0 3478 typ host",
+    "IPv4-mapped broadcast address": "1 1 udp 2130706431 ::ffff:255.255.255.255 3478 typ host",
+    "IPv4-mapped multicast address": "1 1 udp 2130706431 ::ffff:224.0.0.1 3478 typ host",
     "generation that isn't a number": f"{SERVER_CANDIDATE} generation bogus",
     "generation past 32 bits": f"{SERVER_CANDIDATE} generation 4294967296",
     "network-id past 16 bits": f"{SERVER_CANDIDATE} network-id 65536",
@@ -3914,6 +3917,43 @@ def test_a_bad_offer_is_400_without_calling_openai(repo: FakeRepository, name: s
     client = make_client(repo, recording(sent))
     assert call(client, start(client), BAD_OFFERS[name]).status_code == 400
     assert sent == []
+
+
+def timed(description: str, timing: str) -> str:
+    """The description with its `t=` line replaced."""
+    head, rest = description.split("\r\nt=", 1)
+    return f"{head}\r\n{timing}\r\n{rest.split(chr(13) + chr(10), 1)[1]}"
+
+
+@pytest.mark.parametrize("timing", ["t=1 2", "t=0 123456789", "t=0123456789 0", "t=00 0"])
+def test_an_offer_whose_times_arent_ntp_times_is_400_before_reserving(
+    repo: FakeRepository, timing: str
+) -> None:
+    """RFC 8866: each time is 0 or an NTP time (ten digits or more, no leading zero)."""
+    offer = timed(BROWSER_OFFER, timing)
+    assert timing in offer and offer != BROWSER_OFFER
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
+    assert call(client, start(client), offer).status_code == 400
+    assert sent == []
+    assert repo.voice_calls == {}
+
+
+def test_an_answer_whose_times_arent_ntp_times_is_502_hung_up(repo: FakeRepository) -> None:
+    answer = timed(BROWSER_ANSWER, "t=1 2")
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(answer, sent))
+    assert call(client, start(client), BROWSER_OFFER).status_code == 502
+    assert [r.url.path for r in sent] == [
+        "/v1/realtime/calls",
+        "/v1/realtime/calls/rtc_13/hangup",
+    ]
+    assert len(repo.voice_calls) == 1
+
+
+def test_ntp_times_are_allowed() -> None:
+    check_offer(timed(BROWSER_OFFER, "t=3034423619 3042462419"))
+    check_answer(timed(BROWSER_ANSWER, "t=3034423619 0"), BROWSER_OFFER)
 
 
 def test_an_offer_that_is_not_text_or_sdp_is_refused(repo: FakeRepository) -> None:

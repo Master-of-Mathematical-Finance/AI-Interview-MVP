@@ -254,7 +254,10 @@ _CANDIDATE = re.compile(
     r" (?P<priority>[0-9]{1,10}) (?P<address>\S+) (?P<port>[0-9]{1,5})"
     r" typ (?:host|srflx|prflx|relay)(?P<extensions>(?: [!-~]+ [!-~]+)*)"
 )
-_TIMING = re.compile(r"t=[0-9]{1,20} [0-9]{1,20}")
+# RFC 8866 §9: each time is 0, or an NTP time (a nonzero digit, then at least
+# nine more digits).
+_TIME = r"(?:0|[1-9][0-9]{9,19})"
+_TIMING = re.compile(rf"t={_TIME} {_TIME}")
 _CONNECTION = re.compile(r"c=IN (?P<family>IP[46]) (?P<address>\S+)")
 _LINE = re.compile(r"[a-z]=.*")
 _BANDWIDTH = re.compile(r"(?P<type>[!#$%&'*+\-.0-9A-Z^_`a-z{|}~]{1,32}):(?P<value>[0-9]{1,10})")
@@ -568,13 +571,21 @@ def _valid_connection(line: str) -> bool:
     return f"IP{address.version}" == match["family"] and not address.is_multicast
 
 
+def _as_used(
+    ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+    """The address packets actually go to: an IPv4-mapped IPv6 address
+    (`::ffff:a.b.c.d`) is its IPv4 address."""
+    return getattr(ip, "ipv4_mapped", None) or ip
+
+
 def _valid_address(address: str, family: str | None = None) -> bool:
     """A unicast IP address (of `family`, if given) or a host name."""
     try:
         ip = ipaddress.ip_address(address)
     except ValueError:
         return _HOSTNAME.fullmatch(address) is not None and not address.replace(".", "").isdigit()
-    return (family is None or f"IP{ip.version}" == family) and not ip.is_multicast
+    return (family is None or f"IP{ip.version}" == family) and not _as_used(ip).is_multicast
 
 
 def _valid_origin(line: str) -> bool:
@@ -678,11 +689,12 @@ def _unsigned(value: str, bits: int) -> bool:
 
 
 def _unspecified(address: str) -> bool:
-    """`0.0.0.0`, `::` or the limited broadcast `255.255.255.255`: fine as a
+    """`0.0.0.0`, `::` or the limited broadcast `255.255.255.255` (or one of
+    them IPv4-mapped, `::ffff:0.0.0.0`): fine as a
     placeholder (`c=`, `raddr`), never as a candidate's own address, which the
     peer must be able to send to (and can't, to an unspecified or broadcast one)."""
     try:
-        ip = ipaddress.ip_address(address)
+        ip = _as_used(ipaddress.ip_address(address))
     except ValueError:
         return False
     return ip.is_unspecified or ip == ipaddress.IPv4Address("255.255.255.255")
