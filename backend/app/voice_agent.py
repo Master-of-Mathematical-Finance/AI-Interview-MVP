@@ -1097,6 +1097,13 @@ def check_offer(sdp: str) -> list[MediaSection]:
         all(s.candidates or not s.gathered for s in sections if not s.bundle_only),
         "A transport's ICE gathering is complete with no candidates",
     )
+    # A lite agent never gathers more and never starts the checks: the other
+    # side checks against the candidates it gave (RFC 8445 §2.5), so each
+    # transport it offers needs one for RTP now.
+    _require(
+        not _ice_lite(sdp) or all(s.candidates for s in sections if not s.bundle_only),
+        "An ICE-lite offer gives no candidates for a transport",
+    )
     return sections
 
 

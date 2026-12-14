@@ -2365,11 +2365,41 @@ def test_a_lite_answer_to_a_full_offer_is_sent(repo: FakeRepository) -> None:
     assert [r.url.path for r in sent] == ["/v1/realtime/calls"]
 
 
+# A lite browser's candidate, given for each transport it offers (a lite agent
+# gathers nothing later).
+LITE_CANDIDATE = "2 1 udp 2122260223 192.0.2.20 50000 typ host"
+
+
+def lite_offer(*, candidates_in: int = 2) -> str:
+    """A lite offer, with a candidate in its first `candidates_in` sections."""
+    offer = ice_lite(BROWSER_OFFER)
+    marker = "a=ice-options:trickle\r\n"
+    assert offer.count(marker) == 2
+    return offer.replace(marker, f"{marker}a=candidate:{LITE_CANDIDATE}\r\n", candidates_in)
+
+
+@pytest.mark.parametrize("candidates_in", [0, 1])
+def test_a_lite_offer_without_a_candidate_for_each_transport_is_400_before_reserving(
+    repo: FakeRepository, candidates_in: int
+) -> None:
+    """A lite agent gathers nothing more and starts no checks: a transport it
+    gives no candidate for can never connect."""
+    offer = lite_offer(candidates_in=candidates_in)
+    check_offer(offer.replace("a=ice-lite\r\n", ""))  # fine from a full agent
+    with pytest.raises(InvalidOfferError):
+        check_offer(offer)
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
+    assert call(client, start(client), offer).status_code == 400
+    assert sent == []
+    assert repo.voice_calls == {}
+
+
 def test_a_lite_answer_to_a_lite_offer_is_502_hung_up_and_keeps_its_slot(
     repo: FakeRepository,
 ) -> None:
     """Candidates that pair, but two lite agents: neither starts the checks."""
-    offer, answer = ice_lite(BROWSER_OFFER), ice_lite(BROWSER_ANSWER)
+    offer, answer = lite_offer(), ice_lite(BROWSER_ANSWER)
     check_offer(offer)
     check_answer(answer, BROWSER_OFFER)  # each fits a full peer
     with pytest.raises(InvalidOfferError):

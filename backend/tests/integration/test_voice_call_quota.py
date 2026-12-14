@@ -384,3 +384,38 @@ async def test_a_reservation_whose_commit_stalls_is_a_timeout_and_frees_its_slot
             {"id": session_id},
         )
     assert stored == 0
+
+
+async def test_a_reservation_still_committing_when_its_cleanup_starts_is_still_freed(
+    engines, interview, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The commit times out while it is still in flight: the cleanup's delete
+    can't see the uncommitted call yet. It waits for the reservation's
+    transaction to end (the student's advisory lock), so a commit that lands
+    after the cleanup began is still deleted."""
+    user_id, session_id = interview
+    monkeypatch.setattr(repository, "VOICE_CALL_SECONDS", 0.5)
+    landed: list[asyncio.Task[None]] = []
+    async with AsyncSession(engines[0]) as db:
+        commit = db.commit
+
+        async def lands_late() -> None:
+            await asyncio.sleep(0.7)  # after the 0.5 s deadline: the cleanup is under way
+            await commit()
+
+        async def stalls() -> None:
+            landed.append(asyncio.create_task(lands_late()))
+            await asyncio.Event().wait()  # no acknowledgement in time
+
+        db.commit = stalls  # type: ignore[method-assign]
+        with pytest.raises(VoiceCallTimeoutError):
+            await SqlRepository(db).reserve_voice_call(
+                session_id=session_id, user_id=user_id, per_session=3, per_user=10
+            )
+        await landed[0]
+    async with engines[1].connect() as conn:
+        stored = await conn.scalar(
+            text("select count(*) from public.voice_calls where session_id = :id"),
+            {"id": session_id},
+        )
+    assert stored == 0

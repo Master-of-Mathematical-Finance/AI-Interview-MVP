@@ -787,19 +787,33 @@ class SqlRepository:
             # deleting it on a fresh connection frees the slot if it was stored
             # and changes nothing if it wasn't.
             if row.call_id is not None:
-                await self._forget_call(row.call_id)
+                await self._forget_call(row.call_id, user_id=user_id)
             if isinstance(exc, TimeoutError):
                 # The commit stalled: the database was too slow, as for a lock wait.
                 raise VoiceCallTimeoutError from exc
             raise
         return VoiceCallReservation(call_id=row.call_id, retry_after=row.retry_after)
 
-    async def _forget_call(self, call_id: int) -> None:
-        """Deletes a call on a connection of its own, whatever state this one is in."""
+    async def _forget_call(self, call_id: int, *, user_id: uuid.UUID) -> None:
+        """Deletes a call on a connection of its own, whatever state this one is in.
+
+        The reservation's transaction may still be open (its commit in flight):
+        its insert is invisible to another connection until it ends. It holds
+        the student's advisory lock until then, so taking that lock first waits
+        for it to commit or abort, and the delete, a statement of its own, sees
+        what it left.
+        """
         engine = self.db.bind
         try:
             async with AsyncSession(engine) as fresh:
                 await _bounded(fresh)
+                await fresh.execute(
+                    text(
+                        "select pg_advisory_xact_lock("
+                        "hashtextextended('voice_calls:' || cast(:user_id as uuid)::text, 0))"
+                    ),
+                    {"user_id": user_id},
+                )
                 await fresh.execute(
                     text("delete from public.voice_calls where id = :call_id"), {"call_id": call_id}
                 )
