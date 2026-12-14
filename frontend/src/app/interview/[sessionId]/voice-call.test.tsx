@@ -335,7 +335,7 @@ describe("the voice-agent interview", () => {
     await userEvent.click(screen.getByRole("button", { name: /Type instead/ }));
     await userEvent.type(screen.getByRole("textbox", { name: "Type your answer" }), "It is $3.5$");
     await userEvent.click(screen.getByRole("button", { name: /Send answer/ }));
-    expect(voice.session.sendText).toHaveBeenCalledWith("It is $3.5$", expect.stringMatching(/^typed_/));
+    expect(voice.session.sendText).toHaveBeenCalledWith("It is $3.5$", expect.stringMatching(/^typed_/), 0); // stamped: the screen it was typed on
     expect(screen.getByLabelText("Your answer so far")).toHaveTextContent("It is $3.5$");
   });
 
@@ -655,6 +655,57 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     expect(screen.queryByRole("button", { name: /Mute/ })).not.toBeInTheDocument(); // never live
     expect(screen.getByRole("textbox", { name: "Your answer" })).toHaveValue("Spoken while the call came up.");
     await waitFor(() => expect(savedCandidate(api, "Spoken while the call came up.")).toBeGreaterThanOrEqual(0));
+  });
+
+  it("a reply begun before the opening message reached the server can't move the screen", async () => {
+    const voice = new FakeVoice();
+    let open!: () => void;
+    voice.connectWaitsFor = new Promise<void>((r) => (open = r));
+    const { api } = await renderVoiceCall({ voice });
+    await waitFor(() => expect(voice.session.connect).toHaveBeenCalled());
+    // The audio is up first: the candidate answers, the server replies and calls a tool.
+    act(() => voice.candidateSays("An answer while it came up."));
+    act(() => voice.responds("resp_early"));
+    act(() => voice.agentSays("Good. On to the next one.", "resp_early"));
+    let result: unknown;
+    await act(async () => {
+      result = await voice.handlers.nextQuestion("answered", { responseId: "resp_early" });
+    });
+    expect(result).toEqual(toolResults.stale(0, CALL_QUESTIONS[0], 3));
+    await act(async () => open());
+    await waitFor(() => expect(voice.session.say).toHaveBeenCalled());
+    expect(lastSaid(voice)).toMatch(/connected and ready/); // the interviewer is told: question 1
+    expect(progress()).toHaveTextContent("Question 1 of 3");
+    // Begun after the opening message reached the server: its tools work.
+    await act(async () => {
+      result = await voice.handlers.nextQuestion("answered");
+    });
+    expect(progress()).toHaveTextContent("Question 2 of 3");
+    await waitFor(() => expect(savedCandidate(api, "An answer while it came up.")).toBeGreaterThanOrEqual(0));
+  });
+
+  it("a typed answer's reply that begins after a jump's message is confirmed answers the question it was typed on", async () => {
+    const { api, voice } = await connected();
+    await userEvent.click(screen.getByRole("button", { name: /Type instead/ }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Type your answer" }), "Typed on question 1.");
+    await userEvent.click(screen.getByRole("button", { name: /Send answer/ }));
+    const stamp = voice.session.sendText.mock.lastCall?.[2];
+    const said = voice.said;
+    await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2; the server confirms the jump
+    expect(progress()).toHaveTextContent("Question 2 of 3");
+    // Only now does the typed answer's reply begin: asked for before the jump was said.
+    act(() => voice.respondsToApp("resp_typed", said, stamp));
+    act(() => voice.agentSays("Nice, that's right for the first one.", "resp_typed"));
+    let result: unknown;
+    await act(async () => {
+      result = await voice.handlers.nextQuestion("answered", { responseId: "resp_typed" });
+    });
+    expect(result).toEqual(toolResults.stale(1, CALL_QUESTIONS[1], 3)); // question 2 stays on screen
+    expect(progress()).toHaveTextContent("Question 2 of 3");
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+    const saved = await api.turns("s1");
+    expect(saved.find((t) => t.content === "Nice, that's right for the first one.")?.question_id).toBe("q1");
   });
 
   it("speech transcribed before the connection is reported up counts for question 1, through a drop and a reload", async () => {

@@ -442,16 +442,49 @@ describe("realtimeVoiceSession", () => {
     expect(events.history).toHaveBeenLastCalledWith(history);
 
     session.listeners.transport_event({ type: "response.created", response: { id: "resp_1" } });
-    expect(events.responseStarted).toHaveBeenLastCalledWith("resp_1", false, undefined); // the server's own, to speech
+    expect(events.responseStarted).toHaveBeenLastCalledWith("resp_1", false, undefined, undefined); // the server's own, to speech
     session.listeners.transport_event({
       type: "response.created",
       response: { id: "resp_2", metadata: { requested_by: "interview_app", after_message: "3" } },
     });
     // One the app asked for, once three app messages had been said.
-    expect(events.responseStarted).toHaveBeenLastCalledWith("resp_2", true, 3);
+    expect(events.responseStarted).toHaveBeenLastCalledWith("resp_2", true, 3, undefined);
+    session.listeners.transport_event({
+      type: "response.created",
+      response: { id: "resp_3", metadata: { requested_by: "interview_app", after_message: "3", app_stamp: "4" } },
+    });
+    // With the app's stamp for the request, as it gave it.
+    expect(events.responseStarted).toHaveBeenLastCalledWith("resp_3", true, 3, 4);
 
     session.listeners.error({ type: "error", error: new Error("boom") });
     expect(events.error).toHaveBeenLastCalledWith({ message: "boom", fatal: true });
+  });
+
+  it("stamps each reply the app asks for, and a reply owed for several requests carries the latest stamp", () => {
+    const { voice, session } = build();
+    const stamps = () => session.requests.map((r) => (r as { metadata: Record<string, string> }).metadata.app_stamp);
+    voice.sendText("A typed answer.", "typed_1", 2);
+    expect(stamps()).toEqual(["2"]);
+    session.listeners.transport_event({ type: "response.created", response: { id: "resp_1" } });
+    // While a reply is under way: one reply is owed, for the latest screen.
+    voice.sendText("Another.", "typed_2", 3);
+    voice.say("[Interview app] jumped", undefined, 4);
+    session.listeners.transport_event({ type: "response.done" });
+    expect(stamps()).toEqual(["2", "4"]);
+    // A request the server refuses (a reply it had begun) is asked for again, with its stamp.
+    voice.sendText("A third.", "typed_3", 5);
+    session.listeners.error({
+      type: "error",
+      error: { type: "error", error: { type: "invalid_request_error", code: "conversation_already_has_active_response", message: "busy" } },
+    });
+    session.listeners.transport_event({ type: "response.done" });
+    expect(stamps()).toEqual(["2", "4", "5", "5"]);
+    // An app message awaiting confirmation is stamped when its reply is asked for.
+    voice.say("[Interview app] skipped", vi.fn(), 6);
+    expect(stamps()).toHaveLength(4);
+    const item = (session.sent.at(-1) as { item: { id: string } }).item;
+    session.listeners.transport_event({ type: "conversation.item.added", item: { id: item.id } });
+    expect(stamps()).toEqual(["2", "4", "5", "5", "6"]);
   });
 
   it("tells a fatal error from one a live call shrugs off", () => {

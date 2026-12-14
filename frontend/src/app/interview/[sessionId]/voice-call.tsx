@@ -274,6 +274,12 @@ export function VoiceCallScreen({
   // stale (`responseMoves` notes each response's).
   const moves = useRef(0);
   const responseMoves = useRef(new Map<string, number>());
+  // The connection's opening message (`ready`, `resumed`) has reached the
+  // server. A response begun before then (to speech while connecting) was made
+  // without it: its tool calls are stale, so the screen can't move before the
+  // interviewer has been told where the interview is.
+  const opened = useRef(false);
+  const beforeOpening = useRef(new Set<string>());
   // The move count as far as the server knows: an app message about a move
   // reaches it a little later, and a reply it begins before then belongs to the
   // screen as it was.
@@ -617,10 +623,15 @@ export function VoiceCallScreen({
   /** Tells the agent something; once the server has it, it knows the screen as it is now. */
   const tell = (message: string, then?: () => void): number | undefined => {
     const at = moves.current;
-    return voiceRef.current?.say(message, () => {
-      serverMoves.current = Math.max(serverMoves.current, at);
-      then?.();
-    });
+    // Stamped with the screen it describes: its reply answers that screen.
+    return voiceRef.current?.say(
+      message,
+      () => {
+        serverMoves.current = Math.max(serverMoves.current, at);
+        then?.();
+      },
+      at,
+    );
   };
 
   /** A move the agent made itself (a tool call): the server knows of it already. */
@@ -850,6 +861,7 @@ export function VoiceCallScreen({
    * against the screen: it is refused too.
    */
   const isStale = (call?: ToolCall) => {
+    if (call?.responseId !== undefined && beforeOpening.current.has(call.responseId)) return true;
     const at = call?.responseId === undefined ? undefined : responseMoves.current.get(call.responseId);
     return at === undefined || at !== moves.current;
   };
@@ -971,7 +983,8 @@ export function VoiceCallScreen({
         log.interim(id, text, callRef.current.current);
         rerender();
       },
-      responseStarted(id, requested, afterMessage) {
+      responseStarted(id, requested, afterMessage, stamp) {
+        if (!opened.current) beforeOpening.current.add(id);
         // A reply to a turn begun on an earlier visit answers that visit: its
         // tool calls are stale, whatever the server has heard since. Which visit
         // that is may wait for the candidate to place the turn. A reply the app
@@ -981,7 +994,11 @@ export function VoiceCallScreen({
         if (!requested) endedTurns.current = [];
         unsettled.current.set(id, {
           turns,
-          serverMoves: serverMoves.current,
+          // A reply the app asked for answers the screen it was asked from (its
+          // stamp), however far the server has heard since: a typed answer's
+          // reply begun after a jump's message was confirmed answers the
+          // question it was typed on.
+          serverMoves: requested && stamp !== undefined ? stamp : serverMoves.current,
           latest: shown.current.length - 1,
           waiting: [],
         });
@@ -1028,9 +1045,13 @@ export function VoiceCallScreen({
           // unless the candidate spoke again meanwhile: then the next reply answers them.
           const turns = c.turns;
           c.requested = true;
-          c.request = voiceRef.current?.say(appMessages.wrapUp(), () => {
-            if (closing.current === c && c.turns === turns) c.heard = false;
-          });
+          c.request = voiceRef.current?.say(
+            appMessages.wrapUp(),
+            () => {
+              if (closing.current === c && c.turns === turns) c.heard = false;
+            },
+            moves.current,
+          );
           return;
         }
         if (!c || c.heard || id !== c.goodbye || c.cut.has(id)) return;
@@ -1094,7 +1115,8 @@ export function VoiceCallScreen({
       answerApplied: (at) => events().answerApplied?.(at),
       transcriptFailed: (id) => events().transcriptFailed?.(id),
       candidateDraft: (id, t) => events().candidateDraft?.(id, t),
-      responseStarted: (id, requested, afterMessage) => events().responseStarted?.(id, requested, afterMessage),
+      responseStarted: (id, requested, afterMessage, stamp) =>
+        events().responseStarted?.(id, requested, afterMessage, stamp),
       responseAudioDone: (id) => events().responseAudioDone?.(id),
       responseItem: (r, i) => events().responseItem?.(r, i),
       disconnected: () => events().disconnected?.(),
@@ -1117,6 +1139,8 @@ export function VoiceCallScreen({
       lastTurnFrom.current = -Infinity;
       flowing.current = false;
       carrying.current = false;
+      opened.current = false;
+      beforeOpening.current.clear();
       forgetResponsesRef.current();
       {
         const at = callRef.current.current;
@@ -1153,13 +1177,16 @@ export function VoiceCallScreen({
       }
       connected.current = true;
       setPhase("live");
+      const open = () => {
+        if (voiceRef.current === voiceSession) opened.current = true;
+      };
       const at = callRef.current.current;
       known(); // a new session: it starts from the screen as it is
       if (started.current) {
-        tell(appMessages.resumed(at, questions[at], count));
+        tell(appMessages.resumed(at, questions[at], count), open);
       } else {
         started.current = true;
-        tell(appMessages.ready(questions[0], count));
+        tell(appMessages.ready(questions[0], count), open);
       }
     })().catch(() => {
       clearTimeout(deadline);
@@ -1261,7 +1288,7 @@ export function VoiceCallScreen({
     // only show up after a jump, or never (a drop), and it is the same answer.
     const itemId = `typed_${++typedSent.current}_${crypto.randomUUID().slice(0, 8)}`;
     log.typed(itemId, call.current, text, performance.now());
-    voiceSession.sendText(text, itemId);
+    voiceSession.sendText(text, itemId, moves.current);
     setTypedText("");
     rerender();
   };
