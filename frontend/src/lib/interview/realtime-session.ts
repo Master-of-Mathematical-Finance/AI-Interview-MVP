@@ -28,7 +28,7 @@ import {
 /** Marks the replies the app asks for (`response.create`): the server echoes it on `response.created`. */
 const APP_RESPONSE_KEY = "requested_by";
 const APP_RESPONSE = { metadata: { [APP_RESPONSE_KEY]: "interview_app" } };
-// The latest app message said when the app asked for a reply: the reply has seen it.
+// The latest app message a reply the app asked for answers, one the server had by then (confirmed).
 const AFTER_MESSAGE_KEY = "after_message";
 // The app's stamp for the request (`say`, `sendText`): the screen it was asked from.
 const STAMP_KEY = "app_stamp";
@@ -76,7 +76,8 @@ export interface VoiceEvents {
   candidateDraft(itemId: string, text: string): void;
   /**
    * The model began a response; tool calls name the response they came from.
-   * One the app asked for reports the latest app message said by then, and the
+   * One the app asked for reports the latest app message it answers (one the
+   * server had confirmed when it was asked for), and the
    * stamp the app gave the request (`say`, `sendText`), if it gave one.
    */
   responseStarted(responseId: string, requested?: boolean, afterMessage?: number, stamp?: number): void;
@@ -107,7 +108,8 @@ export interface VoiceSession {
    * server has handled every older one: those still unconfirmed are told then,
    * once, and let go. Closing lets every unconfirmed message go.
    * Returns the message's number: a reply the app asks for reports, through
-   * `responseStarted`, the latest message said by then (one it has seen), and
+   * `responseStarted`, the latest message it answers (a message's own reply
+   * reports that message; a typed answer's, the latest confirmed one), and
    * `stamp` (a number that only grows: the app's own, such as the screen's
    * move count when it asked). Requests that wait for a reply under way are
    * answered by one reply, with the latest stamp.
@@ -291,31 +293,41 @@ function openSession(
   // would be in the conversation but never answered.
   let responding = false;
   let owed = false;
-  // The stamps of the reply owed and of the latest asked for (`say`, `sendText`).
-  let owedStamp: number | undefined;
-  let askedStamp: number | undefined;
+  // What a reply asked for answers: the app's stamp (`say`, `sendText`) and the
+  // latest app message the server has that it answers. A message awaiting its
+  // confirmation isn't one: a reply asked for meanwhile (to a typed answer)
+  // never claims it, however late it starts. For the reply owed, and for the
+  // latest asked for (asked again if the server refuses it). Requests merged
+  // into one reply take the latest of each: that reply answers them all.
+  type Ask = { stamp?: number; message: number };
+  let owedAsk: Ask | undefined;
+  let askedAsk: Ask | undefined;
+  // The latest app message the server has (confirmed, or sent without waiting).
+  let heard = 0;
   const later = (a?: number, b?: number) => (a === undefined ? b : b === undefined ? a : Math.max(a, b));
-  const requestReply = (stamp?: number) => {
+  const merge = (a: Ask | undefined, b: Ask): Ask =>
+    a ? { stamp: later(a.stamp, b.stamp), message: Math.max(a.message, b.message) } : b;
+  const requestReply = (ask: Ask) => {
     owed = false;
-    owedStamp = undefined;
-    askedStamp = stamp;
-    const metadata: Record<string, string> = { ...APP_RESPONSE.metadata, [AFTER_MESSAGE_KEY]: String(messages) };
-    if (stamp !== undefined) metadata[STAMP_KEY] = String(stamp);
+    owedAsk = undefined;
+    askedAsk = ask;
+    const metadata: Record<string, string> = { ...APP_RESPONSE.metadata, [AFTER_MESSAGE_KEY]: String(ask.message) };
+    if (ask.stamp !== undefined) metadata[STAMP_KEY] = String(ask.stamp);
     const response = { metadata };
     if (session.transport.requestResponse) session.transport.requestResponse(response);
     else session.transport.sendEvent({ type: "response.create", response });
   };
   // Asked for once the reply under way is done, if one is.
-  const askReply = (stamp?: number) => {
-    if (!responding) return requestReply(stamp);
+  const askReply = (ask: Ask) => {
+    if (!responding) return requestReply(ask);
     owed = true;
-    owedStamp = later(owedStamp, stamp);
+    owedAsk = merge(owedAsk, ask);
   };
   session.on("error", (e) => {
     const error = voiceError(e);
     if (error.code === "conversation_already_has_active_response") {
       owed = true;
-      owedStamp = later(owedStamp, askedStamp);
+      if (askedAsk) owedAsk = merge(owedAsk, askedAsk);
     }
     events.error?.(error);
   });
@@ -356,7 +368,7 @@ function openSession(
       events.candidateSpeaking?.(false, typeof endMs === "number" ? endMs : undefined);
     } else if (event.type === "response.done") {
       responding = false;
-      if (owed) requestReply(owedStamp);
+      if (owed) requestReply(owedAsk ?? { message: heard });
     } else if (event.type === "response.created") {
       responding = true;
       const response = (event as { response?: { id?: string; metadata?: Record<string, unknown> | null } }).response;
@@ -439,7 +451,8 @@ function openSession(
           // only: never with a send it may yet confirm under another id, so a
           // resend can't make the agent answer twice. One superseded by a newer
           // message (no id of its own) needs none: the newer one's reply covers it.
-          if (itemId !== undefined) askReply(stamp);
+          heard = Math.max(heard, message);
+          if (itemId !== undefined) askReply({ stamp, message });
           received?.();
         },
         stop: () => clearTimeout(timer),
@@ -472,7 +485,10 @@ function openSession(
           item: { id: itemId, type: "message", role: "system", content: [{ type: "input_text", text: appMessage }] },
         });
         // Awaiting confirmation: its reply is asked for then (above).
-        if (!received) askReply(stamp);
+        if (!received) {
+          heard = Math.max(heard, message);
+          askReply({ stamp, message });
+        }
       };
       send();
       return message;
@@ -482,7 +498,7 @@ function openSession(
         type: "conversation.item.create",
         item: { id: itemId, type: "message", role: "user", content: [{ type: "input_text", text }] },
       });
-      askReply(stamp);
+      askReply({ stamp, message: heard });
     },
     interrupt() {
       session.interrupt();

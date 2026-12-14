@@ -487,6 +487,28 @@ describe("realtimeVoiceSession", () => {
     expect(stamps()).toEqual(["2", "4", "5", "5", "6"]);
   });
 
+  it("a typed answer's queued reply never claims an app message still awaiting its confirmation", () => {
+    const { voice, session, events } = build();
+    const after = () => session.requests.map((r) => (r as { metadata: Record<string, string> }).metadata.after_message);
+    session.listeners.transport_event({ type: "response.created", response: { id: "resp_busy" } });
+    voice.sendText("A typed answer.", "typed_1"); // its reply waits for the one under way
+    const skipped = vi.fn();
+    const skip = voice.say("[Interview app] skipped the last question", skipped); // not confirmed yet
+    session.listeners.transport_event({ type: "response.done" });
+    // The typed answer's reply is asked for now: it answers no app message yet.
+    expect(after()).toEqual(["0"]);
+    const item = (session.sent.find((e) => (e as { type: string }).type === "conversation.item.create" && (e as { item: { role: string } }).item.role === "system") as { item: { id: string } }).item;
+    session.listeners.transport_event({ type: "conversation.item.added", item: { id: item.id } });
+    expect(skipped).toHaveBeenCalled();
+    // The typed reply starts only after the skip's confirmation: it still reports the earlier message.
+    session.listeners.transport_event({
+      type: "response.created",
+      response: { id: "resp_typed", metadata: (session.requests[0] as { metadata: Record<string, string> }).metadata },
+    });
+    expect(events.responseStarted).toHaveBeenLastCalledWith("resp_typed", true, 0, undefined);
+    expect(after()).toEqual(["0", String(skip)]); // the skip's own reply is asked for once it is confirmed
+  });
+
   it("tells a fatal error from one a live call shrugs off", () => {
     const { session, events } = build();
     const serverError = (code: string, message = code) => ({
