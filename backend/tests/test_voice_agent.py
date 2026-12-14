@@ -2056,6 +2056,24 @@ def test_a_refused_hangup_is_logged_without_secrets(
     assert API_KEY not in caplog.text
 
 
+def test_a_hangup_broken_by_a_plain_socket_error_is_logged_and_the_call_stays_502(
+    repo: FakeRepository, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A socket error httpx doesn't wrap, as the hangup is sent: the cleanup
+    failure is logged (by type), the response is still 502, and the slot stays used."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/hangup"):
+            raise ConnectionResetError("connection reset by peer")
+        return httpx.Response(201, text="v=0\r\n", headers={"Location": "/v1/realtime/calls/rtc_3"})
+
+    client = make_client(repo, handler)
+    with caplog.at_level("WARNING", logger="app.voice_agent"):
+        assert call(client, start(client)).status_code == 502
+    assert "Could not hang up realtime call rtc_3: ConnectionResetError" in caplog.text
+    assert len(repo.voice_calls) == 1
+
+
 def test_an_unreachable_openai_is_502(repo: FakeRepository) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("down", request=request)
@@ -3154,6 +3172,47 @@ def test_an_answer_whose_data_channel_cant_carry_the_session_update_is_502_hung_
     assert len(repo.voice_calls) == 1
     # The config the browser sends first is larger than that.
     assert session_update_bytes(json.loads(form(sent[0])["session"])) > int(size)
+
+
+MAX_MESSAGE = "a=max-message-size:262144\r\n"
+# a=max-message-size is the data channel's (RFC 8841 §6): only its SCTP section may give it.
+MISPLACED_MAX_MESSAGE = {
+    "at session level": lambda sdp: sdp.replace(MAX_MESSAGE, "").replace(
+        "t=0 0\r\n", "t=0 0\r\n" + MAX_MESSAGE, 1
+    ),
+    "in the audio section": lambda sdp: sdp.replace(MAX_MESSAGE, "").replace(
+        TRICKLE, TRICKLE + MAX_MESSAGE, 1
+    ),
+}
+
+
+@pytest.mark.parametrize("move", MISPLACED_MAX_MESSAGE.values(), ids=MISPLACED_MAX_MESSAGE.keys())
+def test_an_offer_with_max_message_size_outside_its_data_section_is_400_before_reserving(
+    repo: FakeRepository, move
+) -> None:
+    offer = move(BROWSER_OFFER)
+    assert offer != BROWSER_OFFER and offer.count("a=max-message-size") == 1
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
+    assert call(client, start(client), offer).status_code == 400
+    assert sent == []
+    assert repo.voice_calls == {}
+
+
+@pytest.mark.parametrize("move", MISPLACED_MAX_MESSAGE.values(), ids=MISPLACED_MAX_MESSAGE.keys())
+def test_an_answer_with_max_message_size_outside_its_data_section_is_502_hung_up(
+    repo: FakeRepository, move
+) -> None:
+    answer = move(BROWSER_ANSWER)
+    assert answer != BROWSER_ANSWER and answer.count("a=max-message-size") == 1
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(answer, sent))
+    assert call(client, start(client), BROWSER_OFFER).status_code == 502
+    assert [r.url.path for r in sent] == [
+        "/v1/realtime/calls",
+        "/v1/realtime/calls/rtc_13/hangup",
+    ]
+    assert len(repo.voice_calls) == 1
 
 
 @pytest.mark.parametrize("second", ["a=max-message-size:1024", "a=max-message-size:0"])

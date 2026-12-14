@@ -399,11 +399,16 @@ _VALUED = {
 }
 # Attributes allowed only in a media section (RFC 8866 §6, RFC 5888, RFC 8841),
 # and those allowed only in one kind of section.
-_MEDIA_ONLY = ("rtpmap", "fmtp", "sctp-port", "mid", "rtcp-fb")
+_MEDIA_ONLY = ("rtpmap", "fmtp", "sctp-port", "max-message-size", "mid", "rtcp-fb")
 # Attributes allowed only at the session level (RFC 8839 §5.3, RFC 5888 §5):
 # a lite agent is the whole peer, and a group spans sections.
 _SESSION_ONLY = ("ice-lite", "group")
-_SECTION_ONLY = {"rtpmap": "audio", "rtcp-fb": "audio", "sctp-port": "application"}
+_SECTION_ONLY = {
+    "rtpmap": "audio",
+    "rtcp-fb": "audio",
+    "sctp-port": "application",
+    "max-message-size": "application",
+}
 # Attributes a voice call over DTLS-SRTP never carries: SDES keys, the old
 # SCTP mapping, and video simulcast.
 _REFUSED = {"crypto", "sctpmap", "rid", "simulcast"}
@@ -929,8 +934,9 @@ def _check_section(
     # kind of section, are refused anywhere else rather than passed on
     # unchecked: codec mappings and format parameters are RTP's (an audio
     # section's; a data channel's format parameters name its one format), and
-    # the SCTP port is the data channel's. Their values are checked where they
-    # are allowed (`_codecs`, the a=fmtp check below, the SCTP port above).
+    # the SCTP port and the largest message are the data channel's. Their
+    # values are checked where they are allowed (`_codecs`, the a=fmtp check
+    # below, the SCTP port above, `_max_message_size`).
     for name in _MEDIA_ONLY:
         _require(not _named(name, session), f"a={name} is only allowed in a media section")
     for name in _SESSION_ONLY:
@@ -1688,7 +1694,8 @@ class VoiceAgentClient:
                 status_code = response.status_code
         except _Redirected as exc:
             status_code = exc.status
-        except (httpx.HTTPError, TimeoutError) as exc:
+        except (httpx.HTTPError, OSError) as exc:
+            # OSError: a timeout (`HANG_UP_SECONDS`), or a socket error httpx didn't wrap.
             logger.warning("Could not hang up realtime call %s: %s", call_id, type(exc).__name__)
             return
         if not 200 <= status_code < 300:
