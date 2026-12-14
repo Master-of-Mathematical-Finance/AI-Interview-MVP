@@ -11,12 +11,7 @@ import { Select } from "@/components/ui/select";
 import { useToast } from "@/components/ui/toast";
 import { ApiError } from "@/lib/api";
 import { TOPICS, topicName } from "@/lib/bank";
-import {
-  contributeApi,
-  type ContributeApi,
-  type SubmissionDifficulty,
-  type SubmissionInput,
-} from "@/lib/account-api";
+import { contributeApi, type ContributeApi, type SubmissionDifficulty, type SubmissionInput } from "@/lib/account-api";
 
 const ROUNDS = [
   "Online assessment",
@@ -371,9 +366,8 @@ export function ContributeForm({ api = contributeApi }: { api?: ContributeApi })
           <div>
             <h4>Respect confidentiality</h4>
             <p>
-              Don&apos;t post questions from assessments you agreed not to share, and leave out anything that
-              could identify an interviewer. If you&apos;re not sure, describe the type of question instead of
-              quoting it.
+              Don&apos;t post questions from assessments you agreed not to share, and leave out anything that could
+              identify an interviewer. If you&apos;re not sure, describe the type of question instead of quoting it.
             </p>
           </div>
         </div>

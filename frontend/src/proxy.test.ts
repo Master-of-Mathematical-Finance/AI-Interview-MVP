@@ -19,10 +19,7 @@ vi.mock("@supabase/ssr", () => ({
     auth: {
       getClaims: async () => {
         // Refreshing the session writes new cookies, with the cache headers.
-        cookies.setAll(
-          [{ name: "sb-test-auth-token", value: "refreshed", options: { path: "/" } }],
-          CACHE_HEADERS,
-        );
+        cookies.setAll([{ name: "sb-test-auth-token", value: "refreshed", options: { path: "/" } }], CACHE_HEADERS);
         return { data: signedIn ? { claims: { sub: "user" } } : null };
       },
     },
@@ -59,8 +56,6 @@ describe("proxy", () => {
 
   it("explains missing Supabase settings", async () => {
     vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", "");
-    await expect(proxy(new NextRequest("http://localhost:3000/practice"))).rejects.toThrow(
-      /NEXT_PUBLIC_SUPABASE_URL/,
-    );
+    await expect(proxy(new NextRequest("http://localhost:3000/practice"))).rejects.toThrow(/NEXT_PUBLIC_SUPABASE_URL/);
   });
 });

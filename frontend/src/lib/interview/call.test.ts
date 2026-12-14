@@ -96,7 +96,11 @@ describe("call helpers", () => {
   });
 
   it("marks filler words and tracks STAR coverage", () => {
-    expect(markFillers("So um I built it").filter((p) => p.filler).map((p) => p.text)).toEqual(["um"]);
+    expect(
+      markFillers("So um I built it")
+        .filter((p) => p.filler)
+        .map((p) => p.text),
+    ).toEqual(["um"]);
     expect(starCoverage("During my internship I built a model and as a result we saved time")).toEqual({
       situation: true,
       task: false,

@@ -6,14 +6,7 @@ import { Orb, type OrbMode } from "@/components/interview/orb";
 import { Icon } from "@/components/ui/icons";
 import { topicName } from "@/lib/bank";
 import type { InterviewApi, InterviewSession, TurnIn, Voice } from "@/lib/interview/api";
-import {
-  goToQuestion,
-  markFillers,
-  skipQuestion,
-  startCall,
-  submitAnswer,
-  type CallState,
-} from "@/lib/interview/call";
+import { goToQuestion, markFillers, skipQuestion, startCall, submitAnswer, type CallState } from "@/lib/interview/call";
 import type {
   ToolCall,
   VoiceEvents,
@@ -803,7 +796,11 @@ export function VoiceCallScreen({
       const after = (j: number) => visits.slice(j + 1).find((v) => !v.superseded)?.mark;
       log.refile(
         itemId,
-        placed.visits.map((j) => ({ question: visits[j].question, attempt: visits[j].attempt, seq: log.slot(after(j)) })),
+        placed.visits.map((j) => ({
+          question: visits[j].question,
+          attempt: visits[j].attempt,
+          seq: log.slot(after(j)),
+        })),
       );
       if (placed.visits.length > 1) unplacedVisits.current.set(itemId, placed.visits);
       else unplacedVisits.current.delete(itemId);
@@ -982,9 +979,7 @@ export function VoiceCallScreen({
       if (isStale(call)) return toolResults.stale(state.current, questions[state.current], count);
       const from = state.current;
       const next =
-        reason === "answered"
-          ? submitAnswer(state, { text: log.answerText(from), typed: false })
-          : skipQuestion(state);
+        reason === "answered" ? submitAnswer(state, { text: log.answerText(from), typed: false }) : skipQuestion(state);
       show(next);
       known();
       if (next.finished) {
@@ -1532,7 +1527,12 @@ export function VoiceCallScreen({
                 Send answer <Icon name="arrow-right" />
               </button>
             ) : (
-              <button type="button" className="btn btn--ghost btn--sm call__skip" disabled={!live} onClick={startTyping}>
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm call__skip"
+                disabled={!live}
+                onClick={startTyping}
+              >
                 <Icon name="keyboard" /> Type instead
               </button>
             )}

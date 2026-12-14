@@ -69,7 +69,7 @@ Example: `claude/be-7-sessions-api`. One branch per issue.
 | Side | Run from | Commands |
 |---|---|---|
 | backend | `backend/` | `uv run ruff check . && uv run black --check . && uv run pytest` (format with `uv run black .`) |
-| frontend | `frontend/` | `npm run lint && npm run typecheck && npm run test` |
+| frontend | `frontend/` | `npm run format:check && npm run lint && npm run typecheck && npm run test` (format with `npm run format`) |
 
 - Backend tests: pytest + `httpx.AsyncClient`/`TestClient`; mock OpenAI and Supabase at the boundary, never call real services in unit tests.
 - Frontend tests: Vitest + React Testing Library; mock `fetch`, Supabase and the realtime session.

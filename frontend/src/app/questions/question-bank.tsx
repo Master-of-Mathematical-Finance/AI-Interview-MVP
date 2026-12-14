@@ -147,10 +147,7 @@ export function QuestionBank({ api = bankApi }: { api?: BankApi }) {
   const listTop = useRef<HTMLDivElement>(null);
   const query = useDeferredValue(filters.query);
 
-  const questions = useMemo(
-    () => (bank.load.state === "ready" ? bank.load.questions : []),
-    [bank.load],
-  );
+  const questions = useMemo(() => (bank.load.state === "ready" ? bank.load.questions : []), [bank.load]);
   const filtered = useMemo(
     () => filterQuestions(questions, { ...filters, query }, bank.marks),
     [questions, filters, query, bank.marks],
@@ -216,11 +213,7 @@ export function QuestionBank({ api = bankApi }: { api?: BankApi }) {
         </header>
 
         <div className="bank" ref={listTop}>
-          <aside
-            className={`bank__filters${filtersOpen ? " is-open" : ""}`}
-            id="bank-filters"
-            aria-label="Filters"
-          >
+          <aside className={`bank__filters${filtersOpen ? " is-open" : ""}`} id="bank-filters" aria-label="Filters">
             <div className="progress-mini">
               <span className="progress-mini__ring">
                 <Ring pct={pct}>{pct}%</Ring>
@@ -298,9 +291,7 @@ export function QuestionBank({ api = bankApi }: { api?: BankApi }) {
                     </label>
                   );
                 })}
-                {visibleFirms.length === 0 ? (
-                  <p className="firm-list__none muted small">No firms match.</p>
-                ) : null}
+                {visibleFirms.length === 0 ? <p className="firm-list__none muted small">No firms match.</p> : null}
               </div>
               {firmQuery.trim() || firms.length <= FIRMS_SHOWN ? null : (
                 <button className="link-btn firm-more" type="button" onClick={() => setFirmsOpen((v) => !v)}>
@@ -312,11 +303,7 @@ export function QuestionBank({ api = bankApi }: { api?: BankApi }) {
             <div className="filter-group">
               <h4 id="status-filter">Status</h4>
               <div className="radio-list fluid" role="radiogroup" aria-labelledby="status-filter">
-                <FluidMarks
-                  rowSelector=".radio-row"
-                  activeSelector=".radio-row.is-active"
-                  version={filters.status}
-                />
+                <FluidMarks rowSelector=".radio-row" activeSelector=".radio-row.is-active" version={filters.status} />
                 {STATUSES.map((status) => {
                   const on = filters.status === status;
                   return (
@@ -331,9 +318,7 @@ export function QuestionBank({ api = bankApi }: { api?: BankApi }) {
                       <Icon name={STATUS_ICON[status]} />
                       <span>{STATUS_LABEL[status]}</span>
                       <span className="radio-row__n">
-                        <NumberFlow
-                          value={questions.filter((q) => matchesStatus(q, status, bank.marks)).length}
-                        />
+                        <NumberFlow value={questions.filter((q) => matchesStatus(q, status, bank.marks)).length} />
                       </span>
                     </button>
                   );
@@ -394,9 +379,7 @@ export function QuestionBank({ api = bankApi }: { api?: BankApi }) {
             </div>
             <div className="bank__summary">
               <span aria-live="polite">
-                {bank.load.state === "ready"
-                  ? `${filtered.length} question${filtered.length === 1 ? "" : "s"}`
-                  : ""}
+                {bank.load.state === "ready" ? `${filtered.length} question${filtered.length === 1 ? "" : "s"}` : ""}
               </span>
               <div className="active-filters">
                 {chips.map((chip) => (

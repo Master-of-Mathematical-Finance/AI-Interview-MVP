@@ -2,7 +2,15 @@
 
 import { MathText } from "@/components/math-text";
 import type { BankQuestion } from "@/lib/bank";
-import { STAR_PARTS, answeredCount, formatClock, plainText, questionStatus, starCoverage, type CallState } from "@/lib/interview/call";
+import {
+  STAR_PARTS,
+  answeredCount,
+  formatClock,
+  plainText,
+  questionStatus,
+  starCoverage,
+  type CallState,
+} from "@/lib/interview/call";
 import type { UnplacedTurn } from "@/lib/interview/voice-agent";
 
 /** Pieces shared by the voice-agent call and the read-aloud call. */

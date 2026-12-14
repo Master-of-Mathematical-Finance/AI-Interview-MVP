@@ -1,7 +1,13 @@
 import { vi } from "vitest";
 
 import type { VoiceAgentSetup } from "@/lib/interview/api";
-import type { ToolCall, VoiceEvents, VoiceHandlers, VoiceSession, VoiceSessionFactory } from "@/lib/interview/realtime-session";
+import type {
+  ToolCall,
+  VoiceEvents,
+  VoiceHandlers,
+  VoiceSession,
+  VoiceSessionFactory,
+} from "@/lib/interview/realtime-session";
 import type { HistoryItem } from "@/lib/interview/voice-agent";
 
 /**
@@ -53,7 +59,13 @@ export class FakeVoice {
       return message;
     }),
     sendText: vi.fn<VoiceSession["sendText"]>((text, itemId) => {
-      const item: HistoryItem = { itemId, type: "message", role: "user", status: "completed", content: [{ type: "input_text", text }] };
+      const item: HistoryItem = {
+        itemId,
+        type: "message",
+        role: "user",
+        status: "completed",
+        content: [{ type: "input_text", text }],
+      };
       if (this.holdTyped) this.heldTyped.push(item);
       else this.push(item);
     }),
@@ -107,7 +119,13 @@ export class FakeVoice {
     this.events.agentSpeaking?.(true);
     const itemId = this.id();
     if (responseId) this.events.responseItem?.(responseId, itemId);
-    this.push({ itemId, type: "message", role: "assistant", status: "completed", content: [{ type: "output_audio", transcript: text }] });
+    this.push({
+      itemId,
+      type: "message",
+      role: "assistant",
+      status: "completed",
+      content: [{ type: "output_audio", transcript: text }],
+    });
   }
 
   /** A response's spoken line begins; its transcript comes later (`agentLineDone`). */
@@ -115,7 +133,13 @@ export class FakeVoice {
     this.events.agentSpeaking?.(true);
     const itemId = this.id();
     this.events.responseItem?.(responseId, itemId);
-    this.push({ itemId, type: "message", role: "assistant", status: "in_progress", content: [{ type: "output_audio", transcript: null }] });
+    this.push({
+      itemId,
+      type: "message",
+      role: "assistant",
+      status: "in_progress",
+      content: [{ type: "output_audio", transcript: null }],
+    });
     return itemId;
   }
 
@@ -129,12 +153,22 @@ export class FakeVoice {
   /** A line announced earlier shows up in the history, complete. */
   agentLineShows(itemId: string, text: string) {
     this.events.agentSpeaking?.(true);
-    this.push({ itemId, type: "message", role: "assistant", status: "completed", content: [{ type: "output_audio", transcript: text }] });
+    this.push({
+      itemId,
+      type: "message",
+      role: "assistant",
+      status: "completed",
+      content: [{ type: "output_audio", transcript: text }],
+    });
   }
 
   /** A line still being spoken: the history has its transcript so far. */
   agentLineSoFar(itemId: string, text: string) {
-    this.update(itemId, (i) => ({ ...i, status: "in_progress", content: [{ type: "output_audio", transcript: text }] }));
+    this.update(itemId, (i) => ({
+      ...i,
+      status: "in_progress",
+      content: [{ type: "output_audio", transcript: text }],
+    }));
   }
 
   agentLineDone(itemId: string, text: string) {
@@ -203,7 +237,13 @@ export class FakeVoice {
   candidateStops(id: string, audioEndMs?: number) {
     this.events.candidateSpeaking?.(false, audioEndMs);
     if (this.history.some((i) => i.itemId === id)) return;
-    this.push({ itemId: id, type: "message", role: "user", status: "completed", content: [{ type: "input_audio", transcript: null }] });
+    this.push({
+      itemId: id,
+      type: "message",
+      role: "user",
+      status: "completed",
+      content: [{ type: "input_audio", transcript: null }],
+    });
   }
 
   /** The transcript for a candidate line arrives. */

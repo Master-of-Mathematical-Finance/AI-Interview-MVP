@@ -56,7 +56,9 @@ describe("TeaserList", () => {
     expect(solution).toHaveAttribute("aria-hidden", "false");
     expect(solution).not.toHaveAttribute("inert");
 
-    const hint = within(dialog).getByText(/How many times/).closest(".reveal__body");
+    const hint = within(dialog)
+      .getByText(/How many times/)
+      .closest(".reveal__body");
     expect(hint).toHaveAttribute("aria-hidden", "true");
   });
 
@@ -65,7 +67,11 @@ describe("TeaserList", () => {
     renderTeasers();
     const dialog = await screen.findByRole("dialog", { name: "The 100 lockers" });
     const list = within(dialog).getByText("Likely follow-ups").nextElementSibling as HTMLElement;
-    expect(within(list).getAllByRole("listitem").map((li) => li.textContent)).toHaveLength(2);
+    expect(
+      within(list)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toHaveLength(2);
     expect(within(list).getByText("Which lockers were toggled exactly twice?")).toBeInTheDocument();
     expect(list.querySelector(".katex")).not.toBeNull();
   });

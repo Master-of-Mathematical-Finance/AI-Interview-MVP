@@ -138,9 +138,7 @@ export const firmInitial = (name: string) => name.replace(/[^A-Za-z]/g, "")[0] ?
 
 /** Where a question opens: brain teasers have their own page. */
 export function questionHref(question: Pick<BankQuestion, "id" | "source">): string {
-  return question.source === "brainteaser"
-    ? `/brainteasers/${question.id}`
-    : `/questions/${question.id}`;
+  return question.source === "brainteaser" ? `/brainteasers/${question.id}` : `/questions/${question.id}`;
 }
 
 /** A short label for lists: the brain teaser's title, otherwise the question itself. */

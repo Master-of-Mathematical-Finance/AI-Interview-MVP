@@ -29,21 +29,10 @@ describe("home page", () => {
     mockSummary(Response.json(SUMMARY));
     render(await Home());
 
-    expect(
-      screen.getByRole("heading", { level: 1, name: "Get the quant offer." }),
-    ).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Start a mock interview" })).toHaveAttribute(
-      "href",
-      "/interview",
-    );
-    expect(screen.getByRole("link", { name: "Browse questions" })).toHaveAttribute(
-      "href",
-      "/questions",
-    );
-    expect(screen.getByRole("link", { name: /Add a question/ })).toHaveAttribute(
-      "href",
-      "/contribute",
-    );
+    expect(screen.getByRole("heading", { level: 1, name: "Get the quant offer." })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Start a mock interview" })).toHaveAttribute("href", "/interview");
+    expect(screen.getByRole("link", { name: "Browse questions" })).toHaveAttribute("href", "/questions");
+    expect(screen.getByRole("link", { name: /Add a question/ })).toHaveAttribute("href", "/contribute");
   });
 
   it("shows the firms and counts from the catalog summary", async () => {

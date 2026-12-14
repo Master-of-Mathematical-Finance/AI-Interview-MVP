@@ -48,7 +48,8 @@ function SupportChecks() {
   const support = useSyncExternalStore(noSubscribe, readSupport, () => null);
   if (!support) return <ul className="setup__checks" />;
   const issues = [
-    !support.speech && "Voice answers need a browser with microphone access (Chrome, Edge, Safari or Firefox), so you'll type instead",
+    !support.speech &&
+      "Voice answers need a browser with microphone access (Chrome, Edge, Safari or Firefox), so you'll type instead",
     support.speech && !support.mic && "Allow microphone access when your browser asks",
   ].filter((x): x is string => Boolean(x));
   return (
@@ -230,12 +231,7 @@ export function InterviewSetup({ api = interviewApi }: { api?: InterviewApi }) {
               <h3 className="setup__h">How many questions?</h3>
               <div className="qcount">
                 <div className="stepper">
-                  <button
-                    type="button"
-                    aria-label="Fewer questions"
-                    disabled={n <= 1}
-                    onClick={() => commit(n - 1)}
-                  >
+                  <button type="button" aria-label="Fewer questions" disabled={n <= 1} onClick={() => commit(n - 1)}>
                     &minus;
                   </button>
                   <input
@@ -251,12 +247,7 @@ export function InterviewSetup({ api = interviewApi }: { api?: InterviewApi }) {
                       if (e.key === "Enter" && draft != null) commit(parseInt(draft, 10));
                     }}
                   />
-                  <button
-                    type="button"
-                    aria-label="More questions"
-                    disabled={n >= max}
-                    onClick={() => commit(n + 1)}
-                  >
+                  <button type="button" aria-label="More questions" disabled={n >= max} onClick={() => commit(n + 1)}>
                     +
                   </button>
                 </div>
@@ -283,12 +274,7 @@ export function InterviewSetup({ api = interviewApi }: { api?: InterviewApi }) {
           </section>
 
           <div className="setup__go">
-            <button
-              type="button"
-              className="btn btn--primary btn--lg"
-              onClick={start}
-              disabled={starting || !tracks}
-            >
+            <button type="button" className="btn btn--primary btn--lg" onClick={start} disabled={starting || !tracks}>
               <Icon name="mic" /> {starting ? "Starting…" : "Start interview"}
             </button>
             <div className="setup__meta">
@@ -308,8 +294,8 @@ export function InterviewSetup({ api = interviewApi }: { api?: InterviewApi }) {
           </div>
           <p className="setup__fine">
             <span>
-              The interview runs on OpenAI&apos;s realtime voice model, so your voice is sent to OpenAI
-              during the call. Your transcript is saved and graded after it.
+              The interview runs on OpenAI&apos;s realtime voice model, so your voice is sent to OpenAI during the call.
+              Your transcript is saved and graded after it.
             </span>
           </p>
         </div>
@@ -323,8 +309,7 @@ export function InterviewSetup({ api = interviewApi }: { api?: InterviewApi }) {
           <figcaption>
             <ol className="setup__how">
               <li>
-                <b>A live conversation.</b> The interviewer asks, listens and follows up. Talk any time
-                to interrupt.
+                <b>A live conversation.</b> The interviewer asks, listens and follows up. Talk any time to interrupt.
               </li>
               <li>
                 <b>Jump around freely.</b> Pick any question from the list to go back.

@@ -51,8 +51,7 @@ export function browserSpeaker(): Speaker {
         .getVoices()
         .find(
           (v) =>
-            /^en(-|_|$)/i.test(v.lang) &&
-            /natural|neural|google uk english|daniel|samantha|aria|jenny/i.test(v.name),
+            /^en(-|_|$)/i.test(v.lang) && /natural|neural|google uk english|daniel|samantha|aria|jenny/i.test(v.name),
         );
       // Chrome cuts off long utterances, so speak sentence by sentence.
       const parts = text.match(/[^.!?]+[.!?]*/g) ?? [text];

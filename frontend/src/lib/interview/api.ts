@@ -6,7 +6,18 @@ import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 /** Shapes from the mock interview API (`/api/v1/sessions`, `/api/v1/me/progress`). */
 
 /** OpenAI's built-in realtime voices (the read-aloud fallback takes the same list). */
-export const VOICES = ["marin", "cedar", "alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse"] as const;
+export const VOICES = [
+  "marin",
+  "cedar",
+  "alloy",
+  "ash",
+  "ballad",
+  "coral",
+  "echo",
+  "sage",
+  "shimmer",
+  "verse",
+] as const;
 export type Voice = (typeof VOICES)[number];
 /** OpenAI recommends marin and cedar for the best quality. */
 export const DEFAULT_VOICE: Voice = "marin";
@@ -215,11 +226,13 @@ export const interviewApi: InterviewApi = {
     }),
   async voiceAgent(sessionId, voice) {
     const path = `/api/v1/sessions/${encodeURIComponent(sessionId)}`;
-    const { session } = await authedApiFetch<{ session: RealtimeSessionPayload }>(`${path}/voice-agent`, post({ voice }));
+    const { session } = await authedApiFetch<{ session: RealtimeSessionPayload }>(
+      `${path}/voice-agent`,
+      post({ voice }),
+    );
     return { session, callUrl: apiUrl(`${path}/voice-call?voice=${encodeURIComponent(voice)}`), token: accessToken };
   },
   complete: (sessionId) =>
     authedApiFetch<Feedback>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/complete`, post({})),
-  feedback: (sessionId) =>
-    authedApiFetch<Feedback>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/feedback`),
+  feedback: (sessionId) => authedApiFetch<Feedback>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/feedback`),
 };

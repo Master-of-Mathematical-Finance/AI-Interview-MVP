@@ -132,9 +132,7 @@ export function Select<T extends string>({
 
   const menuId = `${id}-menu`;
   const optionId = (i: number) => `${id}-opt-${i}`;
-  const classes = ["dd", compact && "dd--compact", open && "is-open", className]
-    .filter(Boolean)
-    .join(" ");
+  const classes = ["dd", compact && "dd--compact", open && "is-open", className].filter(Boolean).join(" ");
 
   return (
     <div className={classes} ref={wrapRef}>

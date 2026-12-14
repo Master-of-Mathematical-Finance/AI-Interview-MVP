@@ -148,7 +148,10 @@ describe("TranscriptLog", () => {
     log.observe([agent("a1", "Hi. What is E of X for a fair die?"), user("u1", null)], 0);
     // The interviewer moves on before the transcript lands.
     log.asked(1, Q[1]);
-    log.observe([agent("a1", "Hi. What is E of X for a fair die?"), user("u1", "Three point five."), agent("a2", "Next one.")], 1);
+    log.observe(
+      [agent("a1", "Hi. What is E of X for a fair die?"), user("u1", "Three point five."), agent("a2", "Next one.")],
+      1,
+    );
 
     expect(log.candidateText(0)).toBe("Three point five.");
     expect(log.candidateText(1)).toBe("");
@@ -170,7 +173,10 @@ describe("TranscriptLog", () => {
       { question: 0, attempt: first, seq: log.slot(before) },
       { question: 1, attempt: second, seq: log.slot() },
     ]);
-    log.observe([user("u1", "Opening words."), user("u2", "The start of my answer."), user("u3", "And the rest of it.")], 1);
+    log.observe(
+      [user("u1", "Opening words."), user("u2", "The start of my answer."), user("u3", "And the rest of it.")],
+      1,
+    );
     // The rest of the answer, in the same attempt, waits for the turn before it.
     const held = withoutAttempts(log.takeUnsaved(Q).turns);
     expect(held.map((t) => t.content)).not.toContain("And the rest of it.");
@@ -201,7 +207,9 @@ describe("TranscriptLog", () => {
   it("ignores app messages and tool calls", () => {
     const log = new TranscriptLog();
     log.observe([appNote, { itemId: "t1", type: "function_call", status: "completed" }, user("u1", "Hello")], 0);
-    expect(withoutAttempts(log.takeUnsaved(Q).turns)).toEqual([{ speaker: "candidate", content: "Hello", question_id: "a" }]);
+    expect(withoutAttempts(log.takeUnsaved(Q).turns)).toEqual([
+      { speaker: "candidate", content: "Hello", question_id: "a" },
+    ]);
   });
 
   it("holds back lines that are still being transcribed or spoken, and saves each line once", () => {
@@ -242,7 +250,18 @@ describe("TranscriptLog", () => {
 
   it("keeps typed answers", () => {
     const log = new TranscriptLog();
-    log.observe([{ itemId: "u1", type: "message", role: "user", status: "completed", content: [{ type: "input_text", text: "3.5" }] }], 0);
+    log.observe(
+      [
+        {
+          itemId: "u1",
+          type: "message",
+          role: "user",
+          status: "completed",
+          content: [{ type: "input_text", text: "3.5" }],
+        },
+      ],
+      0,
+    );
     expect(log.candidateText(0)).toBe("3.5");
   });
 
@@ -276,10 +295,21 @@ describe("provisional attempts", () => {
     log.asked(0, Q[0]);
     log.typed("t1", 0, "Three point five.");
     log.observe(
-      [{ itemId: "t1", type: "message", role: "user", status: "completed", content: [{ type: "input_text", text: "Three point five." }] }],
+      [
+        {
+          itemId: "t1",
+          type: "message",
+          role: "user",
+          status: "completed",
+          content: [{ type: "input_text", text: "Three point five." }],
+        },
+      ],
       0,
     ); // the server echoed it
-    expect(log.takeUnsaved(Q).turns.map((t) => t.content)).toEqual(["What is E[X] for a fair die?", "Three point five."]);
+    expect(log.takeUnsaved(Q).turns.map((t) => t.content)).toEqual([
+      "What is E[X] for a fair die?",
+      "Three point five.",
+    ]);
     const passedOver = log.asked(0, Q[0], { provisional: true });
     expect(log.attemptOf(0)).toBe(passedOver);
     expect(log.hasUnsaved(Q)).toBe(false); // held until it is on screen
@@ -314,8 +344,20 @@ describe("typed answers", () => {
     log.reserve("s1", 0, before, attempt);
     log.observe(
       [
-        { itemId: "t1", type: "message", role: "user", status: "completed", content: [{ type: "input_text", text: "and more." }] },
-        { itemId: "s1", type: "message", role: "user", status: "completed", content: [{ type: "input_audio", transcript: "Spoken first," }] },
+        {
+          itemId: "t1",
+          type: "message",
+          role: "user",
+          status: "completed",
+          content: [{ type: "input_text", text: "and more." }],
+        },
+        {
+          itemId: "s1",
+          type: "message",
+          role: "user",
+          status: "completed",
+          content: [{ type: "input_audio", transcript: "Spoken first," }],
+        },
       ],
       0,
     );
@@ -334,14 +376,34 @@ describe("ambiguous turns", () => {
       { question: 1, attempt: b, seq: log.slot() },
     ]);
     log.observe(
-      [{ itemId: "u1", type: "message", role: "user", status: "completed", content: [{ type: "input_audio", transcript: "" }] }],
+      [
+        {
+          itemId: "u1",
+          type: "message",
+          role: "user",
+          status: "completed",
+          content: [{ type: "input_audio", transcript: "" }],
+        },
+      ],
       1,
     ); // transcribed: nothing was said
     expect(log.unplaced()).toEqual([]); // nothing to ask about
     log.observe(
       [
-        { itemId: "u1", type: "message", role: "user", status: "completed", content: [{ type: "input_audio", transcript: "" }] },
-        { itemId: "s2", type: "message", role: "user", status: "completed", content: [{ type: "input_audio", transcript: "An answer to two." }] },
+        {
+          itemId: "u1",
+          type: "message",
+          role: "user",
+          status: "completed",
+          content: [{ type: "input_audio", transcript: "" }],
+        },
+        {
+          itemId: "s2",
+          type: "message",
+          role: "user",
+          status: "completed",
+          content: [{ type: "input_audio", transcript: "An answer to two." }],
+        },
       ],
       1,
     );
@@ -354,7 +416,11 @@ describe("ambiguous turns", () => {
 
 describe("answersFromTurns", () => {
   it("joins a question's candidate turns since it was last asked", () => {
-    const asked = (i: number) => ({ speaker: "interviewer" as const, content: "What is E[X] for a fair die?", question_id: Q[i].id });
+    const asked = (i: number) => ({
+      speaker: "interviewer" as const,
+      content: "What is E[X] for a fair die?",
+      question_id: Q[i].id,
+    });
     const answers = answersFromTurns(
       [
         asked(0),
@@ -395,7 +461,13 @@ describe("answersFromTurns", () => {
 
   it("keeps a turn of an earlier attempt saved after the newer marker out of the newer answer", () => {
     const answers = answersFromTurns(
-      [marker("t1"), said("First try.", "t1"), marker("t2"), said("Second try.", "t2"), said("More of the first.", "t1")],
+      [
+        marker("t1"),
+        said("First try.", "t1"),
+        marker("t2"),
+        said("Second try.", "t2"),
+        said("More of the first.", "t1"),
+      ],
       Q,
     );
     expect(answers).toEqual({ a: "Second try." });
@@ -437,21 +509,30 @@ describe("answersFromTurns", () => {
       answersFromTurns([marker("t1"), said("First try.", "t1"), marker("t2"), said("Second.", "t2"), other], Q),
     ).toEqual({ a: "Second." });
     // A blank whole answer under no marker doesn't erase the one before it.
-    expect(answersFromTurns([said("Before any marker.", null), said(" ", null)], Q)).toEqual({ a: "Before any marker." });
+    expect(answersFromTurns([said("Before any marker.", null), said(" ", null)], Q)).toEqual({
+      a: "Before any marker.",
+    });
     // An older answer under no marker stands until a marked visit has words.
     expect(answersFromTurns([said("Before any marker.", null), marker("t1")], Q)).toEqual({ a: "Before any marker." });
     expect(answersFromTurns([said("Before any marker.", null), marker("t1"), said("On it.", "t1")], Q)).toEqual({
       a: "On it.",
     });
     // A late turn of the earlier attempt joins it, and it is still the answer.
-    expect(
-      answersFromTurns([marker("t1"), said("First try.", "t1"), marker("t2"), said("More.", "t1")], Q),
-    ).toEqual({ a: "First try. More." });
+    expect(answersFromTurns([marker("t1"), said("First try.", "t1"), marker("t2"), said("More.", "t1")], Q)).toEqual({
+      a: "First try. More.",
+    });
   });
 
   it("files turns without an attempt (typed answers, older transcripts) under the attempt open where they were saved", () => {
     const answers = answersFromTurns(
-      [marker(null), said("Old.", null), marker("t2"), said("Typed.", null), said("Spoken.", "t2"), said("Late old.", null)],
+      [
+        marker(null),
+        said("Old.", null),
+        marker("t2"),
+        said("Typed.", null),
+        said("Spoken.", "t2"),
+        said("Late old.", null),
+      ],
       Q,
     );
     expect(answers).toEqual({ a: "Typed. Spoken. Late old." });
@@ -462,13 +543,17 @@ describe("answersFromTurns", () => {
     expect(answersFromTurns([olderMarker, said("First answer.", null), said("Corrected answer.", null)], Q)).toEqual({
       a: "Corrected answer.",
     });
-    expect(answersFromTurns([said("First answer.", null), said("Corrected answer.", null)], Q)).toEqual({ a: "Corrected answer." });
+    expect(answersFromTurns([said("First answer.", null), said("Corrected answer.", null)], Q)).toEqual({
+      a: "Corrected answer.",
+    });
   });
 
   it("continues the answer when a marker repeats its attempt", () => {
-    expect(answersFromTurns([marker("t1"), said("Part one.", "t1"), marker("t1"), said("Part two.", "t1")], Q)).toEqual({
-      a: "Part one. Part two.",
-    });
+    expect(answersFromTurns([marker("t1"), said("Part one.", "t1"), marker("t1"), said("Part two.", "t1")], Q)).toEqual(
+      {
+        a: "Part one. Part two.",
+      },
+    );
   });
 });
 
@@ -484,7 +569,11 @@ describe("TranscriptLog: turns reserved when speech starts", () => {
 
     expect(log.candidateText(0)).toBe("Still about the die.");
     expect(log.candidateText(1)).toBe("");
-    expect(withoutAttempts(log.takeUnsaved(Q).turns)).toContainEqual({ speaker: "candidate", content: "Still about the die.", question_id: "a" });
+    expect(withoutAttempts(log.takeUnsaved(Q).turns)).toContainEqual({
+      speaker: "candidate",
+      content: "Still about the die.",
+      question_id: "a",
+    });
   });
 
   it("stops waiting for a turn whose transcription failed", () => {
@@ -532,7 +621,18 @@ describe("TranscriptLog: turns reserved when speech starts", () => {
       const log = new TranscriptLog();
       const sentAt = performance.now();
       log.typed("t1", 0, "Typed.", sentAt);
-      log.observe([{ itemId: "t1", type: "message", role: "user", status: "completed", content: [{ type: "input_text", text: "Typed." }] }], 0);
+      log.observe(
+        [
+          {
+            itemId: "t1",
+            type: "message",
+            role: "user",
+            status: "completed",
+            content: [{ type: "input_text", text: "Typed." }],
+          },
+        ],
+        0,
+      );
       expect(log.hasPending(0)).toBe(true);
       expect(log.hasUnsaved(Q, 0)).toBe(false);
       vi.advanceTimersByTime(TYPED_ORDER_MS);
@@ -595,10 +695,16 @@ describe("TranscriptLog: turns the candidate places", () => {
     expect(withoutAttempts(log.takeUnsaved(Q).turns).filter((t) => t.speaker === "candidate")).toEqual([
       { speaker: "candidate", content: "About the die.", question_id: "a" },
     ]);
-    expect(log.unplaced()).toEqual([{ key: "u1", text: "Either one.", choices: [
-        { question: 0, label: "Question 1" },
-        { question: 1, label: "Question 2" },
-      ] }]);
+    expect(log.unplaced()).toEqual([
+      {
+        key: "u1",
+        text: "Either one.",
+        choices: [
+          { question: 0, label: "Question 1" },
+          { question: 1, label: "Question 2" },
+        ],
+      },
+    ]);
     expect(log.spoke()).toBe(true);
   });
 
@@ -607,10 +713,16 @@ describe("TranscriptLog: turns the candidate places", () => {
     expect(log.hasPending()).toBe(true);
     expect(log.unplaced()).toEqual([]); // nothing heard yet: nothing to ask
     log.interim("u1", "Eith", 1);
-    expect(log.unplaced()).toEqual([{ key: "u1", text: "Eith", choices: [
-        { question: 0, label: "Question 1" },
-        { question: 1, label: "Question 2" },
-      ] }]);
+    expect(log.unplaced()).toEqual([
+      {
+        key: "u1",
+        text: "Eith",
+        choices: [
+          { question: 0, label: "Question 1" },
+          { question: 1, label: "Question 2" },
+        ],
+      },
+    ]);
     expect(log.interimText(1)).toBe("");
   });
 
@@ -762,7 +874,6 @@ describe("TranscriptLog: saving in order", () => {
     expect(contents(log.takeUnsaved(Q).turns)).toEqual(["What is E[X] for a fair die?"]);
     expect(contents(log.takeUnsaved(Q, undefined, { force: true }).turns)).toEqual(["Later words."]);
   });
-
 });
 
 describe("TranscriptLog: interim captions", () => {

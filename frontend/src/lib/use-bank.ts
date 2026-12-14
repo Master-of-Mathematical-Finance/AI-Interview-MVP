@@ -26,10 +26,7 @@ export const bankApi: BankApi = {
     }),
 };
 
-type Load =
-  | { state: "loading" }
-  | { state: "error"; message: string }
-  | { state: "ready"; questions: BankQuestion[] };
+type Load = { state: "loading" } | { state: "error"; message: string } | { state: "ready"; questions: BankQuestion[] };
 
 export interface Bank {
   load: Load;

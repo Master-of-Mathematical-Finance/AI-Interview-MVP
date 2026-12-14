@@ -18,8 +18,7 @@ export default async function Home() {
               Get the <WordRotate words={ROTATING} /> offer.
             </h1>
             <p className="lede">
-              Real interview questions, classic brain teasers and an AI mock interviewer, from UofT
-              MMF students.
+              Real interview questions, classic brain teasers and an AI mock interviewer, from UofT MMF students.
             </p>
             <div className="hero__ctas">
               <Link className="btn btn--lg mu-rainbow" href="/interview">
@@ -64,9 +63,7 @@ export default async function Home() {
             />
             <div className="bento-card__body">
               <h3>Interview questions</h3>
-              <p>
-                {summary && <b>{summary.interview_questions}</b>} questions reported by MMF students.
-              </p>
+              <p>{summary && <b>{summary.interview_questions}</b>} questions reported by MMF students.</p>
               <span className="bento-card__cta">
                 Browse questions <Icon name="arrow-right" />
               </span>

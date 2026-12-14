@@ -26,7 +26,10 @@ export default function InterviewSessionPage({ params, searchParams }: PageProps
   return (
     <section className="view" data-view="interview">
       <div className="container">
-        <PageHead title="Mock interview." lede="Talk it through with a live AI interviewer. Get scored on the key points." />
+        <PageHead
+          title="Mock interview."
+          lede="Talk it through with a live AI interviewer. Get scored on the key points."
+        />
         <Suspense fallback={null}>
           <Call params={params} searchParams={searchParams} />
         </Suspense>

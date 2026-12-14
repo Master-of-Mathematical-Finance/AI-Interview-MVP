@@ -1,0 +1,9 @@
+# Build output and dependencies
+.next/
+out/
+build/
+coverage/
+node_modules/
+# Generated
+next-env.d.ts
+package-lock.json

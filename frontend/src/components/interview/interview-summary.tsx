@@ -29,23 +29,13 @@ function average(scores: QuestionScore[], key: keyof SubScores): string {
   return (values.reduce((a, v) => a + v, 0) / values.length).toFixed(1);
 }
 
-function AnswerFeedback({
-  question,
-  score,
-  answer,
-}: {
-  question: BankQuestion;
-  score: QuestionScore;
-  answer: string;
-}) {
+function AnswerFeedback({ question, score, answer }: { question: BankQuestion; score: QuestionScore; answer: string }) {
   const model = question.solution ?? score.model_answer ?? "";
   const strengths = points(score.strengths);
   const improvements = points(score.improvements);
   return (
     <div className="fb__body">
-      <p className="muted small">
-        {wordCount(answer)} words · graded by OpenAI
-      </p>
+      <p className="muted small">{wordCount(answer)} words · graded by OpenAI</p>
       <div className="sum-q__answer">
         <div className="fb__label">
           <span>Your answer</span>
@@ -204,12 +194,7 @@ export function InterviewSummary({
           const score = byQuestion.get(q.id);
           const note = score ? (points(score.improvements)[0] ?? points(score.strengths)[0] ?? "") : "Skipped";
           return (
-            <details
-              key={q.id}
-              className="sum-q"
-              open={i === firstAnswered}
-              data-skipped={score ? undefined : ""}
-            >
+            <details key={q.id} className="sum-q" open={i === firstAnswered} data-skipped={score ? undefined : ""}>
               <summary>
                 <span className="n">{String(i + 1).padStart(2, "0")}</span>
                 <span className="t">

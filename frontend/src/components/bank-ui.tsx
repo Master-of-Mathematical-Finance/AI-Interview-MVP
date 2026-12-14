@@ -19,14 +19,7 @@ export function Ring({ pct, children }: { pct: number; children: React.ReactNode
     <div className="ring">
       <svg viewBox="0 0 36 36" aria-hidden="true">
         <circle cx="18" cy="18" r="15.5" className="ring-bg" pathLength={100} />
-        <circle
-          cx="18"
-          cy="18"
-          r="15.5"
-          className="ring-fg"
-          pathLength={100}
-          strokeDasharray={`${dash} 100`}
-        />
+        <circle cx="18" cy="18" r="15.5" className="ring-fg" pathLength={100} strokeDasharray={`${dash} 100`} />
       </svg>
       <span>{children}</span>
     </div>
@@ -34,8 +27,7 @@ export function Ring({ pct, children }: { pct: number; children: React.ReactNode
 }
 
 const reducedMotion = () =>
-  typeof window !== "undefined" &&
-  (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false);
+  typeof window !== "undefined" && (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false);
 
 /**
  * Number Flow: digits that change roll out, and the new ones roll in from the
@@ -59,7 +51,10 @@ export function NumberFlow({ value }: { value: number }) {
       const before = prev[k - offset];
       if (offset === 0 && before === next[k]) return;
       cell.animate(
-        [{ opacity: 0, transform: `translateY(${up ? 60 : -60}%)` }, { opacity: 1, transform: "none" }],
+        [
+          { opacity: 0, transform: `translateY(${up ? 60 : -60}%)` },
+          { opacity: 1, transform: "none" },
+        ],
         opts,
       );
       if (before === undefined) return;
@@ -69,7 +64,10 @@ export function NumberFlow({ value }: { value: number }) {
       cell.appendChild(old);
       old
         .animate(
-          [{ opacity: 1, transform: "none" }, { opacity: 0, transform: `translateY(${up ? -60 : 60}%)` }],
+          [
+            { opacity: 1, transform: "none" },
+            { opacity: 0, transform: `translateY(${up ? -60 : 60}%)` },
+          ],
           opts,
         )
         .finished.then(
@@ -144,9 +142,7 @@ export function FluidMarks({
 
   useIsoLayoutEffect(() => {
     const marker = active.current;
-    const row = activeSelector
-      ? marker?.parentElement?.querySelector<HTMLElement>(activeSelector)
-      : null;
+    const row = activeSelector ? marker?.parentElement?.querySelector<HTMLElement>(activeSelector) : null;
     if (!marker) return;
     marker.hidden = !row;
     if (!row) return;
@@ -158,9 +154,7 @@ export function FluidMarks({
   return (
     <>
       <span className="fluid__hover" aria-hidden="true" ref={hover} />
-      {activeSelector ? (
-        <span className="fluid__active is-still" aria-hidden="true" ref={active} />
-      ) : null}
+      {activeSelector ? <span className="fluid__active is-still" aria-hidden="true" ref={active} /> : null}
     </>
   );
 }

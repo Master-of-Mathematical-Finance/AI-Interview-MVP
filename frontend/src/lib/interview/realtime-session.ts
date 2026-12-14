@@ -215,7 +215,10 @@ export function voiceError(event: unknown): VoiceError {
  * the call. `useInsecureApiKey` only lifts the SDK's check that the bearer is an
  * OpenAI ephemeral key (`ek_…`); no OpenAI key of any kind is in the browser.
  */
-function ourServerWebRtc(setup: VoiceAgentSetup, onConnection?: (pc: RTCPeerConnection) => void): RealtimeTransportLayer {
+function ourServerWebRtc(
+  setup: VoiceAgentSetup,
+  onConnection?: (pc: RTCPeerConnection) => void,
+): RealtimeTransportLayer {
   return new OpenAIRealtimeWebRTC({
     baseUrl: setup.callUrl,
     useInsecureApiKey: true,
@@ -234,7 +237,10 @@ function ourServerWebRtc(setup: VoiceAgentSetup, onConnection?: (pc: RTCPeerConn
  * WebSocket one).
  */
 export function createRealtimeVoiceSession(
-  transport: (setup: VoiceAgentSetup, onConnection?: (pc: RTCPeerConnection) => void) => RealtimeTransportLayer = ourServerWebRtc,
+  transport: (
+    setup: VoiceAgentSetup,
+    onConnection?: (pc: RTCPeerConnection) => void,
+  ) => RealtimeTransportLayer = ourServerWebRtc,
 ): VoiceSessionFactory {
   return (setup, handlers, events) => {
     const watch = (pc: RTCPeerConnection) => {
@@ -475,7 +481,10 @@ function openSession(
           ...(mixed ? [true] : []),
         );
     } else if (event.type === "response.output_item.added") {
-      const { response_id: responseId, item } = event as { response_id?: string; item?: { id?: string; type?: string } };
+      const { response_id: responseId, item } = event as {
+        response_id?: string;
+        item?: { id?: string; type?: string };
+      };
       if (responseId && item?.id && item.type === "message") events.responseItem?.(responseId, item.id);
     } else if (event.type === "output_audio_buffer.stopped") {
       const responseId = (event as { response_id?: string }).response_id;

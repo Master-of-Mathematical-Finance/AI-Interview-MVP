@@ -57,6 +57,5 @@ export interface ContributeApi {
 
 export const contributeApi: ContributeApi = {
   firms: async () => (await authedApiFetch<CatalogSummary>("/api/v1/catalog/summary")).firms,
-  submit: (input) =>
-    authedApiFetch<Submission>("/api/v1/submissions", { method: "POST", body: JSON.stringify(input) }),
+  submit: (input) => authedApiFetch<Submission>("/api/v1/submissions", { method: "POST", body: JSON.stringify(input) }),
 };

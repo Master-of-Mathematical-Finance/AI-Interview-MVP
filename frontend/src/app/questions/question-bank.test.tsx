@@ -93,10 +93,7 @@ describe("QuestionBank", () => {
     await userEvent.click(within(card).getByRole("button", { name: "Mark solved" }));
 
     expect(api.setMark).toHaveBeenCalledWith("q1", { solved: true });
-    expect(within(card).getByRole("button", { name: "Mark solved" })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
+    expect(within(card).getByRole("button", { name: "Mark solved" })).toHaveAttribute("aria-pressed", "true");
     expect(card).toHaveClass("is-solved");
     expect(within(filters()).getByText("50%")).toBeInTheDocument();
     expect(await screen.findByText("Marked as solved")).toBeInTheDocument();

@@ -10,6 +10,7 @@ cp .env.example .env.local
 npm install
 npm run dev         # http://localhost:3000
 npm run test        # Vitest + React Testing Library
+npm run format:check   # Prettier; `npm run format` writes
 npm run lint
 npm run typecheck
 ```
