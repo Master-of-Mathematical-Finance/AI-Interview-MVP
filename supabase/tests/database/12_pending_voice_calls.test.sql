@@ -2,7 +2,7 @@
 -- the start, but stops counting by itself once its window lapses unheld, so a
 -- call OpenAI refused frees its slot even if the API can't release it.
 begin;
-select plan(28);
+select plan(31);
 
 select has_column('public', 'voice_calls', 'pending_until', 'a call records when its reservation lapses');
 select ok(
@@ -178,6 +178,21 @@ select is(
    from public.reserve_pending_voice_call('a0000000-0000-0000-0000-000000000002', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 1, 2)),
   '(t,t)', 'the student''s cap frees first (the lapse), the interview''s later: the retry waits for the interview''s'
 );
+
+-- A held call stops counting once it leaves the hour: a replacement is admitted.
+delete from public.voice_calls where user_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+insert into public.voice_calls (session_id, user_id, started_at, pending_until) values
+  ('a0000000-0000-0000-0000-000000000001', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+   clock_timestamp() - interval '61 minutes', null);
+select isnt(
+  (select call_id from public.reserve_pending_voice_call('a0000000-0000-0000-0000-000000000001', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 1, 1)),
+  null, 'a held call more than an hour old no longer counts'
+);
+
+-- Calls recorded before the migration: adding a nullable column with no
+-- default leaves every existing row with pending_until null, held as before.
+select col_is_null('public', 'voice_calls', 'pending_until', 'pending_until is nullable');
+select col_hasnt_default('public', 'voice_calls', 'pending_until', 'pending_until has no default: existing rows stay held');
 
 select * from finish();
 rollback;
