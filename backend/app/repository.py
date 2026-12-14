@@ -1,11 +1,15 @@
 """Data access for tracks, questions, sessions and turns."""
 
+import asyncio
+import contextlib
 import json
+import logging
 import uuid
 from typing import Annotated, Protocol
 
 from fastapi import Depends
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_db
@@ -30,7 +34,74 @@ from app.schemas import (
     TopicProgress,
     Track,
     TurnIn,
+    VoiceCallReservation,
 )
+
+logger = logging.getLogger(__name__)
+
+
+class InterviewNotActiveError(Exception):
+    """The interview finished (or was scored) before a voice call could be recorded."""
+
+
+# Postgres' object_not_in_prerequisite_state: the reservation's "not active".
+NOT_ACTIVE = "55000"
+
+
+class VoiceCallTimeoutError(TimeoutError):
+    """A voice call's slot couldn't be reserved in time: a lock or the database stalled."""
+
+
+# How long recording or releasing a voice call may wait on a lock, or run (in
+# the database), and how long its commit may take (in the driver): a stalled
+# lock or commit can't hold a request, and its connection, for ever.
+VOICE_CALL_SECONDS = 5.0
+# Postgres' lock_not_available and query_canceled (statement_timeout).
+_TIMED_OUT = {"55P03", "57014"}
+# Postgres' undefined_function: a database without #113's migration yet.
+UNDEFINED_FUNCTION = "42883"
+# The reservation functions, newest first. Before #113's migration only
+# reserve_voice_call exists, and the calls it records are held from the start
+# (they count for their hour, so they need no hold).
+_RESERVE_FUNCTIONS = ("reserve_pending_voice_call", "reserve_voice_call")
+
+
+async def _bounded(db: AsyncSession) -> None:
+    """Bounds the rest of this transaction's lock waits and statements, in the database."""
+    limit = f"{int(VOICE_CALL_SECONDS * 1000)}ms"
+    await db.execute(
+        text(
+            "select set_config('lock_timeout', :limit, true),"
+            " set_config('statement_timeout', :limit, true)"
+        ),
+        {"limit": limit},
+    )
+
+
+def _app_deadline() -> float:
+    """How long the API itself waits for the database's work before a commit
+    (a connection, a statement's result): a little past the database's own
+    limits, which normally answer first, so a stalled connection can't hold a
+    request either."""
+    return VOICE_CALL_SECONDS + 1.0
+
+
+async def _abandon(db: AsyncSession) -> None:
+    """Gives up an uncommitted transaction whose connection stalled: rolled back
+    if it answers in time, else the connection is dropped (the database rolls
+    the transaction back when it goes). Nothing was committed either way."""
+    try:
+        async with asyncio.timeout(VOICE_CALL_SECONDS):
+            await db.rollback()
+    except Exception:
+        with contextlib.suppress(Exception):
+            await db.invalidate()
+
+
+async def _commit_in_time(db: AsyncSession) -> None:
+    """Commits, giving up (TimeoutError: the outcome is unknown) after VOICE_CALL_SECONDS."""
+    async with asyncio.timeout(VOICE_CALL_SECONDS):
+        await db.commit()
 
 
 class Repository(Protocol):
@@ -113,6 +184,37 @@ class Repository(Protocol):
     async def get_feedback(self, *, session_id: uuid.UUID) -> Feedback | None: ...
 
     async def get_progress(self, *, user_id: uuid.UUID) -> Progress: ...
+
+    async def reserve_voice_call(
+        self,
+        *,
+        session_id: uuid.UUID,
+        user_id: uuid.UUID,
+        per_session: int,
+        per_user: int,
+    ) -> VoiceCallReservation:
+        """Counts a call against the interview's and the student's hourly caps, or refuses
+        it. Raises `InterviewNotActiveError` if the interview has finished, checked
+        atomically with the reservation."""
+        ...
+
+    async def release_voice_call(self, *, call_id: int) -> None:
+        """Uncounts a call that surely never started."""
+        ...
+
+    async def hold_voice_call(self, *, call_id: int) -> bool:
+        """Counts a call that may have started for its whole hour, and says
+        whether it does. A reservation is pending until then: unheld, it stops
+        counting by itself shortly after it was made (a refused call whose
+        release failed), and once it has lapsed it can't be held (its slot may
+        have gone to another call)."""
+        ...
+
+    async def confirm_voice_call(self, *, session_id: uuid.UUID) -> bool:
+        """Whether the interview is still active once its call has opened, read
+        under the interview row's lock: a completion that commits after the
+        reservation is seen here, and one still in progress is waited for."""
+        ...
 
 
 # Questions in a session that chose none: the first ones of its track.
@@ -669,6 +771,153 @@ class SqlRepository:
             sessions=[ProgressPoint.model_validate(r) for r in sessions.mappings()],
             topics=[TopicProgress.model_validate(r) for r in topics.mappings()],
         )
+
+    async def reserve_voice_call(
+        self,
+        *,
+        session_id: uuid.UUID,
+        user_id: uuid.UUID,
+        per_session: int,
+        per_user: int,
+    ) -> VoiceCallReservation:
+        # Checked and recorded in one statement under a per-student lock, so the
+        # caps hold across every API process and survive restarts (#86). The
+        # function holds the interview row, so it can't finish meanwhile.
+        for function in _RESERVE_FUNCTIONS:
+            try:
+                async with asyncio.timeout(_app_deadline()):
+                    await _bounded(self.db)
+                    row = await self.db.execute(
+                        text(
+                            f"""
+                            select call_id, retry_after
+                            from public.{function}(
+                              :session_id, :user_id, :per_session, :per_user)
+                            """
+                        ),
+                        {
+                            "session_id": session_id,
+                            "user_id": user_id,
+                            "per_session": per_session,
+                            "per_user": per_user,
+                        },
+                    )
+                row = row.one()
+            except TimeoutError as exc:
+                # Stalled before the commit (getting a connection, or the result):
+                # nothing was committed, so nothing is recorded.
+                await _abandon(self.db)
+                raise VoiceCallTimeoutError from exc
+            except DBAPIError as exc:
+                await self.db.rollback()
+                state = getattr(exc.orig, "sqlstate", None)
+                if state == UNDEFINED_FUNCTION and function != _RESERVE_FUNCTIONS[-1]:
+                    # Deployed before #113's migration ran: the older function
+                    # records the call held, as it always has.
+                    continue
+                if state == NOT_ACTIVE:
+                    raise InterviewNotActiveError from exc
+                if state in _TIMED_OUT:
+                    # Nothing was recorded: the statement was cancelled in the database.
+                    raise VoiceCallTimeoutError from exc
+                raise
+            break
+        try:
+            await _commit_in_time(self.db)
+        except Exception as exc:
+            # The commit's outcome is unknown (the connection failed as it was
+            # acknowledged; cancellation is the route's to handle): the call may be
+            # stored, and no OpenAI request was sent for it. Its id was taken in
+            # this transaction and a sequence never hands it out again, so
+            # deleting it on a fresh connection frees the slot if it was stored
+            # and changes nothing if it wasn't.
+            if row.call_id is not None:
+                await self._forget_call(row.call_id, user_id=user_id)
+            if isinstance(exc, TimeoutError):
+                # The commit stalled: the database was too slow, as for a lock wait.
+                raise VoiceCallTimeoutError from exc
+            raise
+        return VoiceCallReservation(
+            call_id=row.call_id,
+            retry_after=row.retry_after,
+            held=row.call_id is not None and function != _RESERVE_FUNCTIONS[0],
+        )
+
+    async def _forget_call(self, call_id: int, *, user_id: uuid.UUID) -> None:
+        """Deletes a call on a connection of its own, whatever state this one is in.
+
+        The reservation's transaction may still be open (its commit in flight):
+        its insert is invisible to another connection until it ends. It holds
+        the student's advisory lock until then, so taking that lock first waits
+        for it to commit or abort, and the delete, a statement of its own, sees
+        what it left.
+        """
+        engine = self.db.bind
+        try:
+            async with AsyncSession(engine) as fresh:
+                try:
+                    # The lock wait and the delete each have the database's
+                    # limit: the API waits for both, and the connection.
+                    async with asyncio.timeout(2 * _app_deadline()):
+                        await _bounded(fresh)
+                        await fresh.execute(
+                            text(
+                                "select pg_advisory_xact_lock(hashtextextended("
+                                "'voice_calls:' || cast(:user_id as uuid)::text, 0))"
+                            ),
+                            {"user_id": user_id},
+                        )
+                        await fresh.execute(
+                            text("delete from public.voice_calls where id = :call_id"),
+                            {"call_id": call_id},
+                        )
+                except Exception:
+                    await _abandon(fresh)
+                    raise
+                await _commit_in_time(fresh)
+        except Exception:  # the original failure is what the caller hears of
+            logger.warning("Could not release voice call %s after a failed commit", call_id)
+
+    async def hold_voice_call(self, *, call_id: int) -> bool:
+        try:
+            async with asyncio.timeout(_app_deadline()):
+                await _bounded(self.db)
+                held = await self.db.scalar(
+                    text("select public.hold_voice_call(:call_id)"), {"call_id": call_id}
+                )
+            await _commit_in_time(self.db)
+            return bool(held)
+        except Exception:
+            # Ready for another try in a fresh transaction (the caller retries).
+            # Any failure, a missing function included: only a reservation the
+            # older function made is held without this, and the route knows it
+            # from the reservation.
+            await _abandon(self.db)
+            raise
+
+    async def release_voice_call(self, *, call_id: int) -> None:
+        try:
+            async with asyncio.timeout(_app_deadline()):
+                await _bounded(self.db)
+                await self.db.execute(
+                    text("delete from public.voice_calls where id = :call_id"),
+                    {"call_id": call_id},
+                )
+            await _commit_in_time(self.db)
+        except Exception:
+            # Ready for another try in a fresh transaction (the caller retries).
+            await _abandon(self.db)
+            raise
+
+    async def confirm_voice_call(self, *, session_id: uuid.UUID) -> bool:
+        # FOR SHARE conflicts with the lock an UPDATE of the row takes: a
+        # completion in progress commits first and its status is read here.
+        status = await self.db.scalar(
+            text("select status::text from public.interview_sessions where id = :id for share"),
+            {"id": session_id},
+        )
+        await self.db.commit()
+        return status == "active"
 
 
 def get_repository(db: Annotated[AsyncSession, Depends(get_db)]) -> Repository:
