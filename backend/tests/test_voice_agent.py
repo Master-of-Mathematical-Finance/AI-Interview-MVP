@@ -42,8 +42,10 @@ API_KEY = "sk-test-voice-agent-key"
 # What a browser's offer and OpenAI's answer look like: one two-way audio stream
 # over DTLS-SRTP and the data channel the Agents SDK uses for events.
 FINGERPRINT = "sha-256 " + ":".join(["AB"] * 32)
+# Browsers trickle ICE candidates (a=ice-options:trickle): an offer may come
+# with none yet.
 CREDS = (
-    "a=ice-ufrag:abcd\r\na=ice-pwd:0123456789abcdefghijkl\r\n"
+    "a=ice-ufrag:abcd\r\na=ice-pwd:0123456789abcdefghijkl\r\na=ice-options:trickle\r\n"
     f"a=fingerprint:{FINGERPRINT}\r\na=setup:actpass\r\n"
 )
 AUDIO = (
@@ -1433,25 +1435,37 @@ def test_a_request_cancelled_while_a_refusal_closes_frees_its_slot(
 
 
 class FailsToClose(httpx.AsyncByteStream):
-    """A refusal's body whose connection breaks as it closes."""
+    """A refusal's body whose connection breaks as it closes, with `error`."""
+
+    def __init__(self, error: Exception):
+        self.error = error
 
     async def __aiter__(self):
         yield b'{"error": "refused"}'
 
     async def aclose(self) -> None:
-        raise httpx.ReadError("connection reset while closing")
+        raise self.error
 
 
 @pytest.mark.parametrize("status_code", [403, 302])
+@pytest.mark.parametrize(
+    "error",
+    [
+        httpx.ReadError("connection reset while closing"),
+        # A socket error httpx doesn't wrap: the refusal still stands.
+        ConnectionResetError("connection reset while closing"),
+    ],
+    ids=["httpx error", "plain OSError"],
+)
 def test_a_refusal_whose_response_fails_to_close_frees_its_slot(
-    repo: FakeRepository, status_code: int
+    repo: FakeRepository, status_code: int, error: Exception
 ) -> None:
     sent: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         sent.append(request)
         headers = {"Location": "https://example.com/"} if status_code == 302 else {}
-        return httpx.Response(status_code, headers=headers, stream=FailsToClose())
+        return httpx.Response(status_code, headers=headers, stream=FailsToClose(error))
 
     client = make_client(repo, handler, realtime_calls_per_session_hour=1)
     session_id = start(client)
@@ -2900,6 +2914,58 @@ def test_an_offer_repeating_an_extmap_line_word_for_word_is_400_before_reserving
     assert call(client, start(client), offer).status_code == 400
     assert sent == []
     assert repo.voice_calls == {}
+
+
+TRICKLE = "a=ice-options:trickle\r\n"
+
+
+@pytest.mark.parametrize(
+    ("offer", "status"),
+    [
+        # No trickle and no candidates: none will ever come.
+        (BROWSER_OFFER.replace(TRICKLE, ""), 400),
+        # Its options without trickle, at the section's level, override the session's.
+        (
+            BROWSER_OFFER.replace(TRICKLE, "a=ice-options:ice2\r\n").replace(
+                "t=0 0\r\n", "t=0 0\r\n" + TRICKLE, 1
+            ),
+            400,
+        ),
+        # Trickle said for the whole session is enough.
+        (BROWSER_OFFER.replace(TRICKLE, "").replace("t=0 0\r\n", "t=0 0\r\n" + TRICKLE, 1), 201),
+        # No trickle, but every transport's candidates are in the offer.
+        (BROWSER_OFFER.replace(TRICKLE, f"a=candidate:{GOOD_CANDIDATES[0]}\r\n"), 201),
+        # No trickle, and the data section's transport has none.
+        (
+            BROWSER_OFFER.replace(TRICKLE, f"a=candidate:{GOOD_CANDIDATES[0]}\r\n", 1).replace(
+                TRICKLE, ""
+            ),
+            400,
+        ),
+    ],
+    ids=[
+        "no trickle, no candidates",
+        "no trickle in the section, though the session trickles",
+        "trickle at session level, no candidates yet",
+        "no trickle, candidates for every transport",
+        "no trickle, no candidates for the data transport",
+    ],
+)
+def test_an_offer_with_no_candidates_must_trickle_them(
+    repo: FakeRepository, offer: str, status: int
+) -> None:
+    """An agent that doesn't trickle (RFC 8838 §3) gives every candidate in its
+    offer: with none, the call can never connect, so it is refused before a
+    slot is reserved or anything is sent to OpenAI."""
+    assert offer != BROWSER_OFFER
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(BROWSER_ANSWER, sent))
+    assert call(client, start(client), offer).status_code == status
+    if status == 400:
+        assert sent == []
+        assert repo.voice_calls == {}
+    else:
+        assert [r.url.path for r in sent] == ["/v1/realtime/calls"]
 
 
 def test_an_answer_repeating_an_extmap_line_word_for_word_is_502_hung_up(

@@ -490,6 +490,9 @@ class MediaSection:
     # Its transport as it applies here (its own or the session's): ICE ufrag and
     # password and the DTLS fingerprint (hash in lower case, bytes in upper).
     transport: tuple[str | None, str | None, str | None] = (None, None, None)
+    # Its agent trickles candidates (a=ice-options:trickle, RFC 8838 §3), at
+    # its own level or else the session's: more may come after the description.
+    trickle: bool = False
 
 
 def _sdp_lines(sdp: str) -> list[str]:
@@ -1039,6 +1042,7 @@ def _check_section(
         frozenset((i, uri, way) for i, (uri, way) in {**session_extensions, **extensions}.items()),
         "a=end-of-candidates" in section or "a=end-of-candidates" in session,
         (ufrag, pwd, fingerprint),
+        "trickle" in (_attribute("ice-options", section, session) or "").split(),
     )
 
 
@@ -1163,10 +1167,16 @@ def check_offer(sdp: str) -> list[MediaSection]:
         "A new call's offer must use a=setup:actpass",
     )
     # A transport whose gathering is complete with no candidate for RTP can't
-    # connect. (A bundle-only section has no transport of its own.)
+    # connect. Nor can one with none whose agent doesn't trickle: no candidate
+    # comes after the offer (RFC 8838 §3). (A bundle-only section has no
+    # transport of its own.)
     _require(
         all(s.candidates or not s.gathered for s in sections if not s.bundle_only),
         "A transport's ICE gathering is complete with no candidates",
+    )
+    _require(
+        all(s.candidates or s.trickle for s in sections if not s.bundle_only),
+        "A transport has no candidates and its agent doesn't trickle them",
     )
     # A lite agent never gathers more and never starts the checks: the other
     # side checks against the candidates it gave (RFC 8445 §2.5), so each
@@ -1549,8 +1559,10 @@ class VoiceAgentClient:
                     except _Redirected as exc:
                         logger.warning("OpenAI realtime call failed with status %s", exc.status)
                         raise VoiceAgentError(str(exc)) from exc
-                    except (httpx.HTTPError, TimeoutError) as exc:
-                        # TimeoutError: the whole opening took too long (`open_deadline`).
+                    except (httpx.HTTPError, OSError) as exc:
+                        # TimeoutError (an OSError): the whole opening took too long
+                        # (`open_deadline`). A plain OSError: a socket error httpx
+                        # didn't wrap, say as a refusal's response closes.
                         if refusal is not None:
                             # Refused, then closing that response failed: still no call.
                             logger.warning("OpenAI realtime call failed with status %s", refusal)
