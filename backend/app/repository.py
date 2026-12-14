@@ -72,6 +72,26 @@ async def _bounded(db: AsyncSession) -> None:
     )
 
 
+def _app_deadline() -> float:
+    """How long the API itself waits for the database's work before a commit
+    (a connection, a statement's result): a little past the database's own
+    limits, which normally answer first, so a stalled connection can't hold a
+    request either."""
+    return VOICE_CALL_SECONDS + 1.0
+
+
+async def _abandon(db: AsyncSession) -> None:
+    """Gives up an uncommitted transaction whose connection stalled: rolled back
+    if it answers in time, else the connection is dropped (the database rolls
+    the transaction back when it goes). Nothing was committed either way."""
+    try:
+        async with asyncio.timeout(VOICE_CALL_SECONDS):
+            await db.rollback()
+    except Exception:
+        with contextlib.suppress(Exception):
+            await db.invalidate()
+
+
 async def _commit_in_time(db: AsyncSession) -> None:
     """Commits, giving up (TimeoutError: the outcome is unknown) after VOICE_CALL_SECONDS."""
     async with asyncio.timeout(VOICE_CALL_SECONDS):
@@ -750,9 +770,9 @@ class SqlRepository:
         # caps hold across every API process and survive restarts (#86). The
         # function holds the interview row, so it can't finish meanwhile.
         try:
-            await _bounded(self.db)
-            row = (
-                await self.db.execute(
+            async with asyncio.timeout(_app_deadline()):
+                await _bounded(self.db)
+                row = await self.db.execute(
                     text(
                         """
                         select call_id, retry_after
@@ -767,7 +787,12 @@ class SqlRepository:
                         "per_user": per_user,
                     },
                 )
-            ).one()
+            row = row.one()
+        except TimeoutError as exc:
+            # Stalled before the commit (getting a connection, or the result):
+            # nothing was committed, so nothing is recorded.
+            await _abandon(self.db)
+            raise VoiceCallTimeoutError from exc
         except DBAPIError as exc:
             await self.db.rollback()
             state = getattr(exc.orig, "sqlstate", None)
@@ -806,33 +831,41 @@ class SqlRepository:
         engine = self.db.bind
         try:
             async with AsyncSession(engine) as fresh:
-                await _bounded(fresh)
-                await fresh.execute(
-                    text(
-                        "select pg_advisory_xact_lock("
-                        "hashtextextended('voice_calls:' || cast(:user_id as uuid)::text, 0))"
-                    ),
-                    {"user_id": user_id},
-                )
-                await fresh.execute(
-                    text("delete from public.voice_calls where id = :call_id"), {"call_id": call_id}
-                )
+                try:
+                    # The lock wait and the delete each have the database's
+                    # limit: the API waits for both, and the connection.
+                    async with asyncio.timeout(2 * _app_deadline()):
+                        await _bounded(fresh)
+                        await fresh.execute(
+                            text(
+                                "select pg_advisory_xact_lock(hashtextextended("
+                                "'voice_calls:' || cast(:user_id as uuid)::text, 0))"
+                            ),
+                            {"user_id": user_id},
+                        )
+                        await fresh.execute(
+                            text("delete from public.voice_calls where id = :call_id"),
+                            {"call_id": call_id},
+                        )
+                except Exception:
+                    await _abandon(fresh)
+                    raise
                 await _commit_in_time(fresh)
         except Exception:  # the original failure is what the caller hears of
             logger.warning("Could not release voice call %s after a failed commit", call_id)
 
     async def release_voice_call(self, *, call_id: int) -> None:
         try:
-            await _bounded(self.db)
-            await self.db.execute(
-                text("delete from public.voice_calls where id = :call_id"), {"call_id": call_id}
-            )
+            async with asyncio.timeout(_app_deadline()):
+                await _bounded(self.db)
+                await self.db.execute(
+                    text("delete from public.voice_calls where id = :call_id"),
+                    {"call_id": call_id},
+                )
             await _commit_in_time(self.db)
         except Exception:
             # Ready for another try in a fresh transaction (the caller retries).
-            with contextlib.suppress(Exception):
-                async with asyncio.timeout(VOICE_CALL_SECONDS):
-                    await self.db.rollback()
+            await _abandon(self.db)
             raise
 
     async def confirm_voice_call(self, *, session_id: uuid.UUID) -> bool:

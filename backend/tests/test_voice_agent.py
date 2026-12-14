@@ -2395,6 +2395,30 @@ def test_a_lite_offer_without_a_candidate_for_each_transport_is_400_before_reser
     assert repo.voice_calls == {}
 
 
+def test_an_answer_with_no_candidate_pairing_with_a_lite_offers_is_502_hung_up_and_keeps_its_slot(
+    repo: FakeRepository,
+) -> None:
+    """A lite offer's candidates are final without a=end-of-candidates: an
+    answer whose candidates can't pair with them (IPv6 only, to an IPv4-only
+    lite offer) can never connect."""
+    offer = lite_offer()
+    assert "a=end-of-candidates" not in offer
+    check_offer(offer)
+    v6 = "1 1 udp 2130706431 2001:db8::10 3478 typ host"
+    answer = BROWSER_ANSWER.replace(SERVER_CANDIDATE, v6)
+    check_answer(answer, offer.replace("a=ice-lite\r\n", ""))  # a full agent may still gather
+    with pytest.raises(InvalidOfferError):
+        check_answer(answer, offer)
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(answer, sent))
+    assert call(client, start(client), offer).status_code == 502
+    assert [r.url.path for r in sent] == [
+        "/v1/realtime/calls",
+        "/v1/realtime/calls/rtc_13/hangup",
+    ]
+    assert len(repo.voice_calls) == 1
+
+
 def test_a_lite_answer_to_a_lite_offer_is_502_hung_up_and_keeps_its_slot(
     repo: FakeRepository,
 ) -> None:

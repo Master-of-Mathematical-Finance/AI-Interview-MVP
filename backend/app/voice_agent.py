@@ -1225,11 +1225,15 @@ def check_answer(answer: str, offer: str, *, largest_message: int = 0) -> None:
             section = offered_tag
         return section
 
+    # A lite agent's candidates are all it has: it gathers no more (and never
+    # starts the checks), whether or not it says a=end-of-candidates.
+    lite = _ice_lite(offer)
+
     def usable(candidate: tuple[str, str | None], mine: MediaSection) -> bool:
-        # A final list (a=end-of-candidates) must hold a pair. Until then the
-        # browser may still gather one that pairs with any candidate OpenAI can
-        # be reached on.
-        if mine.gathered:
+        # A final list (a=end-of-candidates, or a lite agent's) must hold a
+        # pair. Until then the browser may still gather one that pairs with any
+        # candidate OpenAI can be reached on.
+        if mine.gathered or lite:
             return bool(mine.candidates) and _pairs_with(candidate, list(mine.candidates))
         return _pairs_with(candidate, list(mine.candidates)) or candidate[0] in _ALWAYS_USABLE
 

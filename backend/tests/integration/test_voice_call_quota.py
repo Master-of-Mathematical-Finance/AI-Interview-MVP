@@ -419,3 +419,60 @@ async def test_a_reservation_still_committing_when_its_cleanup_starts_is_still_f
             {"id": session_id},
         )
     assert stored == 0
+
+
+def stalling(db: AsyncSession, marker: str) -> None:
+    """Makes the session's statement containing `marker` stall, as a connection
+    that stops answering mid-statement (not a lock the database times out)."""
+    execute = db.execute
+
+    async def stalls(statement, *args, **kwargs):  # type: ignore[no-untyped-def]
+        if marker in str(statement):
+            await asyncio.Event().wait()
+        return await execute(statement, *args, **kwargs)
+
+    db.execute = stalls  # type: ignore[method-assign]
+
+
+async def test_a_reservation_whose_statement_stalls_gives_up_in_time_recording_nothing(
+    engines, interview, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user_id, session_id = interview
+    monkeypatch.setattr(repository, "VOICE_CALL_SECONDS", 0.2)
+    async with AsyncSession(engines[0]) as db:
+        stalling(db, "reserve_voice_call")
+        async with asyncio.timeout(5):  # the API's own deadline, not this one, ends it
+            with pytest.raises(VoiceCallTimeoutError):
+                await SqlRepository(db).reserve_voice_call(
+                    session_id=session_id, user_id=user_id, per_session=3, per_user=10
+                )
+    async with engines[1].connect() as conn:
+        stored = await conn.scalar(
+            text("select count(*) from public.voice_calls where session_id = :id"),
+            {"id": session_id},
+        )
+    assert stored == 0
+
+
+async def test_a_release_whose_statement_stalls_gives_up_in_time_and_a_retry_frees_it(
+    engines, interview, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user_id, session_id = interview
+    async with AsyncSession(engines[0]) as db:
+        granted = await SqlRepository(db).reserve_voice_call(
+            session_id=session_id, user_id=user_id, per_session=3, per_user=10
+        )
+    assert granted.call_id is not None
+    monkeypatch.setattr(repository, "VOICE_CALL_SECONDS", 0.2)
+    async with AsyncSession(engines[0]) as db:
+        stalling(db, "delete from public.voice_calls")
+        async with asyncio.timeout(5):
+            with pytest.raises(TimeoutError):
+                await SqlRepository(db).release_voice_call(call_id=granted.call_id)
+    async with AsyncSession(engines[0]) as db:  # the route's next try
+        await SqlRepository(db).release_voice_call(call_id=granted.call_id)
+    async with engines[1].connect() as conn:
+        stored = await conn.scalar(
+            text("select count(*) from public.voice_calls where id = :id"), {"id": granted.call_id}
+        )
+    assert stored == 0
