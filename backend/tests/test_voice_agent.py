@@ -1535,7 +1535,43 @@ def test_a_refusal_whose_release_keeps_failing_is_still_502_and_logged(
     with caplog.at_level("WARNING", logger="app.routers.sessions"):
         assert call(client, session_id).status_code == 502
     assert "Could not free voice call" in caplog.text
-    assert len(repo.voice_calls) == 1  # still counted, until its hour is up
+    # Still recorded, but never held: it stops counting when its reservation
+    # lapses (a few minutes; tested against Postgres), not after an hour.
+    assert len(repo.voice_calls) == 1
+    assert repo.held_calls == set()
+
+
+def test_an_opened_call_is_held_for_its_hour(repo: FakeRepository) -> None:
+    client = make_client(repo, openai_answers(BROWSER_ANSWER, []))
+    assert call(client, start(client), BROWSER_OFFER).status_code == 201
+    assert repo.held_calls == set(repo.voice_calls) and len(repo.held_calls) == 1
+
+
+def test_a_call_that_may_have_started_is_held_and_a_refused_one_is_released(
+    repo: FakeRepository,
+) -> None:
+    may_exist = make_client(repo, lambda request: httpx.Response(500))
+    assert call(may_exist, start(may_exist)).status_code == 502
+    assert repo.held_calls == set(repo.voice_calls) and len(repo.held_calls) == 1
+    refused = make_client(repo, lambda request: httpx.Response(400))
+    assert call(refused, start(refused)).status_code == 502
+    assert len(repo.voice_calls) == 1  # the refusal's reservation was released
+
+
+def test_an_opened_call_that_cant_be_held_is_still_handed_over_and_logged(
+    repo: FakeRepository, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Held or not, the call is open: the browser gets it. Unheld, it stops
+    counting when its reservation lapses, which is logged."""
+    client = make_client(repo, openai_answers(BROWSER_ANSWER, []))
+
+    async def always_fails(**kwargs) -> None:
+        raise ConnectionResetError("the database is down")
+
+    monkeypatch.setattr(repo, "hold_voice_call", always_fails)
+    with caplog.at_level("WARNING", logger="app.routers.sessions"):
+        assert call(client, start(client), BROWSER_OFFER).status_code == 201
+    assert "Could not hold voice call" in caplog.text
 
 
 def test_a_request_cancelled_just_after_the_final_send_keeps_its_call(

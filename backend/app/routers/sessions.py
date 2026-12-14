@@ -291,6 +291,28 @@ async def _release(repo: Repository, call_id: int) -> None:
             await asyncio.sleep(RELEASE_BACKOFF * 2**attempt)
 
 
+async def _hold(repo: Repository, call_id: int) -> None:
+    """Counts a call that may have started for its whole hour, trying again
+    (each try in a fresh transaction) if the database fails. Never raises: a
+    call that can't be held stops counting when its reservation lapses (it
+    started, but goes uncounted after that), and is logged."""
+    for attempt in range(RELEASE_TRIES):
+        try:
+            await repo.hold_voice_call(call_id=call_id)
+            return
+        except Exception:
+            if attempt == RELEASE_TRIES - 1:
+                logger.warning(
+                    "Could not hold voice call %s after %d tries: it stops counting"
+                    " when its reservation lapses",
+                    call_id,
+                    RELEASE_TRIES,
+                    exc_info=True,
+                )
+                return
+            await asyncio.sleep(RELEASE_BACKOFF * 2**attempt)
+
+
 async def _give_back(reserving: asyncio.Future, repo: Repository) -> None:
     """Releases a reservation nobody will use, once it has been made."""
     reservation = await reserving
@@ -448,15 +470,28 @@ async def _open_voice_call(
             # To the end, even if cancelled again: the request's database
             # session is torn down only once this task is done.
             await _to_the_end(_release(repo, reservation_id))
+        else:
+            # A call may have started: it counts for its hour.
+            await _to_the_end(_hold(repo, reservation_id))
         raise
     except VoiceAgentError as exc:
-        # Give the slot back only when no call can have started: to the end,
-        # even if the browser leaves (and this is cancelled) meanwhile.
+        # Give the slot back only when no call can have started, and hold it
+        # otherwise: to the end, even if the browser leaves (and this is
+        # cancelled) meanwhile.
         if not exc.call_may_exist:
             await _to_the_end(_release(repo, reservation_id))
+        else:
+            await _to_the_end(_hold(repo, reservation_id))
         raise HTTPException(
             status.HTTP_502_BAD_GATEWAY, detail="Could not start the voice interviewer"
         ) from exc
+    # OpenAI opened the call: it counts for its hour, whatever happens next. The
+    # hold runs to its end; a request cancelled meanwhile hangs the call up.
+    try:
+        await _to_the_end(_hold(repo, reservation_id))
+    except BaseException:
+        await agent.hang_up_regardless(started.call_id)
+        raise
     # The interview may have finished while OpenAI opened the call (the reservation
     # had already committed). Read again under the interview row's lock: a
     # completion either committed first, and the call is hung up, or waits for

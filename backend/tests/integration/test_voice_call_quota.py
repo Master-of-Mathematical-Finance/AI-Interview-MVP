@@ -69,7 +69,8 @@ async def test_two_processes_share_one_cap(engines, interview) -> None:
     granted = [r for r in results if r.call_id is not None]
     refused = [r for r in results if r.call_id is None]
     assert len(granted) == 3
-    assert all(r.retry_after and 3590 <= r.retry_after <= 3600 for r in refused)
+    # Pending reservations (none held yet): a slot frees up if one lapses unheld.
+    assert all(r.retry_after and 110 <= r.retry_after <= 120 for r in refused)
 
     # A restart (a fresh engine) still sees the calls.
     fresh = create_async_engine(DATABASE_URL or "")
@@ -476,3 +477,51 @@ async def test_a_release_whose_statement_stalls_gives_up_in_time_and_a_retry_fre
             text("select count(*) from public.voice_calls where id = :id"), {"id": granted.call_id}
         )
     assert stored == 0
+
+
+async def lapse(engine, call_id: int) -> None:
+    """Moves a call's pending window into the past, as if its two minutes passed."""
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                "update public.voice_calls"
+                " set pending_until = clock_timestamp() - interval '1 second'"
+                " where id = :id and pending_until is not null"
+            ),
+            {"id": call_id},
+        )
+
+
+async def test_a_refused_call_whose_release_never_lands_stops_counting_once_it_lapses(
+    engines, interview
+) -> None:
+    """OpenAI refused the call and the database was down for every release try
+    (nothing more was written): the reservation stops counting by itself, with
+    no worker left to retry, while a held call keeps counting."""
+    user_id, session_id = interview
+    async with AsyncSession(engines[0]) as db:
+        refused = await SqlRepository(db).reserve_voice_call(
+            session_id=session_id, user_id=user_id, per_session=1, per_user=10
+        )
+    assert refused.call_id is not None
+    async with AsyncSession(engines[1]) as db:  # another worker, after a restart
+        blocked = await SqlRepository(db).reserve_voice_call(
+            session_id=session_id, user_id=user_id, per_session=1, per_user=10
+        )
+    assert blocked.call_id is None and blocked.retry_after is not None
+    assert blocked.retry_after <= 120  # it waits for the reservation's window, not an hour
+    await lapse(engines[0], refused.call_id)
+    async with AsyncSession(engines[1]) as db:
+        repo = SqlRepository(db)
+        opened = await repo.reserve_voice_call(
+            session_id=session_id, user_id=user_id, per_session=1, per_user=10
+        )
+        assert opened.call_id is not None
+        await repo.hold_voice_call(call_id=opened.call_id)  # OpenAI opened this one
+    await lapse(engines[0], opened.call_id)  # nothing to lapse: it is held
+    async with AsyncSession(engines[1]) as db:
+        still = await SqlRepository(db).reserve_voice_call(
+            session_id=session_id, user_id=user_id, per_session=1, per_user=10
+        )
+    assert still.call_id is None
+    assert still.retry_after is not None and still.retry_after > 3500  # held for its hour

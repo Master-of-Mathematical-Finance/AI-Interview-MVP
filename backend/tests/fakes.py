@@ -44,6 +44,9 @@ class FakeRepository:
         # Voice calls in the current window: call id -> (session id, user id). The
         # window itself (expiry, retry time) is tested against Postgres.
         self.voice_calls: dict[int, tuple[uuid.UUID, uuid.UUID]] = {}
+        # The calls held (they may have started); the rest are pending
+        # reservations, whose lapse is tested against Postgres.
+        self.held_calls: set[int] = set()
         self._next_call_id = 1
         self.marks: dict[tuple[uuid.UUID, uuid.UUID], QuestionMark] = {}  # (user, question)
         self.submissions: list[tuple[uuid.UUID, SubmissionCreate]] = []
@@ -291,6 +294,10 @@ class FakeRepository:
 
     async def release_voice_call(self, *, call_id: int) -> None:
         self.voice_calls.pop(call_id, None)
+
+    async def hold_voice_call(self, *, call_id: int) -> None:
+        if call_id in self.voice_calls:
+            self.held_calls.add(call_id)
 
     async def confirm_voice_call(self, *, session_id: uuid.UUID) -> bool:
         return session_id in self.sessions and self.sessions[session_id][1].status == "active"
