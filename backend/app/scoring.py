@@ -103,13 +103,21 @@ class ScoringError(Exception):
     """The model call failed or returned unusable output."""
 
 
+# JavaScript's whitespace (`\s`, and what `trim()` removes): Python's `\s` and
+# `strip()` differ (they take U+001C-U+001F and U+0085, and leave U+FEFF), and
+# the marker must read exactly as the frontend wrote it.
+_JS_SPACE = "\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+_JS_SPACES = re.compile(f"[{_JS_SPACE}]+")
+_JS_EDGES = re.compile(f"^[{_JS_SPACE}]+|[{_JS_SPACE}]+$")
+
+
 def plain_text(text: str) -> str:
     """The text without maths markup, as the app shows and saves a question
-    (the frontend's `plainText`)."""
+    (the frontend's `plainText`, whitespace rules included)."""
     text = re.sub(r"\$+", "", text)
     text = re.sub(r"\\[a-zA-Z]+", " ", text)
     text = re.sub(r"[{}_^]", " ", text)
-    return re.sub(r"\s+", " ", text).strip()
+    return _JS_EDGES.sub("", _JS_SPACES.sub(" ", text))
 
 
 def asked_text(question: Question) -> str:
@@ -130,7 +138,10 @@ def graded_transcript(questions: list[Question], transcript: list[TurnIn]) -> li
     (an earlier format) are whole answers, the latest replacing the others.
     Interviewer lines and turns under no question are kept as they are."""
     asked = {q.id: asked_text(q) for q in questions}
-    latest: dict[uuid.UUID, str] = {}  # each question's latest attempt
+    # Each question's latest marker's attempt: the one it was last put on screen
+    # for. Without any, the attempt of its latest answer.
+    opened: dict[uuid.UUID, str] = {}
+    answered: dict[uuid.UUID, str] = {}
     attempts: list[str | None] = []  # each candidate turn's attempt
     unnamed = 0
     for turn in transcript:
@@ -140,15 +151,18 @@ def graded_transcript(questions: list[Question], transcript: list[TurnIn]) -> li
                 if turn.attempt_id is None:
                     unnamed += 1
                 marker = str(turn.attempt_id) if turn.attempt_id else f"unnamed:{unnamed}"
-                latest[turn.question_id] = marker
+                opened[turn.question_id] = marker
             elif turn.speaker == "candidate":
+                # Only a marker opens an attempt for turns that name none: before
+                # any, such a turn is a whole answer of its own.
                 attempt = (
                     str(turn.attempt_id)
                     if turn.attempt_id
-                    else latest.get(turn.question_id, f"before:{turn.question_id}")
+                    else opened.get(turn.question_id, f"before:{turn.question_id}")
                 )
-                latest.setdefault(turn.question_id, attempt)
+                answered[turn.question_id] = attempt
         attempts.append(attempt)
+    latest = answered | opened
     last_of = {attempt: i for i, attempt in enumerate(attempts) if attempt is not None}
     return [
         turn

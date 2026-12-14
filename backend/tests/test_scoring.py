@@ -580,3 +580,37 @@ async def test_a_session_whose_latest_attempt_is_empty_is_still_scored(
     assert response.status_code == 200
     [request] = upstream.requests
     assert candidate_lines(json.loads(request.content)["input"]) == []
+
+
+def test_an_unnamed_answer_before_any_marker_is_whole_even_after_a_named_one() -> None:
+    """Only a marker opens an attempt for turns that name none: a named turn
+    with no marker before it doesn't, so a later unnamed answer replaces it."""
+    named = uuid.uuid4()
+    transcript = [said("Named, under no marker.", named), said("A later whole answer.")]
+    assert candidate_lines(build_scoring_input(material(), transcript)) == [
+        "CANDIDATE: A later whole answer."
+    ]
+
+
+@pytest.mark.parametrize(
+    ("prompt", "asked"),
+    [
+        # Whitespace to JavaScript, not to Python: collapsed and trimmed.
+        ("﻿Two﻿heads in a row? ", "Two heads in a row?"),
+        # Whitespace to Python, not to JavaScript: kept as written.
+        ("A\u001cB  \u0085C　", "A\u001cB \u0085C"),
+        (" Line sep  end᠎", "Line sep end᠎"),
+    ],
+)
+def test_the_marker_text_follows_the_frontends_whitespace_rules(prompt: str, asked: str) -> None:
+    """The expected strings are what the frontend's `plainText` gives."""
+    question = Question(id=uuid.uuid4(), topic="probability", difficulty=2, prompt=prompt)
+    assert asked_text(question) == asked
+    transcript = [
+        TurnIn(speaker="interviewer", content=asked, question_id=question.id),
+        said("Old.", question=question),
+        TurnIn(
+            speaker="interviewer", content=asked, question_id=question.id
+        ),  # revisited, nothing said
+    ]
+    assert candidate_lines(build_scoring_input(material(question), transcript)) == []
