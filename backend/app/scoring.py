@@ -130,6 +130,18 @@ def asked_text(question: Question) -> str:
     return plain_text(f"{question.title}. {question.prompt}" if question.title else question.prompt)
 
 
+def marker_texts(question: Question) -> set[str]:
+    """Every text a saved marker for `question` may have (the frontend's
+    `markerTexts`): the current one, and the one the earlier read-aloud call
+    saved, which read the prompt as HTML (tags dropped, `&amp;` `&lt;` `&gt;`
+    `&nbsp;` decoded) before the same maths rules."""
+    source = f"{question.title}. {question.prompt}" if question.title else question.prompt
+    legacy = re.sub(r"<[^>]+>", " ", source)
+    for entity, char in (("&nbsp;", " "), ("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">")):
+        legacy = legacy.replace(entity, char)
+    return {plain_text(source), plain_text(legacy)}
+
+
 def graded_transcript(questions: list[Question], transcript: list[TurnIn]) -> list[TurnIn]:
     """The transcript with only each question's latest answer: its latest attempt
     with words (the one whose marker came last; with none marked, the one
@@ -143,7 +155,7 @@ def graded_transcript(questions: list[Question], transcript: list[TurnIn]) -> li
     open where it was saved; rows with no attempt under no marker we recognise
     (an earlier format) are whole answers, the latest replacing the others.
     Interviewer lines and turns under no question are kept as they are."""
-    asked = {q.id: asked_text(q) for q in questions}
+    asked = {q.id: marker_texts(q) for q in questions}
     # Each question's latest marker's attempt: turns that name none join it.
     opened: dict[uuid.UUID, str] = {}
     # Where each attempt stands: its latest marker, and its latest answer.
@@ -159,7 +171,7 @@ def graded_transcript(questions: list[Question], transcript: list[TurnIn]) -> li
     for i, turn in enumerate(transcript):
         attempt = None
         if turn.question_id is not None:
-            if turn.speaker == "interviewer" and asked.get(turn.question_id) == turn.content:
+            if turn.speaker == "interviewer" and turn.content in asked.get(turn.question_id, ()):
                 if turn.attempt_id is None:
                     unnamed += 1
                 # Keyed by question too: an id reused on another question is

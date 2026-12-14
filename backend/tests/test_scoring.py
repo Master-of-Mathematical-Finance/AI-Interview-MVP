@@ -25,6 +25,7 @@ from app.scoring import (
     asked_text,
     build_scoring_input,
     get_scoring_client,
+    marker_texts,
 )
 from tests.fakes import FakeRepository
 from tests.test_sessions_api import ALICE, BOB
@@ -514,6 +515,29 @@ def test_a_revisit_with_nothing_said_keeps_the_earlier_answer() -> None:
     # A later visit with words replaces it.
     again = [*kept, marker(third), said("Third.", third)]
     assert candidate_lines(build_scoring_input(material(), again)) == [on("Third.")]
+
+
+def test_a_marker_the_earlier_read_aloud_call_saved_is_recognised() -> None:
+    """That call read the prompt as HTML: tags dropped, entities decoded."""
+    question = Question(
+        id=uuid.uuid4(), topic="probability", difficulty=2, prompt="Is <b>x</b> &lt; y &amp; z?"
+    )
+    legacy = "Is x < y & z?"
+    assert marker_texts(question) == {asked_text(question), legacy}
+    old = TurnIn(speaker="interviewer", content=legacy, question_id=question.id)
+    transcript = [
+        old,
+        said("First.", question=question),
+        old,
+        said("Second.", question=question),
+        said("More.", question=question),
+    ]
+    # Recognised, the second marker opens an attempt of two turns; unrecognised,
+    # each turn would be a whole answer, and only "More." would be graded.
+    assert candidate_lines(build_scoring_input(material(question), transcript)) == [
+        on("Second.", question),
+        on("More.", question),
+    ]
 
 
 def test_a_blank_answer_under_no_marker_doesnt_erase_the_one_before_it() -> None:

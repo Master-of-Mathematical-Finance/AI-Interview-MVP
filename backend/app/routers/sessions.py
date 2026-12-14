@@ -366,6 +366,12 @@ _FINAL_SEND_GRACE = 1.0
 _HANDOVER_SECONDS = 10.0
 
 
+class HandoverStalledError(Exception):
+    """A send of the handover stalled past its deadline with the browser still
+    connected: raised so the server aborts the incomplete response, rather than
+    leave the browser a truncated 201 (the call is hung up first)."""
+
+
 class _HandOver(Response):
     """OpenAI's answer, sent to the browser. The call is the browser's only once
     the whole answer has been sent: if the browser is seen to leave before that,
@@ -402,7 +408,8 @@ class _HandOver(Response):
         as soon as a whole response is sent, even before the send returns).
         Seen gone while it is under way, it is given `_FINAL_SEND_GRACE` to
         return before it is cancelled. Every send ends by the handover's
-        deadline: one still under way then is cancelled, and didn't go."""
+        deadline: one still under way then is cancelled and didn't go, and with
+        the browser still there the response is aborted (`HandoverStalledError`)."""
         if self.gone.done():
             return False
 
@@ -438,6 +445,10 @@ class _HandOver(Response):
             await _wait_out(sending)
             if not sending.cancelled():
                 sending.exception()  # retrieved: a stalled send that failed as it was cancelled
+            if not self.gone.done():
+                # Past the deadline, the browser still there: the response can't
+                # be completed, and must not look complete.
+                raise HandoverStalledError
             return False
         return sending.result()  # a send that failed raises here
 

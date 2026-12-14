@@ -514,8 +514,10 @@ def _sdp_lines(sdp: str) -> list[str]:
     so the lines checked are the lines the browser or OpenAI will parse."""
     _require(_FORBIDDEN.search(sdp) is None, "A description has a control character")
     lines = re.split(r"\r?\n", sdp)
-    if lines[-1] == "":
-        lines.pop()  # the last line's terminator
+    # Every line ends with its terminator, the last one too: a reader such as
+    # Chromium's takes a line only once its newline is in (RFC 8866 §5).
+    _require(len(lines) > 1 and lines[-1] == "", "A description's last line isn't terminated")
+    lines.pop()  # the last line's terminator
     _require(all(lines), "A description has a blank line")
     return lines
 
@@ -671,8 +673,13 @@ def _valid_candidate(value: str) -> bool:
         and ("raddr" not in extensions or _valid_address(extensions["raddr"]))
         and ("rport" not in extensions or _valid_port(extensions["rport"], zero=True))
         # A reflexive or relayed candidate gives the address it was derived
-        # from; a host candidate gives none (RFC 8839 §5.1).
-        and ("raddr" in extensions) == ("rport" in extensions) == (match["type"] != "host")
+        # from, right after its type, raddr then rport; a host candidate gives
+        # none (RFC 8839 §5.1).
+        and (
+            names[:2] == ["raddr", "rport"]
+            if match["type"] != "host"
+            else "raddr" not in extensions and "rport" not in extensions
+        )
     )
 
 

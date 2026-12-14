@@ -645,6 +645,33 @@ def backwards_timing(description: str) -> str:
     return description.replace("t=0 0\r\n", "t=4000000000 3999999999\r\n")
 
 
+def test_an_offer_whose_last_line_is_unterminated_is_400_without_calling_openai(
+    repo: FakeRepository,
+) -> None:
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
+    assert OFFER.endswith("\r\n")
+    assert call(client, start(client), OFFER[: -len("\r\n")]).status_code == 400
+    assert sent == []
+    assert repo.voice_calls == {}
+
+
+def test_an_answer_whose_last_line_is_unterminated_is_502_and_hung_up(
+    repo: FakeRepository,
+) -> None:
+    sent: list[httpx.Request] = []
+    assert ANSWER.endswith("\r\n")
+    client = make_client(repo, openai_answers(ANSWER[: -len("\r\n")], sent))
+    response = call(client, start(client))
+    assert response.status_code == 502
+    assert "v=0" not in response.text
+    assert [r.url.path for r in sent] == [
+        "/v1/realtime/calls",
+        "/v1/realtime/calls/rtc_13/hangup",
+    ]
+    assert len(repo.voice_calls) == 1
+
+
 def test_timing_lines_bounded_or_not_are_allowed() -> None:
     check_offer(OFFER.replace("t=0 0\r\n", "t=3999999999 4000000000\r\n"))
     check_offer(OFFER.replace("t=0 0\r\n", "t=4000000000 0\r\n"))  # unbounded
@@ -1918,7 +1945,8 @@ def test_a_handover_send_that_stalls_with_the_browser_connected_is_hung_up_at_th
 ) -> None:
     """A send that never returns while the browser stays connected doesn't hold
     the request open: at the handover's deadline it is cancelled, the named call
-    is hung up, and its slot stays used."""
+    is hung up, its slot stays used, and the response is aborted (raised to the
+    server) rather than left looking like a complete 201."""
     import app.routers.sessions as sessions_module
 
     monkeypatch.setattr(sessions_module, "_HANDOVER_SECONDS", 0.2)
@@ -1932,7 +1960,11 @@ def test_a_handover_send_that_stalls_with_the_browser_connected_is_hung_up_at_th
     session_id = start(client)
     path = f"/api/v1/sessions/{session_id}/voice-call"
 
+    sent_messages: list[dict] = []
+
     def stalling(message: dict) -> bool:
+        if sent_messages:  # only the handover's own sends stall, the first time
+            return False
         if message["type"] == "http.response.start":
             return stalls == "start"
         return stalls == ("answer" if message.get("more_body") else "end")
@@ -1948,11 +1980,14 @@ def test_a_handover_send_that_stalls_with_the_browser_connected_is_hung_up_at_th
 
         async def send(message: dict) -> None:
             if stalling(message):
+                sent_messages.append({"stalled": message["type"]})
                 await asyncio.Event().wait()  # stalls until cancelled
 
         await asyncio.wait_for(raw_call(client.app, path, OFFER, receive, send), 5)
 
-    asyncio.run(scenario())
+    with pytest.raises(sessions_module.HandoverStalledError):
+        asyncio.run(scenario())
+    assert sent_messages  # the stall happened
     assert events == ["/v1/realtime/calls", "/v1/realtime/calls/rtc_13/hangup"]
     assert len(repo.voice_calls) == 1 and repo.held_calls == set(repo.voice_calls)
 
@@ -4324,6 +4359,12 @@ BAD_CANDIDATES = {
     "server-reflexive without a related address": "1 1 udp 1677729535 203.0.113.7 3478 typ srflx",
     "relayed without a related address": "1 1 udp 16777215 203.0.113.7 3478 typ relay",
     "peer-reflexive without a related address": "1 1 udp 1845501695 203.0.113.7 3478 typ prflx",
+    "related port before the related address": (
+        "1 1 udp 1677729535 203.0.113.7 3478 typ srflx rport 0 raddr 0.0.0.0"
+    ),
+    "related address after another extension": (
+        "1 1 udp 1677729535 203.0.113.7 3478 typ srflx generation 0 raddr 0.0.0.0 rport 0"
+    ),
     "host with a related address": (
         "1 1 udp 2130706431 192.0.2.10 3478 typ host raddr 0.0.0.0 rport 0"
     ),
