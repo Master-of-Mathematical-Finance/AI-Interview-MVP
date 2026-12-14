@@ -367,9 +367,53 @@ describe("the voice-agent interview", () => {
     await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
     await waitFor(() => expect(api.complete).toHaveBeenCalledWith("s1"));
     const turns = await api.turns("s1");
-    // Saved under the legacy marker it carries on, not an id a reload can't place.
-    expect(turns.find((t) => t.content === "Answer three.")?.attempt_id ?? null).toBeNull();
+    // Carried on under a real attempt, with its own marker saved before it.
+    const marker = turns.findLast((t) => t.question_id === "q5" && t.content === askedText(CALL_QUESTIONS[2]));
+    expect(marker?.attempt_id).toBeTruthy();
+    expect(turns.find((t) => t.content === "Answer three.")?.attempt_id).toBe(marker?.attempt_id);
     expect(answersFromTurns(turns, CALL_QUESTIONS)).toEqual({ q1: "Answer one.", q2: "Part one.", q5: "Answer three." });
+  });
+
+  it("after a reload of rows with no attempt ids, a turn reported after a revisit stays with the attempt it began in", async () => {
+    const api = fakeInterviewApi();
+    await api.saveTurns("s1", [
+      { speaker: "interviewer", content: askedText(CALL_QUESTIONS[0]), question_id: "q1", attempt_id: null },
+      { speaker: "candidate", content: "Answer one.", question_id: "q1", attempt_id: null },
+      { speaker: "interviewer", content: askedText(CALL_QUESTIONS[1]), question_id: "q2", attempt_id: null },
+      { speaker: "candidate", content: "Answer two.", question_id: "q2", attempt_id: null },
+      { speaker: "interviewer", content: askedText(CALL_QUESTIONS[2]), question_id: "q5", attempt_id: null },
+      { speaker: "candidate", content: "Part one.", question_id: "q5", attempt_id: null },
+    ]);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { voice } = await connected({ api });
+      expect(progress()).toHaveTextContent("Question 3 of 3");
+      const late = voice.candidateStarts(); // begun on the resumed attempt
+      act(() => voice.candidateStops(late));
+      await userEvent.click(within(rail()).getAllByRole("button")[0]); // away
+      await userEvent.click(within(rail()).getAllByRole("button")[2]); // and back: a fresh attempt
+      // The transcript is slow: question 3 is saved without it, the revisit's marker included.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+      await waitFor(async () =>
+        expect((await api.turns("s1")).some((t) => t.content === askedText(CALL_QUESTIONS[2]) && t.attempt_id)).toBe(true),
+      );
+      act(() => voice.transcribed(late, "Part two.")); // reported only now
+    } finally {
+      vi.useRealTimers();
+    }
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    await waitFor(() => expect(api.complete).toHaveBeenCalledWith("s1"));
+    const turns = await api.turns("s1");
+    const markers = turns.filter((t) => t.content === askedText(CALL_QUESTIONS[2]));
+    const [, resumed, revisit] = markers.map((t) => t.attempt_id);
+    expect(resumed).toBeTruthy();
+    expect(revisit).toBeTruthy();
+    expect(resumed).not.toBe(revisit);
+    expect(turns.find((t) => t.content === "Part two.")?.attempt_id).toBe(resumed);
+    // A reload reads each revisit (nothing said yet: question 1's too), not the late words.
+    expect(answersFromTurns(turns, CALL_QUESTIONS)).toEqual({ q2: "Answer two." });
   });
 
   it("after a reload of answers saved with no markers, an answer adds to the one on screen as a reload reads it", async () => {
@@ -2693,6 +2737,31 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     } finally {
       clock.restore();
     }
+  });
+
+  it("a reply to a jump passed over by two moves rendered together is saved under the question on screen, not the one never shown", async () => {
+    const { api, voice } = await connected();
+    act(() => {
+      fireEvent.click(within(rail()).getAllByRole("button")[1]); // question 2, asked for
+      voice.respondsToApp("resp_jump2"); // its acknowledged reply begins at once
+      voice.agentSays("Let's look at question two.", "resp_jump2");
+      fireEvent.click(within(rail()).getAllByRole("button")[2]); // question 3, before any render showed question 2
+    });
+    expect(screen.getByText(/Question 3 of 3/)).toBeInTheDocument();
+    act(() => {
+      voice.agentStops();
+      voice.audioDone("resp_jump2");
+    });
+    act(() => voice.candidateSays("Three and a half."));
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+    const turns = await api.turns("s1");
+    const reply = turns.find((t) => t.content === "Let's look at question two.");
+    const q1Marker = turns.find((t) => t.question_id === "q1" && t.content === askedText(CALL_QUESTIONS[0]));
+    expect(reply?.question_id).toBe("q1");
+    expect(reply?.attempt_id).toBe(q1Marker?.attempt_id);
+    // No question-2 attempt without its marker.
+    expect(turns.filter((t) => t.question_id === "q2")).toEqual([]);
   });
 
   it("speech reported between two moves rendered together is filed under neither the question passed over nor one asked for after the report", async () => {

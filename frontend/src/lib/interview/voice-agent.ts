@@ -302,11 +302,14 @@ export class TranscriptLog {
       this.saved.add(key);
     }
     for (const [question, attempt] of new Map([...answered, ...opened])) this.attempts.set(question, attempt); // a marker wins
-    // An answer saved with no marker can't be added to: a reload reads each of
-    // its rows as a whole answer. Carried on, it moves to a fresh attempt, with
-    // its own marker, its words saved again under it before any new ones.
+    // An attempt saved with no attempt id can't safely be added to: turns saved
+    // without an id belong to whichever marker precedes them, so one reported
+    // late, after a revisit's marker, would join the newer answer; and rows with
+    // no marker at all each read as a whole answer. Carried on, it moves to a
+    // fresh attempt with a real id and its own marker, its words saved again
+    // under it before any new ones.
     for (const [question, attempt] of [...this.attempts]) {
-      if (!attempt.startsWith(`${LEGACY_ATTEMPT}before:`)) continue;
+      if (!attempt.startsWith(LEGACY_ATTEMPT)) continue;
       const carried = this.ordered().filter((l) => l.attempt === attempt);
       for (const line of carried) {
         this.lines.delete(line.key);
@@ -314,6 +317,7 @@ export class TranscriptLog {
       }
       const fresh = this.asked(question, questions[question]);
       for (const line of carried) {
+        if (line.speaker === "interviewer" && line.text === askedText(questions[question])) continue; // its old marker
         const key = `carried:${this.seq}`;
         this.lines.set(key, { ...line, key, seq: this.seq++, attempt: fresh });
       }
@@ -353,6 +357,20 @@ export class TranscriptLog {
       const before = this.replaced.get(attempt);
       if (before) this.attempts.set(index, before);
       else this.attempts.delete(index);
+    }
+    this.notify();
+  }
+
+  /**
+   * Moves an attempt's unsaved interviewer lines (not its marker) to another
+   * question's attempt, at `seq`: replies filed under a visit that was passed
+   * over before it appeared go to the visit on screen when they were spoken.
+   */
+  moveReplies(from: string, to: TurnChoice) {
+    for (const line of this.ordered()) {
+      if (line.attempt !== from || line.speaker !== "interviewer" || line.choices || this.saved.has(line.key)) continue;
+      if (line.key.startsWith("asked:")) continue;
+      this.lines.set(line.key, { ...line, question: to.question, attempt: to.attempt, seq: to.seq });
     }
     this.notify();
   }
@@ -757,10 +775,7 @@ export class TranscriptLog {
         speaker: line.speaker,
         content: line.text,
         question_id: questions[line.question]?.id ?? null,
-        // An attempt restored from rows saved without one (an interview begun
-        // before attempts were stored) is saved without one too: a reload reads
-        // it as part of that question's latest marker, the attempt it carries on.
-        attempt_id: line.attempt.startsWith(LEGACY_ATTEMPT) ? null : line.attempt,
+        attempt_id: line.attempt,
       });
     }
     return { turns, keys };

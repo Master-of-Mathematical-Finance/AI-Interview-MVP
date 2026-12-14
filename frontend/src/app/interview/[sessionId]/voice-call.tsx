@@ -779,6 +779,18 @@ export function VoiceCallScreen({
     const visits = shown.current;
     visits[k].superseded = true;
     log.retract(visits[k].attempt);
+    // Replies filed under it (to its jump's message, say) were spoken while the
+    // visit before it was on screen: they go there, and so do lines to come.
+    const prev = visits.slice(0, k).findLastIndex((v) => !v.superseded);
+    if (prev >= 0) {
+      const next = visits.slice(k + 1).find((v) => !v.superseded)?.mark;
+      log.moveReplies(visits[k].attempt, {
+        question: visits[prev].question,
+        attempt: visits[prev].attempt,
+        seq: log.slot(next),
+      });
+      for (const [id, j] of responseVisits.current) if (j === k) responseVisits.current.set(id, prev);
+    }
     for (const [itemId, turn] of [...provisionalTurns.current]) {
       if (!turn.visits.includes(k) || placements.current.has(itemId)) continue;
       const placed = placement(turn.span);
