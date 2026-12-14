@@ -209,7 +209,8 @@ export function CallScreen({
 
   useEffect(() => {
     const reads = token;
-    startedAt.current = callStart ?? Date.now();
+    // Once per call: shown again after being hidden, the call has been going all along.
+    startedAt.current = callStart ?? (startedAt.current || Date.now());
     document.body.classList.add("in-call");
     const tick = setInterval(() => setElapsed((Date.now() - startedAt.current) / 1000), 500);
     return () => {

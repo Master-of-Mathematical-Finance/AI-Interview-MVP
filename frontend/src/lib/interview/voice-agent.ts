@@ -308,6 +308,8 @@ export class TranscriptLog {
     for (const t of turns) {
       const question = t.question_id ? index.get(t.question_id) : undefined;
       if (question === undefined) continue;
+      // A blank answer row is no answer (as `answersFromTurns` reads it): it replaces nothing.
+      if (t.speaker === "candidate" && !t.content.trim()) continue;
       let attempt: string;
       const marker = t.speaker === "interviewer" && !!asked.get(t.question_id!)?.has(t.content);
       if (marker) {

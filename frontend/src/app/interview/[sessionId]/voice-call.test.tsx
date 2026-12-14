@@ -516,6 +516,19 @@ describe("the voice-agent interview", () => {
     expect(answersFromTurns(turns, CALL_QUESTIONS)).toEqual({ q1: "Answer one.", q2: "Answer two.", q5: "Part one. Part two." });
   });
 
+  it("after a reload of an answer saved with no marker followed by a blank row, the answer stands and End scores it", async () => {
+    const api = fakeInterviewApi();
+    await api.saveTurns("s1", [
+      { speaker: "candidate", content: "Answer one.", question_id: "q1", attempt_id: null },
+      { speaker: "candidate", content: "   ", question_id: "q1", attempt_id: null },
+    ]);
+    await connected({ api });
+    expect(progress()).toHaveTextContent("Question 2 of 3"); // the first is answered: resumes after it
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    await waitFor(() => expect(api.complete).toHaveBeenCalledWith("s1"));
+    expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "Answer one." });
+  });
+
   it("after a reload of answers saved with no markers, an answer adds to the one on screen as a reload reads it", async () => {
     const api = fakeInterviewApi();
     await api.saveTurns("s1", [

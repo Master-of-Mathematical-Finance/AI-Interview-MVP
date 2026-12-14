@@ -408,6 +408,35 @@ describe("InterviewCall", () => {
     }
   });
 
+  it("hidden and shown again, the call's clock keeps counting from when the call began", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const api = fakeInterviewApi();
+      const ui = (mode: "visible" | "hidden") => (
+        <ToastProvider>
+          <Activity mode={mode}>
+            <InterviewCall sessionId="s1" voice="coral" api={api} speaker={fakeSpeaker()} recognition={null} />
+          </Activity>
+        </ToastProvider>
+      );
+      const { rerender } = render(ui("visible"));
+      await screen.findByRole("region", { name: "Mock interview" });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(65_000);
+      });
+      expect(rail().parentElement).toHaveTextContent("1:05");
+
+      rerender(ui("hidden"));
+      rerender(ui("visible"));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+      });
+      expect(rail().parentElement).toHaveTextContent("1:06"); // not back to 0:01
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("shown again after being hidden, the page keeps its call: no reload can take it back from scoring", async () => {
     const api = fakeInterviewApi();
     const ui = (mode: "visible" | "hidden") => (
