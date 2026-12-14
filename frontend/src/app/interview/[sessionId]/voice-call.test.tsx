@@ -533,6 +533,15 @@ describe("the voice-agent interview", () => {
     expect(voice.session.mute).toHaveBeenLastCalledWith(false);
   });
 
+  it("Type instead mutes the microphone and Unmute still works", async () => {
+    const { voice } = await connected();
+    await userEvent.click(screen.getByRole("button", { name: "Type instead" }));
+    expect(voice.session.mute).toHaveBeenLastCalledWith(true);
+    expect(screen.getByRole("textbox")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Unmute" }));
+    expect(voice.session.mute).toHaveBeenLastCalledWith(false);
+  });
+
   it("sends a typed answer as the candidate's turn", async () => {
     const { voice } = await connected();
     await userEvent.click(screen.getByRole("button", { name: /Type instead/ }));
@@ -3413,6 +3422,8 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     await userEvent.click(screen.getByRole("button", { name: /Type instead/ }));
     await userEvent.type(screen.getByRole("textbox", { name: "Type your answer" }), "One more point.");
     await userEvent.click(screen.getByRole("button", { name: /Send answer/ })); // its reply is queued
+    await userEvent.click(screen.getByRole("button", { name: "Unmute" })); // typing muted them: they unmute to speak
+    voice.session.mute.mockClear();
     const typedAsked = voice.said;
     await act(async () => {
       await voice.handlers.endInterview();

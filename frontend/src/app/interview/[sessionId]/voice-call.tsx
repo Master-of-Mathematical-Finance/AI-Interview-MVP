@@ -1386,6 +1386,12 @@ export function VoiceCallScreen({
     setMuted(!muted);
   };
 
+  /** The candidate types instead: the microphone is muted, so background speech can't answer for them. Unmute still works. */
+  const startTyping = () => {
+    setTyping(true);
+    if (!mutedRef.current) toggleMute();
+  };
+
   const typedText = typed[call.current] ?? "";
   const typedSent = useRef(0);
   const setTypedText = (text: string) => setTyped((all) => ({ ...all, [callRef.current.current]: text }));
@@ -1515,7 +1521,7 @@ export function VoiceCallScreen({
                 Send answer <Icon name="arrow-right" />
               </button>
             ) : (
-              <button type="button" className="btn btn--ghost btn--sm call__skip" disabled={!live} onClick={() => setTyping(true)}>
+              <button type="button" className="btn btn--ghost btn--sm call__skip" disabled={!live} onClick={startTyping}>
                 <Icon name="keyboard" /> Type instead
               </button>
             )}

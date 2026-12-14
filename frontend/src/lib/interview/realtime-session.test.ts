@@ -208,6 +208,58 @@ describe("realtimeVoiceSession", () => {
     expect(session.requested).toBe(2);
   });
 
+  it("a reply owed to an app message isn't asked for once a newer message is said; one owed to a typed answer is", () => {
+    const { voice, session } = build();
+    const lastCreate = () =>
+      (session.sent.filter((e) => (e as { type: string }).type === "conversation.item.create").at(-1) as {
+        item: { id: string };
+      }).item.id;
+    const meta = () => (session.requests.at(-1) as { metadata: Record<string, string> }).metadata;
+    session.listeners.transport_event({ type: "response.created", response: { id: "resp_busy" } });
+    voice.say("[Interview app] ask question 1 again", vi.fn(), 1);
+    session.listeners.transport_event({ type: "conversation.item.added", item: { id: lastCreate() } }); // confirmed: its reply is owed
+    voice.say("[Interview app] jumped to question 2", vi.fn(), 2); // sent, not confirmed yet
+    const jump = lastCreate();
+    session.listeners.transport_event({ type: "response.done", response: { id: "resp_busy" } });
+    expect(session.requested).toBe(0); // question 1's repeat is never asked for
+    session.listeners.transport_event({ type: "conversation.item.added", item: { id: jump } });
+    expect(session.requested).toBe(1); // the jump's own reply
+    expect(meta()).toMatchObject({ app_stamp: "2", after_message: "2" });
+
+    // A typed answer's owed reply survives a newer message.
+    session.listeners.transport_event({ type: "response.created", response: { id: "resp_jump", metadata: meta() } });
+    voice.sendText("Typed on question 2.", "typed_1", 2);
+    voice.say("[Interview app] jumped to question 3", vi.fn(), 3);
+    session.listeners.transport_event({ type: "response.done", response: { id: "resp_jump" } });
+    expect(session.requested).toBe(2);
+    expect(meta().app_stamp).toBe("2");
+  });
+
+  it("a refused request for an app message is not asked again once a newer message was said", () => {
+    const { voice, session } = build();
+    voice.say("[Interview app] ask question 1 again", undefined, 1); // asked for at once
+    expect(session.requested).toBe(1);
+    session.listeners.transport_event({ type: "response.created", response: { id: "resp_auto" } }); // the server's own reply
+    voice.say("[Interview app] jumped to question 2", vi.fn(), 2); // awaiting confirmation
+    const jump = (
+      session.sent.filter((e) => (e as { type: string }).type === "conversation.item.create").at(-1) as {
+        item: { id: string };
+      }
+    ).item.id;
+    session.listeners.error({
+      type: "error",
+      error: {
+        type: "error",
+        error: { type: "invalid_request_error", code: "conversation_already_has_active_response", message: "busy" },
+      },
+    }); // the repeat's request is refused
+    session.listeners.transport_event({ type: "response.done", response: { id: "resp_auto" } });
+    expect(session.requested).toBe(1); // question 1's repeat isn't asked for again
+    session.listeners.transport_event({ type: "conversation.item.added", item: { id: jump } });
+    expect(session.requested).toBe(2); // the jump's own reply
+    expect((session.requests.at(-1) as { metadata: Record<string, string> }).metadata.app_stamp).toBe("2");
+  });
+
   it("tells when the server has an app message, once, and never assumes it", () => {
     vi.useFakeTimers();
     try {

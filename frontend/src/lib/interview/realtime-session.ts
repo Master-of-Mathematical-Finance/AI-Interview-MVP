@@ -307,7 +307,10 @@ function openSession(
   // from different screens' stamps, it is `mixed`: it may answer the earlier
   // screen's input (a typed answer) while the later one is shown, so its tool
   // calls are refused rather than applied to the screen it didn't answer.
-  type Ask = { stamp?: number; message: number; mixed?: boolean };
+  // `typed` when it asks for a reply to a typed answer: an app message's ask is
+  // superseded once a newer message is said (its reply would read out a screen
+  // already gone), a typed answer's never is.
+  type Ask = { stamp?: number; message: number; mixed?: boolean; typed?: boolean };
   let owedAsk: Ask | undefined;
   // Requests sent and not yet answered by the server, oldest first: it takes or
   // refuses them in order, so a refusal is the oldest's, with its own stamp.
@@ -318,7 +321,13 @@ function openSession(
   const merge = (a: Ask | undefined, b: Ask): Ask => {
     if (!a) return b;
     const mixed = a.mixed || b.mixed || (a.stamp !== undefined && b.stamp !== undefined && a.stamp !== b.stamp);
-    return { stamp: later(a.stamp, b.stamp), message: Math.max(a.message, b.message), ...(mixed ? { mixed } : {}) };
+    const typed = a.typed || b.typed;
+    return {
+      stamp: later(a.stamp, b.stamp),
+      message: Math.max(a.message, b.message),
+      ...(mixed ? { mixed } : {}),
+      ...(typed ? { typed } : {}),
+    };
   };
   const requestReply = (ask: Ask) => {
     owed = false;
@@ -342,7 +351,10 @@ function openSession(
     if (error.code === "conversation_already_has_active_response") {
       owed = true;
       const refused = outstanding.shift();
-      if (refused) owedAsk = merge(owedAsk, refused);
+      // An app message's request refused after a newer message was said: the
+      // newer one's reply covers it.
+      if (refused && (refused.typed || refused.message >= messages)) owedAsk = merge(owedAsk, refused);
+      else if (refused && !owedAsk) owed = false;
     }
     events.error?.(error);
   });
@@ -465,6 +477,13 @@ function openSession(
     say(appMessage, received, stamp) {
       let tries = 0;
       const message = ++messages;
+      // A reply still owed to an earlier app message would read out a screen
+      // that is gone: this message's own reply replaces it. One owed to a
+      // typed answer stays.
+      if (owedAsk && !owedAsk.typed) {
+        owedAsk = undefined;
+        owed = false;
+      }
       // Every send's item id, and the latest send's retry timer.
       const ids: string[] = [];
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -533,7 +552,7 @@ function openSession(
         type: "conversation.item.create",
         item: { id: itemId, type: "message", role: "user", content: [{ type: "input_text", text }] },
       });
-      askReply({ stamp, message: heard });
+      askReply({ stamp, message: heard, typed: true });
     },
     interrupt() {
       session.interrupt();
