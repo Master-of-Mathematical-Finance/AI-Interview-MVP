@@ -193,6 +193,20 @@ describe("the voice-agent interview", () => {
     ]);
   });
 
+  it("with no report of when OpenAI's answer was applied, an answer before the first move is still question 1's", async () => {
+    const voice = new FakeVoice();
+    voice.reportsAnswer = false; // the audio clock's start is known only as the connection began
+    const { api } = await connected({ voice });
+    act(() => voice.candidateSays("Answer one."));
+    await act(async () => {
+      await voice.handlers.nextQuestion("answered");
+    });
+    expect(progress()).toHaveTextContent("Question 2 of 3");
+    await waitFor(async () =>
+      expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "Answer one." }),
+    );
+  });
+
   it("ends early when the agent calls end_interview after the candidate confirms", async () => {
     const { api, voice } = await connected();
     act(() => voice.candidateSays("I'd like to stop here."));

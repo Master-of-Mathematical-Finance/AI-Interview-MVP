@@ -20,6 +20,8 @@ export class FakeVoice {
   connectWaitsFor: Promise<void> | null = null;
   /** When the answer is applied while connecting (performance.now()), if it is reported. */
   answerAt: number | null = null;
+  /** Without `answerAt`, whether the answer's application is reported at all (as the audio began). */
+  reportsAnswer = true;
   /** Called while connecting, before the connection is up (say, to move a stubbed clock on). */
   whileConnecting: (() => void) | null = null;
   /** When the call's audio began, on the browser's clock (as the latest connect began). */
@@ -38,7 +40,10 @@ export class FakeVoice {
       if (this.connectWaitsFor) await this.connectWaitsFor;
       this.whileConnecting?.();
       if (this.connectError) throw this.connectError;
+      // Reported as the audio began, unless a test says otherwise: speech a
+      // moment after a move then can't seem to predate it.
       if (this.answerAt !== null) this.events.answerApplied?.(this.answerAt);
+      else if (this.reportsAnswer) this.events.answerApplied?.(this.epoch);
     }),
     say: vi.fn<VoiceSession["say"]>((_message, received) => {
       const message = ++this.said;
