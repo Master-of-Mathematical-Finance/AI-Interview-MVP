@@ -1735,6 +1735,59 @@ def test_a_request_cancelled_just_after_the_final_send_keeps_its_call(
     assert len(repo.voice_calls) == 1
 
 
+@pytest.mark.parametrize("went", [False, True], ids=["the send fails", "the send goes"])
+def test_a_request_cancelled_during_the_final_send_waits_for_the_send_to_unwind(
+    repo: FakeRepository, went: bool
+) -> None:
+    """The request is cancelled while the final send is under way, and the send
+    takes a moment to unwind. Nothing is decided until it has: a send that
+    fails leaves the call hung up after it, and one that went keeps the call."""
+    events: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        events.append(request.url.path)
+        return httpx.Response(201, text=ANSWER, headers={"Location": "/v1/realtime/calls/rtc_13"})
+
+    client = make_client(repo, handler)
+    session_id = start(client)
+    path = f"/api/v1/sessions/{session_id}/voice-call"
+
+    async def scenario() -> None:
+        incoming = [{"type": "http.request", "body": OFFER.encode(), "more_body": False}]
+        request: asyncio.Task | None = None
+
+        async def receive() -> dict:
+            if incoming:
+                return incoming.pop(0)
+            await asyncio.Event().wait()  # the browser stays
+            raise AssertionError("unreachable")
+
+        async def send(message: dict) -> None:
+            if message["type"] != "http.response.body" or message.get("more_body"):
+                return
+            assert request is not None
+            request.cancel()  # cancelled while the final send is in flight
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                await asyncio.sleep(0.05)  # the send's own clean-up takes a while
+                events.append("send unwound")
+                if not went:
+                    raise
+
+        request = asyncio.ensure_future(raw_call(client.app, path, OFFER, receive, send))
+        with contextlib.suppress(asyncio.CancelledError):
+            await asyncio.wait_for(request, 5)
+
+    asyncio.run(scenario())
+    hangup = "/v1/realtime/calls/rtc_13/hangup"
+    if went:
+        assert events == ["/v1/realtime/calls", "send unwound"]  # delivered: never hung up
+    else:
+        assert events == ["/v1/realtime/calls", "send unwound", hangup]
+    assert len(repo.voice_calls) == 1
+
+
 def test_a_malformed_redirect_is_a_refusal_that_frees_the_slot(repo: FakeRepository) -> None:
     """A 3xx is classified before httpx reads its Location: a malformed one
     can't make it look like a call that may have started."""
@@ -2239,6 +2292,10 @@ SERVER_TCP_PASSIVE_V6 = "1 1 tcp 1518280447 2001:db8::2 3478 typ host tcptype pa
 # IPv4-mapped IPv6 addresses (RFC 4291 §2.5.5.2) are used as the IPv4 address they map.
 UDP_MAPPED = "1 1 udp 2122260223 ::ffff:203.0.113.7 54321 typ host"
 SERVER_UDP_MAPPED = "1 1 udp 2130706431 ::ffff:192.0.2.10 3478 typ host"
+# IPv6 link-local addresses (fe80::/10) pair only with each other (RFC 8445 §6.1.2.2).
+UDP_LINK_LOCAL = "1 1 udp 2122260223 fe80::1 54321 typ host"
+SERVER_UDP_V6 = "1 1 udp 2130706431 2001:db8::2 3478 typ host"
+SERVER_UDP_LINK_LOCAL = "1 1 udp 2130706431 fe80::2 3478 typ host"
 
 
 GATHERED = "a=end-of-candidates"
@@ -2252,6 +2309,8 @@ GATHERED = "a=end-of-candidates"
         ((UDP_V6,), SERVER_CANDIDATE, True, 502),  # IPv4 can't pair with IPv6
         ((TCP_ACTIVE_V6,), SERVER_TCP_PASSIVE_V4, True, 502),
         ((UDP_MAPPED,), "1 1 udp 2130706431 2001:db8::2 3478 typ host", True, 502),
+        ((UDP_LINK_LOCAL,), SERVER_UDP_V6, True, 502),
+        ((UDP_V6,), SERVER_UDP_LINK_LOCAL, True, 502),
         ((), SERVER_CANDIDATE, False, 201),  # before gathering: UDP is always usable
         ((), SERVER_TCP_PASSIVE_V4, False, 201),
         ((UDP_V4,), SERVER_CANDIDATE, True, 201),
@@ -2259,6 +2318,8 @@ GATHERED = "a=end-of-candidates"
         ((TCP_ACTIVE_V6,), SERVER_TCP_PASSIVE_V6, True, 201),
         ((UDP_MAPPED,), SERVER_CANDIDATE, True, 201),
         ((UDP_V4,), SERVER_UDP_MAPPED, True, 201),
+        ((UDP_LINK_LOCAL,), SERVER_UDP_LINK_LOCAL, True, 201),
+        ((UDP_V6,), SERVER_UDP_V6, True, 201),
         # Gathering still under way (trickle ICE): the browser may yet find a pair.
         ((UDP_V6,), SERVER_CANDIDATE, False, 201),
         ((TCP_ACTIVE_V6,), SERVER_TCP_PASSIVE_V4, False, 201),
@@ -2269,6 +2330,8 @@ GATHERED = "a=end-of-candidates"
         "IPv4 only, IPv6 offered, gathering complete",
         "passive TCP on IPv4, active TCP on IPv6 offered, gathering complete",
         "IPv6 only, IPv4-mapped offered, gathering complete",
+        "global IPv6 only, link-local IPv6 offered, gathering complete",
+        "link-local IPv6 only, global IPv6 offered, gathering complete",
         "UDP, no offered candidates",
         "passive TCP, no offered candidates",
         "UDP, UDP offered",
@@ -2276,6 +2339,8 @@ GATHERED = "a=end-of-candidates"
         "passive TCP, active TCP offered",
         "IPv4 only, IPv4-mapped offered",
         "IPv4-mapped only, IPv4 offered",
+        "link-local IPv6, link-local IPv6 offered",
+        "global IPv6, global IPv6 offered",
         "IPv4 only, IPv6 offered so far",
         "passive TCP on IPv4, active TCP on IPv6 offered so far",
     ],
@@ -2296,9 +2361,6 @@ def test_an_answer_needs_a_candidate_the_browser_can_pair_with(
             "/v1/realtime/calls/rtc_13/hangup",
         ]
         assert len(repo.voice_calls) == 1  # a call was opened: its slot stays used
-
-
-SERVER_UDP_V6 = "1 1 udp 2130706431 2001:db8::2 3478 typ host"
 
 
 def on_data_section(sdp: str, candidate: str) -> str:

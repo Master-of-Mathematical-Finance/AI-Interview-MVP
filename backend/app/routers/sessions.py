@@ -403,7 +403,14 @@ class _HandOver(Response):
         try:
             await asyncio.wait({sending, self.gone}, return_when=asyncio.FIRST_COMPLETED)
         except BaseException:
+            # Cancelled mid-send: nothing is decided until the send has unwound,
+            # so a final send that went still marks the call delivered.
             sending.cancel()
+            try:
+                await _wait_out(sending)
+            finally:
+                if not sending.cancelled():
+                    sending.exception()  # retrieved: this exception goes on instead
             raise
         if not sending.done():
             sending.cancel()

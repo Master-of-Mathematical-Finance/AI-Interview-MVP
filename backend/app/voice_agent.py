@@ -477,8 +477,8 @@ class MediaSection:
     # Each audio payload type's codec, as `name/rate/channels` in lower case.
     codecs: tuple[tuple[str, str], ...] = ()
     # The section's ICE candidates for RTP (component 1), as (kind, family):
-    # kind udp, tcp-active, tcp-passive or tcp-so (RFC 6544), family 4, 6 or
-    # None (a hostname, such as a browser's mDNS name).
+    # kind udp, tcp-active, tcp-passive or tcp-so (RFC 6544), family 4, 6,
+    # 6-link-local or None (a hostname, such as a browser's mDNS name).
     candidates: tuple[tuple[str, str | None], ...] = ()
     bundle_only: bool = False  # port 0, on its BUNDLE group's transport
     rtcp_mux: bool = False  # RTP and RTCP on one port (a=rtcp-mux)
@@ -673,7 +673,9 @@ def _loopback(address: str) -> bool:
 
 def _candidate_kind(value: str) -> tuple[str, str | None]:
     """A valid candidate's kind (`udp`, or `tcp-` and its TCP type) and its
-    address family (4, 6, or None for a hostname)."""
+    address family (4, 6, `6-link-local`, or None for a hostname). An IPv6
+    link-local address pairs only with another (RFC 8445 §6.1.2.2), so it is
+    a family of its own here."""
     fields = value.split()
     transport = fields[2].lower()
     if transport == "tcp":
@@ -681,10 +683,10 @@ def _candidate_kind(value: str) -> tuple[str, str | None]:
         transport = f"tcp-{extensions.get('tcptype', '').lower()}"
     try:
         # An IPv4-mapped address is used as the IPv4 address it maps.
-        family: str | None = str(_as_used(_sdp_ip(fields[4])).version)
+        ip = _as_used(_sdp_ip(fields[4]))
     except ValueError:
-        family = None
-    return transport, family
+        return transport, None
+    return transport, "6-link-local" if ip.version == 6 and ip.is_link_local else str(ip.version)
 
 
 # Which kinds of candidate can form a pair (RFC 6544 §6.2): UDP with UDP, an
