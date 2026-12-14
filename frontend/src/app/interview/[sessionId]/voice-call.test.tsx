@@ -358,6 +358,26 @@ describe("the voice-agent interview", () => {
     expect(answersFromTurns(turns, CALL_QUESTIONS)).toEqual({ q1: "Answer one.", q2: "Part one.", q5: "Answer three." });
   });
 
+  it("after a reload of answers saved with no markers, an answer adds to the one on screen as a reload reads it", async () => {
+    const api = fakeInterviewApi();
+    await api.saveTurns("s1", [
+      { speaker: "candidate", content: "Answer one.", question_id: "q1", attempt_id: null },
+      { speaker: "candidate", content: "Answer two.", question_id: "q2", attempt_id: null },
+      { speaker: "candidate", content: "Part one.", question_id: "q5", attempt_id: null },
+    ]);
+    const { voice } = await connected({ api });
+    expect(progress()).toHaveTextContent("Question 3 of 3"); // all answered: the last
+    expect(screen.getByLabelText("Your answer so far")).toHaveTextContent("Part one.");
+    act(() => voice.candidateSays("Part two."));
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    await waitFor(() => expect(api.complete).toHaveBeenCalledWith("s1"));
+    expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({
+      q1: "Answer one.",
+      q2: "Answer two.",
+      q5: "Part one. Part two.",
+    });
+  });
+
   it("picking a question in the list tells the agent to ask it", async () => {
     const { voice } = await connected();
     await userEvent.click(within(rail()).getAllByRole("button")[2]);

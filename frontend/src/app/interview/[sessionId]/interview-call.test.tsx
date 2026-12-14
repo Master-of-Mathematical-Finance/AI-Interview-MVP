@@ -83,6 +83,32 @@ describe("InterviewCall", () => {
     expect(answersFromTurns(await api.turns("s1"), (await api.session("s1")).questions)).toEqual({ [first.id]: "Answer one." });
   });
 
+  it("a reload whose saved answers never load offers Try again, which loads them and starts the call", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const api = fakeInterviewApi();
+      const turns = vi.mocked(api.turns);
+      const real = turns.getMockImplementation()!;
+      turns.mockImplementationOnce(() => new Promise(() => {})); // stalls, never settles
+      render(
+        <ToastProvider>
+          <InterviewCall sessionId="s1" voice="coral" api={api} speaker={fakeSpeaker()} recognition={null} />
+        </ToastProvider>,
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(SAVE_TIMEOUT_MS);
+      });
+      expect(await screen.findByRole("alert")).toHaveTextContent("We couldn't load your saved answers");
+      expect(api.complete).not.toHaveBeenCalled(); // the interview stays open
+      turns.mockImplementation(real);
+      await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await waitFor(() => expect(progress()).toHaveTextContent("Question 1 of 3"));
+      expect(api.complete).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("uses the browser's voice when the server can't speak", async () => {
     const api = fakeInterviewApi({ speech: vi.fn(async () => Promise.reject(new ApiError(503, "off"))) });
     const { speaker } = await renderCall({ api });

@@ -601,7 +601,7 @@ type Phase =
   | { kind: "call" }
   | { kind: "scoring" }
   | { kind: "summary"; feedback: Feedback }
-  | { kind: "error"; message: string; canRetry: boolean };
+  | { kind: "error"; message: string; canRetry: boolean; retryLoad?: boolean };
 
 /** `/interview/[sessionId]`: the call while the interview is active, then its summary. */
 /** Where a reloaded interview picks up in the read-aloud call: its saved answers, on the first question with none. */
@@ -637,6 +637,8 @@ export function InterviewCall({
   const [session, setSession] = useState<InterviewSession | null>(null);
   const [label, setLabel] = useState("Mock interview");
   const [phase, setPhase] = useState<Phase>({ kind: "loading" });
+  // Bumped by "Try again" after the saved answers couldn't be loaded: loads again.
+  const [loads, setLoads] = useState(0);
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [seconds, setSeconds] = useState<number | null>(null);
   const [retrying, setRetrying] = useState(false);
@@ -680,7 +682,21 @@ export function InterviewCall({
       if (s.status === "active") {
         // Reloaded mid-interview: the call carries on from what was saved, so a
         // question already answered keeps its answer and End still scores it.
-        const turns = await api.turns(sessionId);
+        // Neither call screen can start without them: a load that fails or
+        // stalls offers "Try again", and the interview stays open.
+        let turns: TurnIn[];
+        try {
+          turns = await withDeadline((signal) => api.turns(sessionId, signal));
+        } catch {
+          if (live)
+            setPhase({
+              kind: "error",
+              message: "We couldn't load your saved answers just now. Your interview is still open.",
+              canRetry: true,
+              retryLoad: true,
+            });
+          return;
+        }
         if (!live) return;
         setSaved(turns);
         setPhase({ kind: "call" });
@@ -696,7 +712,7 @@ export function InterviewCall({
     return () => {
       live = false;
     };
-  }, [api, sessionId, score]);
+  }, [api, sessionId, score, loads]);
 
   const onFinish = (result: CallResult) => {
     if (!Object.keys(result.answers).length && !result.spoke) {
@@ -783,7 +799,15 @@ export function InterviewCall({
           <p>{phase.message}</p>
           <div className="btns">
             {phase.canRetry ? (
-              <button type="button" className="btn btn--primary" onClick={() => void score()}>
+              <button
+                type="button"
+                className="btn btn--primary"
+                onClick={() => {
+                  if (!phase.retryLoad) return void score();
+                  setPhase({ kind: "loading" });
+                  setLoads((n) => n + 1);
+                }}
+              >
                 Try again
               </button>
             ) : null}

@@ -302,6 +302,22 @@ export class TranscriptLog {
       this.saved.add(key);
     }
     for (const [question, attempt] of new Map([...answered, ...opened])) this.attempts.set(question, attempt); // a marker wins
+    // An answer saved with no marker can't be added to: a reload reads each of
+    // its rows as a whole answer. Carried on, it moves to a fresh attempt, with
+    // its own marker, its words saved again under it before any new ones.
+    for (const [question, attempt] of [...this.attempts]) {
+      if (!attempt.startsWith(`${LEGACY_ATTEMPT}before:`)) continue;
+      const carried = this.ordered().filter((l) => l.attempt === attempt);
+      for (const line of carried) {
+        this.lines.delete(line.key);
+        this.saved.delete(line.key);
+      }
+      const fresh = this.asked(question, questions[question]);
+      for (const line of carried) {
+        const key = `carried:${this.seq}`;
+        this.lines.set(key, { ...line, key, seq: this.seq++, attempt: fresh });
+      }
+    }
     this.notify();
   }
 
