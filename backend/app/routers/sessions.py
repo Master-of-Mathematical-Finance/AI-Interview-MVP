@@ -303,6 +303,11 @@ class _HandOver(Response):
             status_code=status.HTTP_201_CREATED,
             media_type="application/sdp",
         )
+        # No Content-Length: the response is chunked, so the browser's request
+        # isn't complete (its fetch doesn't resolve) until the final, empty
+        # send. A client that has the whole answer has it only once that send
+        # went, and the call is hung up only if it didn't.
+        self.raw_headers = [(k, v) for k, v in self.raw_headers if k != b"content-length"]
         self.call_id = started.call_id
         self.agent = agent
         self.gone = gone

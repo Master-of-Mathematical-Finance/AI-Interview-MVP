@@ -21,6 +21,7 @@ import hashlib
 import ipaddress
 import json
 import logging
+import math
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -732,6 +733,26 @@ def _ice_lite(sdp: str) -> bool:
     return any("a=ice-lite" in lines for lines in (session, *media))
 
 
+# What a data channel can carry when its section gives no a=max-message-size (RFC 8841 §6).
+_DEFAULT_MAX_MESSAGE = 65536
+
+
+def _max_message_size(sdp: str) -> float:
+    """The largest message the description's data channel accepts: its
+    `a=max-message-size`, 64 KiB without one, unlimited for 0 (RFC 8841 §6)."""
+    _, media = _sdp_sections(sdp)
+    for section in media:
+        if not section[0].startswith("m=application"):
+            continue
+        sizes = [
+            line.split(":", 1)[1] for line in section if line.startswith("a=max-message-size:")
+        ]
+        if not sizes:
+            return _DEFAULT_MAX_MESSAGE
+        return math.inf if int(sizes[0]) == 0 else int(sizes[0])
+    return math.inf
+
+
 def _distinct(mids: list[str]) -> bool:
     return bool(mids) and len(set(mids)) == len(mids)
 
@@ -1060,7 +1081,18 @@ _EXTENSION_ANSWERS = {
 }
 
 
-def check_answer(answer: str, offer: str) -> None:
+# What the browser's SDK adds to the config in its `session.update` (the tool
+# definitions, its own fields): an allowance, well above what it adds now.
+SESSION_UPDATE_ALLOWANCE = 8192
+
+
+def session_update_bytes(session: dict) -> int:
+    """How large the browser's `session.update` for this config can be."""
+    update = {"type": "session.update", "session": session}
+    return len(json.dumps(update).encode()) + SESSION_UPDATE_ALLOWANCE
+
+
+def check_answer(answer: str, offer: str, *, largest_message: int = 0) -> None:
     """OpenAI's answer must describe one voice call and fit the offer: the same
     media sections in the same order (JSEP: an answer can't add, drop or reorder
     them), the same mids, audio formats the browser offered with the codecs it
@@ -1078,6 +1110,12 @@ def check_answer(answer: str, offer: str) -> None:
     _require(
         [(s.kind, s.mid) for s in answered] == [(s.kind, s.mid) for s in offered],
         "The answer's media sections don't match the offer",
+    )
+    # The browser's first message on the data channel is its session update,
+    # the call's whole config: a channel that can't carry it can't steer the call.
+    _require(
+        _max_message_size(answer) >= largest_message,
+        "The answer's data channel can't carry the session update",
     )
     # Someone must start the connectivity checks: a lite agent never does, so
     # two lite agents never connect (RFC 8445 §2.5).
@@ -1388,7 +1426,7 @@ class VoiceAgentClient:
                     if body is None:
                         raise InvalidOfferError("The answer is too big")
                     answer = body.decode()
-                    check_answer(answer, offer_sdp)
+                    check_answer(answer, offer_sdp, largest_message=session_update_bytes(session))
                 except (InvalidOfferError, UnicodeDecodeError) as exc:
                     await self._hang_up_at(client, location)
                     raise VoiceAgentError(
