@@ -725,6 +725,13 @@ def _bundle(session: list[str]) -> tuple[str, ...] | None:
     return tuple(groups[0]) if groups else None
 
 
+def _ice_lite(sdp: str) -> bool:
+    """Whether the description's ICE agent is lite (`a=ice-lite`, RFC 8839 §5.3):
+    it answers connectivity checks but never starts them. Read at any level."""
+    session, media = _sdp_sections(sdp)
+    return any("a=ice-lite" in lines for lines in (session, *media))
+
+
 def _distinct(mids: list[str]) -> bool:
     return bool(mids) and len(set(mids)) == len(mids)
 
@@ -1071,6 +1078,12 @@ def check_answer(answer: str, offer: str) -> None:
     _require(
         [(s.kind, s.mid) for s in answered] == [(s.kind, s.mid) for s in offered],
         "The answer's media sections don't match the offer",
+    )
+    # Someone must start the connectivity checks: a lite agent never does, so
+    # two lite agents never connect (RFC 8445 §2.5).
+    _require(
+        not (_ice_lite(offer) and _ice_lite(answer)),
+        "Both sides are ICE lite: neither would start connectivity checks",
     )
     # An answer can only bundle media the offer bundled (RFC 9143 §7.3).
     offered_bundle = _bundle(_sdp_sections(offer)[0])

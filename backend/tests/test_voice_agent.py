@@ -2200,6 +2200,42 @@ def test_an_offer_whose_bundled_section_leaves_its_transport_to_the_tag_is_400(
     assert repo.voice_calls == {}
 
 
+def ice_lite(description: str) -> str:
+    """The description from a lite ICE agent (`a=ice-lite`, a session attribute)."""
+    head, rest = description.split("\r\nt=", 1)
+    timing, after = rest.split("\r\n", 1)
+    return f"{head}\r\nt={timing}\r\na=ice-lite\r\n{after}"
+
+
+def test_a_lite_answer_to_a_full_offer_is_sent(repo: FakeRepository) -> None:
+    """OpenAI's side may be lite: the browser, a full agent, starts the checks."""
+    answer = ice_lite(BROWSER_ANSWER)
+    check_answer(answer, BROWSER_OFFER)
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(answer, sent))
+    assert call(client, start(client), BROWSER_OFFER).status_code == 201
+    assert [r.url.path for r in sent] == ["/v1/realtime/calls"]
+
+
+def test_a_lite_answer_to_a_lite_offer_is_502_hung_up_and_keeps_its_slot(
+    repo: FakeRepository,
+) -> None:
+    """Candidates that pair, but two lite agents: neither starts the checks."""
+    offer, answer = ice_lite(BROWSER_OFFER), ice_lite(BROWSER_ANSWER)
+    check_offer(offer)
+    check_answer(answer, BROWSER_OFFER)  # each fits a full peer
+    with pytest.raises(InvalidOfferError):
+        check_answer(answer, offer)
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(answer, sent))
+    assert call(client, start(client), offer).status_code == 502
+    assert [r.url.path for r in sent] == [
+        "/v1/realtime/calls",
+        "/v1/realtime/calls/rtc_13/hangup",
+    ]
+    assert len(repo.voice_calls) == 1
+
+
 # 20 is static but assigned no codec (RFC 3551): unmapped, it names none.
 UNASSIGNED = "20"
 

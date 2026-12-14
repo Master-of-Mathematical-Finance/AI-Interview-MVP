@@ -1,6 +1,7 @@
 """Data access for tracks, questions, sessions and turns."""
 
 import json
+import logging
 import uuid
 from typing import Annotated, Protocol
 
@@ -33,6 +34,8 @@ from app.schemas import (
     TurnIn,
     VoiceCallReservation,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class InterviewNotActiveError(Exception):
@@ -737,8 +740,31 @@ class SqlRepository:
             if getattr(exc.orig, "sqlstate", None) == NOT_ACTIVE:
                 raise InterviewNotActiveError from exc
             raise
-        await self.db.commit()
+        try:
+            await self.db.commit()
+        except Exception:
+            # The commit's outcome is unknown (the connection failed as it was
+            # acknowledged; cancellation is the route's to handle): the call may be
+            # stored, and no OpenAI request was sent for it. Its id was taken in
+            # this transaction and a sequence never hands it out again, so
+            # deleting it on a fresh connection frees the slot if it was stored
+            # and changes nothing if it wasn't.
+            if row.call_id is not None:
+                await self._forget_call(row.call_id)
+            raise
         return VoiceCallReservation(call_id=row.call_id, retry_after=row.retry_after)
+
+    async def _forget_call(self, call_id: int) -> None:
+        """Deletes a call on a connection of its own, whatever state this one is in."""
+        engine = self.db.bind
+        try:
+            async with AsyncSession(engine) as fresh:
+                await fresh.execute(
+                    text("delete from public.voice_calls where id = :call_id"), {"call_id": call_id}
+                )
+                await fresh.commit()
+        except Exception:  # the original failure is what the caller hears of
+            logger.warning("Could not release voice call %s after a failed commit", call_id)
 
     async def release_voice_call(self, *, call_id: int) -> None:
         await self.db.execute(

@@ -255,3 +255,33 @@ async def test_a_call_that_opens_while_the_interview_is_active_is_confirmed(
     async with engines[1].begin() as conn:
         await conn.execute(text("set local lock_timeout = '1s'"))
         await complete(conn, session_id)
+
+
+async def test_a_reservation_whose_commit_lands_but_reports_failure_is_released(
+    engines, interview
+) -> None:
+    """The commit succeeds, then the connection fails before acknowledging it:
+    no OpenAI request was sent, so the stored call is deleted again (on a
+    connection of its own) and the slot isn't spent."""
+    user_id, session_id = interview
+    async with AsyncSession(engines[0]) as db:
+        commit = db.commit
+
+        async def lands_then_fails() -> None:
+            await commit()
+            raise ConnectionResetError("the acknowledgement was lost")
+
+        db.commit = lands_then_fails  # type: ignore[method-assign]
+        with pytest.raises(ConnectionResetError):
+            await SqlRepository(db).reserve_voice_call(
+                session_id=session_id, user_id=user_id, per_session=3, per_user=10
+            )
+    async with engines[1].connect() as conn:
+        stored = await conn.scalar(
+            text("select count(*) from public.voice_calls where session_id = :id"),
+            {"id": session_id},
+        )
+    assert stored == 0
+    # The slot is free: the cap still allows three.
+    granted = [await reserve(engines[1], user_id, session_id) for _ in range(4)]
+    assert [r.call_id is not None for r in granted] == [True, True, True, False]
