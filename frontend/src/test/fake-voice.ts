@@ -13,6 +13,8 @@ export class FakeVoice {
   handlers!: VoiceHandlers;
   events: Partial<VoiceEvents> = {};
   history: HistoryItem[] = [];
+  /** How many app messages have been said. */
+  said = 0;
   connectError: Error | null = null;
   /** The connection settles when this does (never, for an unanswered microphone prompt). */
   connectWaitsFor: Promise<void> | null = null;
@@ -39,9 +41,11 @@ export class FakeVoice {
       if (this.answerAt !== null) this.events.answerApplied?.(this.answerAt);
     }),
     say: vi.fn<VoiceSession["say"]>((_message, received) => {
-      if (!received) return;
+      const message = ++this.said;
+      if (!received) return message;
       if (this.holdAppMessages) this.unconfirmed.push(received);
       else received();
+      return message;
     }),
     sendText: vi.fn<VoiceSession["sendText"]>((text, itemId) => {
       const item: HistoryItem = { itemId, type: "message", role: "user", status: "completed", content: [{ type: "input_text", text }] };
@@ -149,9 +153,9 @@ export class FakeVoice {
     this.audioDone(responseId);
   }
 
-  /** The interviewer says a whole reply the app asked for (a goodbye, an app message). */
-  appReplies(responseId: string, text: string) {
-    this.respondsToApp(responseId);
+  /** The interviewer says a whole reply the app asked for (a goodbye, an app message, a typed answer). */
+  appReplies(responseId: string, text: string, afterMessage = this.said) {
+    this.respondsToApp(responseId, afterMessage);
     this.agentSays(text, responseId);
     this.agentStops();
     this.audioDone(responseId);
@@ -226,9 +230,12 @@ export class FakeVoice {
     this.events.responseStarted?.(responseId, false);
   }
 
-  /** The model starts a response the app asked for (an app message or a typed answer). */
-  respondsToApp(responseId: string) {
-    this.events.responseStarted?.(responseId, true);
+  /**
+   * The model starts a response the app asked for (an app message or a typed
+   * answer), asked for once `afterMessage` app messages had been said (by default, all so far).
+   */
+  respondsToApp(responseId: string, afterMessage = this.said) {
+    this.events.responseStarted?.(responseId, true, afterMessage);
   }
 
   /** The candidate says a whole line. */

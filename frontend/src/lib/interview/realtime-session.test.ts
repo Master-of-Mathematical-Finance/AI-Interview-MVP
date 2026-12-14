@@ -159,10 +159,21 @@ describe("realtimeVoiceSession", () => {
     const ids = (session.sent as { item: { id: string } }[]).map((e) => e.item.id);
     expect(ids.every((id) => id.length <= 32)).toBe(true);
     expect(session.requested).toBe(2);
-    // Each reply the app asks for is marked, so the server's echo tells it apart from a reply to speech.
+    // Each reply the app asks for is marked, so the server's echo tells it apart from a reply to speech,
+    // with the latest app message said when it was asked for (the one it has seen).
     expect(session.requests).toEqual([
-      { metadata: { requested_by: "interview_app" } },
-      { metadata: { requested_by: "interview_app" } },
+      { metadata: { requested_by: "interview_app", after_message: "1" } },
+      { metadata: { requested_by: "interview_app", after_message: "2" } },
+    ]);
+  });
+
+  it("returns each app message's number, and a typed answer's reply asked for before it carries an earlier one", () => {
+    const { voice, session } = build();
+    voice.sendText("A typed answer.", "typed_1"); // its reply is asked for before any app message
+    expect(voice.say("[Interview app] wrap up")).toBe(1);
+    expect(session.requests).toEqual([
+      { metadata: { requested_by: "interview_app", after_message: "0" } },
+      { metadata: { requested_by: "interview_app", after_message: "1" } },
     ]);
   });
 
@@ -396,12 +407,13 @@ describe("realtimeVoiceSession", () => {
     expect(events.history).toHaveBeenLastCalledWith(history);
 
     session.listeners.transport_event({ type: "response.created", response: { id: "resp_1" } });
-    expect(events.responseStarted).toHaveBeenLastCalledWith("resp_1", false); // the server's own, to speech
+    expect(events.responseStarted).toHaveBeenLastCalledWith("resp_1", false, undefined); // the server's own, to speech
     session.listeners.transport_event({
       type: "response.created",
-      response: { id: "resp_2", metadata: { requested_by: "interview_app" } },
+      response: { id: "resp_2", metadata: { requested_by: "interview_app", after_message: "3" } },
     });
-    expect(events.responseStarted).toHaveBeenLastCalledWith("resp_2", true); // one the app asked for
+    // One the app asked for, once three app messages had been said.
+    expect(events.responseStarted).toHaveBeenLastCalledWith("resp_2", true, 3);
 
     session.listeners.error({ type: "error", error: new Error("boom") });
     expect(events.error).toHaveBeenLastCalledWith({ message: "boom", fatal: true });

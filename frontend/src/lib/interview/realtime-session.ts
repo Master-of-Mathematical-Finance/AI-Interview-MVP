@@ -28,6 +28,8 @@ import {
 /** Marks the replies the app asks for (`response.create`): the server echoes it on `response.created`. */
 const APP_RESPONSE_KEY = "requested_by";
 const APP_RESPONSE = { metadata: { [APP_RESPONSE_KEY]: "interview_app" } };
+// The latest app message said when the app asked for a reply: the reply has seen it.
+const AFTER_MESSAGE_KEY = "after_message";
 export interface ToolCall {
   responseId?: string;
 }
@@ -71,7 +73,7 @@ export interface VoiceEvents {
   /** A turn's words so far, as they are transcribed, before the line completes. */
   candidateDraft(itemId: string, text: string): void;
   /** The model began a response; tool calls name the response they came from. */
-  responseStarted(responseId: string, requested?: boolean): void;
+  responseStarted(responseId: string, requested?: boolean, afterMessage?: number): void;
   /** A response added a message (a spoken line) to the conversation. */
   responseItem(responseId: string, itemId: string): void;
   /** A response's audio played to the end in the browser (`output_audio_buffer.stopped`). */
@@ -96,8 +98,10 @@ export interface VoiceSession {
    * The data channel is ordered, so once a newer message is confirmed the
    * server has handled every older one: those still unconfirmed are told then,
    * once, and let go. Closing lets every unconfirmed message go.
+   * Returns the message's number: a reply the app asks for reports, through
+   * `responseStarted`, the latest message said by then (one it has seen).
    */
-  say(appMessage: string, received?: () => void): void;
+  say(appMessage: string, received?: () => void): number;
   /**
    * The candidate's typed answer, as their own turn, under `itemId` (so the app
    * can file it before the server's copy shows up in the history).
@@ -277,8 +281,9 @@ function openSession(
   let owed = false;
   const requestReply = () => {
     owed = false;
-    if (session.transport.requestResponse) session.transport.requestResponse(APP_RESPONSE);
-    else session.transport.sendEvent({ type: "response.create", response: APP_RESPONSE });
+    const response = { metadata: { ...APP_RESPONSE.metadata, [AFTER_MESSAGE_KEY]: String(messages) } };
+    if (session.transport.requestResponse) session.transport.requestResponse(response);
+    else session.transport.sendEvent({ type: "response.create", response });
   };
   session.on("error", (e) => {
     const error = voiceError(e);
@@ -324,7 +329,8 @@ function openSession(
       // The app asked for it (an app message or a typed answer), or the server
       // began it on its own, in reply to the candidate's speech.
       const requested = response?.metadata?.[APP_RESPONSE_KEY] === APP_RESPONSE.metadata[APP_RESPONSE_KEY];
-      if (response?.id) events.responseStarted?.(response.id, requested);
+      const after = Number(response?.metadata?.[AFTER_MESSAGE_KEY]);
+      if (response?.id) events.responseStarted?.(response.id, requested, requested && Number.isInteger(after) ? after : undefined);
     } else if (event.type === "response.output_item.added") {
       const { response_id: responseId, item } = event as { response_id?: string; item?: { id?: string; type?: string } };
       if (responseId && item?.id && item.type === "message") events.responseItem?.(responseId, item.id);
@@ -420,6 +426,7 @@ function openSession(
         else requestReply();
       };
       send();
+      return message;
     },
     sendText(text, itemId) {
       session.transport.sendEvent({

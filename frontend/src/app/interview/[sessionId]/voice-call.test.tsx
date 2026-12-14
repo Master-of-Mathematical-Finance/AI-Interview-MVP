@@ -2755,6 +2755,45 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     await waitFor(() => expect(api.complete).toHaveBeenCalled());
   });
 
+  it("a typed answer's reply queued when the agent ends the interview isn't the goodbye", async () => {
+    const { api, voice } = await connected();
+    act(() => voice.candidateSays("My answer."));
+    await userEvent.click(screen.getByRole("button", { name: /Type instead/ }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Type your answer" }), "One more point.");
+    await userEvent.click(screen.getByRole("button", { name: /Send answer/ })); // its reply is queued
+    const before = voice.said;
+    await act(async () => {
+      await voice.handlers.endInterview(); // the reply under way ends the interview
+    });
+    act(() => voice.appReplies("resp_typed", "Good point.")); // the queued reply starts first and plays out
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByText("Saving your answers…")).not.toBeInTheDocument(); // not ending on it
+    expect(api.complete).not.toHaveBeenCalled();
+    expect(voice.session.close).not.toHaveBeenCalled();
+    expect(voice.said).toBe(before); // the server goes on by itself after the tool: nothing to ask for
+    act(() => voice.agentReplies("resp_bye", "Thanks for your time, good luck.")); // the tool's own continuation
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+  });
+
+  it("after Skip on the last question, a typed answer's reply asked for before the skip isn't the goodbye", async () => {
+    const { api, voice } = await connected();
+    act(() => voice.candidateSays("Answer one."));
+    await userEvent.click(within(rail()).getAllByRole("button")[2]);
+    await userEvent.click(screen.getByRole("button", { name: /Type instead/ }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Type your answer" }), "A typed thought.");
+    await userEvent.click(screen.getByRole("button", { name: /Send answer/ })); // its reply is asked for now
+    const typedAsked = voice.said;
+    await userEvent.click(screen.getByRole("button", { name: "Skip" })); // the server has the skip at once
+    expect(screen.getByText("Wrapping up…")).toBeInTheDocument();
+    act(() => voice.appReplies("resp_typed", "Interesting.", typedAsked)); // the typed answer's reply starts now
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByText("Saving your answers…")).not.toBeInTheDocument(); // not ending on it
+    expect(api.complete).not.toHaveBeenCalled();
+    expect(voice.session.close).not.toHaveBeenCalled();
+    act(() => voice.appReplies("resp_bye", "That's the interview, thanks for your time."));
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+  });
+
   it("speech under way when the agent ends the interview is answered first: that reply isn't the goodbye", async () => {
     const { api, voice } = await connected();
     act(() => voice.candidateSays("My answer."));

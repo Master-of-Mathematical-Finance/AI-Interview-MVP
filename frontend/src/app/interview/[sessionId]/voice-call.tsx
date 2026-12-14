@@ -252,6 +252,12 @@ export function VoiceCallScreen({
      * on by itself, so its next reply is.
      */
     requested: boolean;
+    /**
+     * The app message the goodbye replies to (when the app asks for it): only a
+     * reply asked for once it was said is the goodbye, not one asked for
+     * earlier (to a typed answer) that starts meanwhile.
+     */
+    request?: number;
   } | null>(null);
   const saves = useRef(new Set<Promise<void>>());
   // Questions left behind whose late lines (a transcript that landed after their
@@ -609,9 +615,9 @@ export function VoiceCallScreen({
   };
 
   /** Tells the agent something; once the server has it, it knows the screen as it is now. */
-  const tell = (message: string, then?: () => void) => {
+  const tell = (message: string, then?: () => void): number | undefined => {
     const at = moves.current;
-    voiceRef.current?.say(message, () => {
+    return voiceRef.current?.say(message, () => {
       serverMoves.current = Math.max(serverMoves.current, at);
       then?.();
     });
@@ -965,7 +971,7 @@ export function VoiceCallScreen({
         log.interim(id, text, callRef.current.current);
         rerender();
       },
-      responseStarted(id, requested) {
+      responseStarted(id, requested, afterMessage) {
         // A reply to a turn begun on an earlier visit answers that visit: its
         // tool calls are stale, whatever the server has heard since. Which visit
         // that is may wait for the candidate to place the turn. A reply the app
@@ -986,8 +992,12 @@ export function VoiceCallScreen({
         if (c?.heard) c.reply = id;
         else if (c) {
           // Begun by the server on its own while the app's request for the
-          // goodbye is on its way: a reply to speech already in flight.
-          if (c.requested && !requested) return;
+          // goodbye is on its way: a reply to speech already in flight. Nor is
+          // a reply asked for before that request (to a typed answer).
+          if (c.requested && !(requested && (c.request === undefined || (afterMessage ?? 0) >= c.request))) return;
+          // After a tool call, the goodbye is the server's own going on: a reply
+          // the app asked for earlier (to a typed answer), started first, isn't.
+          if (!c.requested && requested) return;
           c.goodbye = id;
           c.played = false;
         }
@@ -1013,7 +1023,7 @@ export function VoiceCallScreen({
           // unless the candidate spoke again meanwhile: then the next reply answers them.
           const turns = c.turns;
           c.requested = true;
-          voiceRef.current?.say(appMessages.wrapUp(), () => {
+          c.request = voiceRef.current?.say(appMessages.wrapUp(), () => {
             if (closing.current === c && c.turns === turns) c.heard = false;
           });
           return;
@@ -1079,7 +1089,7 @@ export function VoiceCallScreen({
       answerApplied: (at) => events().answerApplied?.(at),
       transcriptFailed: (id) => events().transcriptFailed?.(id),
       candidateDraft: (id, t) => events().candidateDraft?.(id, t),
-      responseStarted: (id, requested) => events().responseStarted?.(id, requested),
+      responseStarted: (id, requested, afterMessage) => events().responseStarted?.(id, requested, afterMessage),
       responseAudioDone: (id) => events().responseAudioDone?.(id),
       responseItem: (r, i) => events().responseItem?.(r, i),
       disconnected: () => events().disconnected?.(),
@@ -1187,7 +1197,7 @@ export function VoiceCallScreen({
     if (next.finished) {
       // Only a reply begun once the server has this message is the goodbye.
       const c = startClosing({ confirmed: false, requested: true });
-      tell(appMessages.skippedLast(from), () => {
+      c.request = tell(appMessages.skippedLast(from), () => {
         if (closing.current === c) c.confirmed = true;
       });
     } else {
