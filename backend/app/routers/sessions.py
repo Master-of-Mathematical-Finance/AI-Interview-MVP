@@ -291,16 +291,19 @@ async def _release(repo: Repository, call_id: int) -> None:
             await asyncio.sleep(RELEASE_BACKOFF * 2**attempt)
 
 
-async def _hold(repo: Repository, call_id: int) -> bool:
+async def _hold(repo: Repository, call_id: int, *, held: bool = False) -> bool:
     """Counts a call that may have started for its whole hour, trying again
     (each try in a fresh transaction) if the database fails, and says whether it
     is held. Never raises. A call that isn't held (its reservation lapsed, or the
     database failed every try, which is logged) stops counting when its
     reservation lapses, so it must not be handed to the browser: without OpenAI's
-    answer the browser can't connect it, and it carries no audio."""
+    answer the browser can't connect it, and it carries no audio. A reservation
+    made `held` (by the function from before #113's migration) needs no hold."""
+    if held:
+        return True
     for attempt in range(RELEASE_TRIES):
         try:
-            held = await repo.hold_voice_call(call_id=call_id)
+            ok = await repo.hold_voice_call(call_id=call_id)
         except Exception:
             if attempt == RELEASE_TRIES - 1:
                 logger.warning(
@@ -312,11 +315,11 @@ async def _hold(repo: Repository, call_id: int) -> bool:
                 return False
             await asyncio.sleep(RELEASE_BACKOFF * 2**attempt)
             continue
-        if not held:
+        if not ok:
             logger.warning(
                 "Voice call %s lapsed before it was held: it is not handed over", call_id
             )
-        return held
+        return ok
     return False
 
 
@@ -468,6 +471,7 @@ async def _open_voice_call(
     offer: str,
     config: dict,
     user_id: uuid.UUID,
+    held: bool = False,
 ) -> StartedCall:
     """Opens the reserved call and confirms the interview is still on. Cancelled,
     it hangs up a call OpenAI had named, and the slot stays used unless nothing
@@ -497,7 +501,7 @@ async def _open_voice_call(
             await _to_the_end(_release(repo, reservation_id))
         else:
             # A call may have started: it counts for its hour.
-            await _to_the_end(_hold(repo, reservation_id))
+            await _to_the_end(_hold(repo, reservation_id, held=held))
         raise
     except VoiceAgentError as exc:
         # Give the slot back only when no call can have started, and hold it
@@ -506,7 +510,7 @@ async def _open_voice_call(
         if not exc.call_may_exist:
             await _to_the_end(_release(repo, reservation_id))
         else:
-            await _to_the_end(_hold(repo, reservation_id))
+            await _to_the_end(_hold(repo, reservation_id, held=held))
         raise HTTPException(
             status.HTTP_502_BAD_GATEWAY, detail="Could not start the voice interviewer"
         ) from exc
@@ -516,11 +520,11 @@ async def _open_voice_call(
     # its slot may have gone to another call): the browser never gets the answer,
     # so the call can't connect.
     try:
-        held = await _to_the_end(_hold(repo, reservation_id))
+        counted = await _to_the_end(_hold(repo, reservation_id, held=held))
     except BaseException:
         await agent.hang_up_regardless(started.call_id)
         raise
-    if not held:
+    if not counted:
         await agent.hang_up_regardless(started.call_id)
         raise HTTPException(
             status.HTTP_502_BAD_GATEWAY, detail="Could not start the voice interviewer"
@@ -642,7 +646,16 @@ async def start_voice_call(
     # handed over, so stop opening it and hang up what was opened.
     opening = _keep(
         asyncio.ensure_future(
-            _open_voice_call(repo, agent, session.id, reservation.call_id, offer, config, user.id)
+            _open_voice_call(
+                repo,
+                agent,
+                session.id,
+                reservation.call_id,
+                offer,
+                config,
+                user.id,
+                held=reservation.held,
+            )
         )
     )
     try:

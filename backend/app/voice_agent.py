@@ -270,7 +270,7 @@ _CANDIDATE = re.compile(
 # RFC 8866 §9: each time is 0, or an NTP time (a nonzero digit, then at least
 # nine more digits).
 _TIME = r"(?:0|[1-9][0-9]{9,19})"
-_TIMING = re.compile(rf"t={_TIME} {_TIME}")
+_TIMING = re.compile(rf"t=(?P<start>{_TIME}) (?P<stop>{_TIME})")
 _CONNECTION = re.compile(r"c=IN (?P<family>IP[46]) (?P<address>\S+)")
 _LINE = re.compile(r"[a-z]=.*")
 _BANDWIDTH = re.compile(r"(?P<type>[!#$%&'*+\-.0-9A-Z^_`a-z{|}~]{1,32}):(?P<value>[0-9]{1,10})")
@@ -1091,9 +1091,17 @@ def check_sdp(sdp: str, *, answer: bool = False) -> list[MediaSection]:
     _require(
         any(line.startswith("s=") and len(line) > 2 for line in session), "Missing or empty s= line"
     )
-    timings = [line for line in session if line.startswith("t=")]
+    timings = [_TIMING.fullmatch(line) for line in session if line.startswith("t=")]
+    _require(bool(timings) and all(timings), "Missing or bad t= line")
+    # A stop time of 0 leaves the session unbounded (t=0 0 is permanent); any
+    # other must not come before its start (RFC 8866 §5.9).
     _require(
-        bool(timings) and all(_TIMING.fullmatch(line) for line in timings), "Missing or bad t= line"
+        all(
+            int(t["stop"]) == 0 or int(t["stop"]) >= int(t["start"])
+            for t in timings
+            if t is not None
+        ),
+        "A t= line stops before it starts",
     )
     bundle = _bundle(session)
     # The bundled sections that may leave their transport to the tag.

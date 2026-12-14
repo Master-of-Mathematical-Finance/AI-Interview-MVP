@@ -280,6 +280,9 @@ class VoiceCallReservation(BaseModel):
 
     call_id: int | None = None
     retry_after: int | None = None
+    # Reserved by the function from before #113's migration, which records the
+    # call held from the start: it already counts for its hour, with no hold.
+    held: bool = False
 
 
 class VoiceAgentSetup(BaseModel):

@@ -837,7 +837,11 @@ class SqlRepository:
                 # The commit stalled: the database was too slow, as for a lock wait.
                 raise VoiceCallTimeoutError from exc
             raise
-        return VoiceCallReservation(call_id=row.call_id, retry_after=row.retry_after)
+        return VoiceCallReservation(
+            call_id=row.call_id,
+            retry_after=row.retry_after,
+            held=row.call_id is not None and function != _RESERVE_FUNCTIONS[0],
+        )
 
     async def _forget_call(self, call_id: int, *, user_id: uuid.UUID) -> None:
         """Deletes a call on a connection of its own, whatever state this one is in.
@@ -883,15 +887,11 @@ class SqlRepository:
                 )
             await _commit_in_time(self.db)
             return bool(held)
-        except DBAPIError as exc:
-            await _abandon(self.db)
-            if getattr(exc.orig, "sqlstate", None) == UNDEFINED_FUNCTION:
-                # Before #113's migration: reserve_voice_call recorded the call
-                # held from the start, so it already counts for its hour.
-                return True
-            raise
         except Exception:
             # Ready for another try in a fresh transaction (the caller retries).
+            # Any failure, a missing function included: only a reservation the
+            # older function made is held without this, and the route knows it
+            # from the reservation.
             await _abandon(self.db)
             raise
 

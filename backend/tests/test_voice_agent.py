@@ -639,6 +639,43 @@ def test_a_malformed_session_connection_line_in_an_answer_is_502_and_hung_up(
     assert len(repo.voice_calls) == 1
 
 
+def backwards_timing(description: str) -> str:
+    """The description with a t= line whose (nonzero) stop comes before its start."""
+    assert description.count("t=0 0\r\n") == 1
+    return description.replace("t=0 0\r\n", "t=4000000000 3999999999\r\n")
+
+
+def test_timing_lines_bounded_or_not_are_allowed() -> None:
+    check_offer(OFFER.replace("t=0 0\r\n", "t=3999999999 4000000000\r\n"))
+    check_offer(OFFER.replace("t=0 0\r\n", "t=4000000000 0\r\n"))  # unbounded
+    check_offer(OFFER.replace("t=0 0\r\n", "t=4000000000 4000000000\r\n"))
+
+
+def test_an_offer_whose_timing_stops_before_it_starts_is_400_without_calling_openai(
+    repo: FakeRepository,
+) -> None:
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
+    assert call(client, start(client), backwards_timing(OFFER)).status_code == 400
+    assert sent == []
+    assert repo.voice_calls == {}
+
+
+def test_an_answer_whose_timing_stops_before_it_starts_is_502_and_hung_up(
+    repo: FakeRepository,
+) -> None:
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(backwards_timing(ANSWER), sent))
+    response = call(client, start(client))
+    assert response.status_code == 502
+    assert "v=0" not in response.text
+    assert [r.url.path for r in sent] == [
+        "/v1/realtime/calls",
+        "/v1/realtime/calls/rtc_13/hangup",
+    ]
+    assert len(repo.voice_calls) == 1
+
+
 OTHER_FINGERPRINT = "SHA-256 " + ":".join(["CD"] * 32)  # the same hash, another case
 
 
@@ -1680,6 +1717,55 @@ def test_an_opened_call_that_cant_be_held_is_502_hung_up_and_logged(
     assert tries == 3
     assert [r.url.path for r in sent] == ["/v1/realtime/calls", "/v1/realtime/calls/rtc_13/hangup"]
     assert "Could not hold voice call" in caplog.text
+
+
+def test_a_pending_reservation_whose_hold_reports_a_missing_function_is_502_and_hung_up(
+    repo: FakeRepository, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Only a reservation the pre-#113 function made counts without a hold: a
+    pending one whose hold fails with undefined_function (42883) isn't held, so
+    the call is hung up and its answer withheld."""
+    from sqlalchemy.exc import DBAPIError
+
+    class Missing(Exception):
+        sqlstate = "42883"
+
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(BROWSER_ANSWER, sent))
+
+    async def missing_helper(**kwargs) -> bool:
+        raise DBAPIError("select public.hold_voice_call(...)", None, Missing("no helper"))
+
+    monkeypatch.setattr(repo, "hold_voice_call", missing_helper)
+    with caplog.at_level("WARNING", logger="app.routers.sessions"):
+        response = call(client, start(client), BROWSER_OFFER)
+    assert response.status_code == 502
+    assert "v=0" not in response.text
+    assert [r.url.path for r in sent] == ["/v1/realtime/calls", "/v1/realtime/calls/rtc_13/hangup"]
+    assert "Could not hold voice call" in caplog.text
+
+
+def test_a_reservation_made_held_is_handed_over_without_a_hold(
+    repo: FakeRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reserved by the pre-#113 function, the call already counts for its hour:
+    it is handed over, and no hold is asked for."""
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(BROWSER_ANSWER, sent))
+    session_id = start(client)
+    reserve = repo.reserve_voice_call
+
+    async def the_old_way(**kwargs):
+        return (await reserve(**kwargs)).model_copy(update={"held": True})
+
+    async def no_hold(**kwargs) -> bool:
+        raise AssertionError("a held reservation is never held again")
+
+    monkeypatch.setattr(repo, "reserve_voice_call", the_old_way)
+    monkeypatch.setattr(repo, "hold_voice_call", no_hold)
+    response = call(client, session_id, BROWSER_OFFER)
+    assert response.status_code == 201
+    assert [r.url.path for r in sent] == ["/v1/realtime/calls"]
 
 
 def test_an_opened_call_whose_reservation_lapsed_is_502_hung_up_and_not_held(
