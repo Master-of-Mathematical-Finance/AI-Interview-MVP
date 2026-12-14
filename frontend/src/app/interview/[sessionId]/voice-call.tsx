@@ -173,7 +173,7 @@ function statusMessage(
 function resumeCall(count: number, log: TranscriptLog): CallState {
   const state = startCall(count);
   const answers = state.answers.map((_, i) => {
-    const text = log.candidateText(i);
+    const text = log.answerText(i);
     return text ? { text, typed: false } : undefined;
   });
   const visited = answers.flatMap((a, i) => (a || log.hasAttempt(i) ? [i] : []));
@@ -551,7 +551,7 @@ export function VoiceCallScreen({
     }
     const answers: Record<string, string> = {};
     questions.forEach((q, i) => {
-      const text = log.candidateText(i);
+      const text = log.answerText(i);
       if (text) answers[q.id] = text;
     });
     // An answer from an earlier attempt still counts: it was said and is scored,
@@ -628,15 +628,14 @@ export function VoiceCallScreen({
   const handOver = (reason: string) => {
     const state = callRef.current;
     // Late transcripts land in the log after the move: every question takes the
-    // words of its current attempt, including one whose transcript arrived only
-    // after the candidate left it, and the current one (so ending right away
-    // still scores it). A question revisited with nothing said yet has no
-    // answer, as a reload reads it (`answersFromTurns`); that something was said
-    // at all carries over on its own (`spoke`). What was said on the current
+    // words of its latest attempt that has any, including one whose transcript
+    // arrived only after the candidate left it, and the current one (so ending
+    // right away still scores it). A question revisited with nothing said yet
+    // keeps its earlier answer, as a reload reads it (`answersFromTurns`). What was said on the current
     // question also carries over as the draft below, so it can be edited; a
     // submitted edit replaces it.
     const answers = state.answers.map((a, i) => {
-      const text = log.candidateText(i);
+      const text = log.answerText(i);
       return text ? { typed: a?.typed ?? false, text } : undefined;
     });
     // Everything on screen carries over: for the current question what was said
@@ -978,7 +977,7 @@ export function VoiceCallScreen({
       const from = state.current;
       const next =
         reason === "answered"
-          ? submitAnswer(state, { text: log.candidateText(from), typed: false })
+          ? submitAnswer(state, { text: log.answerText(from), typed: false })
           : skipQuestion(state);
       show(next);
       known();
@@ -1347,16 +1346,15 @@ export function VoiceCallScreen({
   };
 
   /**
-   * A question's answer as the rail shows it: the words of its current attempt,
-   * as the caption, a fallback and a save read them. A question left behind is
-   * answered once its words are in, even if they landed after the move (the
-   * move only saw what was transcribed by then); one revisited with nothing
-   * said again isn't (the earlier answer stays in `call.answers` until the
-   * next move). The one on screen counts once it has been answered and has
-   * words in this attempt.
+   * A question's answer as the rail shows it: the words of its latest attempt
+   * that has any, as a fallback, End and a reload read them. A question left
+   * behind is answered once its words are in, even if they landed after the
+   * move (the move only saw what was transcribed by then); one revisited with
+   * nothing said again keeps its earlier answer. The one on screen counts once
+   * it has been answered.
    */
   const answerOf = (state: CallState, i: number): CallState["answers"][number] => {
-    const text = log.candidateText(i);
+    const text = log.answerText(i);
     if (!text || (i === state.current && !state.answers[i])) return undefined;
     return { text, typed: state.answers[i]?.typed ?? false };
   };
@@ -1430,7 +1428,7 @@ export function VoiceCallScreen({
         call={railCall}
         elapsed={elapsed}
         label={label}
-        answerText={(i) => log.candidateText(i)}
+        answerText={(i) => log.answerText(i)}
         onPick={pick}
       />
 
@@ -1500,7 +1498,9 @@ export function VoiceCallScreen({
               className={`call__mic${muted ? "" : " is-recording"}`}
               title={muted ? "Unmute to answer" : "Mute your microphone"}
               aria-pressed={muted}
-              disabled={!live}
+              // The microphone still sends during the wrap-up: muting it then
+              // doesn't cut the goodbye off.
+              disabled={!live && phase !== "closing"}
               onClick={toggleMute}
             >
               <svg className="i i--mic" aria-hidden="true">

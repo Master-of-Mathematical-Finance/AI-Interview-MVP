@@ -113,7 +113,7 @@ export const appMessages = {
     `${APP} The candidate skipped question ${from + 1}, the last one. The interview is over: close it now as in step 5, and do not ask anything else.`,
   /** The candidate picked a question in the list. */
   jumped: (to: number, question: BankQuestion, count: number, answered: boolean) =>
-    `${APP} The candidate picked ${of(to, count)} on screen${answered ? " to answer it again" : ""}. Read it now, as written: ${spokenQuestion(question)}`,
+    `${APP} The candidate picked ${of(to, count)} on screen${answered ? " to answer it again (their earlier answer stands unless they give a new one)" : ""}. Read it now, as written: ${spokenQuestion(question)}`,
   /** The call reconnected (the page was hidden and shown again) mid-interview. */
   resumed: (index: number, question: BankQuestion, count: number) =>
     `${APP} The call reconnected. Briefly say you're back, then read ${of(index, count)} again, as written: ${spokenQuestion(question)}`,
@@ -169,6 +169,8 @@ interface Line {
    * isn't saved. Empty: the candidate left it out (`leaveOut`), for good.
    */
   choices?: TurnChoice[];
+  /** The app's marker that opened its attempt (the question put on screen). */
+  marker?: boolean;
 }
 
 /** A place an unplaced turn may go: a visit to a question (its attempt), and the turn's position there. */
@@ -266,7 +268,7 @@ export class TranscriptLog {
     if (provisional) this.provisional.add(attempt);
     const key = `asked:${index}:${this.seq}`;
     const text = askedText(question);
-    this.lines.set(key, { key, seq: this.seq++, question: index, attempt, speaker: "interviewer", text, pending: false, interim: "" });
+    this.lines.set(key, { key, seq: this.seq++, question: index, attempt, speaker: "interviewer", text, pending: false, interim: "", marker: true });
     this.notify();
     return attempt;
   }
@@ -274,9 +276,9 @@ export class TranscriptLog {
   /**
    * Seeds the log with what an interview already saved (it is reloaded
    * mid-interview): those lines are shown and count as said, are never saved
-   * again, and each question carries on with its latest attempt, read as
-   * `answersFromTurns` reads it. A question asked again from now on starts a
-   * fresh attempt, as usual.
+   * again, and new lines of each question join its latest attempt (the one its
+   * latest marker opened). Its answer is read as `answersFromTurns` reads it
+   * (`answerText`). A question asked again from now on starts a fresh attempt, as usual.
    */
   restore(turns: TurnIn[], questions: BankQuestion[]) {
     const index = new Map(questions.map((q, i) => [q.id, i] as const));
@@ -288,7 +290,8 @@ export class TranscriptLog {
       const question = t.question_id ? index.get(t.question_id) : undefined;
       if (question === undefined) continue;
       let attempt: string;
-      if (t.speaker === "interviewer" && asked.get(t.question_id!) === t.content) {
+      const marker = t.speaker === "interviewer" && asked.get(t.question_id!) === t.content;
+      if (marker) {
         attempt = t.attempt_id ?? `${LEGACY_ATTEMPT}${unnamed++}`;
         opened.set(question, attempt);
       } else {
@@ -302,7 +305,7 @@ export class TranscriptLog {
         }
       }
       const key = `restored:${this.seq}`;
-      this.lines.set(key, { key, seq: this.seq++, question, attempt, speaker: t.speaker, text: t.content, pending: false, interim: "" });
+      this.lines.set(key, { key, seq: this.seq++, question, attempt, speaker: t.speaker, text: t.content, pending: false, interim: "", ...(marker ? { marker } : {}) });
       this.saved.add(key);
     }
     for (const [question, attempt] of new Map([...answered, ...opened])) this.attempts.set(question, attempt); // a marker wins
@@ -692,6 +695,27 @@ export class TranscriptLog {
       .join(" ");
   }
 
+  /**
+   * A question's answer: the candidate's words in its latest attempt that has
+   * any, as `answersFromTurns` reads a saved transcript. A visit with nothing
+   * said keeps the answer before it; a new answer replaces it.
+   */
+  answerText(index: number): string {
+    const lines = this.ordered().filter((line) => line.question === index && !line.choices);
+    const words = new Map<string, string[]>();
+    const markedAt = new Map<string, number>();
+    const answeredAt = new Map<string, number>();
+    for (const line of lines) {
+      if (line.marker) markedAt.set(line.attempt, line.seq);
+      else if (line.speaker === "candidate" && line.text.trim()) {
+        words.set(line.attempt, [...(words.get(line.attempt) ?? []), line.text]);
+        answeredAt.set(line.attempt, line.seq);
+      }
+    }
+    const best = currentAttempt([...words.keys()], markedAt, answeredAt);
+    return best === undefined ? "" : words.get(best)!.join(" ");
+  }
+
   /** What is being transcribed right now for one question in its current attempt (not yet final). */
   interimText(index: number): string {
     return this.current(index)
@@ -809,16 +833,31 @@ export class TranscriptLog {
   private ready(question: number | undefined, force: boolean): Line[] {
     const ready: Line[] = [];
     const blocked = new Set<number>();
-    // A carried attempt's copies wait until a line of its own joins it (once
-    // joined, it stays so: its copies go before that line).
+    // A carried attempt's copies wait until a candidate turn of its own, with
+    // words, is ready to join it (once joined, it stays so: its copies go
+    // before that turn). The interviewer's lines (a greeting on reconnecting, a
+    // reading filtered out) don't: they add nothing to the answer.
     for (const attempt of [...this.carried.keys()]) {
       const joined = [...this.lines.values()].some(
-        (l) => l.attempt === attempt && !l.key.startsWith("carried:") && !l.key.startsWith("asked:"),
+        (l) =>
+          l.attempt === attempt &&
+          l.speaker === "candidate" &&
+          !l.key.startsWith("carried:") &&
+          !l.pending &&
+          !l.choices &&
+          !!l.text.trim(),
       );
       if (joined) this.carried.delete(attempt);
     }
     for (const line of this.ordered()) {
-      if (this.carried.has(line.attempt)) continue;
+      // Never joined by the end, a carried attempt's own interviewer lines are
+      // saved without its copies and marker: they don't touch the answer.
+      if (this.carried.has(line.attempt)) {
+        // A turn of it still being transcribed may join it: the question's
+        // later lines (a revisit's marker) wait, as behind any pending line.
+        if (!force && line.speaker === "candidate" && line.pending && !line.choices) blocked.add(line.question);
+        if (!force || line.speaker !== "interviewer" || line.key.startsWith("carried:") || line.key.startsWith("asked:")) continue;
+      }
       // An unplaced turn waits for the candidate. Until it is placed (or left
       // out), later lines of every question it could belong to wait too: saved
       // before it, they would read back ahead of it (`answersFromTurns` joins
@@ -893,46 +932,70 @@ export class TranscriptLog {
 }
 
 /**
- * Each question's answer from a saved transcript: the candidate's turns in the
- * attempt the app last put the question on screen for. A turn that names its
+ * Each question's answer from a saved transcript: the candidate's turns in its
+ * latest attempt that has any (`currentAttempt`): a visit with nothing said
+ * keeps the answer before it, and a new answer replaces it. A turn that names its
  * attempt (`attempt_id`) counts for that attempt wherever it was saved, so a
  * turn saved late, after a newer attempt's marker, stays with its own. A turn
  * without one (typed answers, older transcripts) belongs to the attempt open
  * where it was saved. The app's marker is the only saved interviewer turn that
  * is exactly the question's text (`TranscriptLog` drops word-for-word readings),
- * so "Ask again" keeps the answer and leaving the question and coming back starts a fresh one.
+ * so "Ask again" keeps the attempt, and leaving the question and coming back starts a fresh one.
  */
 export function answersFromTurns(turns: TurnIn[], questions: BankQuestion[]): Record<string, string> {
   const asked = new Map(questions.map((q) => [q.id, askedText(q)] as const));
   const parts = new Map<string, string[]>(); // by attempt
-  // Each question's latest marker's attempt (the one it was last put on screen
-  // for), and the attempt of its latest answer, for a question with no marker.
+  const questionOf = new Map<string, string>();
+  // Where each attempt stands: its latest marker (when the question was put on
+  // screen for it), or, with none, its latest answer.
+  const markedAt = new Map<string, number>();
+  const answeredAt = new Map<string, number>();
+  // Each question's latest marker's attempt: turns that name none join it.
   const opened = new Map<string, string>();
-  const answered = new Map<string, string>();
   let unnamed = 0;
-  for (const t of turns) {
-    if (!t.question_id) continue;
+  turns.forEach((t, i) => {
+    if (!t.question_id) return;
     if (t.speaker === "interviewer" && asked.get(t.question_id) === t.content) {
       const attempt = t.attempt_id ?? `unnamed:${unnamed++}`;
       opened.set(t.question_id, attempt);
-      if (!parts.has(attempt)) parts.set(attempt, []);
+      markedAt.set(attempt, i);
     } else if (t.speaker === "candidate") {
       // Only a marker opens an attempt for turns that name none: before any,
       // such a turn is a whole answer of its own.
       const attempt = t.attempt_id ?? opened.get(t.question_id) ?? `before:${t.question_id}`;
-      answered.set(t.question_id, attempt);
+      if (!t.content.trim()) return;
+      questionOf.set(attempt, t.question_id);
+      answeredAt.set(attempt, i);
       // Older rows with no attempt and no marker we recognise (one written in
       // an earlier format) are whole answers, each replacing the last, as the
       // read-aloud call saved them.
       const replaces = attempt.startsWith("before:");
       parts.set(attempt, replaces ? [t.content] : [...(parts.get(attempt) ?? []), t.content]);
     }
-  }
-  const current = new Map([...answered, ...opened]); // a marker wins
+  });
+  // Each question's answer is its latest attempt with words: a visit with
+  // nothing said keeps the answer before it.
+  const byQuestion = new Map<string, string[]>();
+  for (const [attempt, question] of questionOf) byQuestion.set(question, [...(byQuestion.get(question) ?? []), attempt]);
   const answers: Record<string, string> = {};
-  for (const [question, attempt] of current) {
-    const said = parts.get(attempt) ?? [];
-    if (said.length) answers[question] = said.join(" ");
+  for (const [question, attempts] of byQuestion) {
+    answers[question] = parts.get(currentAttempt(attempts, markedAt, answeredAt)!)!.join(" ");
   }
   return answers;
+}
+
+/**
+ * Which of a question's attempts with words is its answer: the one whose
+ * marker came last (the latest visit with something said). With none marked
+ * (older transcripts, turns before any marker), the one answered last.
+ */
+function currentAttempt(
+  attempts: string[],
+  markedAt: Map<string, number>,
+  answeredAt: Map<string, number>,
+): string | undefined {
+  const latest = (among: string[], at: Map<string, number>) =>
+    among.reduce<string | undefined>((best, a) => (best === undefined || at.get(a)! > at.get(best)! ? a : best), undefined);
+  const marked = attempts.filter((a) => markedAt.has(a));
+  return marked.length ? latest(marked, markedAt) : latest(attempts, answeredAt);
 }

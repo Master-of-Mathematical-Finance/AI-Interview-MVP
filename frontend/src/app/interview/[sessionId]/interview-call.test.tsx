@@ -109,7 +109,7 @@ describe("InterviewCall", () => {
     }
   });
 
-  it("a reload into the read-aloud call after an answer and an empty revisit still scores on End", async () => {
+  it("a reload into the read-aloud call after an answer and an empty revisit keeps the answer and scores on End", async () => {
     const api = fakeInterviewApi();
     const [first] = (await api.session("s1")).questions;
     await api.saveTurns("s1", [
@@ -118,7 +118,7 @@ describe("InterviewCall", () => {
       { speaker: "interviewer", content: askedText(first), question_id: first.id, attempt_id: "a2" }, // revisited, nothing said
     ]);
     await renderCall({ api });
-    expect(answersFromTurns(await api.turns("s1"), (await api.session("s1")).questions)).toEqual({});
+    expect(answersFromTurns(await api.turns("s1"), (await api.session("s1")).questions)).toEqual({ [first.id]: "Answer one." });
     await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
     await waitFor(() => expect(api.complete).toHaveBeenCalledWith("s1"));
     expect(router.replace).not.toHaveBeenCalled(); // not sent back to set-up: the candidate did speak

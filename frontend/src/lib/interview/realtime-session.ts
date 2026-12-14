@@ -454,12 +454,17 @@ function openSession(
   // While connecting: fails the connect if the connection drops before it is up
   // (speech may flow by then, and the SDK's connect may never settle).
   let dropWhileConnecting: (() => void) | null = null;
+  // A drop before the connection is live, recorded whatever the race: the SDK's
+  // connect may have settled first, its continuation still to run.
+  let droppedConnecting = false;
   let live = false;
   // Listened to from the start: a drop is never missed, however early.
   session.transport.on("connection_change", (status) => {
     if (status !== "disconnected" || closed) return;
-    if (dropWhileConnecting) dropWhileConnecting();
-    else if (live) events.disconnected?.();
+    if (dropWhileConnecting) {
+      droppedConnecting = true;
+      dropWhileConnecting();
+    } else if (live) events.disconnected?.();
   });
   return {
     async connect() {
@@ -469,6 +474,7 @@ function openSession(
       dropped.catch(() => {});
       try {
         await Promise.race([session.connect({ apiKey: setup.token }), dropped]);
+        if (droppedConnecting) throw new Error("The voice connection dropped while connecting");
       } finally {
         dropWhileConnecting = null;
       }

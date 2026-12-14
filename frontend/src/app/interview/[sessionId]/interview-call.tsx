@@ -74,7 +74,7 @@ function statusMessage(mode: Mode, answered: boolean): React.ReactNode {
 export interface CallResult {
   /** Each answer, by question id. */
   answers: Record<string, string>;
-  /** The candidate said something, in any attempt (a revisit can leave `answers` empty). */
+  /** The candidate said something, in any attempt (an answer left out by the candidate, or blank, leaves `answers` empty). */
   spoke?: boolean;
   seconds: number;
 }

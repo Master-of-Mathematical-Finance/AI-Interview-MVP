@@ -400,8 +400,23 @@ describe("answersFromTurns", () => {
     expect(answers).toEqual({ a: "Second try." });
   });
 
-  it("has no answer for a question whose newest attempt has none yet", () => {
-    expect(answersFromTurns([marker("t1"), said("First try.", "t1"), marker("t2")], Q)).toEqual({});
+  it("keeps a question's earlier answer while its newest attempt has none, and a new one replaces it", () => {
+    expect(answersFromTurns([marker("t1"), said("First try.", "t1"), marker("t2")], Q)).toEqual({ a: "First try." });
+    expect(answersFromTurns([marker("t1"), said("First try.", "t1"), marker("t2"), said("  ", "t2")], Q)).toEqual({
+      a: "First try.",
+    });
+    expect(
+      answersFromTurns([marker("t1"), said("First try.", "t1"), marker("t2"), marker("t3"), said("Third.", "t3")], Q),
+    ).toEqual({ a: "Third." });
+    // An older answer under no marker stands until a marked visit has words.
+    expect(answersFromTurns([said("Before any marker.", null), marker("t1")], Q)).toEqual({ a: "Before any marker." });
+    expect(answersFromTurns([said("Before any marker.", null), marker("t1"), said("On it.", "t1")], Q)).toEqual({
+      a: "On it.",
+    });
+    // A late turn of the earlier attempt joins it, and it is still the answer.
+    expect(
+      answersFromTurns([marker("t1"), said("First try.", "t1"), marker("t2"), said("More.", "t1")], Q),
+    ).toEqual({ a: "First try. More." });
   });
 
   it("files turns without an attempt (typed answers, older transcripts) under the attempt open where they were saved", () => {
