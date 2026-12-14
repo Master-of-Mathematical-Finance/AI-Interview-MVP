@@ -896,9 +896,20 @@ def _check_section(
     # Format parameters: for a format of this section, and never empty (Chromium
     # refuses a description with a bare a=fmtp line).
     _require("a=fmtp" not in section, "Bad a=fmtp")
+    # RED (RFC 2198) carries other formats: its parameters list them
+    # ("111/111"), and each must be a format of this section with a codec of
+    # its own, not RED, or the stream it describes can't be decoded.
+    red = {kind for kind, codec in codecs if codec.startswith("red/")}
     for value in _attributes("fmtp", section):
         fmtp = _FMTP.fullmatch(value)
         _require(fmtp is not None and fmtp["format"] in formats, "Bad a=fmtp")
+        assert fmtp is not None
+        if fmtp["format"] in red:
+            carried = fmtp["parameters"].split("/")
+            _require(
+                all(kind in formats and kind not in red for kind in carried),
+                "RED's a=fmtp names a format the section doesn't carry",
+            )
     # Every section needs a connection address, its own or the session's (RFC 8866).
     connections = [line for line in section if line.startswith("c=")] or [
         line for line in session if line.startswith("c=")

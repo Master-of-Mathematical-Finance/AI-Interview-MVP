@@ -779,7 +779,7 @@ class SqlRepository:
             raise
         try:
             await _commit_in_time(self.db)
-        except Exception:
+        except Exception as exc:
             # The commit's outcome is unknown (the connection failed as it was
             # acknowledged; cancellation is the route's to handle): the call may be
             # stored, and no OpenAI request was sent for it. Its id was taken in
@@ -788,6 +788,9 @@ class SqlRepository:
             # and changes nothing if it wasn't.
             if row.call_id is not None:
                 await self._forget_call(row.call_id)
+            if isinstance(exc, TimeoutError):
+                # The commit stalled: the database was too slow, as for a lock wait.
+                raise VoiceCallTimeoutError from exc
             raise
         return VoiceCallReservation(call_id=row.call_id, retry_after=row.retry_after)
 

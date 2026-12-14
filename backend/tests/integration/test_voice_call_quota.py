@@ -356,3 +356,31 @@ async def test_a_release_whose_commit_fails_can_be_tried_again_in_a_fresh_transa
             text("select count(*) from public.voice_calls where id = :id"), {"id": granted.call_id}
         )
     assert stored == 0
+
+
+async def test_a_reservation_whose_commit_stalls_is_a_timeout_and_frees_its_slot(
+    engines, interview, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The commit doesn't return within the deadline: its outcome is unknown, so
+    the call is deleted on a fresh connection and the caller hears a timeout
+    (the route's 503), not a bare error."""
+    user_id, session_id = interview
+    monkeypatch.setattr(repository, "VOICE_CALL_SECONDS", 0.3)
+    async with AsyncSession(engines[0]) as db:
+        commit = db.commit
+
+        async def stalls() -> None:
+            await commit()  # it lands...
+            await asyncio.Event().wait()  # ...but its acknowledgement never comes
+
+        db.commit = stalls  # type: ignore[method-assign]
+        with pytest.raises(VoiceCallTimeoutError):
+            await SqlRepository(db).reserve_voice_call(
+                session_id=session_id, user_id=user_id, per_session=3, per_user=10
+            )
+    async with engines[1].connect() as conn:
+        stored = await conn.scalar(
+            text("select count(*) from public.voice_calls where session_id = :id"),
+            {"id": session_id},
+        )
+    assert stored == 0

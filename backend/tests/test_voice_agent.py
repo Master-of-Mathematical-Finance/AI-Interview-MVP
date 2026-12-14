@@ -2384,6 +2384,34 @@ def test_a_lite_answer_to_a_lite_offer_is_502_hung_up_and_keeps_its_slot(
     assert len(repo.voice_calls) == 1
 
 
+@pytest.mark.parametrize("carried", ["96/96", "111/96", "63/111", "111/x"])
+def test_an_offer_whose_red_carries_a_format_it_doesnt_list_is_400_before_reserving(
+    repo: FakeRepository, carried: str
+) -> None:
+    offer = BROWSER_OFFER.replace("a=fmtp:63 111/111", f"a=fmtp:63 {carried}")
+    assert offer != BROWSER_OFFER
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
+    assert call(client, start(client), offer).status_code == 400
+    assert sent == []
+    assert repo.voice_calls == {}
+
+
+def test_an_answer_whose_red_carries_a_format_it_doesnt_list_is_502_hung_up(
+    repo: FakeRepository,
+) -> None:
+    answer = BROWSER_ANSWER.replace("a=fmtp:63 111/111", "a=fmtp:63 96/96")
+    assert answer != BROWSER_ANSWER
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(answer, sent))
+    assert call(client, start(client), BROWSER_OFFER).status_code == 502
+    assert [r.url.path for r in sent] == [
+        "/v1/realtime/calls",
+        "/v1/realtime/calls/rtc_13/hangup",
+    ]
+    assert len(repo.voice_calls) == 1
+
+
 def media_lite(description: str) -> str:
     """The description with `a=ice-lite` misplaced in its first media section."""
     return description.replace("a=mid:0\r\n", "a=mid:0\r\na=ice-lite\r\n", 1)
