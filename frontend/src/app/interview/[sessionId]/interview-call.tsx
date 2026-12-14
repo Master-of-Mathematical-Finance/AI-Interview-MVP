@@ -359,6 +359,9 @@ export function CallScreen({
       setTyped(true);
     }
     setTypedText(kept ?? "");
+    // Hidden meanwhile (a save finished while the screen was away): the next
+    // question is read when the screen is shown again (`reading`), not now.
+    if (gone.current) return;
     void readAloud(next.current, introFor(next.current, questions.length));
   };
 

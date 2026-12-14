@@ -374,6 +374,27 @@ describe("the voice-agent interview", () => {
     expect(answersFromTurns(turns, CALL_QUESTIONS)).toEqual({ q1: "Answer one.", q2: "Part one.", q5: "Answer three." });
   });
 
+  it("after a reload of rows saved with no attempt ids, End with nothing new said saves nothing again", async () => {
+    const api = fakeInterviewApi();
+    const legacy: TurnIn[] = [
+      { speaker: "interviewer", content: askedText(CALL_QUESTIONS[0]), question_id: "q1", attempt_id: null },
+      { speaker: "candidate", content: "Answer one.", question_id: "q1", attempt_id: null },
+      { speaker: "candidate", content: "Answer two.", question_id: "q2", attempt_id: null },
+      { speaker: "interviewer", content: askedText(CALL_QUESTIONS[2]), question_id: "q5", attempt_id: null },
+    ];
+    await api.saveTurns("s1", legacy);
+    await connected({ api });
+    expect(progress()).toHaveTextContent("Question 3 of 3");
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    await waitFor(() => expect(api.complete).toHaveBeenCalledWith("s1"));
+    const turns = await api.turns("s1");
+    // The legacy rows stand as they were: no answer is copied into a new attempt.
+    expect(turns.map((t) => [t.speaker, t.content, t.question_id, t.attempt_id ?? null])).toEqual(
+      legacy.map((t) => [t.speaker, t.content, t.question_id, null]),
+    );
+    expect(answersFromTurns(turns, CALL_QUESTIONS)).toEqual({ q1: "Answer one.", q2: "Answer two." });
+  });
+
   it("after a reload of rows with no attempt ids, a turn reported after a revisit stays with the attempt it began in", async () => {
     const api = fakeInterviewApi();
     await api.saveTurns("s1", [
@@ -2808,6 +2829,46 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
       await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
       await waitFor(() => expect(api.complete).toHaveBeenCalled());
       expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "About the first one." });
+    } finally {
+      clock.restore();
+    }
+  });
+
+  it("a reply begun before a second move passed over the first, to speech that could have answered either, is saved with that speech", async () => {
+    const clock = stubClock(850);
+    try {
+      const voice = new FakeVoice();
+      voice.answerAt = 870;
+      const { api } = await connected({ voice });
+      let turn = "";
+      act(() => {
+        clock.at(5000);
+        fireEvent.click(within(rail()).getAllByRole("button")[1]); // question 2 asked for at 5000
+        clock.at(5050);
+        turn = voice.candidateStarts(4050); // began around the first move: question 1 or 2
+        voice.candidateStops(turn);
+        voice.responds("resp_a"); // the server's reply to it begins: which visit it answers waits on the turn
+        voice.agentSays("Good, go on.", "resp_a");
+        clock.at(5100);
+        fireEvent.click(within(rail()).getAllByRole("button")[2]); // question 3, before any render showed question 2
+      });
+      expect(screen.getByText(/Question 3 of 3/)).toBeInTheDocument();
+      act(() => {
+        voice.agentStops();
+        voice.audioDone("resp_a");
+      });
+      act(() => voice.transcribed(turn, "About the first one."));
+      // Question 2 never appeared: the turn is question 1's, without asking.
+      expect(screen.queryByRole("group", { name: "Which question was this answer for?" })).not.toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+      await waitFor(() => expect(api.complete).toHaveBeenCalled());
+      const turns = await api.turns("s1");
+      const answer = turns.find((t) => t.content === "About the first one.");
+      const reply = turns.find((t) => t.content === "Good, go on.");
+      expect(answer?.question_id).toBe("q1");
+      expect(reply?.question_id).toBe("q1");
+      expect(reply?.attempt_id).toBe(answer?.attempt_id);
+      expect(turns.filter((t) => t.question_id === "q2")).toEqual([]);
     } finally {
       clock.restore();
     }

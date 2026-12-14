@@ -805,7 +805,15 @@ export function VoiceCallScreen({
       for (const origin of [turnOrigin.current, ...endedTurns.current]) {
         if (origin?.itemId === itemId) origin.visits = placed.visits;
       }
+      // A reply already begun to it waits on the same turn: it learns the new
+      // visits too (a retired connection's reply indexes its own visits).
+      for (const response of unsettled.current.values()) {
+        if (response.retired) continue;
+        for (const t of response.turns) if (t.itemId === itemId) t.visits = placed.visits;
+      }
     }
+    // A turn now placed by itself settles the replies waiting on it.
+    settleResponses();
   };
   /** The candidate says which question a turn answered, or leaves it out (`null`). */
   const placeAnswer = (itemId: string, choice: number | null) => {

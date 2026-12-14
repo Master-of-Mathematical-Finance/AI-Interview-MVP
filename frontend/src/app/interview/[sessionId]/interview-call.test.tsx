@@ -328,6 +328,43 @@ describe("InterviewCall", () => {
     }
   });
 
+  it("an answer saved while the screen is hidden moves on, but the next question is read only once it is shown again", async () => {
+    const api = fakeInterviewApi();
+    const speaker = fakeSpeaker();
+    const save = api.saveTurns;
+    let land!: () => void;
+    api.saveTurns = vi.fn(async (id: string, turns: TurnIn[], options?: SaveOptions) => {
+      await new Promise<void>((r) => (land = r)); // held until the screen is hidden
+      return save(id, turns, options);
+    });
+    const ui = (mode: "visible" | "hidden") => (
+      <ToastProvider>
+        <Activity mode={mode}>
+          <InterviewCall sessionId="s1" voice="coral" api={api} speaker={speaker} recognition={null} />
+        </Activity>
+      </ToastProvider>
+    );
+    const { rerender } = render(ui("visible"));
+    await screen.findByRole("region", { name: "Mock interview" });
+    await waitFor(() => expect(speaker.play).toHaveBeenCalledTimes(1)); // question 1
+    await userEvent.type(answerBox(), "My answer.");
+    await userEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
+    await waitFor(() => expect(api.saveTurns).toHaveBeenCalledTimes(1));
+
+    rerender(ui("hidden")); // left while the save is in flight
+    await act(async () => land()); // it is saved
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    expect(api.speech).not.toHaveBeenCalledWith("s1", "q2", "coral", expect.anything()); // nothing read while away
+    expect(speaker.play).toHaveBeenCalledTimes(1);
+
+    rerender(ui("visible"));
+    await waitFor(() => expect(api.speech).toHaveBeenLastCalledWith("s1", "q2", "coral", "none"));
+    await waitFor(() => expect(speaker.play).toHaveBeenCalledTimes(2)); // read once it is back
+    expect(progress()).toHaveTextContent("Question 2 of");
+  });
+
   it("an answer stored by End's retry while the screen is hidden is in the summary once it is shown again", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {

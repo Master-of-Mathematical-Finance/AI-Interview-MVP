@@ -246,6 +246,9 @@ export class TranscriptLog {
   // is placed before it, not saved after it.
   private ordering = new Set<string>();
   private saved = new Set<string>();
+  // Attempts `restore` carried on from a legacy one, nothing new said in them
+  // yet: their copied lines (and marker) are saved only once something joins.
+  private carried = new Set<string>();
   private failed = new Set<string>();
   private listeners = new Set<() => void>();
   // Told when a typed answer's ordering hold ends: it can be saved now, wherever it was left.
@@ -307,7 +310,8 @@ export class TranscriptLog {
     // late, after a revisit's marker, would join the newer answer; and rows with
     // no marker at all each read as a whole answer. Carried on, it moves to a
     // fresh attempt with a real id and its own marker, its words saved again
-    // under it before any new ones.
+    // under it before any new ones. Nothing new said in it, nothing is saved:
+    // the legacy rows already read as that answer.
     for (const [question, attempt] of [...this.attempts]) {
       if (!attempt.startsWith(LEGACY_ATTEMPT)) continue;
       const carried = this.ordered().filter((l) => l.attempt === attempt);
@@ -316,6 +320,7 @@ export class TranscriptLog {
         this.saved.delete(line.key);
       }
       const fresh = this.asked(question, questions[question]);
+      this.carried.add(fresh);
       for (const line of carried) {
         if (line.speaker === "interviewer" && line.text === askedText(questions[question])) continue; // its old marker
         const key = `carried:${this.seq}`;
@@ -803,7 +808,16 @@ export class TranscriptLog {
   private ready(question: number | undefined, force: boolean): Line[] {
     const ready: Line[] = [];
     const blocked = new Set<number>();
+    // A carried attempt's copies wait until a line of its own joins it (once
+    // joined, it stays so: its copies go before that line).
+    for (const attempt of [...this.carried]) {
+      const joined = [...this.lines.values()].some(
+        (l) => l.attempt === attempt && !l.key.startsWith("carried:") && !l.key.startsWith("asked:"),
+      );
+      if (joined) this.carried.delete(attempt);
+    }
     for (const line of this.ordered()) {
+      if (this.carried.has(line.attempt)) continue;
       // An unplaced turn waits for the candidate. Until it is placed (or left
       // out), later lines of every question it could belong to wait too: saved
       // before it, they would read back ahead of it (`answersFromTurns` joins
