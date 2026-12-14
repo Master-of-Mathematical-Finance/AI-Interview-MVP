@@ -160,10 +160,15 @@ async def voice_material(repo: Repository, user: CurrentUser, session_id: uuid.U
 
 NOT_CONFIGURED = "The voice interviewer is not configured"
 
+# How long a client has to send its whole offer (a few KiB): one that trickles
+# or stalls can't hold the request open, reserving nothing, for ever.
+UPLOAD_SECONDS = 10.0
+
 
 async def read_capped(request: Request, limit: int) -> bytes:
     """The request body, refusing (413) as soon as it passes `limit` bytes, whether
-    or not a Content-Length was sent (a chunked upload is never buffered whole)."""
+    or not a Content-Length was sent (a chunked upload is never buffered whole),
+    and (408) if it hasn't all arrived within `UPLOAD_SECONDS`."""
     declared = (request.headers.get("content-length") or "").strip()
     if re.fullmatch(r"[0-9]+", declared):
         # Compared as text, never converted: equal-length digit strings order as numbers.
@@ -172,11 +177,16 @@ async def read_capped(request: Request, limit: int) -> bytes:
             raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, detail="Offer too large")
     body = bytearray()
     try:
-        async for chunk in request.stream():
-            # Checked before copying: an oversized chunk is never added to the body.
-            if len(body) + len(chunk) > limit:
-                raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, detail="Offer too large")
-            body += chunk
+        async with asyncio.timeout(UPLOAD_SECONDS):
+            async for chunk in request.stream():
+                # Checked before copying: an oversized chunk is never added to the body.
+                if len(body) + len(chunk) > limit:
+                    raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, detail="Offer too large")
+                body += chunk
+    except TimeoutError as exc:
+        raise HTTPException(
+            status.HTTP_408_REQUEST_TIMEOUT, detail="The offer took too long to arrive"
+        ) from exc
     except ClientDisconnect as exc:
         # The browser left mid-upload: nothing to answer (499, "client closed request").
         raise HTTPException(499, detail="Client closed request") from exc

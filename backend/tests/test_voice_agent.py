@@ -18,6 +18,7 @@ from app.auth import current_user, get_signing_key_resolver
 from app.config import Settings
 from app.main import create_app
 from app.repository import get_repository
+from app.routers import sessions as sessions_router
 from app.routers.sessions import read_capped
 from app.schemas import InterviewMaterial, Question, ScoringQuestion
 from app.voice_agent import (
@@ -1292,6 +1293,33 @@ def test_an_answer_sent_whole_is_not_hung_up(repo: FakeRepository) -> None:
     assert [r.url.path for r in sent] == ["/v1/realtime/calls"]
 
 
+def test_an_offer_that_stalls_mid_upload_is_408_without_reserving_or_calling_openai(
+    repo: FakeRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sessions_router, "UPLOAD_SECONDS", 0.2)
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
+    session_id = start(client)
+    path = f"/api/v1/sessions/{session_id}/voice-call"
+    messages: list[dict] = []
+    half = OFFER.encode()[:100]
+    incoming = [{"type": "http.request", "body": half, "more_body": True}]
+
+    async def receive() -> dict:
+        if incoming:
+            return incoming.pop(0)
+        await asyncio.Event().wait()  # the rest never comes, and the client stays
+        raise AssertionError("unreachable")
+
+    async def send(message: dict) -> None:
+        messages.append(message)
+
+    asyncio.run(asyncio.wait_for(raw_call(client.app, path, OFFER, receive, send), 5))
+    assert messages[0]["status"] == 408
+    assert sent == []
+    assert repo.voice_calls == {}
+
+
 class SlowToClose(httpx.AsyncByteStream):
     """A refusal's body whose connection takes forever to close."""
 
@@ -2152,6 +2180,24 @@ def test_a_section_outside_the_bundle_still_needs_a_transport_of_its_own(
         "/v1/realtime/calls/rtc_13/hangup",
     ]
     assert len(repo.voice_calls) == 1
+
+
+def test_an_offer_whose_bundled_section_leaves_its_transport_to_the_tag_is_400(
+    repo: FakeRepository,
+) -> None:
+    """Not bundle-only, so the answer may take the section out of the bundle:
+    an offer must give it a transport of its own (only an answer may lean on
+    the tag)."""
+    offer = data_on_the_tags_transport(BROWSER_OFFER)
+    assert "a=group:BUNDLE 0 1" in offer and "a=bundle-only" not in offer
+    assert "m=application 9 " in offer  # a nonzero port
+    with pytest.raises(InvalidOfferError):
+        check_offer(offer)
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
+    assert call(client, start(client), offer).status_code == 400
+    assert sent == []
+    assert repo.voice_calls == {}
 
 
 # 20 is static but assigned no codec (RFC 3551): unmapped, it names none.

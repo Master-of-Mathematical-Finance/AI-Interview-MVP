@@ -864,8 +864,8 @@ def _check_section(
     # Every section has a MID, bundled or not (JSEP, RFC 9429 §5.2.1).
     mid = _attribute("mid", section, valid=lambda v: _TOKEN.fullmatch(v) is not None)
     _require(mid is not None, "A media section has no a=mid")
-    # Transport attributes: a bundle-only section, or any bundled section but
-    # the group's tag, may leave them out, as it uses the tag's transport
+    # Transport attributes: a bundle-only section, or in an answer any bundled
+    # section but the group's tag, may leave them out, as it uses the tag's transport
     # (RFC 9143 §7.2, §7.3; `check_sdp` fills them in from the tag). Any it
     # gives must be valid.
     own = bundle_only or (bundle is not None and mid in bundle[1:])
@@ -922,7 +922,7 @@ def _check_section(
     )
 
 
-def check_sdp(sdp: str) -> list[MediaSection]:
+def check_sdp(sdp: str, *, answer: bool = False) -> list[MediaSection]:
     """Checks an offer or an answer is a complete WebRTC description of one voice
     call and returns its media sections in order: a `v=0` first line and
     well-formed `o=`, `s=` and `t=` lines; exactly one live, two-way audio stream
@@ -932,7 +932,11 @@ def check_sdp(sdp: str) -> list[MediaSection]:
     channels open on it); no other media; and, for every section, a connection
     address (its own `c=` line or the session's), valid ICE
     credentials, a DTLS fingerprint whose length matches its hash, and a DTLS
-    role. Raises `InvalidOfferError` for anything else, malformed numbers
+    role. A bundle-only section has its BUNDLE tag's transport; in an `answer`,
+    so does every bundled section other than the tag that leaves its own out
+    (RFC 9143 §7.3: the answerer bundles it). An offer's sections each need a
+    transport of their own unless bundle-only: the answer may take one out of
+    the bundle. Raises `InvalidOfferError` for anything else, malformed numbers
     included."""
     _require(len(sdp.encode()) <= MAX_OFFER_BYTES, "The description is too big")
     _require(_sdp_lines(sdp)[:1] == ["v=0"], "Not a WebRTC session description")
@@ -962,7 +966,8 @@ def check_sdp(sdp: str) -> list[MediaSection]:
         bool(timings) and all(_TIMING.fullmatch(line) for line in timings), "Missing or bad t= line"
     )
     bundle = _bundle(session)
-    sections = [_check_section(session, section, bundle) for section in media]
+    # The bundled sections that may leave their transport to the tag.
+    sections = [_check_section(session, section, bundle if answer else None) for section in media]
     kinds = [section.kind for section in sections]
     _require(
         kinds.count("audio") == 1 and kinds.count("application") <= 1,
@@ -981,9 +986,10 @@ def check_sdp(sdp: str) -> list[MediaSection]:
         ),
         "A bundle-only section must be bundled, and not be its group's tag",
     )
-    # A bundled section other than the tag has the tag's transport: whatever ICE
-    # credentials, fingerprint or DTLS role it leaves out are the tag's. And RTP
-    # on a bundle-only section always multiplexes RTCP (RFC 9143 §9.1).
+    # A bundle-only section (and, in an answer, any bundled section other than
+    # the tag) has the tag's transport: whatever ICE credentials, fingerprint or
+    # DTLS role it leaves out are the tag's. And RTP on a bundle-only section
+    # always multiplexes RTCP (RFC 9143 §9.1).
     tag = next((s for s in sections if bundle and s.mid == bundle[0]), None)
 
     def on_tag(s: MediaSection) -> MediaSection:
@@ -1000,7 +1006,10 @@ def check_sdp(sdp: str) -> list[MediaSection]:
         )
 
     sections = [
-        on_tag(s) if tag is not None and bundle and s.mid in bundle[1:] else s for s in sections
+        on_tag(s)
+        if tag is not None and bundle and s.mid in bundle[1:] and (answer or s.bundle_only)
+        else s
+        for s in sections
     ]
     _require(all(s.setup is not None for s in sections), "Missing or bad a=setup (the DTLS role)")
     _require(
@@ -1058,7 +1067,7 @@ def check_answer(answer: str, offer: str) -> None:
     the browser gets no candidates from OpenAI later, so without them the call
     can't connect."""
     offered = check_sdp(offer)
-    answered = check_sdp(answer)
+    answered = check_sdp(answer, answer=True)
     _require(
         [(s.kind, s.mid) for s in answered] == [(s.kind, s.mid) for s in offered],
         "The answer's media sections don't match the offer",
