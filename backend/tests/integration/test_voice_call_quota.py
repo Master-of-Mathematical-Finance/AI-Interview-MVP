@@ -141,7 +141,7 @@ async def test_an_interview_cannot_be_deleted_while_its_call_is_being_recorded(
         # The reservation is under way (its transaction still open)...
         await reserving.begin()
         result = await reserving.execute(
-            text("select call_id from public.reserve_voice_call(:s, :u, 3, 10)"),
+            text("select call_id from public.reserve_pending_voice_call(:s, :u, 3, 10)"),
             {"s": session_id, "u": user_id},
         )
         assert result.scalar() is not None
@@ -162,7 +162,7 @@ async def test_reserving_outside_read_committed_is_refused(engines, interview) -
         conn = await conn.execution_options(isolation_level="REPEATABLE READ")
         with pytest.raises(DBAPIError, match="READ COMMITTED"):
             await conn.execute(
-                text("select call_id from public.reserve_voice_call(:s, :u, 3, 10)"),
+                text("select call_id from public.reserve_pending_voice_call(:s, :u, 3, 10)"),
                 {"s": session_id, "u": user_id},
             )
 
@@ -196,7 +196,7 @@ async def test_an_interview_cannot_finish_while_its_call_is_being_recorded(
     async with engines[0].connect() as reserving, engines[1].connect() as finishing:
         await reserving.begin()
         result = await reserving.execute(
-            text("select call_id from public.reserve_voice_call(:s, :u, 3, 10)"),
+            text("select call_id from public.reserve_pending_voice_call(:s, :u, 3, 10)"),
             {"s": session_id, "u": user_id},
         )
         assert result.scalar() is not None
@@ -441,7 +441,7 @@ async def test_a_reservation_whose_statement_stalls_gives_up_in_time_recording_n
     user_id, session_id = interview
     monkeypatch.setattr(repository, "VOICE_CALL_SECONDS", 0.2)
     async with AsyncSession(engines[0]) as db:
-        stalling(db, "reserve_voice_call")
+        stalling(db, "reserve_pending_voice_call")
         async with asyncio.timeout(5):  # the API's own deadline, not this one, ends it
             with pytest.raises(VoiceCallTimeoutError):
                 await SqlRepository(db).reserve_voice_call(

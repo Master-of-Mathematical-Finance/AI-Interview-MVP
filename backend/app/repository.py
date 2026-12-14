@@ -44,7 +44,7 @@ class InterviewNotActiveError(Exception):
     """The interview finished (or was scored) before a voice call could be recorded."""
 
 
-# Postgres' object_not_in_prerequisite_state: reserve_voice_call's "not active".
+# Postgres' object_not_in_prerequisite_state: the reservation's "not active".
 NOT_ACTIVE = "55000"
 
 
@@ -784,7 +784,7 @@ class SqlRepository:
                     text(
                         """
                         select call_id, retry_after
-                        from public.reserve_voice_call(
+                        from public.reserve_pending_voice_call(
                           :session_id, :user_id, :per_session, :per_user)
                         """
                     ),

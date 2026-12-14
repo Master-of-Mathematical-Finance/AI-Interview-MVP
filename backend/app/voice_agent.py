@@ -5,7 +5,7 @@ holds an OpenAI credential, not even a short-lived one. It sends its WebRTC offe
 to this server, which opens the call with the server's key and the session config
 below (OpenAI's unified interface, ``POST /v1/realtime/calls``) and returns
 OpenAI's answer. So every call starts here, where it is authorised and counted
-against hourly caps kept in Postgres (``public.reserve_voice_call``, shared by every
+against hourly caps kept in Postgres (``public.reserve_pending_voice_call``, shared by every
 server process). The browser gets the same config to apply when it connects.
 
 The interviewer's system prompt (``prompts/voice_interviewer.md``) follows OpenAI's realtime
