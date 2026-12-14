@@ -448,10 +448,10 @@ def _check_attributes(
             _require(1 <= ext_id <= 255, "Bad a=extmap id")
             # No direction is sendrecv (RFC 8285 §5).
             mapping = (groups["uri"], groups["direction"] or "sendrecv")
-            _require(
-                extensions.setdefault(ext_id, mapping) == mapping,
-                "An a=extmap id is set twice",
-            )
+            # Each id once in a scope (RFC 8285 §5), even repeated word for word:
+            # the line is passed on as written, so a repeat can't be folded away.
+            _require(ext_id not in extensions, "An a=extmap id is set twice")
+            extensions[ext_id] = mapping
         if groups.get("ssrc") is not None:
             _require(int(groups["ssrc"]) < 2**32, "Bad a=ssrc")
         if name == "ssrc-group":

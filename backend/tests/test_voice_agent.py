@@ -2825,6 +2825,36 @@ def test_an_answer_with_a_zoned_ipv6_address_is_502_hung_up_and_keeps_its_slot(
     assert len(repo.voice_calls) == 1
 
 
+AUDIO_LEVEL = "a=extmap:1 urn:ietf:params:rtp-hdrext:ssrc-audio-level\r\n"
+
+
+def test_an_offer_repeating_an_extmap_line_word_for_word_is_400_before_reserving(
+    repo: FakeRepository,
+) -> None:
+    offer = BROWSER_OFFER.replace(AUDIO_LEVEL, AUDIO_LEVEL * 2, 1)
+    assert offer != BROWSER_OFFER
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
+    assert call(client, start(client), offer).status_code == 400
+    assert sent == []
+    assert repo.voice_calls == {}
+
+
+def test_an_answer_repeating_an_extmap_line_word_for_word_is_502_hung_up(
+    repo: FakeRepository,
+) -> None:
+    answer = BROWSER_ANSWER.replace(AUDIO_LEVEL, AUDIO_LEVEL * 2, 1)
+    assert answer != BROWSER_ANSWER
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(answer, sent))
+    assert call(client, start(client), BROWSER_OFFER).status_code == 502
+    assert [r.url.path for r in sent] == [
+        "/v1/realtime/calls",
+        "/v1/realtime/calls/rtc_13/hangup",
+    ]
+    assert len(repo.voice_calls) == 1
+
+
 def test_the_unspecified_connection_placeholders_are_still_accepted(repo: FakeRepository) -> None:
     offer = BROWSER_OFFER.replace("c=IN IP4 0.0.0.0", "c=IN IP6 ::", 1)
     sent: list[httpx.Request] = []
