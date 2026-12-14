@@ -83,6 +83,9 @@ select isnt(
   (select call_id from public.reserve_voice_call('d0000000-0000-0000-0000-000000000001', 'dddddddd-dddd-dddd-dddd-dddddddddddd', 2, 3)),
   null, 'second call in the interview is recorded'
 );
+-- OpenAI opened both: the API holds them, so they count for their whole hour
+-- (a reservation left pending stops counting sooner: 12_pending_voice_calls).
+select public.hold_voice_call(id) from public.voice_calls;
 select is(
   (select row(call_id is null, retry_after between 3590 and 3600)::text
    from public.reserve_voice_call('d0000000-0000-0000-0000-000000000001', 'dddddddd-dddd-dddd-dddd-dddddddddddd', 2, 3)),
@@ -146,6 +149,7 @@ select isnt(
   (select call_id from public.reserve_voice_call('d0000000-0000-0000-0000-000000000001', 'dddddddd-dddd-dddd-dddd-dddddddddddd', 2, 3)),
   null, 'a second call in the first interview fits the student cap'
 );
+select public.hold_voice_call(id) from public.voice_calls; -- opened, as above
 select is(
   (select retry_after between 3590 and 3600
    from public.reserve_voice_call('d0000000-0000-0000-0000-000000000001', 'dddddddd-dddd-dddd-dddd-dddddddddddd', 2, 3)),

@@ -1,0 +1,86 @@
+-- A reservation is pending until the API holds it (issue #112): it counts from
+-- the start, but stops counting by itself once its window lapses unheld, so a
+-- call OpenAI refused frees its slot even if the API can't release it.
+begin;
+select plan(14);
+
+select has_column('public', 'voice_calls', 'pending_until', 'a call records when its reservation lapses');
+select ok(
+  not has_function_privilege('authenticated', 'public.hold_voice_call(bigint)', 'execute'),
+  'authenticated cannot hold calls'
+);
+select ok(
+  not has_function_privilege('anon', 'public.hold_voice_call(bigint)', 'execute'),
+  'anon cannot hold calls'
+);
+
+insert into auth.users (id, email) values
+  ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'ada@mail.utoronto.ca');
+insert into public.interview_sessions (id, user_id, track_id) values
+  ('a0000000-0000-0000-0000-000000000001', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', (select id from public.tracks where slug = 'mixed'));
+
+create temporary table reserved (id bigint) on commit drop;
+insert into reserved
+  select call_id from public.reserve_voice_call('a0000000-0000-0000-0000-000000000001', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 1, 5);
+
+select is(
+  (select extract(epoch from v.pending_until - v.started_at)::int
+   from public.voice_calls v join reserved r on r.id = v.id),
+  120, 'a reservation is pending for two minutes'
+);
+select is(
+  (select row(call_id is null, retry_after between 110 and 120)::text
+   from public.reserve_voice_call('a0000000-0000-0000-0000-000000000001', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 1, 5)),
+  '(t,t)', 'a pending reservation counts, and the retry waits for it to lapse'
+);
+
+-- The API couldn't release a call OpenAI refused: its window lapses.
+update public.voice_calls set pending_until = clock_timestamp() - interval '1 second'
+  where id = (select id from reserved);
+select isnt(
+  (select call_id from public.reserve_voice_call('a0000000-0000-0000-0000-000000000001', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 1, 5)),
+  null, 'a lapsed reservation no longer counts'
+);
+
+-- A held call counts for its whole hour, however long ago its window lapsed.
+delete from reserved;
+insert into reserved
+  select max(id) from public.voice_calls where user_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+select is(public.hold_voice_call((select id from reserved)), true, 'holding a recorded call says so');
+select is(
+  (select pending_until from public.voice_calls where id = (select id from reserved)),
+  null, 'a held call has no pending window'
+);
+select is(public.hold_voice_call((select id from reserved)), true, 'holding it again changes nothing');
+update public.voice_calls set started_at = clock_timestamp() - interval '10 minutes'
+  where id = (select id from reserved);
+select is(
+  (select row(call_id is null, retry_after between 2990 and 3000)::text
+   from public.reserve_voice_call('a0000000-0000-0000-0000-000000000001', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 1, 5)),
+  '(t,t)', 'a held call counts until it leaves the hour'
+);
+select is(public.hold_voice_call(-1), false, 'holding a call never recorded says so');
+
+-- With several calls counting, a slot frees when enough of them stop: a
+-- pending one lapsing first counts as freeing its slot.
+insert into public.voice_calls (session_id, user_id, started_at, pending_until) values
+  ('a0000000-0000-0000-0000-000000000001', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+   clock_timestamp() - interval '5 minutes', clock_timestamp() + interval '60 seconds');
+select is(
+  (select row(call_id is null, retry_after between 50 and 60)::text
+   from public.reserve_voice_call('a0000000-0000-0000-0000-000000000001', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 5, 2)),
+  '(t,t)', 'over a cap of 2, the retry waits for the first call to stop counting (a lapse)'
+);
+select is(
+  (select row(call_id is null, retry_after between 2990 and 3000)::text
+   from public.reserve_voice_call('a0000000-0000-0000-0000-000000000001', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 5, 1)),
+  '(t,t)', 'over a cap of 1, the retry waits for the last to stop counting (the held call)'
+);
+select is(
+  (select count(*)::int from public.voice_calls
+   where user_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' and pending_until is not null and pending_until < clock_timestamp()),
+  1, 'a lapsed reservation is kept until its hour is up (the pruner clears it)'
+);
+
+select * from finish();
+rollback;
