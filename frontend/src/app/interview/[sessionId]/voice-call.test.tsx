@@ -1360,6 +1360,29 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "My last words." });
   });
 
+  it("End after the answer is applied, before any speech is reported, waits for the line and its transcript", async () => {
+    let open!: () => void;
+    const voice = new FakeVoice();
+    voice.connectWaitsFor = new Promise<void>((r) => (open = r));
+    const { api } = await renderVoiceCall({ voice });
+    await waitFor(() => expect(voice.session.connect).toHaveBeenCalled());
+    act(() => voice.events.answerApplied?.(performance.now())); // the microphone's audio can flow
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    expect(voice.session.mute).toHaveBeenCalledWith(true);
+    expect(voice.session.close).not.toHaveBeenCalled(); // the line stays open for what was said
+    let turn = "";
+    act(() => {
+      turn = voice.candidateStarts(); // the server reports it only now
+      voice.heard(turn, "Said before End");
+    });
+    await act(async () => open());
+    await waitFor(() => expect(voice.session.endTurn).toHaveBeenCalled()); // committed, so it is transcribed
+    act(() => voice.transcribed(turn, "Said before End."));
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+    expect(voice.session.close).toHaveBeenCalled();
+    expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "Said before End." });
+  });
+
   it("a connection that opens while End drains it is left to End, which waits for the last transcript", async () => {
     let open!: () => void;
     const voice = new FakeVoice();

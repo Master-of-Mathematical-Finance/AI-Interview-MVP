@@ -240,9 +240,7 @@ describe("realtimeVoiceSession", () => {
       expect(items()).toHaveLength(2); // sent again, as a new item
       expect(items()[1].content[0].text).toBe("[Interview app] lost");
       expect(items()[1].id).not.toBe(items()[0].id);
-      // A late confirmation of the first doesn't count; the second's does.
-      session.listeners.transport_event({ type: "conversation.item.added", item: { id: items()[0].id } });
-      expect(unconfirmed).not.toHaveBeenCalled();
+      // The second's confirmation counts.
       session.listeners.transport_event({ type: "conversation.item.added", item: { id: items()[1].id } });
       expect(unconfirmed).toHaveBeenCalledTimes(1);
 
@@ -252,6 +250,31 @@ describe("realtimeVoiceSession", () => {
       expect(lost).not.toHaveBeenCalled();
       expect(items().filter((i) => i.content[0].text === "[Interview app] gone")).toHaveLength(APP_MESSAGE_TRIES);
       expect(events.error).toHaveBeenCalledWith(expect.objectContaining({ code: "app_message_unconfirmed", fatal: true }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a confirmation of an earlier send that arrives after the resend still counts, once, and stops the retries", () => {
+    vi.useFakeTimers();
+    try {
+      const { voice, session, events } = build();
+      const received = vi.fn();
+      const items = () =>
+        session.sent
+          .filter((e) => (e as { type: string }).type === "conversation.item.create")
+          .map((e) => (e as { item: { id: string } }).item);
+      voice.say("[Interview app] slow", received);
+      vi.advanceTimersByTime(APP_MESSAGE_ACK_MS); // no confirmation yet: sent again
+      expect(items()).toHaveLength(2);
+      // The server had the first after all: its confirmation, a little late.
+      session.listeners.transport_event({ type: "conversation.item.added", item: { id: items()[0].id } });
+      expect(received).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(APP_MESSAGE_ACK_MS * APP_MESSAGE_TRIES);
+      expect(items()).toHaveLength(2); // not sent a third time
+      expect(events.error).not.toHaveBeenCalledWith(expect.objectContaining({ code: "app_message_unconfirmed" }));
+      session.listeners.transport_event({ type: "conversation.item.added", item: { id: items()[1].id } });
+      expect(received).toHaveBeenCalledTimes(1); // told once
     } finally {
       vi.useRealTimers();
     }

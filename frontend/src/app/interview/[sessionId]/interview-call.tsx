@@ -138,8 +138,13 @@ export function CallScreen({
   const [ending, setEnding] = useState(false);
   // An answer is being submitted (from the press, through stopping dictation and saving).
   const submitting = useRef(false);
-  // The submission whose save failed or timed out: sent again unchanged (same
-  // attempt, same batch id, stored once) if the same answer is submitted again.
+  // A jump or Skip is waiting for dictation to stop: held from the press, so End
+  // or a submission can't run under it (it would move the screen after them).
+  const moving = useRef(false);
+  const [movingOn, setMovingOn] = useState(false);
+  // The submission whose save failed or timed out, which may still land: sent
+  // again unchanged (same attempt, same batch id, stored once) before anything
+  // is saved after it or scored, so it can't land after a later answer.
   const unsentSubmit = useRef<{ question: number; text: string; turns: TurnIn[]; batchId: string } | null>(null);
   // The voice call's answers couldn't all be saved: scoring waits for "Try again".
   const [unsaved, setUnsaved] = useState(false);
@@ -163,6 +168,19 @@ export function CallScreen({
     if (!ok && retrySave) ok = await retrySave();
     voiceSaved.current = ok;
     return ok;
+  };
+
+  /** The submission given up on is stored (once), or the save fails again. */
+  const unsentIn = async (): Promise<boolean> => {
+    const batch = unsentSubmit.current;
+    if (!batch) return true;
+    try {
+      await withDeadline((signal) => api.saveTurns(session.id, batch.turns, { signal, batchId: batch.batchId }));
+    } catch {
+      return false;
+    }
+    if (unsentSubmit.current === batch) unsentSubmit.current = null;
+    return true;
   };
 
   const switchToTyping = useCallback(() => {
@@ -241,7 +259,7 @@ export function CallScreen({
   }, [readAloud, questions.length]);
 
   const finish = async (state: CallState) => {
-    if (finishing.current || submitting.current) return;
+    if (finishing.current || submitting.current || moving.current) return;
     finishing.current = true;
     setEnding(true);
     token.current++;
@@ -255,8 +273,10 @@ export function CallScreen({
       abandoned.current = state;
       setUnsaved(false);
     };
-    // Scoring reads the saved transcript: everything must be in first.
-    while (!(await voiceSavesIn())) {
+    // Scoring reads the saved transcript: everything must be in first (an
+    // answer whose save was given up on, too: it may land yet).
+    const givenUp = unsentSubmit.current;
+    while (!(await voiceSavesIn()) || !(await unsentIn())) {
       if (gone.current) return away();
       setUnsaved(true);
       await new Promise<void>((resolve) => (retry.current = resolve));
@@ -270,6 +290,9 @@ export function CallScreen({
     state.answers.forEach((a, i) => {
       if (a) answers[questions[i].id] = a.text;
     });
+    // Stored now, and the latest answer to its question (every later submission
+    // waited for it): it is graded, so it is in the result too.
+    if (givenUp) answers[questions[givenUp.question].id] = givenUp.text;
     onFinish({ answers, spoke, seconds: elapsed });
   };
 
@@ -287,7 +310,7 @@ export function CallScreen({
 
   /** Leaves the question on screen for another (a jump or Skip): what was typed there and not sent waits for the candidate's return. */
   const leave = (next: CallState) => {
-    if (finishing.current || submitting.current) return;
+    if (finishing.current || submitting.current || moving.current) return;
     if (typed && typedText.trim()) draftsRef.current[call.current] = typedText;
     else delete draftsRef.current[call.current];
     void advance(next);
@@ -295,10 +318,20 @@ export function CallScreen({
 
   const advance = async (next: CallState) => {
     // Ending, or an answer being submitted: the answers stay as they are.
-    if (finishing.current || submitting.current) return;
+    if (finishing.current || submitting.current || moving.current) return;
     token.current++;
     speaker.stop();
-    if (dictationRef.current.listening) await dictationRef.current.stop();
+    if (dictationRef.current.listening) {
+      moving.current = true;
+      setMovingOn(true);
+      try {
+        await dictationRef.current.stop();
+      } finally {
+        moving.current = false;
+        setMovingOn(false);
+      }
+      if (finishing.current || submitting.current) return;
+    }
     setCall(next);
     reading.current = next.current;
     if (next.finished) {
@@ -317,7 +350,7 @@ export function CallScreen({
   };
 
   const submit = async () => {
-    if (submitting.current || finishing.current) return;
+    if (submitting.current || finishing.current || moving.current) return;
     // Held from the first moment (stopping dictation takes a while): End, a
     // jump or Skip can't run until this answer is saved or given up.
     submitting.current = true;
@@ -338,9 +371,15 @@ export function CallScreen({
       // the voice call included), and says so explicitly to whoever reads the
       // transcript (`answersFromTurns`, scoring). A save that failed or timed
       // out may have landed: the same answer is sent again as it was, under
-      // the same batch id, so it is stored once.
+      // the same batch id, so it is stored once. A different one goes after
+      // it, once it is surely stored: it could otherwise land later, and its
+      // attempt would replace this one.
       let batch = unsentSubmit.current;
-      if (!batch || batch.question !== call.current || batch.text !== text) {
+      if (batch && (batch.question !== call.current || batch.text !== text)) {
+        if (!(await unsentIn())) throw new Error("An earlier answer isn't saved yet.");
+        batch = null;
+      }
+      if (!batch) {
         const attempt = crypto.randomUUID();
         batch = {
           question: call.current,
@@ -391,7 +430,7 @@ export function CallScreen({
   };
 
   // Saving an answer, or ending: the controls that change the answers wait.
-  const busy = saving || ending;
+  const busy = saving || ending || movingOn;
   const orbMode: OrbMode = saving ? "thinking" : mode === "asking" ? "speaking" : mode === "listening" ? "listening" : "idle";
   const canSubmit = mode !== "asking" && !busy && answerText.length > 0;
   const answered = Boolean(call.answers[call.current]);

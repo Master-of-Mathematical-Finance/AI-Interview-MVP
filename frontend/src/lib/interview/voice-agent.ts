@@ -664,17 +664,22 @@ export class TranscriptLog {
 export function answersFromTurns(turns: TurnIn[], questions: BankQuestion[]): Record<string, string> {
   const asked = new Map(questions.map((q) => [q.id, askedText(q)] as const));
   const parts = new Map<string, string[]>(); // by attempt
-  const current = new Map<string, string>(); // each question's latest attempt
+  // Each question's latest marker's attempt (the one it was last put on screen
+  // for), and the attempt of its latest answer, for a question with no marker.
+  const opened = new Map<string, string>();
+  const answered = new Map<string, string>();
   let unnamed = 0;
   for (const t of turns) {
     if (!t.question_id) continue;
     if (t.speaker === "interviewer" && asked.get(t.question_id) === t.content) {
       const attempt = t.attempt_id ?? `unnamed:${unnamed++}`;
-      current.set(t.question_id, attempt);
+      opened.set(t.question_id, attempt);
       if (!parts.has(attempt)) parts.set(attempt, []);
     } else if (t.speaker === "candidate") {
-      const attempt = t.attempt_id ?? current.get(t.question_id) ?? `before:${t.question_id}`;
-      if (!current.has(t.question_id)) current.set(t.question_id, attempt);
+      // Only a marker opens an attempt for turns that name none: before any,
+      // such a turn is a whole answer of its own.
+      const attempt = t.attempt_id ?? opened.get(t.question_id) ?? `before:${t.question_id}`;
+      answered.set(t.question_id, attempt);
       // Older rows with no attempt and no marker we recognise (one written in
       // an earlier format) are whole answers, each replacing the last, as the
       // read-aloud call saved them.
@@ -682,6 +687,7 @@ export function answersFromTurns(turns: TurnIn[], questions: BankQuestion[]): Re
       parts.set(attempt, replaces ? [t.content] : [...(parts.get(attempt) ?? []), t.content]);
     }
   }
+  const current = new Map([...answered, ...opened]); // a marker wins
   const answers: Record<string, string> = {};
   for (const [question, attempt] of current) {
     const said = parts.get(attempt) ?? [];

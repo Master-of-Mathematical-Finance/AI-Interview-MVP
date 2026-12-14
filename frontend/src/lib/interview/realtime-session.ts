@@ -287,8 +287,9 @@ function openSession(
   });
   let speaking = false;
   // App messages the server hasn't confirmed yet, by item id: which message each
-  // is (resends share it), and what to do once it is confirmed.
-  const unconfirmed = new Map<string, { message: number; confirm: () => void; timer: ReturnType<typeof setTimeout> }>();
+  // is, and what to do once it is confirmed. A message's sends share one entry:
+  // the server confirming any of them (an earlier one, late) confirms it.
+  const unconfirmed = new Map<string, { message: number; confirm: () => void; stop: () => void }>();
   let said = 0;
   // How many app messages have been said: only the latest is ever sent again.
   let messages = 0;
@@ -356,18 +357,35 @@ function openSession(
     say(appMessage, received) {
       let tries = 0;
       const message = ++messages;
+      // Every send's item id, and the latest send's retry timer.
+      const ids: string[] = [];
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let confirmed = false;
+      const entry = {
+        message,
+        confirm: () => {
+          if (confirmed) return;
+          confirmed = true;
+          for (const id of ids) unconfirmed.delete(id);
+          clearTimeout(timer);
+          received?.();
+        },
+        stop: () => clearTimeout(timer),
+      };
       const send = () => {
         tries += 1;
         // Our own item id, so the server's confirmation can be recognised.
         const itemId = `app_${++said}_${Math.random().toString(36).slice(2, 10)}`;
         if (received) {
-          const timer = setTimeout(() => {
-            if (closed || !unconfirmed.has(itemId)) return;
-            // Superseded by a newer message: never sent again. It waits for its
-            // own confirmation or a newer one's, or for the call to close.
+          ids.push(itemId);
+          unconfirmed.set(itemId, entry);
+          timer = setTimeout(() => {
+            if (closed || confirmed) return;
+            // Superseded by a newer message: never sent again. It waits for a
+            // confirmation of its own or a newer one's, or for the call to close.
             if (message !== messages) return;
-            unconfirmed.delete(itemId);
-            // Not confirmed: the server may not have it. Sent again, until it does.
+            // Not confirmed yet: the server may not have it. Sent again, until it
+            // does; a confirmation of an earlier send still counts when it comes.
             if (tries < APP_MESSAGE_TRIES) send();
             else
               events.error?.({
@@ -376,15 +394,6 @@ function openSession(
                 fatal: true,
               });
           }, APP_MESSAGE_ACK_MS);
-          unconfirmed.set(itemId, {
-            message,
-            timer,
-            confirm: () => {
-              if (!unconfirmed.delete(itemId)) return;
-              clearTimeout(timer);
-              received();
-            },
-          });
         }
         session.transport.sendEvent({
           type: "conversation.item.create",
@@ -417,7 +426,7 @@ function openSession(
     },
     close() {
       closed = true;
-      for (const { timer } of unconfirmed.values()) clearTimeout(timer);
+      for (const { stop } of unconfirmed.values()) stop();
       unconfirmed.clear();
       session.close();
     },

@@ -299,6 +299,16 @@ describe("answersFromTurns", () => {
     attempt_id: attempt,
   });
 
+  it("an unnamed answer before any marker is whole, even after a named one (as the scorer reads it)", () => {
+    expect(answersFromTurns([said("Named, under no marker.", "n1"), said("A later whole answer.", null)], Q)).toEqual({
+      a: "A later whole answer.",
+    });
+  });
+
+  it("with no marker, the latest answer's attempt is the answer (as the scorer reads it)", () => {
+    expect(answersFromTurns([said("First.", "n1"), said("Second.", "n2")], Q)).toEqual({ a: "Second." });
+  });
+
   it("keeps a turn of an earlier attempt saved after the newer marker out of the newer answer", () => {
     const answers = answersFromTurns(
       [marker("t1"), said("First try.", "t1"), marker("t2"), said("Second try.", "t2"), said("More of the first.", "t1")],

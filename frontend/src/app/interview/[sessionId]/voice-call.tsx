@@ -208,6 +208,11 @@ export function VoiceCallScreen({
   // The connection's audio is flowing (the server reported speech), even if
   // `connect()` hasn't resolved yet: End can commit and drain it.
   const flowing = useRef(false);
+  // The browser applied the server's answer: the microphone's audio can reach
+  // the server from now on, before any speech is reported or `connect()` resolves.
+  const carrying = useRef(false);
+  // Settles when the current connection's `connect()` does (either way).
+  const opening = useRef<Promise<unknown>>(Promise.resolve());
   // End is draining the connection (committing and waiting for transcripts):
   // the transport is End's to close, even if connecting finishes meanwhile.
   const draining = useRef(false);
@@ -438,10 +443,18 @@ export function VoiceCallScreen({
     if (closing.current) clearTimeout(closing.current.timer);
     setPhase("ending");
     const voiceSession = voiceRef.current;
-    if (voiceSession && (connected.current || flowing.current) && drain) {
+    if (voiceSession && (connected.current || flowing.current || carrying.current) && drain) {
       draining.current = true;
       voiceSession.mute(true);
       voiceSession.endTurn();
+      // Still connecting, and no speech reported yet, but audio may already have
+      // reached the server: let the line come up, so speech it is still
+      // detecting is reported and committed. (Reported speech means the line
+      // already carries the server's events.)
+      if (!connected.current && !flowing.current) {
+        await Promise.race([opening.current, delay(DRAIN_MS)]);
+        voiceSession.endTurn();
+      }
       // Speech the server heard just before End may not be reported yet (no
       // turn is in the log to wait for): keep listening a moment, then end any
       // turn that began meanwhile so it is transcribed too.
@@ -842,6 +855,7 @@ export function VoiceCallScreen({
         if (audioMs !== undefined) audioClock.current.report(performance.now(), audioMs);
       },
       answerApplied(at) {
+        carrying.current = true;
         answerAt.current = at;
         audioClock.current.answered(at);
       },
@@ -1005,6 +1019,7 @@ export function VoiceCallScreen({
       audioClock.current = new AudioClock(connectAt.current);
       lastTurnFrom.current = -Infinity;
       flowing.current = false;
+      carrying.current = false;
       forgetResponsesRef.current();
       {
         const at = callRef.current.current;
@@ -1029,7 +1044,9 @@ export function VoiceCallScreen({
       voiceRef.current = voiceSession;
       // Muted before a reconnect: the new microphone track starts muted too (before the offer is made).
       if (mutedRef.current) voiceSession.mute(true);
-      await voiceSession.connect();
+      const connecting = voiceSession.connect();
+      opening.current = connecting.catch(() => undefined);
+      await connecting;
       clearTimeout(deadline);
       // Ended (or fell back) while connecting: don't leave a call open. While
       // End drains this connection (speech already flowed), End closes it.
@@ -1058,6 +1075,7 @@ export function VoiceCallScreen({
       retrySave.current?.();
       connected.current = false;
       flowing.current = false;
+      carrying.current = false;
       // The goodbye's fallback timer must not end the interview from a page that's gone.
       if (closing.current) clearTimeout(closing.current.timer);
       clearTimeout(deadline);

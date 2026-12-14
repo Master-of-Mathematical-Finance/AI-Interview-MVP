@@ -6,7 +6,8 @@ import { ToastProvider } from "@/components/ui/toast";
 import { ApiError } from "@/lib/api";
 import type { SaveOptions, TurnIn } from "@/lib/interview/api";
 import type { Recognition, RecognitionEvent } from "@/lib/interview/use-dictation";
-import { FEEDBACK, fakeInterviewApi, fakeSpeaker, session } from "@/test/fake-interview";
+import { answersFromTurns } from "@/lib/interview/voice-agent";
+import { CALL_QUESTIONS, FEEDBACK, fakeInterviewApi, fakeSpeaker, session } from "@/test/fake-interview";
 
 import { InterviewCall } from "./interview-call";
 import { SAVE_TIMEOUT_MS } from "./voice-call";
@@ -167,6 +168,74 @@ describe("InterviewCall", () => {
     }
   });
 
+  it("a timed-out submission that commits after a changed answer is sent can't replace it", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const api = fakeInterviewApi();
+      const save = api.saveTurns;
+      let commitLate!: () => Promise<void>;
+      let n = 0;
+      api.saveTurns = vi.fn(async (id: string, turns: TurnIn[], options?: SaveOptions) => {
+        if (++n === 1) {
+          commitLate = () => save(id, turns, options); // the server commits it only later
+          return new Promise<void>(() => {}); // and its response never comes
+        }
+        return save(id, turns, options);
+      });
+      await renderCall({ api });
+      await userEvent.type(answerBox(), "First draft.");
+      await userEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(SAVE_TIMEOUT_MS + 100);
+      });
+      expect(await screen.findByText(/Couldn't save that answer/)).toBeInTheDocument();
+
+      await userEvent.clear(answerBox());
+      await userEvent.type(answerBox(), "The correction.");
+      await userEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
+      await waitFor(() => expect(progress()).toHaveTextContent("Question 2 of 3"));
+      await act(async () => {
+        await commitLate(); // the first request lands after the correction was sent
+      });
+
+      const saved = await api.turns("s1");
+      expect(answersFromTurns(saved, CALL_QUESTIONS)).toEqual({ [CALL_QUESTIONS[0].id]: "The correction." });
+      expect(saved.filter((t) => t.content === "First draft.")).toHaveLength(1); // stored once, before it
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("End waits for a timed-out submission to be stored before scoring", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const api = fakeInterviewApi();
+      const save = api.saveTurns;
+      let n = 0;
+      api.saveTurns = vi.fn(async (id: string, turns: TurnIn[], options?: SaveOptions) => {
+        if (++n === 1) return new Promise<void>(() => {}); // stalls
+        return save(id, turns, options);
+      });
+      await renderCall({ api });
+      await userEvent.type(answerBox(), "Given up on.");
+      await userEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(SAVE_TIMEOUT_MS + 100);
+      });
+      expect(await screen.findByText(/Couldn't save that answer/)).toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+      await waitFor(() => expect(api.complete).toHaveBeenCalled());
+      const [first, again] = vi.mocked(api.saveTurns).mock.calls;
+      expect(again[2]?.batchId).toBe(first[2]?.batchId); // sent again before scoring, as it was
+      expect(vi.mocked(api.saveTurns).mock.invocationCallOrder[1]).toBeLessThan(
+        vi.mocked(api.complete).mock.invocationCallOrder[0],
+      );
+      expect(await screen.findByText("Given up on.")).toBeInTheDocument(); // in the summary's answers
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("Skip moves on without saving", async () => {
     const { api } = await renderCall();
     await userEvent.click(screen.getByRole("button", { name: /Skip/ }));
@@ -228,6 +297,31 @@ describe("InterviewCall", () => {
     );
     await waitFor(() => expect(progress()).toHaveTextContent("Question 2 of"));
     expect(api.complete).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a rail jump", (): void => void fireEvent.click(within(rail()).getAllByRole("button")[2]), "Question 3 of"],
+    ["Skip", (): void => void fireEvent.click(screen.getByRole("button", { name: /Skip/ })), "Question 2 of"],
+  ])("holds End from the moment %s is pressed, while dictation is still stopping", async (_case, move, lands) => {
+    class HeldRecognition extends FakeRecognition {
+      stop = vi.fn();
+    }
+    const { api } = await renderCall({ recognition: HeldRecognition });
+    await userEvent.click(screen.getByRole("button", { name: /Unmute/ }));
+    FakeRecognition.last!.say("Thinking aloud.");
+    act(() => move());
+    expect(FakeRecognition.last!.stop).toHaveBeenCalled(); // still stopping
+
+    const end = screen.getByRole("button", { name: /End interview/ });
+    await waitFor(() => expect(end).toBeDisabled());
+    fireEvent.click(end); // forced through: nothing happens
+    expect(progress()).toHaveTextContent("Question 1 of");
+
+    act(() => FakeRecognition.last!.onend?.()); // the browser finishes stopping
+    await waitFor(() => expect(progress()).toHaveTextContent(lands));
+    expect(screen.getByRole("button", { name: /End interview/ })).toBeEnabled();
+    expect(api.complete).not.toHaveBeenCalled();
+    expect(router.replace).not.toHaveBeenCalled();
   });
 
   it("switches to typing when the microphone is blocked", async () => {
