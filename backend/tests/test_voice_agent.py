@@ -2678,6 +2678,52 @@ def test_an_answer_allowing_mixed_header_extensions_the_offer_allowed_is_sent(
     assert [r.url.path for r in sent] == ["/v1/realtime/calls"]
 
 
+def zoned(description: str, where: str) -> str:
+    """The description with an IPv6 zone (`fe80::1%eth0`) in its origin, its
+    first connection line or its first (or the server's) candidate."""
+    if where == "origin":
+        return description.replace(" IN IP4 127.0.0.1\r\n", " IN IP6 fe80::1%eth0\r\n", 1)
+    if where == "connection":
+        return description.replace("c=IN IP4 0.0.0.0", "c=IN IP6 fe80::1%eth0", 1)
+    if SERVER_CANDIDATE in description:
+        return description.replace(
+            SERVER_CANDIDATE, "1 1 udp 2130706431 fe80::1%eth0 3478 typ host", 1
+        )
+    return with_candidates(description, "1 1 udp 2122260223 fe80::1%eth0 5000 typ host")
+
+
+ZONED_PLACES = ["origin", "connection", "candidate"]
+
+
+@pytest.mark.parametrize("where", ZONED_PLACES)
+def test_an_offer_with_a_zoned_ipv6_address_is_400_before_reserving(
+    repo: FakeRepository, where: str
+) -> None:
+    offer = zoned(BROWSER_OFFER, where)
+    assert offer != BROWSER_OFFER
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
+    assert call(client, start(client), offer).status_code == 400
+    assert sent == []
+    assert repo.voice_calls == {}
+
+
+@pytest.mark.parametrize("where", ZONED_PLACES)
+def test_an_answer_with_a_zoned_ipv6_address_is_502_hung_up_and_keeps_its_slot(
+    repo: FakeRepository, where: str
+) -> None:
+    answer = zoned(BROWSER_ANSWER, where)
+    assert answer != BROWSER_ANSWER
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(answer, sent))
+    assert call(client, start(client), BROWSER_OFFER).status_code == 502
+    assert [r.url.path for r in sent] == [
+        "/v1/realtime/calls",
+        "/v1/realtime/calls/rtc_13/hangup",
+    ]
+    assert len(repo.voice_calls) == 1
+
+
 def test_the_unspecified_connection_placeholders_are_still_accepted(repo: FakeRepository) -> None:
     offer = BROWSER_OFFER.replace("c=IN IP4 0.0.0.0", "c=IN IP6 ::", 1)
     sent: list[httpx.Request] = []

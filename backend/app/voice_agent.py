@@ -573,7 +573,7 @@ def _valid_connection(line: str) -> bool:
     if not match:
         return False
     try:
-        address = ipaddress.ip_address(match["address"])
+        address = _sdp_ip(match["address"])
     except ValueError:
         return False
     used = _as_used(address)
@@ -583,6 +583,15 @@ def _valid_connection(line: str) -> bool:
 
 
 _BROADCAST = ipaddress.IPv4Address("255.255.255.255")
+
+
+def _sdp_ip(text: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+    """An IP address as SDP and ICE write it: Python also reads an IPv6 zone
+    (`fe80::1%eth0`), the sender's own interface name, which isn't in their
+    grammar and means nothing to the peer. Raises ValueError for one."""
+    if "%" in text:
+        raise ValueError(f"{text!r} names an interface zone")
+    return ipaddress.ip_address(text)
 
 
 def _as_used(
@@ -596,7 +605,7 @@ def _as_used(
 def _valid_address(address: str, family: str | None = None) -> bool:
     """A unicast IP address (of `family`, if given) or a host name."""
     try:
-        ip = ipaddress.ip_address(address)
+        ip = _sdp_ip(address)
     except ValueError:
         return _HOSTNAME.fullmatch(address) is not None and not address.replace(".", "").isdigit()
     return (family is None or f"IP{ip.version}" == family) and not _as_used(ip).is_multicast
@@ -647,7 +656,7 @@ def _loopback(address: str) -> bool:
     if address.lower().rstrip(".") == "localhost" or address.lower().endswith(".localhost"):
         return True
     try:
-        ip = ipaddress.ip_address(address)
+        ip = _sdp_ip(address)
     except ValueError:
         return False
     mapped = getattr(ip, "ipv4_mapped", None)
@@ -664,7 +673,7 @@ def _candidate_kind(value: str) -> tuple[str, str | None]:
         transport = f"tcp-{extensions.get('tcptype', '').lower()}"
     try:
         # An IPv4-mapped address is used as the IPv4 address it maps.
-        family: str | None = str(_as_used(ipaddress.ip_address(fields[4])).version)
+        family: str | None = str(_as_used(_sdp_ip(fields[4])).version)
     except ValueError:
         family = None
     return transport, family
@@ -709,7 +718,7 @@ def _unspecified(address: str) -> bool:
     placeholder (`c=`, `raddr`), never as a candidate's own address, which the
     peer must be able to send to (and can't, to an unspecified or broadcast one)."""
     try:
-        ip = _as_used(ipaddress.ip_address(address))
+        ip = _as_used(_sdp_ip(address))
     except ValueError:
         return False
     return ip.is_unspecified or ip == _BROADCAST
