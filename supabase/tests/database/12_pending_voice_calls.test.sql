@@ -2,7 +2,7 @@
 -- the start, but stops counting by itself once its window lapses unheld, so a
 -- call OpenAI refused frees its slot even if the API can't release it.
 begin;
-select plan(33);
+select plan(31);
 
 select has_column('public', 'voice_calls', 'pending_until', 'a call records when its reservation lapses');
 select ok(
@@ -189,27 +189,12 @@ select isnt(
   null, 'a held call more than an hour old no longer counts'
 );
 
--- Calls recorded before the migration stay held. The migration's only change
--- to existing rows is its `add column` (20261214000000, line 14): replayed here
--- on a table without the column, with an in-window call already in it.
+-- Calls recorded before the migration: its only change to existing rows is an
+-- `add column` with no default and no backfill, which leaves pending_until
+-- null on every row (held). pgTAP runs after every migration, so this checks
+-- the column the migration left; the statement itself is reviewed by hand.
 select col_is_null('public', 'voice_calls', 'pending_until', 'pending_until is nullable');
 select col_hasnt_default('public', 'voice_calls', 'pending_until', 'pending_until has no default');
-delete from public.voice_calls where user_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
-alter table public.voice_calls drop column pending_until;
-insert into public.voice_calls (session_id, user_id, started_at) values
-  ('a0000000-0000-0000-0000-000000000001', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
-   clock_timestamp() - interval '5 minutes');
-alter table public.voice_calls add column pending_until timestamptz;
-select is(
-  (select row(count(*), count(pending_until))::text from public.voice_calls
-   where user_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),
-  '(1,0)', 'a call recorded before the migration has no pending window: it is held'
-);
-select is(
-  (select row(call_id is null, retry_after between 3290 and 3300)::text
-   from public.reserve_pending_voice_call('a0000000-0000-0000-0000-000000000001', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 1, 1)),
-  '(t,t)', 'and it uses its slot for the rest of its hour through the pending RPC'
-);
 
 select * from finish();
 rollback;

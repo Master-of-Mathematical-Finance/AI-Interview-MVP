@@ -1,6 +1,7 @@
 -- reserve_pending_voice_call against itself (issue #114), each call on its own
--- connection: two reservations for one student are serialized by the student's
--- lock. The second waits until the first commits, then counts its pending call.
+-- connection: two reservations for one student, on two of their interviews,
+-- are serialized by the student's lock. The second waits for the first, blocked
+-- by its connection, until it commits, then counts its pending call.
 begin;
 select plan(4);
 
@@ -37,12 +38,15 @@ select extensions.dblink_exec('setup', $$
 $$);
 create temporary table second_pid on commit drop as
   select pid from extensions.dblink('second', 'select pg_backend_pid()') as t(pid integer);
+create temporary table first_pid on commit drop as
+  select pid from extensions.dblink('first', 'select pg_backend_pid()') as t(pid integer);
 
 select extensions.dblink_exec('setup', $$
   delete from auth.users where id = 'f6f6f6f6-0000-0000-0000-000000000006';
   insert into auth.users (id, email) values ('f6f6f6f6-0000-0000-0000-000000000006', 'kim@mail.utoronto.ca');
   insert into public.interview_sessions (id, user_id, track_id) values
-    ('f6000000-0000-0000-0000-000000000001', 'f6f6f6f6-0000-0000-0000-000000000006', (select id from public.tracks where slug = 'mixed'));
+    ('f6000000-0000-0000-0000-000000000001', 'f6f6f6f6-0000-0000-0000-000000000006', (select id from public.tracks where slug = 'mixed')),
+    ('f6000000-0000-0000-0000-000000000002', 'f6f6f6f6-0000-0000-0000-000000000006', (select id from public.tracks where slug = 'mixed'));
 $$);
 
 -- The first reservation is made, its transaction still open.
@@ -54,28 +58,36 @@ select isnt(
    $$) as t(call_id bigint)),
   null, 'the first reservation is made'
 );
--- A competing one for the same student, at a cap of one. Bounded: a regression
+-- A competing one for the same student on their other interview, at a student
+-- cap of one (an interview-scoped lock wouldn't make it wait). Bounded: a regression
 -- that leaves it blocked fails the test instead of hanging it.
 select extensions.dblink_exec('second', 'set statement_timeout = ''15s''');
 select extensions.dblink_send_query('second', $$
   select call_id, retry_after from public.reserve_pending_voice_call(
-    'f6000000-0000-0000-0000-000000000001', 'f6f6f6f6-0000-0000-0000-000000000006', 1, 5)
+    'f6000000-0000-0000-0000-000000000002', 'f6f6f6f6-0000-0000-0000-000000000006', 5, 1)
 $$);
 select ok(
-  pg_temp.waits_for_lock((select pid from second_pid)),
-  'the competing reservation waits for the first to commit'
+  pg_temp.waits_for_lock((select pid from second_pid))
+    and (select pid from first_pid) = any(pg_blocking_pids((select pid from second_pid))),
+  'the competing reservation waits, blocked by the first''s open transaction'
 );
 create temporary table bracket on commit drop as select clock_timestamp() as before_commit;
 select extensions.dblink_exec('first', 'commit');
+-- A remote error (a timeout, say) gives no row rather than aborting: the
+-- assertions below fail and the clean-up still runs.
 create temporary table competing on commit drop as
-  select * from extensions.dblink_get_result('second') as t(call_id bigint, retry_after integer);
+  select * from extensions.dblink_get_result('second', false) as t(call_id bigint, retry_after integer);
 alter table bracket add column after_result timestamptz;
 update bracket set after_result = clock_timestamp();
 create temporary table first_call on commit drop as
   select * from extensions.dblink('setup', $$
     select pending_until from public.voice_calls where user_id = 'f6f6f6f6-0000-0000-0000-000000000006'
+    order by id limit 1
   $$) as t(pending_until timestamptz);
-select is((select call_id from competing), null, 'then it counts the first''s pending call and is refused');
+select is(
+  (select row(count(*), count(call_id))::text from competing),
+  '(1,0)', 'then it counts the first''s pending call and is refused'
+);
 -- The retry is computed between the commit and the result: it counts down to
 -- the first call's lapse from some moment in that span (rounded up).
 select ok(
@@ -84,7 +96,7 @@ select ok(
    from competing c, first_call f, bracket b),
   'with a retry when that pending call lapses'
 );
-select * from extensions.dblink_get_result('second') as t(call_id bigint, retry_after integer);
+select * from extensions.dblink_get_result('second', false) as t(call_id bigint, retry_after integer);
 
 select extensions.dblink_exec('setup', $$
   delete from auth.users where id = 'f6f6f6f6-0000-0000-0000-000000000006';
