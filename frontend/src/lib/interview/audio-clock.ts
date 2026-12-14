@@ -71,7 +71,7 @@ export class AudioClock {
    * at `now`.
    */
   untimedSpan(now: number, after = -Infinity): Span {
-    return { from: Math.max(Math.min(this.floor, this.bound), after), at: now, to: now + DISPATCH_SLACK_MS };
+    return { from: Math.max(Math.min(this.floor, this.bound), after), at: now, to: now };
   }
 
   /** The latest the call's audio can have begun, on the browser's clock. */
@@ -82,11 +82,18 @@ export class AudioClock {
   /**
    * Where speech reported at `audioMs` may have begun on the browser's clock.
    * `paddingMs`: audio the report keeps before the speech itself (the speech
-   * began up to that much later than the reported start).
+   * began up to that much later than the reported start). `receivedAt`: when
+   * the report arrived. The server had detected the speech by then, so it began
+   * no later, whatever the padding and slack allow: a question put on screen
+   * after it can't be where the speech began.
    */
-  span(audioMs: number, paddingMs = 0): Span {
+  span(audioMs: number, paddingMs = 0, receivedAt = Infinity): Span {
     const at = this.bound + audioMs;
-    return { from: Math.min(this.floor, this.bound) + audioMs, at, to: at + paddingMs + DISPATCH_SLACK_MS };
+    return {
+      from: Math.min(this.floor, this.bound) + audioMs,
+      at,
+      to: Math.max(at, Math.min(at + paddingMs + DISPATCH_SLACK_MS, receivedAt)),
+    };
   }
 }
 

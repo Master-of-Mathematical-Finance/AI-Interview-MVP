@@ -645,11 +645,13 @@ export function VoiceCallScreen({
     // Without a place in the audio, the turn began some time after the one
     // before it began and before this report: if a move lies between, the
     // candidate says which question it was for.
+    // When the report arrived: the speech began no later.
+    const receivedAt = performance.now();
     let span;
-    if (audioStartMs === undefined) span = clock.untimedSpan(performance.now(), lastTurnFrom.current);
+    if (audioStartMs === undefined) span = clock.untimedSpan(receivedAt, lastTurnFrom.current);
     else {
-      clock.report(performance.now(), audioStartMs);
-      span = clock.span(audioStartMs, speechPadding.current);
+      clock.report(receivedAt, audioStartMs);
+      span = clock.span(audioStartMs, speechPadding.current, receivedAt);
     }
     lastTurnFrom.current = Math.max(lastTurnFrom.current, span.from);
     const placed = placement(span);
@@ -659,6 +661,14 @@ export function VoiceCallScreen({
     }
     // Nothing settles which visit the turn began in: the candidate says
     // (one choice per visit, so a question shown twice offers both attempts).
+    // Where in visit k the turn goes: before the next visit's marker, and
+    // before a typed answer sent after the speech surely began (its start was
+    // reported late, after the typed answer was filed).
+    const before = (k: number) => {
+      const next = k === visits.length - 1 ? undefined : visits[k + 1].mark;
+      const typed = log.typedAfter(visits[k].attempt, span.to);
+      return typed === undefined ? next : next === undefined ? typed : Math.min(typed, next);
+    };
     if (placed.visits.length > 1) {
       unplacedVisits.current.set(itemId, placed.visits);
       log.reserveUnplaced(
@@ -666,14 +676,15 @@ export function VoiceCallScreen({
         placed.visits.map((k) => ({
           question: visits[k].question,
           attempt: visits[k].attempt,
-          seq: log.slot(k === visits.length - 1 ? undefined : visits[k + 1].mark),
+          seq: log.slot(before(k)),
         })),
       );
       return;
     }
     const k = placed.visit;
-    if (k === visits.length - 1) log.reserve(itemId, visits[k].question);
-    else log.reserve(itemId, visits[k].question, visits[k + 1].mark, visits[k].attempt);
+    const at = before(k);
+    if (at === undefined) log.reserve(itemId, visits[k].question);
+    else log.reserve(itemId, visits[k].question, at, visits[k].attempt);
   };
 
   /**
@@ -1196,7 +1207,7 @@ export function VoiceCallScreen({
     // Filed now, under the question and attempt on screen: the server's copy may
     // only show up after a jump, or never (a drop), and it is the same answer.
     const itemId = `typed_${++typedSent.current}_${crypto.randomUUID().slice(0, 8)}`;
-    log.typed(itemId, call.current, text);
+    log.typed(itemId, call.current, text, performance.now());
     voiceSession.sendText(text, itemId);
     setTypedText("");
     rerender();

@@ -25,6 +25,9 @@ describe("AudioClock", () => {
     const clock = new AudioClock(795);
     clock.report(805 + 4100, 4100); // the audio began by 805
     expect(clock.span(4100, 300)).toEqual({ from: 4895, at: 4905, to: 5255 });
+    // Reported at 5000: the speech began by then, whatever the padding allows.
+    expect(clock.span(4100, 300, 5000)).toEqual({ from: 4895, at: 4905, to: 5000 });
+    expect(clock.untimedSpan(5000).to).toBe(5000);
     expect(speechPaddingMs({ prefix_padding_ms: 500 })).toBe(500);
     expect(speechPaddingMs({})).toBe(DEFAULT_SPEECH_PADDING_MS);
     expect(speechPaddingMs(null)).toBe(DEFAULT_SPEECH_PADDING_MS);

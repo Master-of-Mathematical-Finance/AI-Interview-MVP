@@ -207,6 +207,41 @@ describe("InterviewCall", () => {
     }
   });
 
+  it("an answer recovered while another question's answer is saved shows on the rail and in the summary", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const api = fakeInterviewApi();
+      const save = api.saveTurns;
+      let n = 0;
+      api.saveTurns = vi.fn(async (id: string, turns: TurnIn[], options?: SaveOptions) => {
+        if (++n === 1) return new Promise<void>(() => {}); // stalls
+        return save(id, turns, options);
+      });
+      await renderCall({ api });
+      await userEvent.type(answerBox(), "Question one, recovered.");
+      await userEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(SAVE_TIMEOUT_MS + 100);
+      });
+      expect(await screen.findByText(/Couldn't save that answer/)).toBeInTheDocument();
+      expect(within(rail()).queryByRole("img", { name: "Answered" })).not.toBeInTheDocument();
+
+      await userEvent.click(within(rail()).getAllByRole("button")[1]); // on to question 2
+      await userEvent.clear(answerBox());
+      await userEvent.type(answerBox(), "Question two.");
+      await userEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
+      await waitFor(() => expect(progress()).toHaveTextContent("Question 3 of 3"));
+      expect(within(rail()).getAllByRole("img", { name: "Answered" })).toHaveLength(2); // both stored
+
+      await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+      await waitFor(() => expect(api.complete).toHaveBeenCalled());
+      expect(await screen.findByText("Question one, recovered.")).toBeInTheDocument();
+      expect(screen.getByText("Question two.")).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("End waits for a timed-out submission to be stored before scoring", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {

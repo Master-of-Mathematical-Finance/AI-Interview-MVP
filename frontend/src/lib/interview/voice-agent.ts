@@ -154,6 +154,8 @@ interface Line {
   pending: boolean;
   /** What has been transcribed so far of a turn still pending. */
   interim: string;
+  /** A typed answer: when it was sent (performance.now()). */
+  sentAt?: number;
   /**
    * Where the turn may belong, while nothing settles it (`reserveUnplaced`):
    * the candidate picks one. Until then it is in no question's answer and
@@ -224,6 +226,10 @@ export class TranscriptLog {
   private replaced = new Map<string, string | undefined>();
   // Attempts whose question may never reach the screen: their markers aren't saved yet.
   private provisional = new Set<string>();
+  // Typed answers the server hasn't echoed yet: saved once it has. The channel
+  // is ordered, so speech the server detected before it had the typed answer
+  // is reported first, and placed before it (`typedAfter`).
+  private unechoed = new Set<string>();
   private saved = new Set<string>();
   private failed = new Set<string>();
   private listeners = new Set<() => void>();
@@ -329,7 +335,7 @@ export class TranscriptLog {
    * The candidate sent a typed answer: it is theirs on `question` (its current
    * attempt) from now, whenever the server's copy of it shows up in the history.
    */
-  typed(itemId: string, question: number, text: string) {
+  typed(itemId: string, question: number, text: string, sentAt?: number) {
     if (this.lines.has(itemId)) return;
     this.lines.set(itemId, {
       key: itemId,
@@ -340,8 +346,22 @@ export class TranscriptLog {
       text,
       pending: false,
       interim: "",
+      sentAt,
     });
+    this.unechoed.add(itemId);
     this.notify();
+  }
+
+  /**
+   * The position of the first typed answer in `attempt`, not saved yet, that
+   * was sent after `t`: a spoken turn that surely began by `t` goes before it
+   * (its start is reported late, after the typed answer was filed).
+   */
+  typedAfter(attempt: string, t: number): number | undefined {
+    const later = this.ordered().find(
+      (l) => l.attempt === attempt && l.sentAt !== undefined && l.sentAt > t && !this.saved.has(l.key),
+    );
+    return later?.seq;
   }
 
   /**
@@ -498,6 +518,8 @@ export class TranscriptLog {
    * with nothing heard is let go (it holds no save back, and asks nothing).
    */
   connectionClosed() {
+    // No echo will come: typed answers are saved as they are.
+    this.unechoed.clear();
     for (const line of this.lines.values()) {
       if (!line.pending) continue;
       const text = line.text || line.interim;
@@ -518,6 +540,7 @@ export class TranscriptLog {
     for (const item of history) {
       const read = readItem(item);
       if (!read) continue;
+      this.unechoed.delete(item.itemId);
       const known = this.lines.get(item.itemId);
       const failed = this.failed.has(item.itemId);
       const pending = read.pending && !failed;
@@ -532,6 +555,7 @@ export class TranscriptLog {
         pending,
         interim: pending ? (known?.interim ?? "") : "",
         choices: known?.choices,
+        sentAt: known?.sentAt,
       });
     }
     this.notify();
@@ -676,9 +700,9 @@ export class TranscriptLog {
           continue;
         }
       }
-      if (line.pending) {
+      if (line.pending || this.unechoed.has(line.key)) {
         if (!force) blocked.add(line.question);
-        continue;
+        if (line.pending || !force) continue;
       }
       if (!line.text || this.saved.has(line.key)) continue;
       ready.push(line);

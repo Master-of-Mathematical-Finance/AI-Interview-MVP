@@ -375,6 +375,9 @@ export function CallScreen({
       setSaving(false);
       return;
     }
+    // The call as this answer moves it on from: with an earlier answer the
+    // save stored on the way, if it did.
+    let from = call;
     try {
       // After a drop, the voice call's saves go first: an older turn arriving
       // after this one would put the old answer back on a reload.
@@ -390,6 +393,10 @@ export function CallScreen({
       let batch = unsentSubmit.current;
       if (batch && (batch.question !== call.current || batch.text !== text)) {
         if (!(await unsentIn())) throw new Error("An earlier answer isn't saved yet.");
+        // Stored now, and the latest to its question: it is the answer there,
+        // on the rail and in the summary, as the transcript reads.
+        from = { ...from, answers: from.answers.with(batch.question, { text: batch.text, typed: batch.typed }) };
+        setCall(from);
         batch = null;
       }
       if (!batch) {
@@ -424,7 +431,7 @@ export function CallScreen({
     submitting.current = false;
     setSaving(false);
     delete draftsRef.current[call.current];
-    await advance(submitAnswer(call, { text, typed }));
+    await advance(submitAnswer(from, { text, typed }));
   };
 
   const toggleMic = async () => {

@@ -273,6 +273,10 @@ describe("provisional attempts", () => {
     const log = new TranscriptLog();
     log.asked(0, Q[0]);
     log.typed("t1", 0, "Three point five.");
+    log.observe(
+      [{ itemId: "t1", type: "message", role: "user", status: "completed", content: [{ type: "input_text", text: "Three point five." }] }],
+      0,
+    ); // the server echoed it
     expect(log.takeUnsaved(Q).turns.map((t) => t.content)).toEqual(["What is E[X] for a fair die?", "Three point five."]);
     const passedOver = log.asked(0, Q[0], { provisional: true });
     expect(log.attemptOf(0)).toBe(passedOver);
@@ -284,6 +288,36 @@ describe("provisional attempts", () => {
     const shown = log.asked(1, Q[1], { provisional: true });
     log.confirm(shown);
     expect(log.takeUnsaved(Q).turns.map((t) => t.content)).toEqual(["Tell me about a conflict you resolved."]);
+  });
+});
+
+describe("typed answers", () => {
+  it("are saved once the server echoes them, or the connection closes, or the call is over", () => {
+    const log = new TranscriptLog();
+    log.asked(0, Q[0]);
+    log.typed("t1", 0, "Typed.", 1000);
+    expect(log.takeUnsaved(Q).turns.map((t) => t.content)).toEqual(["What is E[X] for a fair die?"]);
+    expect(log.hasUnsaved(Q, undefined, { force: true })).toBe(true); // over: nothing more is waited for
+    log.connectionClosed();
+    expect(log.takeUnsaved(Q).turns.map((t) => t.content)).toEqual(["Typed."]);
+  });
+
+  it("a spoken turn that surely began before a typed answer was sent is placed before it", () => {
+    const log = new TranscriptLog();
+    const attempt = log.asked(0, Q[0]);
+    log.typed("t1", 0, "and more.", 5000);
+    expect(log.typedAfter(attempt, 5100)).toBeUndefined(); // may have begun after: no order is proved
+    const before = log.typedAfter(attempt, 4250);
+    expect(before).toBeDefined();
+    log.reserve("s1", 0, before, attempt);
+    log.observe(
+      [
+        { itemId: "t1", type: "message", role: "user", status: "completed", content: [{ type: "input_text", text: "and more." }] },
+        { itemId: "s1", type: "message", role: "user", status: "completed", content: [{ type: "input_audio", transcript: "Spoken first," }] },
+      ],
+      0,
+    );
+    expect(log.candidateText(0)).toBe("Spoken first, and more.");
   });
 });
 
