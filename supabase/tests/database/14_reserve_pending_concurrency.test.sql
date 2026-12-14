@@ -54,7 +54,9 @@ select isnt(
    $$) as t(call_id bigint)),
   null, 'the first reservation is made'
 );
--- A competing one for the same student, at a cap of one.
+-- A competing one for the same student, at a cap of one. Bounded: a regression
+-- that leaves it blocked fails the test instead of hanging it.
+select extensions.dblink_exec('second', 'set statement_timeout = ''15s''');
 select extensions.dblink_send_query('second', $$
   select call_id, retry_after from public.reserve_pending_voice_call(
     'f6000000-0000-0000-0000-000000000001', 'f6f6f6f6-0000-0000-0000-000000000006', 1, 5)
@@ -63,12 +65,23 @@ select ok(
   pg_temp.waits_for_lock((select pid from second_pid)),
   'the competing reservation waits for the first to commit'
 );
+create temporary table bracket on commit drop as select clock_timestamp() as before_commit;
 select extensions.dblink_exec('first', 'commit');
 create temporary table competing on commit drop as
   select * from extensions.dblink_get_result('second') as t(call_id bigint, retry_after integer);
+alter table bracket add column after_result timestamptz;
+update bracket set after_result = clock_timestamp();
+create temporary table first_call on commit drop as
+  select * from extensions.dblink('setup', $$
+    select pending_until from public.voice_calls where user_id = 'f6f6f6f6-0000-0000-0000-000000000006'
+  $$) as t(pending_until timestamptz);
 select is((select call_id from competing), null, 'then it counts the first''s pending call and is refused');
+-- The retry is computed between the commit and the result: it counts down to
+-- the first call's lapse from some moment in that span (rounded up).
 select ok(
-  (select retry_after between 110 and 120 from competing),
+  (select c.retry_after between floor(extract(epoch from f.pending_until - b.after_result))
+                            and ceil(extract(epoch from f.pending_until - b.before_commit)) + 1
+   from competing c, first_call f, bracket b),
   'with a retry when that pending call lapses'
 );
 select * from extensions.dblink_get_result('second') as t(call_id bigint, retry_after integer);
