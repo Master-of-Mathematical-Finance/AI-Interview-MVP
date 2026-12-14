@@ -184,13 +184,19 @@ def transcript_line(turn: TurnIn) -> str:
     """One transcript record, as a line of JSON. A turn saved for a question
     names it, so an answer saved after a later question was asked is still
     graded as its own. The content is a JSON string: whatever it holds (a line
-    break, a forged label) stays inside this record."""
+    break, a forged label) stays inside this record. JSON leaves some line
+    breaks unescaped (NEL, and Unicode's line and paragraph separators): they
+    are escaped too, so no reader sees the record as more than one line."""
     record = {
         "speaker": turn.speaker,
         "question_id": str(turn.question_id) if turn.question_id else None,
         "content": turn.content,
     }
-    return json.dumps(record, ensure_ascii=False)
+    return json.dumps(record, ensure_ascii=False).translate(_LINE_BREAKS)
+
+
+# Line breaks `json.dumps(ensure_ascii=False)` keeps literal, as JSON escapes.
+_LINE_BREAKS = str.maketrans({c: f"\\u{ord(c):04x}" for c in "\x85\u2028\u2029"})
 
 
 def build_scoring_input(material: ScoringMaterial, transcript: list[TurnIn]) -> str:
