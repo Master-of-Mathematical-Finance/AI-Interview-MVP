@@ -418,6 +418,31 @@ describe("the voice-agent interview", () => {
     expect(answersFromTurns(turns, CALL_QUESTIONS)).toEqual({ q1: "Answer one.", q2: "Answer two." });
   });
 
+  it("after a reload of rows with several earlier visits and no attempt ids, End with nothing new said saves nothing again", async () => {
+    const api = fakeInterviewApi();
+    const legacy: TurnIn[] = [
+      { speaker: "interviewer", content: askedText(CALL_QUESTIONS[0]), question_id: "q1", attempt_id: null },
+      { speaker: "candidate", content: "Answer one.", question_id: "q1", attempt_id: null },
+      { speaker: "interviewer", content: askedText(CALL_QUESTIONS[1]), question_id: "q2", attempt_id: null },
+      { speaker: "candidate", content: "Answer two.", question_id: "q2", attempt_id: null },
+      { speaker: "interviewer", content: askedText(CALL_QUESTIONS[2]), question_id: "q5", attempt_id: null },
+      { speaker: "candidate", content: "First visit.", question_id: "q5", attempt_id: null },
+      { speaker: "interviewer", content: askedText(CALL_QUESTIONS[2]), question_id: "q5", attempt_id: null },
+      { speaker: "candidate", content: "Second visit.", question_id: "q5", attempt_id: null },
+    ];
+    await api.saveTurns("s1", legacy);
+    await connected({ api });
+    expect(progress()).toHaveTextContent("Question 3 of 3");
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    await waitFor(() => expect(api.complete).toHaveBeenCalledWith("s1"));
+    const turns = await api.turns("s1");
+    // An earlier visit's marker isn't a revisit: nothing is copied into a new attempt.
+    expect(turns.map((t) => [t.speaker, t.content, t.question_id, t.attempt_id ?? null])).toEqual(
+      legacy.map((t) => [t.speaker, t.content, t.question_id, null]),
+    );
+    expect(answersFromTurns(turns, CALL_QUESTIONS)).toEqual({ q1: "Answer one.", q2: "Answer two.", q5: "Second visit." });
+  });
+
   it("after a reload of rows with no attempt ids, the interviewer speaking alone doesn't save the old answer again", async () => {
     const api = fakeInterviewApi();
     const legacy: TurnIn[] = [

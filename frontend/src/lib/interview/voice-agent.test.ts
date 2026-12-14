@@ -8,6 +8,7 @@ import {
   TYPED_ORDER_MS,
   TranscriptLog,
   askedText,
+  markerTexts,
   answersFromTurns,
   appMessages,
   sessionConfig,
@@ -398,6 +399,28 @@ describe("answersFromTurns", () => {
       Q,
     );
     expect(answers).toEqual({ a: "Second try." });
+  });
+
+  it("reads markers the earlier read-aloud call saved (the prompt read as HTML), live and reloaded", () => {
+    const q = question({ id: "h", topic: "quant", prompt: "Is <b>x</b> &lt; y &amp; z?" });
+    const legacy = "Is x < y & z?";
+    expect(markerTexts(q)).toEqual(new Set([askedText(q), legacy]));
+    const saved: TurnIn[] = [
+      { speaker: "interviewer", content: legacy, question_id: "h", attempt_id: null },
+      { speaker: "candidate", content: "First.", question_id: "h", attempt_id: null },
+      { speaker: "interviewer", content: legacy, question_id: "h", attempt_id: null },
+      { speaker: "candidate", content: "Second.", question_id: "h", attempt_id: null },
+      { speaker: "candidate", content: "More.", question_id: "h", attempt_id: null },
+    ];
+    // Recognised, the second marker opens an attempt of two turns; unrecognised,
+    // each turn would be a whole answer, and only "More." would count.
+    expect(answersFromTurns(saved, [q])).toEqual({ h: "Second. More." });
+    const log = new TranscriptLog();
+    log.restore(saved, [q]);
+    expect(log.answerText(0)).toBe("Second. More.");
+    log.observe([user("u1", "And the rest.")], 0); // the answer goes on after a reload
+    const { turns } = log.takeUnsaved([q], undefined, { force: true });
+    expect(answersFromTurns([...saved, ...turns], [q])).toEqual({ h: "Second. More. And the rest." });
   });
 
   it("keeps a question's earlier answer while its newest attempt has none, and a new one replaces it", () => {

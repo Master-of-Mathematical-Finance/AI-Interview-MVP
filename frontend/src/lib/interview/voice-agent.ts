@@ -209,6 +209,24 @@ export function askedText(question: BankQuestion): string {
 }
 
 /**
+ * Every text a saved marker for `question` may have: the current one, and the
+ * one the earlier read-aloud call saved, which read the prompt as HTML (tags
+ * dropped, `&amp;` `&lt;` `&gt;` `&nbsp;` decoded) before the same maths rules.
+ */
+export function markerTexts(question: BankQuestion): Set<string> {
+  const source = question.title ? `${question.title}. ${question.prompt}` : question.prompt;
+  const legacy = plainText(
+    source
+      .replace(/<[^>]+>/g, " ")
+      .replace(/&nbsp;/g, " ")
+      .replace(/&amp;/g, "&")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">"),
+  );
+  return new Set([plainText(source), legacy]);
+}
+
+/**
  * Ties every spoken line to the question on screen when the line *began*.
  * Transcripts arrive late (the interviewer may already have moved on when the
  * candidate's last sentence is transcribed), so a line keeps the question it
@@ -283,7 +301,7 @@ export class TranscriptLog {
    */
   restore(turns: TurnIn[], questions: BankQuestion[]) {
     const index = new Map(questions.map((q, i) => [q.id, i] as const));
-    const asked = new Map(questions.map((q) => [q.id, askedText(q)] as const));
+    const asked = new Map(questions.map((q) => [q.id, markerTexts(q)] as const));
     const opened = new Map<number, string>();
     const answered = new Map<number, string>();
     let unnamed = 0;
@@ -291,7 +309,7 @@ export class TranscriptLog {
       const question = t.question_id ? index.get(t.question_id) : undefined;
       if (question === undefined) continue;
       let attempt: string;
-      const marker = t.speaker === "interviewer" && asked.get(t.question_id!) === t.content;
+      const marker = t.speaker === "interviewer" && !!asked.get(t.question_id!)?.has(t.content);
       if (marker) {
         attempt = t.attempt_id ?? `${LEGACY_ATTEMPT}${unnamed++}`;
         opened.set(question, attempt);
@@ -327,7 +345,7 @@ export class TranscriptLog {
       const fresh = this.asked(question, questions[question]);
       this.carried.set(fresh, question);
       for (const line of carried) {
-        if (line.speaker === "interviewer" && line.text === askedText(questions[question])) continue; // its old marker
+        if (line.marker) continue; // its old marker
         const key = `carried:${this.seq}`;
         this.lines.set(key, { ...line, key, seq: this.seq++, attempt: fresh });
       }
@@ -851,9 +869,11 @@ export class TranscriptLog {
       // Put on screen again: its marker and copies go before the newer marker,
       // so a turn of it reported late joins it there and its answer reads in
       // order. Unsaved, the late turn would stand alone, under no marker.
+      // Only a marker after its own counts: an earlier visit's isn't a revisit.
       const of = this.carried.get(attempt)!;
+      const own = [...this.lines.values()].find((l) => l.marker && l.attempt === attempt)?.seq ?? -1;
       const revisited = [...this.lines.values()].some(
-        (l) => l.marker && l.question === of && l.attempt !== attempt && !this.provisional.has(l.attempt),
+        (l) => l.marker && l.question === of && l.seq > own && !this.provisional.has(l.attempt),
       );
       if (joined || revisited) this.carried.delete(attempt);
     }
@@ -907,7 +927,7 @@ export class TranscriptLog {
   private isVerbatimReading(line: Line, questions: BankQuestion[]): boolean {
     const question = questions[line.question];
     return (
-      line.speaker === "interviewer" && !line.key.startsWith("asked:") && !!question && line.text === askedText(question)
+      line.speaker === "interviewer" && !line.key.startsWith("asked:") && !!question && markerTexts(question).has(line.text)
     );
   }
 
@@ -932,7 +952,7 @@ export class TranscriptLog {
  * so "Ask again" keeps the attempt, and leaving the question and coming back starts a fresh one.
  */
 export function answersFromTurns(turns: TurnIn[], questions: BankQuestion[]): Record<string, string> {
-  const asked = new Map(questions.map((q) => [q.id, askedText(q)] as const));
+  const asked = new Map(questions.map((q) => [q.id, markerTexts(q)] as const));
   const parts = new Map<string, string[]>(); // by attempt
   const questionOf = new Map<string, string>();
   // Where each attempt stands: its latest marker (when the question was put on
@@ -944,7 +964,7 @@ export function answersFromTurns(turns: TurnIn[], questions: BankQuestion[]): Re
   let unnamed = 0;
   turns.forEach((t, i) => {
     if (!t.question_id) return;
-    if (t.speaker === "interviewer" && asked.get(t.question_id) === t.content) {
+    if (t.speaker === "interviewer" && asked.get(t.question_id)?.has(t.content)) {
       // Keyed by question too: an id reused on another question is another attempt.
       const attempt = `${t.question_id}:${t.attempt_id ?? `unnamed:${unnamed++}`}`;
       opened.set(t.question_id, attempt);
