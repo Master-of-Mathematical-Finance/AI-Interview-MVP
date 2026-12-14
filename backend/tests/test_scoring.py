@@ -451,7 +451,12 @@ def material(*questions: Question) -> ScoringMaterial:
 
 
 def candidate_lines(text: str) -> list[str]:
-    return [line for line in text.split("\n") if line.startswith("CANDIDATE: ")]
+    return [line for line in text.split("\n") if line.startswith("CANDIDATE")]
+
+
+def on(content: str, question: Question = Q1) -> str:
+    """A candidate line as the scorer reads it: naming the question it answers."""
+    return f"CANDIDATE (question {question.id}): {content}"
 
 
 def test_a_revisited_question_is_graded_on_its_latest_attempt_only() -> None:
@@ -465,8 +470,8 @@ def test_a_revisited_question_is_graded_on_its_latest_attempt_only() -> None:
         said("More of the first, transcribed late.", first),
     ]
     text = build_scoring_input(material(), transcript)
-    assert candidate_lines(text) == ["CANDIDATE: Second try."]
-    assert "INTERVIEWER: Why?" in text  # the interviewer's lines stay
+    assert candidate_lines(text) == [on("Second try.")]
+    assert f"INTERVIEWER (question {Q1.id}): Why?" in text  # the interviewer's lines stay
 
 
 def test_an_answer_edited_after_a_fallback_replaces_the_spoken_one() -> None:
@@ -477,7 +482,7 @@ def test_an_answer_edited_after_a_fallback_replaces_the_spoken_one() -> None:
         marker(edited),
         said("Edited.", edited),
     ]
-    assert candidate_lines(build_scoring_input(material(), transcript)) == ["CANDIDATE: Edited."]
+    assert candidate_lines(build_scoring_input(material(), transcript)) == [on("Edited.")]
 
 
 def test_turns_without_attempts_follow_the_marker_open_where_they_were_saved() -> None:
@@ -493,9 +498,48 @@ def test_turns_without_attempts_follow_the_marker_open_where_they_were_saved() -
         said("Spoken on it.", later),
     ]
     assert candidate_lines(build_scoring_input(material(), transcript)) == [
-        "CANDIDATE: Typed on the voice visit.",
-        "CANDIDATE: Spoken on it.",
+        on("Typed on the voice visit."),
+        on("Spoken on it."),
     ]
+
+
+def test_each_unnamed_marker_opens_its_own_attempt() -> None:
+    """Before any named marker: the second unnamed visit's two turns are the
+    answer, and the first visit's is left out."""
+    transcript = [marker(), said("First visit."), marker(), said("Second visit."), said("More.")]
+    assert candidate_lines(build_scoring_input(material(), transcript)) == [
+        on("Second visit."),
+        on("More."),
+    ]
+
+
+async def test_an_answer_saved_after_the_next_question_is_graded_as_its_own(
+    repo: FakeRepository,
+) -> None:
+    """Q1's answer reaches the server after Q2 was asked and answered: the
+    scorer is told which question each line answers, not left to guess from
+    where it sits in the transcript."""
+    q2 = Question(id=uuid.uuid4(), topic="probability", difficulty=2, prompt="Three heads?")
+    repo.questions.append((q2, {"trading"}))
+    upstream = Upstream(responses_api_reply(model_output()))
+    session = await repo.create_session(user_id=ALICE.id, track_id=TRACK.id, mode="voice")
+    first, second = uuid.uuid4(), uuid.uuid4()
+    await repo.add_turns(
+        session_id=session.id,
+        turns=[
+            marker(first),
+            marker(second, q2),
+            said("Fourteen.", second, q2),
+            said("Six.", first),
+        ],
+    )
+
+    response = client_for(repo, upstream).post(f"/api/v1/sessions/{session.id}/complete")
+    assert response.status_code == 200
+    [request] = upstream.requests
+    body = json.loads(request.content)
+    assert candidate_lines(body["input"]) == [on("Fourteen.", q2), on("Six.")]
+    assert '"(question <id>)" belongs to that question' in body["instructions"]
 
 
 def test_older_answers_under_no_marker_keep_only_the_latest() -> None:
@@ -504,9 +548,7 @@ def test_older_answers_under_no_marker_keep_only_the_latest() -> None:
         said("First answer."),
         said("Corrected answer."),
     ]
-    assert candidate_lines(build_scoring_input(material(), transcript)) == [
-        "CANDIDATE: Corrected answer."
-    ]
+    assert candidate_lines(build_scoring_input(material(), transcript)) == [on("Corrected answer.")]
 
 
 def test_turns_under_no_question_are_kept() -> None:
@@ -517,7 +559,7 @@ def test_turns_under_no_question_are_kept() -> None:
         TurnIn(speaker="candidate", content="Is that all?"),
     ]
     assert candidate_lines(build_scoring_input(material(), transcript)) == [
-        "CANDIDATE: An answer.",
+        on("An answer."),
         "CANDIDATE: Is that all?",
     ]
 
@@ -539,7 +581,7 @@ def test_a_question_with_a_title_and_maths_is_recognised_by_its_marker_text() ->
         said("Just p.", question=teaser),
     ]
     assert candidate_lines(build_scoring_input(material(teaser), transcript)) == [
-        "CANDIDATE: Just p."
+        on("Just p.", teaser)
     ]
 
 
@@ -561,7 +603,7 @@ async def test_the_scorer_receives_only_the_latest_answer(repo: FakeRepository) 
     assert response.status_code == 200
     [request] = upstream.requests
     prompt = json.loads(request.content)["input"]
-    assert candidate_lines(prompt) == ["CANDIDATE: Edited."]
+    assert candidate_lines(prompt) == [on("Edited.")]
 
 
 async def test_a_session_whose_latest_attempt_is_empty_is_still_scored(
@@ -588,7 +630,7 @@ def test_an_unnamed_answer_before_any_marker_is_whole_even_after_a_named_one() -
     named = uuid.uuid4()
     transcript = [said("Named, under no marker.", named), said("A later whole answer.")]
     assert candidate_lines(build_scoring_input(material(), transcript)) == [
-        "CANDIDATE: A later whole answer."
+        on("A later whole answer.")
     ]
 
 

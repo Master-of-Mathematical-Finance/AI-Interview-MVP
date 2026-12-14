@@ -80,7 +80,9 @@ interview taken by a University of Toronto Master of Mathematical Finance studen
 Grade only what the candidate actually said in the transcript. Use the reference answers and \
 rubric criteria as the standard. Scores run from 0 to 10, where 7 means "would pass this \
 question at a typical quant interview". Score each question that was asked; use the given \
-question id, or null for questions that are not in the list. Be specific and concrete: \
+question id, or null for questions that are not in the list. A transcript line marked \
+"(question <id>)" belongs to that question wherever it appears; unmarked lines belong to none \
+in particular. Be specific and concrete: \
 strengths and improvements should cite what the candidate said. next_steps are 2 to 4 \
 actionable study or practice items.
 For each question also give:
@@ -176,6 +178,13 @@ def graded_transcript(questions: list[Question], transcript: list[TurnIn]) -> li
     ]
 
 
+def transcript_line(turn: TurnIn) -> str:
+    """One transcript line. A turn saved for a question names it, so an answer
+    saved after a later question was asked is still graded as its own."""
+    question = f" (question {turn.question_id})" if turn.question_id else ""
+    return f"{turn.speaker.upper()}{question}: {turn.content}"
+
+
 def build_scoring_input(material: ScoringMaterial, transcript: list[TurnIn]) -> str:
     questions = "\n\n".join(
         f"Question id: {q.id}\nTopic: {q.topic}"
@@ -186,7 +195,7 @@ def build_scoring_input(material: ScoringMaterial, transcript: list[TurnIn]) -> 
         for q in material.questions
     )
     graded = graded_transcript(list(material.questions), transcript)
-    lines = "\n".join(f"{turn.speaker.upper()}: {turn.content}" for turn in graded)
+    lines = "\n".join(transcript_line(turn) for turn in graded)
     return f"Track: {material.track.name}\n\n# Questions\n\n{questions}\n\n# Transcript\n\n{lines}"
 
 
