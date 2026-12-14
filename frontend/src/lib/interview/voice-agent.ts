@@ -656,8 +656,11 @@ export class TranscriptLog {
         question: known?.question ?? current,
         attempt: known?.attempt ?? this.attemptOf(current),
         ...read,
-        // A failed transcript keeps what was heard of it.
-        text: read.text || (failed ? (known?.text ?? "") : ""),
+        // A failed transcript keeps what was heard of it, and so does a blank
+        // one for the candidate: the words shown as they were heard stand.
+        text:
+          read.text ||
+          (failed ? (known?.text ?? "") : read.speaker === "candidate" && !pending ? known?.interim || known?.text || "" : ""),
         pending,
         interim: pending ? (known?.interim ?? "") : "",
         choices: known?.choices,

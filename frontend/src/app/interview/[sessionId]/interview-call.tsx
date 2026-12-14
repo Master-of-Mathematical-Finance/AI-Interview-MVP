@@ -639,6 +639,12 @@ export function InterviewCall({
   const [phase, setPhase] = useState<Phase>({ kind: "loading" });
   // Bumped by "Try again" after the saved answers couldn't be loaded: loads again.
   const [loads, setLoads] = useState(0);
+  // The load that completed (by `loads`): shown again after being hidden, the
+  // page keeps the call it has rather than loading (and starting) another.
+  const loaded = useRef<number | null>(null);
+  // Set once the interview is being scored: a load still in flight can't take
+  // the page back to the call.
+  const scoring = useRef(false);
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [seconds, setSeconds] = useState<number | null>(null);
   const [retrying, setRetrying] = useState(false);
@@ -659,6 +665,7 @@ export function InterviewCall({
   );
 
   const score = useCallback(async () => {
+    scoring.current = true;
     setPhase({ kind: "scoring" });
     try {
       setPhase({ kind: "summary", feedback: await api.complete(sessionId) });
@@ -672,10 +679,11 @@ export function InterviewCall({
   }, [api, sessionId]);
 
   useEffect(() => {
+    if (loaded.current === loads) return;
     let live = true;
     (async () => {
       const [s, tracks] = await Promise.all([api.session(sessionId), api.tracks().catch(() => [])]);
-      if (!live) return;
+      if (!live || scoring.current) return;
       setSession(s);
       const track = tracks.find((t) => t.id === s.track_id);
       if (track) setLabel(s.questions.length === 1 ? "Single question" : track.name);
@@ -697,13 +705,15 @@ export function InterviewCall({
             });
           return;
         }
-        if (!live) return;
+        if (!live || scoring.current) return;
+        loaded.current = loads;
         setSaved(turns);
         setPhase({ kind: "call" });
         return;
       }
       setAnswers(answersFromTurns(await api.turns(sessionId), s.questions));
-      if (!live) return;
+      if (!live || scoring.current) return;
+      loaded.current = loads;
       if (s.status === "scored") setPhase({ kind: "summary", feedback: await api.feedback(sessionId) });
       else await score();
     })().catch(() => {
@@ -764,7 +774,9 @@ export function InterviewCall({
           drafts={classic?.drafts}
           pending={classic?.pending}
           retrySave={classic?.retrySave}
-          spoke={classic?.spoke}
+          // Reloaded straight into the read-aloud call: anything the candidate
+          // said before counts, though a revisit left its latest attempt empty.
+          spoke={classic ? classic.spoke : saved.some((t) => t.speaker === "candidate" && t.content.trim() !== "")}
           session={session}
           label={label}
           voice={voice}

@@ -888,6 +888,27 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     expect(progress()).toHaveTextContent("Question 3 of 3");
   });
 
+  it("a transcript that completes blank after words were heard keeps those words: End scores them", async () => {
+    const { api, voice } = await connected();
+    const turn = voice.candidateStarts();
+    act(() => voice.heard(turn, "The answer is four"));
+    act(() => voice.transcribed(turn, "")); // the final transcript came back empty
+    expect(screen.getByLabelText("Your answer so far")).toHaveTextContent("The answer is four");
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    await waitFor(() => expect(api.complete).toHaveBeenCalledWith("s1"));
+    expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "The answer is four" });
+  });
+
+  it("a transcript that completes blank after words were heard keeps those words through a drop", async () => {
+    const { voice } = await connected();
+    const turn = voice.candidateStarts();
+    act(() => voice.heard(turn, "The answer is four"));
+    act(() => voice.transcribed(turn, ""));
+    act(() => voice.events.disconnected?.());
+    await screen.findByText(/Switched to read-aloud mode/);
+    expect(screen.getByRole("textbox", { name: "Your answer" })).toHaveValue("The answer is four");
+  });
+
   it("speech transcribed before the connection is reported up counts for question 1, through a drop and a reload", async () => {
     const voice = new FakeVoice();
     voice.whileConnecting = () => voice.candidateSays("An early answer."); // the audio is up first

@@ -309,7 +309,9 @@ function openSession(
   // calls are refused rather than applied to the screen it didn't answer.
   type Ask = { stamp?: number; message: number; mixed?: boolean };
   let owedAsk: Ask | undefined;
-  let askedAsk: Ask | undefined;
+  // Requests sent and not yet answered by the server, oldest first: it takes or
+  // refuses them in order, so a refusal is the oldest's, with its own stamp.
+  const outstanding: Ask[] = [];
   // The latest app message the server has (confirmed, or sent without waiting).
   let heard = 0;
   const later = (a?: number, b?: number) => (a === undefined ? b : b === undefined ? a : Math.max(a, b));
@@ -321,7 +323,7 @@ function openSession(
   const requestReply = (ask: Ask) => {
     owed = false;
     owedAsk = undefined;
-    askedAsk = ask;
+    outstanding.push(ask);
     const metadata: Record<string, string> = { ...APP_RESPONSE.metadata, [AFTER_MESSAGE_KEY]: String(ask.message) };
     if (ask.stamp !== undefined) metadata[STAMP_KEY] = String(ask.stamp);
     if (ask.mixed) metadata[MIXED_KEY] = "1";
@@ -339,7 +341,8 @@ function openSession(
     const error = voiceError(e);
     if (error.code === "conversation_already_has_active_response") {
       owed = true;
-      if (askedAsk) owedAsk = merge(owedAsk, askedAsk);
+      const refused = outstanding.shift();
+      if (refused) owedAsk = merge(owedAsk, refused);
     }
     events.error?.(error);
   });
@@ -401,6 +404,7 @@ function openSession(
       // The app asked for it (an app message or a typed answer), or the server
       // began it on its own, in reply to the candidate's speech.
       const requested = response?.metadata?.[APP_RESPONSE_KEY] === APP_RESPONSE.metadata[APP_RESPONSE_KEY];
+      if (requested) outstanding.shift(); // taken: no longer the one a refusal would be
       const after = Number(response?.metadata?.[AFTER_MESSAGE_KEY]);
       const stamp = response?.metadata?.[STAMP_KEY];
       const stamped = requested && typeof stamp === "string" && stamp !== "" ? Number(stamp) : NaN;

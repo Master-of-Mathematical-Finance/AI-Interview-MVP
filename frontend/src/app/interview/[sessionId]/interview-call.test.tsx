@@ -109,6 +109,21 @@ describe("InterviewCall", () => {
     }
   });
 
+  it("a reload into the read-aloud call after an answer and an empty revisit still scores on End", async () => {
+    const api = fakeInterviewApi();
+    const [first] = (await api.session("s1")).questions;
+    await api.saveTurns("s1", [
+      { speaker: "interviewer", content: askedText(first), question_id: first.id, attempt_id: "a1" },
+      { speaker: "candidate", content: "Answer one.", question_id: first.id, attempt_id: "a1" },
+      { speaker: "interviewer", content: askedText(first), question_id: first.id, attempt_id: "a2" }, // revisited, nothing said
+    ]);
+    await renderCall({ api });
+    expect(answersFromTurns(await api.turns("s1"), (await api.session("s1")).questions)).toEqual({});
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    await waitFor(() => expect(api.complete).toHaveBeenCalledWith("s1"));
+    expect(router.replace).not.toHaveBeenCalled(); // not sent back to set-up: the candidate did speak
+  });
+
   it("uses the browser's voice when the server can't speak", async () => {
     const api = fakeInterviewApi({ speech: vi.fn(async () => Promise.reject(new ApiError(503, "off"))) });
     const { speaker } = await renderCall({ api });
@@ -354,6 +369,30 @@ describe("InterviewCall", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("shown again after being hidden, the page keeps its call: no reload can take it back from scoring", async () => {
+    const api = fakeInterviewApi();
+    const ui = (mode: "visible" | "hidden") => (
+      <ToastProvider>
+        <Activity mode={mode}>
+          <InterviewCall sessionId="s1" voice="coral" api={api} speaker={fakeSpeaker()} recognition={null} />
+        </Activity>
+      </ToastProvider>
+    );
+    const { rerender } = render(ui("visible"));
+    await screen.findByRole("region", { name: "Mock interview" });
+    await userEvent.type(answerBox(), "An answer.");
+    await userEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
+    rerender(ui("hidden"));
+    rerender(ui("visible"));
+    expect(api.session).toHaveBeenCalledTimes(1); // not loaded again
+    expect(api.turns).toHaveBeenCalledTimes(1);
+    expect(progress()).toHaveTextContent("Question 2 of 3"); // the same call, where it was
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    await waitFor(() => expect(api.complete).toHaveBeenCalledWith("s1"));
+    expect(await screen.findByText(FEEDBACK.summary)).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Mock interview" })).not.toBeInTheDocument();
   });
 
   it("Skip moves on without saving", async () => {
