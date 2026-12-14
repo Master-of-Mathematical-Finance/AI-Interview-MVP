@@ -1749,6 +1749,83 @@ def test_a_request_cancelled_just_after_the_final_send_keeps_its_call(
     assert len(repo.voice_calls) == 1
 
 
+def test_a_disconnect_reported_while_the_accepted_final_send_returns_keeps_the_call(
+    repo: FakeRepository,
+) -> None:
+    """The server accepts the final, empty body (the response is complete) and
+    reports the client gone, as servers do once a response is complete, before
+    its send returns: the browser has the whole answer, so the call is kept."""
+    events: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        events.append(request.url.path)
+        return httpx.Response(201, text=ANSWER, headers={"Location": "/v1/realtime/calls/rtc_13"})
+
+    client = make_client(repo, handler)
+    session_id = start(client)
+    path = f"/api/v1/sessions/{session_id}/voice-call"
+
+    async def scenario() -> None:
+        incoming = [{"type": "http.request", "body": OFFER.encode(), "more_body": False}]
+        complete = asyncio.Event()
+
+        async def receive() -> dict:
+            if incoming:
+                return incoming.pop(0)
+            await complete.wait()
+            return {"type": "http.disconnect"}  # the response is complete
+
+        async def send(message: dict) -> None:
+            if message["type"] == "http.response.body" and not message.get("more_body"):
+                complete.set()  # accepted: the whole response went
+                await asyncio.sleep(0.05)  # the send returns a moment later
+                events.append("final send returned")
+
+        await asyncio.wait_for(raw_call(client.app, path, OFFER, receive, send), 5)
+
+    asyncio.run(scenario())
+    assert events == ["/v1/realtime/calls", "final send returned"]  # never hung up
+    assert len(repo.voice_calls) == 1
+
+
+def test_a_final_send_that_stalls_once_the_client_is_gone_is_hung_up(
+    repo: FakeRepository,
+) -> None:
+    """The client leaves as the final send starts, and the send never returns
+    (the connection is gone): past the grace period it is cancelled and the
+    call is hung up."""
+    events: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        events.append(request.url.path)
+        return httpx.Response(201, text=ANSWER, headers={"Location": "/v1/realtime/calls/rtc_13"})
+
+    client = make_client(repo, handler)
+    session_id = start(client)
+    path = f"/api/v1/sessions/{session_id}/voice-call"
+
+    async def scenario() -> None:
+        incoming = [{"type": "http.request", "body": OFFER.encode(), "more_body": False}]
+        left = asyncio.Event()
+
+        async def receive() -> dict:
+            if incoming:
+                return incoming.pop(0)
+            await left.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message: dict) -> None:
+            if message["type"] == "http.response.body" and not message.get("more_body"):
+                left.set()
+                await asyncio.Event().wait()  # stalls until cancelled
+
+        await asyncio.wait_for(raw_call(client.app, path, OFFER, receive, send), 5)
+
+    asyncio.run(scenario())
+    assert events == ["/v1/realtime/calls", "/v1/realtime/calls/rtc_13/hangup"]
+    assert len(repo.voice_calls) == 1
+
+
 @pytest.mark.parametrize("went", [False, True], ids=["the send fails", "the send goes"])
 def test_a_request_cancelled_during_the_final_send_waits_for_the_send_to_unwind(
     repo: FakeRepository, went: bool
@@ -2917,6 +2994,29 @@ def test_an_offer_repeating_an_extmap_line_word_for_word_is_400_before_reserving
 
 
 TRICKLE = "a=ice-options:trickle\r\n"
+
+
+@pytest.mark.parametrize(
+    ("offered", "status"),
+    [((UDP_V6,), 502), ((UDP_V4,), 201)],
+    ids=["IPv6 only offered: no pair for IPv4", "IPv4 offered: a pair"],
+)
+def test_a_non_trickle_offers_candidates_are_final(
+    repo: FakeRepository, offered: tuple[str, ...], status: int
+) -> None:
+    """An offer that doesn't trickle gives all its candidates (RFC 8838 §3),
+    with or without a=end-of-candidates: an answer must pair with one of them."""
+    lines = "".join(f"a=candidate:{c}\r\n" for c in offered)
+    offer = BROWSER_OFFER.replace(TRICKLE, lines)  # every transport has them; none trickles
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(BROWSER_ANSWER, sent))
+    assert call(client, start(client), offer).status_code == status
+    if status == 502:
+        assert [r.url.path for r in sent] == [
+            "/v1/realtime/calls",
+            "/v1/realtime/calls/rtc_13/hangup",
+        ]
+    assert len(repo.voice_calls) == 1  # a call was opened: its slot stays used
 
 
 @pytest.mark.parametrize(

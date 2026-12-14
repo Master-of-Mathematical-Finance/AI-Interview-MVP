@@ -354,6 +354,9 @@ async def _until_disconnected(request: Request) -> None:
 # Event-loop steps that let a disconnect already noted reach the watcher (its
 # receive returns, then its task finishes).
 _SETTLE_STEPS = 5
+# How long the final send may take to return once the client is reported gone
+# (seconds): the report may only mean the response is complete.
+_FINAL_SEND_GRACE = 1.0
 
 
 class _HandOver(Response):
@@ -384,24 +387,30 @@ class _HandOver(Response):
     async def _send(self, send: Any, message: dict, *, final: bool = False) -> bool:
         """Sends `message` unless the browser is seen to leave first: a send that
         stalls (the connection is gone, its buffer full) is then cancelled
-        rather than waited on. True once it was sent."""
+        rather than waited on. True once it was sent.
+
+        The final send is the handover: once it has returned, the whole answer
+        went, whatever the server reports meanwhile (it reports the client gone
+        as soon as a whole response is sent, even before the send returns).
+        Seen gone while it is under way, it is given `_FINAL_SEND_GRACE` to
+        return before it is cancelled."""
         if self.gone.done():
             return False
 
         async def deliver() -> bool:
             await send(message)
+            if final:
+                self.delivered = True
+                return True
             # A server drops what is sent once the client has gone, so a
             # departure seen by the time the send returns means it didn't go.
-            # Read before anything else runs: the server also reports the
-            # client gone once a whole response is sent.
-            went = not self.gone.done()
-            if final and went:
-                self.delivered = True
-            return went
+            return not self.gone.done()
 
         sending = asyncio.ensure_future(deliver())
         try:
             await asyncio.wait({sending, self.gone}, return_when=asyncio.FIRST_COMPLETED)
+            if final and not sending.done():
+                await asyncio.wait({sending}, timeout=_FINAL_SEND_GRACE)
         except BaseException:
             # Cancelled mid-send: nothing is decided until the send has unwound,
             # so a final send that went still marks the call delivered.
@@ -415,6 +424,8 @@ class _HandOver(Response):
         if not sending.done():
             sending.cancel()
             await _wait_out(sending)
+            if not sending.cancelled():
+                sending.exception()  # retrieved: a stalled send that failed as it was cancelled
             return False
         return sending.result()  # a send that failed raises here
 
