@@ -220,6 +220,10 @@ export class TranscriptLog {
   private inserted = 0;
   // Each question's current attempt: a new one each time the question is put on screen.
   private attempts = new Map<number, string>();
+  // The attempt each attempt replaced (as its question's current one), if any.
+  private replaced = new Map<string, string | undefined>();
+  // Attempts whose question may never reach the screen: their markers aren't saved yet.
+  private provisional = new Set<string>();
   private saved = new Set<string>();
   private failed = new Set<string>();
   private listeners = new Set<() => void>();
@@ -228,14 +232,59 @@ export class TranscriptLog {
    * Records the official question text when a question is put on screen: a new
    * attempt at it. Returns the attempt's id; the question's lines from now on belong to it.
    */
-  asked(index: number, question: BankQuestion): string {
+  asked(index: number, question: BankQuestion, { provisional = false }: { provisional?: boolean } = {}): string {
     const attempt = crypto.randomUUID();
+    this.replaced.set(attempt, this.attempts.get(index));
     this.attempts.set(index, attempt);
+    if (provisional) this.provisional.add(attempt);
     const key = `asked:${index}:${this.seq}`;
     const text = askedText(question);
     this.lines.set(key, { key, seq: this.seq++, question: index, attempt, speaker: "interviewer", text, pending: false, interim: "" });
     this.notify();
     return attempt;
+  }
+
+  /** A provisional attempt's question reached the screen: its marker may be saved. */
+  confirm(attempt: string) {
+    if (this.provisional.delete(attempt)) this.notify();
+  }
+
+  /**
+   * A provisional attempt's question never reached the screen (passed over by
+   * a move rendered with it): its marker goes, and the attempt it replaced is
+   * its question's current one again, so an answer given before stands.
+   * Lines filed under it are the caller's to move (`refile`).
+   */
+  retract(attempt: string) {
+    if (!this.provisional.delete(attempt)) return;
+    for (const [key, line] of this.lines) {
+      if (key.startsWith("asked:") && line.attempt === attempt) this.lines.delete(key);
+    }
+    for (const [index, current] of this.attempts) {
+      if (current !== attempt) continue;
+      const before = this.replaced.get(attempt);
+      if (before) this.attempts.set(index, before);
+      else this.attempts.delete(index);
+    }
+    this.notify();
+  }
+
+  /**
+   * Moves a turn not yet placed by the candidate to where it now belongs: one
+   * choice files it there, more leave it to the candidate (`place`).
+   */
+  refile(itemId: string, choices: TurnChoice[]) {
+    const line = this.lines.get(itemId);
+    const [first] = choices;
+    if (!line || !first || this.saved.has(itemId) || (line.choices && !line.choices.length)) return;
+    this.lines.set(itemId, {
+      ...line,
+      question: first.question,
+      attempt: first.attempt,
+      seq: first.seq,
+      choices: choices.length > 1 ? choices : undefined,
+    });
+    this.notify();
   }
 
   /** The question's current attempt (one is started if it hasn't been asked yet). */
@@ -619,6 +668,14 @@ export class TranscriptLog {
       }
       if (question !== undefined && line.question !== question) continue;
       if (blocked.has(line.question)) continue;
+      // A marker whose question may never reach the screen waits until it does
+      // (`confirm`), and the question's lines after it with it.
+      if (this.provisional.has(line.attempt) && line.key.startsWith("asked:")) {
+        if (!force) {
+          blocked.add(line.question);
+          continue;
+        }
+      }
       if (line.pending) {
         if (!force) blocked.add(line.question);
         continue;

@@ -2220,6 +2220,65 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     }
   });
 
+  it("a question passed over by two moves rendered together keeps the answer it had", async () => {
+    const clock = stubClock(850);
+    try {
+      const voice = new FakeVoice();
+      voice.answerAt = 870;
+      const { api } = await connected({ voice });
+      clock.at(2000);
+      await act(async () => {
+        await voice.handlers.nextQuestion("skipped"); // question 2, shown at 2000
+      });
+      clock.at(3000);
+      act(() => voice.transcribed(voice.candidateStarts(1700), "Question two's answer."));
+      clock.at(4000);
+      await userEvent.click(within(rail()).getAllByRole("button")[0]); // back to question 1
+      act(() => {
+        clock.at(6000);
+        fireEvent.click(within(rail()).getAllByRole("button")[1]); // question 2 again, asked for at 6000
+        clock.at(6100);
+        fireEvent.click(within(rail()).getAllByRole("button")[2]); // question 3, before any render showed question 2
+      });
+      expect(screen.getByText(/Question 3 of 3/)).toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+      await waitFor(() => expect(api.complete).toHaveBeenCalled());
+      // Question 2 never reappeared: its answer stands, with no empty attempt after it.
+      expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q2: "Question two's answer." });
+    } finally {
+      clock.restore();
+    }
+  });
+
+  it("speech reported between two moves rendered together is never offered the question passed over", async () => {
+    const clock = stubClock(850);
+    try {
+      const voice = new FakeVoice();
+      voice.answerAt = 870;
+      const { api } = await connected({ voice });
+      let turn = "";
+      act(() => {
+        clock.at(5000);
+        fireEvent.click(within(rail()).getAllByRole("button")[1]); // question 2 asked for at 5000
+        clock.at(5050);
+        turn = voice.candidateStarts(4050); // began about 4920: before the move, or after it
+        clock.at(5100);
+        fireEvent.click(within(rail()).getAllByRole("button")[2]); // question 3, before any render showed question 2
+      });
+      expect(screen.getByText(/Question 3 of 3/)).toBeInTheDocument();
+      act(() => voice.transcribed(turn, "About the first one."));
+      // Question 2 never appeared: it is not among the choices, which are where the speech may have begun.
+      const choices = within(placeChooser()).getAllByRole("button");
+      expect(choices.map((b) => b.textContent)).toEqual(["Question 1", "Question 3", "Leave it out"]);
+      await userEvent.click(choices[0]);
+      await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+      await waitFor(() => expect(api.complete).toHaveBeenCalled());
+      expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "About the first one." });
+    } finally {
+      clock.restore();
+    }
+  });
+
   it("speech begun once the move is on screen is filed under the new question", async () => {
     const clock = stubClock(850);
     try {

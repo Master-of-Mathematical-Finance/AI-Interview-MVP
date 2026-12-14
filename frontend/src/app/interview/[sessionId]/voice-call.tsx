@@ -21,7 +21,7 @@ import type {
   VoiceSession,
   VoiceSessionFactory,
 } from "@/lib/interview/realtime-session";
-import { AudioClock, placeTurn, speechPaddingMs } from "@/lib/interview/audio-clock";
+import { AudioClock, placeTurn, speechPaddingMs, type Span } from "@/lib/interview/audio-clock";
 import { TranscriptLog, appMessages, toolResults, type MoveReason } from "@/lib/interview/voice-agent";
 
 import { PlaceAnswer, QuestionRail, QuestionText, StarBoard } from "./call-parts";
@@ -304,6 +304,11 @@ export function VoiceCallScreen({
   const unsettled = useRef(new Map<string, UnsettledResponse>());
   // The visits each ambiguous turn may have begun in, in the order the candidate is offered them.
   const unplacedVisits = useRef(new Map<string, number[]>());
+  // Turns placed while a visit among their choices wasn't on screen yet: where
+  // their speech began, so they can be placed again if that visit never is.
+  const provisionalTurns = useRef(new Map<string, { span: Span; visits: number[] }>());
+  // `supersede`, for the commit of a render (set after every render).
+  const supersedeRef = useRef<(k: number) => void>(() => {});
 
   const setCallState = (next: CallState) => {
     callRef.current = next;
@@ -319,12 +324,15 @@ export function VoiceCallScreen({
     const last = visits[visits.length - 1];
     if (!last || last.shownBy !== undefined || call.current !== last.question) return;
     const now = performance.now();
-    for (const v of visits) {
-      if (v.shownBy !== undefined) continue;
+    visits.forEach((v, k) => {
+      if (v.shownBy !== undefined) return;
       v.shownBy = now;
-      if (v !== last) v.superseded = true;
-    }
-  }, [call]);
+      if (v === last) log.confirm(v.attempt);
+      else supersedeRef.current(k);
+    });
+    // Every visit is settled now: no turn's placement waits on one.
+    provisionalTurns.current.clear();
+  }, [call, log]);
 
   /**
    * Saves complete lines, one request at a time and in order, each batch under
@@ -604,6 +612,22 @@ export function VoiceCallScreen({
   };
 
   /**
+   * The visits a turn whose speech spans `span` may have begun in: only those
+   * that were (or may yet be) on screen, since one passed over in a batched
+   * render never appeared. `visit` is where it goes when there is one.
+   */
+  const placement = (span: Span) => {
+    const visits = shown.current;
+    const live = visits.flatMap((v, k) => (v.superseded ? [] : [k]));
+    const where = placeTurn(
+      span,
+      live.map((k) => visits[k].at),
+      live.map((k) => visits[k].shownBy ?? Infinity),
+    );
+    return { ...where, visit: live[where.visit], visits: where.visits.map((i) => live[i]) };
+  };
+
+  /**
    * Files a turn under the visit on screen when its speech began. The server
    * reports that `audioStartMs` into the call's audio, a clock the screen can
    * only bound (`AudioClock`): a span inside one visit places the turn there
@@ -628,16 +652,11 @@ export function VoiceCallScreen({
       span = clock.span(audioStartMs, speechPadding.current);
     }
     lastTurnFrom.current = Math.max(lastTurnFrom.current, span.from);
-    // Only visits that were (or may yet be) on screen: one passed over in a
-    // batched render never appeared.
-    const live = visits.flatMap((v, k) => (v.superseded ? [] : [k]));
-    const where = placeTurn(
-      span,
-      live.map((k) => visits[k].at),
-      live.map((k) => visits[k].shownBy ?? Infinity),
-    );
-    const placed = { ...where, visit: live[where.visit], visits: where.visits.map((i) => live[i]) };
+    const placed = placement(span);
     turnOrigin.current = { itemId, visits: placed.visits };
+    if (placed.visits.some((k) => visits[k].shownBy === undefined)) {
+      provisionalTurns.current.set(itemId, { span, visits: placed.visits });
+    }
     // Nothing settles which visit the turn began in: the candidate says
     // (one choice per visit, so a question shown twice offers both attempts).
     if (placed.visits.length > 1) {
@@ -657,6 +676,32 @@ export function VoiceCallScreen({
     else log.reserve(itemId, visits[k].question, visits[k + 1].mark, visits[k].attempt);
   };
 
+  /**
+   * A visit asked for but passed over before any render showed it: never on
+   * screen. Its attempt is withdrawn (the question's earlier answer stands),
+   * and turns that might have begun in it are placed again among the visits
+   * that were, the candidate's choices with them.
+   */
+  const supersede = (k: number) => {
+    const visits = shown.current;
+    visits[k].superseded = true;
+    log.retract(visits[k].attempt);
+    for (const [itemId, turn] of [...provisionalTurns.current]) {
+      if (!turn.visits.includes(k) || placements.current.has(itemId)) continue;
+      const placed = placement(turn.span);
+      turn.visits = placed.visits;
+      const after = (j: number) => visits.slice(j + 1).find((v) => !v.superseded)?.mark;
+      log.refile(
+        itemId,
+        placed.visits.map((j) => ({ question: visits[j].question, attempt: visits[j].attempt, seq: log.slot(after(j)) })),
+      );
+      if (placed.visits.length > 1) unplacedVisits.current.set(itemId, placed.visits);
+      else unplacedVisits.current.delete(itemId);
+      for (const origin of [turnOrigin.current, ...endedTurns.current]) {
+        if (origin?.itemId === itemId) origin.visits = placed.visits;
+      }
+    }
+  };
   /** The candidate says which question a turn answered, or leaves it out (`null`). */
   const placeAnswer = (itemId: string, choice: number | null) => {
     const origin = [turnOrigin.current, ...endedTurns.current].find((t) => t?.itemId === itemId);
@@ -738,6 +783,7 @@ export function VoiceCallScreen({
     endedTurns.current = [];
     placements.current.clear();
     unplacedVisits.current.clear();
+    provisionalTurns.current.clear();
   };
 
   /** Moves the screen to a question and records that it was asked: a new attempt at it. */
@@ -749,12 +795,13 @@ export function VoiceCallScreen({
     if (!next.finished && next.current !== from) {
       const at = performance.now();
       const mark = log.mark();
-      const attempt = log.asked(next.current, questions[next.current]);
+      // Provisional until a render shows it: its marker isn't saved before then.
+      const attempt = log.asked(next.current, questions[next.current], { provisional: true });
       // The visit before, if no render has shown it yet, never will: this move
       // is rendered together with it (a render isn't left half done between events).
-      const before = shown.current[shown.current.length - 1];
-      if (before && before.shownBy === undefined) before.superseded = true;
+      const k = shown.current.length - 1;
       shown.current.push({ at, question: next.current, mark, attempt, moves: moves.current });
+      if (k >= 0 && shown.current[k].shownBy === undefined) supersede(k);
     }
   };
 
@@ -821,6 +868,7 @@ export function VoiceCallScreen({
   const onFinishRef = useRef(onFinish);
   useEffect(() => {
     handlersRef.current = handlers;
+    supersedeRef.current = supersede;
     forgetResponsesRef.current = forgetResponses;
     settleResponsesRef.current = settleResponses;
     fallbackRef.current = fallback;

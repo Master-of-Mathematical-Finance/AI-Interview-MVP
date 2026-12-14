@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { Activity } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ToastProvider } from "@/components/ui/toast";
@@ -231,6 +232,49 @@ describe("InterviewCall", () => {
         vi.mocked(api.complete).mock.invocationCallOrder[0],
       );
       expect(await screen.findByText("Given up on.")).toBeInTheDocument(); // in the summary's answers
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("an answer stored by End's retry while the screen is hidden is in the summary once it is shown again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const api = fakeInterviewApi();
+      const save = api.saveTurns;
+      let land!: () => void;
+      let n = 0;
+      api.saveTurns = vi.fn(async (id: string, turns: TurnIn[], options?: SaveOptions) => {
+        n += 1;
+        if (n === 1) return new Promise<void>(() => {}); // stalls
+        if (n === 2) await new Promise<void>((r) => (land = r)); // End's retry, held
+        return save(id, turns, options);
+      });
+      const ui = (mode: "visible" | "hidden") => (
+        <ToastProvider>
+          <Activity mode={mode}>
+            <InterviewCall sessionId="s1" voice="coral" api={api} speaker={fakeSpeaker()} recognition={null} />
+          </Activity>
+        </ToastProvider>
+      );
+      const { rerender } = render(ui("visible"));
+      await screen.findByRole("region", { name: "Mock interview" });
+      await userEvent.type(answerBox(), "Recovered answer.");
+      await userEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(SAVE_TIMEOUT_MS + 100);
+      });
+      expect(await screen.findByText(/Couldn't save that answer/)).toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+      await waitFor(() => expect(api.saveTurns).toHaveBeenCalledTimes(2));
+
+      rerender(ui("hidden")); // left while the retry is in flight
+      await act(async () => land()); // it lands: stored
+      expect(api.complete).not.toHaveBeenCalled(); // nothing scored from a hidden screen
+
+      rerender(ui("visible"));
+      await waitFor(() => expect(api.complete).toHaveBeenCalled());
+      expect(await screen.findByText("Recovered answer.")).toBeInTheDocument(); // in the summary
     } finally {
       vi.useRealTimers();
     }

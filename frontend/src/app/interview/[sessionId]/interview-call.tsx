@@ -145,7 +145,13 @@ export function CallScreen({
   // The submission whose save failed or timed out, which may still land: sent
   // again unchanged (same attempt, same batch id, stored once) before anything
   // is saved after it or scored, so it can't land after a later answer.
-  const unsentSubmit = useRef<{ question: number; text: string; turns: TurnIn[]; batchId: string } | null>(null);
+  const unsentSubmit = useRef<{
+    question: number;
+    text: string;
+    typed: boolean;
+    turns: TurnIn[];
+    batchId: string;
+  } | null>(null);
   // The voice call's answers couldn't all be saved: scoring waits for "Try again".
   const [unsaved, setUnsaved] = useState(false);
   const retry = useRef<(() => void) | null>(null);
@@ -258,9 +264,20 @@ export function CallScreen({
     return () => clearTimeout(t);
   }, [readAloud, questions.length]);
 
-  const finish = async (state: CallState) => {
+  const finish = async (requested: CallState) => {
     if (finishing.current || submitting.current || moving.current) return;
     finishing.current = true;
+    // An answer whose save was given up on is stored before scoring (below),
+    // and is the latest to its question (every later submission waited for
+    // it): it is graded, so it is in the result, and in the state kept if the
+    // screen is left meanwhile.
+    const givenUp = unsentSubmit.current;
+    const state = givenUp
+      ? {
+          ...requested,
+          answers: requested.answers.with(givenUp.question, { text: givenUp.text, typed: givenUp.typed }),
+        }
+      : requested;
     setEnding(true);
     token.current++;
     speaker.stop();
@@ -275,7 +292,6 @@ export function CallScreen({
     };
     // Scoring reads the saved transcript: everything must be in first (an
     // answer whose save was given up on, too: it may land yet).
-    const givenUp = unsentSubmit.current;
     while (!(await voiceSavesIn()) || !(await unsentIn())) {
       if (gone.current) return away();
       setUnsaved(true);
@@ -290,9 +306,6 @@ export function CallScreen({
     state.answers.forEach((a, i) => {
       if (a) answers[questions[i].id] = a.text;
     });
-    // Stored now, and the latest answer to its question (every later submission
-    // waited for it): it is graded, so it is in the result too.
-    if (givenUp) answers[questions[givenUp.question].id] = givenUp.text;
     onFinish({ answers, spoke, seconds: elapsed });
   };
 
@@ -384,6 +397,7 @@ export function CallScreen({
         batch = {
           question: call.current,
           text,
+          typed,
           batchId: crypto.randomUUID(),
           turns: [
             {

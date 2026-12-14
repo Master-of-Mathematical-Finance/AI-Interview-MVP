@@ -268,6 +268,25 @@ describe("TranscriptLog", () => {
   });
 });
 
+describe("provisional attempts", () => {
+  it("a provisional marker is saved once confirmed; one retracted is never saved, and the answer before it stands", () => {
+    const log = new TranscriptLog();
+    log.asked(0, Q[0]);
+    log.typed("t1", 0, "Three point five.");
+    expect(log.takeUnsaved(Q).turns.map((t) => t.content)).toEqual(["What is E[X] for a fair die?", "Three point five."]);
+    const passedOver = log.asked(0, Q[0], { provisional: true });
+    expect(log.attemptOf(0)).toBe(passedOver);
+    expect(log.hasUnsaved(Q)).toBe(false); // held until it is on screen
+    log.retract(passedOver);
+    expect(log.attemptOf(0)).not.toBe(passedOver);
+    expect(log.candidateText(0)).toBe("Three point five."); // the earlier attempt is current again
+    expect(log.hasUnsaved(Q)).toBe(false);
+    const shown = log.asked(1, Q[1], { provisional: true });
+    log.confirm(shown);
+    expect(log.takeUnsaved(Q).turns.map((t) => t.content)).toEqual(["Tell me about a conflict you resolved."]);
+  });
+});
+
 describe("answersFromTurns", () => {
   it("joins a question's candidate turns since it was last asked", () => {
     const asked = (i: number) => ({ speaker: "interviewer" as const, content: "What is E[X] for a fair die?", question_id: Q[i].id });
