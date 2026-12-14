@@ -2,7 +2,7 @@
 -- the start, but stops counting by itself once its window lapses unheld, so a
 -- call OpenAI refused frees its slot even if the API can't release it.
 begin;
-select plan(18);
+select plan(23);
 
 select has_column('public', 'voice_calls', 'pending_until', 'a call records when its reservation lapses');
 select ok(
@@ -13,6 +13,14 @@ select ok(
   not has_function_privilege('anon', 'public.hold_voice_call(bigint)', 'execute'),
   'anon cannot hold calls'
 );
+select ok(
+  not has_function_privilege('authenticated', 'public.reserve_pending_voice_call(uuid, uuid, integer, integer)', 'execute'),
+  'authenticated cannot reserve pending calls'
+);
+select ok(
+  not has_function_privilege('anon', 'public.reserve_pending_voice_call(uuid, uuid, integer, integer)', 'execute'),
+  'anon cannot reserve pending calls'
+);
 
 insert into auth.users (id, email) values
   ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'ada@mail.utoronto.ca');
@@ -21,7 +29,7 @@ insert into public.interview_sessions (id, user_id, track_id) values
 
 create temporary table reserved (id bigint) on commit drop;
 insert into reserved
-  select call_id from public.reserve_voice_call('a0000000-0000-0000-0000-000000000001', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 1, 5);
+  select call_id from public.reserve_pending_voice_call('a0000000-0000-0000-0000-000000000001', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 1, 5);
 
 select is(
   (select extract(epoch from v.pending_until - v.started_at)::int
@@ -30,7 +38,7 @@ select is(
 );
 select is(
   (select row(call_id is null, retry_after between 110 and 120)::text
-   from public.reserve_voice_call('a0000000-0000-0000-0000-000000000001', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 1, 5)),
+   from public.reserve_pending_voice_call('a0000000-0000-0000-0000-000000000001', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 1, 5)),
   '(t,t)', 'a pending reservation counts, and the retry waits for it to lapse'
 );
 
@@ -38,7 +46,7 @@ select is(
 update public.voice_calls set pending_until = clock_timestamp() - interval '1 second'
   where id = (select id from reserved);
 select isnt(
-  (select call_id from public.reserve_voice_call('a0000000-0000-0000-0000-000000000001', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 1, 5)),
+  (select call_id from public.reserve_pending_voice_call('a0000000-0000-0000-0000-000000000001', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 1, 5)),
   null, 'a lapsed reservation no longer counts'
 );
 
@@ -56,7 +64,7 @@ update public.voice_calls set started_at = clock_timestamp() - interval '10 minu
   where id = (select id from reserved);
 select is(
   (select row(call_id is null, retry_after between 2990 and 3000)::text
-   from public.reserve_voice_call('a0000000-0000-0000-0000-000000000001', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 1, 5)),
+   from public.reserve_pending_voice_call('a0000000-0000-0000-0000-000000000001', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 1, 5)),
   '(t,t)', 'a held call counts until it leaves the hour'
 );
 select is(public.hold_voice_call(-1), false, 'holding a call never recorded says so');
@@ -68,12 +76,12 @@ insert into public.voice_calls (session_id, user_id, started_at, pending_until) 
    clock_timestamp() - interval '5 minutes', clock_timestamp() + interval '60 seconds');
 select is(
   (select row(call_id is null, retry_after between 50 and 60)::text
-   from public.reserve_voice_call('a0000000-0000-0000-0000-000000000001', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 5, 2)),
+   from public.reserve_pending_voice_call('a0000000-0000-0000-0000-000000000001', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 5, 2)),
   '(t,t)', 'over a cap of 2, the retry waits for the first call to stop counting (a lapse)'
 );
 select is(
   (select row(call_id is null, retry_after between 2990 and 3000)::text
-   from public.reserve_voice_call('a0000000-0000-0000-0000-000000000001', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 5, 1)),
+   from public.reserve_pending_voice_call('a0000000-0000-0000-0000-000000000001', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 5, 1)),
   '(t,t)', 'over a cap of 1, the retry waits for the last to stop counting (the held call)'
 );
 select is(
@@ -87,11 +95,11 @@ select is(
 delete from public.voice_calls where user_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 delete from reserved;
 insert into reserved
-  select call_id from public.reserve_voice_call('a0000000-0000-0000-0000-000000000001', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 1, 5);
+  select call_id from public.reserve_pending_voice_call('a0000000-0000-0000-0000-000000000001', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 1, 5);
 update public.voice_calls set pending_until = clock_timestamp() - interval '1 second'
   where id = (select id from reserved);
 select isnt(
-  (select call_id from public.reserve_voice_call('a0000000-0000-0000-0000-000000000001', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 1, 5)),
+  (select call_id from public.reserve_pending_voice_call('a0000000-0000-0000-0000-000000000001', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 1, 5)),
   null, 'another call takes the lapsed reservation''s slot'
 );
 select is(public.hold_voice_call((select id from reserved)), false, 'a lapsed reservation can''t be held');
@@ -110,6 +118,22 @@ select is(
   true, 'the API''s database role can hold the call that took the slot'
 );
 reset role;
+
+-- reserve_voice_call keeps its meaning while an API that never holds its calls
+-- may still be serving: what it records is held, and counts for its hour.
+delete from public.voice_calls where user_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+delete from reserved;
+insert into reserved
+  select call_id from public.reserve_voice_call('a0000000-0000-0000-0000-000000000001', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 1, 5);
+select isnt((select id from reserved), null, 'reserve_voice_call still records a call');
+select is(
+  (select pending_until from public.voice_calls where id = (select id from reserved)),
+  null, 'held from the start: it never lapses'
+);
+select cmp_ok(
+  (select retry_after from public.reserve_voice_call('a0000000-0000-0000-0000-000000000001', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 1, 5)),
+  '>', 3500, 'so the next call waits for it to leave the hour'
+);
 
 select * from finish();
 rollback;

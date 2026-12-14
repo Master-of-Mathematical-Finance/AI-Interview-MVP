@@ -1,6 +1,7 @@
--- Pending voice-call reservations (issue #112). A reservation counts towards
--- the hourly caps from the start, but only for a short pending window unless
--- the API holds it (`hold_voice_call`) once OpenAI may have opened the call.
+-- Pending voice-call reservations (issue #112). A pending reservation
+-- (`reserve_pending_voice_call`) counts towards the hourly caps from the start,
+-- but only for a short pending window unless the API holds it
+-- (`hold_voice_call`) once OpenAI may have opened the call.
 -- A call OpenAI surely refused is released (deleted) by the API; if the
 -- database is unreachable for that, the reservation stops counting by itself
 -- when its window lapses, across API restarts, with nothing left to retry.
@@ -13,10 +14,11 @@
 alter table public.voice_calls add column pending_until timestamptz;
 
 -- Records a call if the interview and the student are both under their caps,
--- as before, now as a pending reservation (2 minutes). A lapsed reservation no
--- longer counts, and the retry time is when a slot frees up: a call leaving the
--- hour, or a pending one lapsing, whichever comes first for each call.
-create or replace function public.reserve_voice_call(
+-- as reserve_voice_call does, but as a pending reservation (2 minutes). A
+-- lapsed reservation no longer counts, and the retry time is when a slot frees
+-- up: a call leaving the hour, or a pending one lapsing, whichever comes first
+-- for each call.
+create function public.reserve_pending_voice_call(
   p_session_id uuid,
   p_user_id uuid,
   p_per_session integer,
@@ -43,7 +45,7 @@ begin
     raise exception 'interview and user are required' using errcode = '22023';
   end if;
   if current_setting('transaction_isolation') <> 'read committed' then
-    raise exception 'reserve_voice_call needs READ COMMITTED, not %',
+    raise exception 'reserving a voice call needs READ COMMITTED, not %',
       current_setting('transaction_isolation')
       using errcode = '0A000';
   end if;
@@ -132,7 +134,7 @@ $$;
 -- or pruned, or lapsed (it stopped counting, so its slot may have gone to
 -- another call: holding it now could put the student over a cap, so the API
 -- treats it as a call it couldn't admit). Under the student's lock, like
--- reserve_voice_call, so a hold and a reservation never interleave.
+-- the reservations, so a hold and a reservation never interleave.
 -- Idempotent: holding a held call says true again.
 create function public.hold_voice_call(p_call_id bigint)
 returns boolean
@@ -155,6 +157,36 @@ begin
       and (v.pending_until is null or v.pending_until > clock_timestamp());
   get diagnostics held = row_count;
   return held = 1;
+end;
+$$;
+
+revoke execute on function public.reserve_pending_voice_call(uuid, uuid, integer, integer)
+  from public, anon, authenticated;
+
+-- The existing RPC keeps its meaning: a call it records is held from the start
+-- and counts for its whole hour. An API that never holds its calls (one
+-- deployed before #84) stays within the caps when this migration runs first.
+-- It now also sees pending reservations lapse. Same signature and grants.
+create or replace function public.reserve_voice_call(
+  p_session_id uuid,
+  p_user_id uuid,
+  p_per_session integer,
+  p_per_user integer
+)
+returns table (call_id bigint, retry_after integer)
+language plpgsql
+set search_path = ''
+as $$
+declare
+  reserved record;
+begin
+  select r.call_id, r.retry_after into reserved
+    from public.reserve_pending_voice_call(p_session_id, p_user_id, p_per_session, p_per_user) r;
+  -- Still under the student's lock (it lasts until the transaction ends).
+  if reserved.call_id is not null then
+    update public.voice_calls v set pending_until = null where v.id = reserved.call_id;
+  end if;
+  return query select reserved.call_id, reserved.retry_after;
 end;
 $$;
 
