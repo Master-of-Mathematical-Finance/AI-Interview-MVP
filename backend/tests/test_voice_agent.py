@@ -1123,6 +1123,63 @@ def test_a_request_cancelled_while_its_reservation_commits_gives_the_slot_back(
     assert repo.voice_calls == {}
 
 
+def test_a_browser_that_leaves_while_its_slot_is_reserved_calls_no_one_and_gets_it_back(
+    repo: FakeRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
+    session_id = start(client)
+    reserve = repo.reserve_voice_call
+    reserving = asyncio.Event()
+
+    async def slow_reserve(**kwargs):
+        reserving.set()  # the browser leaves now
+        await asyncio.sleep(0.05)  # the commit on its way back
+        return await reserve(**kwargs)
+
+    monkeypatch.setattr(repo, "reserve_voice_call", slow_reserve)
+
+    async def leaving_browser() -> list[dict]:
+        run, messages = asgi_post_then_leave(
+            client.app, f"/api/v1/sessions/{session_id}/voice-call", OFFER.encode(), reserving
+        )
+        await asyncio.wait_for(run, 5)
+        # Given back by the time the request is over (its database session closes then).
+        assert repo.voice_calls == {}
+        return messages
+
+    messages = asyncio.run(leaving_browser())
+    assert sent == []  # OpenAI is never called
+    assert messages[0]["status"] == 499
+    assert repo.voice_calls == {}
+
+
+def test_a_confirmation_that_stalls_once_the_call_is_open_hangs_it_up_within_the_deadline(
+    repo: FakeRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The interview's row stays locked after OpenAI opened the call: the
+    request ends at the deadline, the call is hung up and its slot stays used."""
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
+    session_id = start(client)
+
+    async def stalled_confirm(**kwargs) -> bool:
+        await asyncio.Event().wait()  # waits on a row lock that is never released
+        return True
+
+    monkeypatch.setattr(repo, "confirm_voice_call", stalled_confirm)
+    monkeypatch.setattr(sessions_router, "CONFIRM_SECONDS", 0.1)
+    began = time.monotonic()
+    response = call(client, session_id, OFFER)
+    assert time.monotonic() - began < 2
+    assert response.status_code == 502
+    assert [r.url.path for r in sent] == [
+        "/v1/realtime/calls",
+        "/v1/realtime/calls/rtc_1/hangup",
+    ]
+    assert len(repo.voice_calls) == 1
+
+
 def test_a_browser_that_leaves_mid_upload_reserves_nothing_and_calls_no_one(
     repo: FakeRepository,
 ) -> None:
@@ -2256,6 +2313,25 @@ def test_an_answer_whose_data_channel_cant_carry_the_session_update_is_502_hung_
     assert len(repo.voice_calls) == 1
     # The config the browser sends first is larger than that.
     assert session_update_bytes(json.loads(form(sent[0])["session"])) > int(size)
+
+
+@pytest.mark.parametrize("second", ["a=max-message-size:1024", "a=max-message-size:0"])
+def test_an_answer_that_gives_its_data_channel_two_sizes_is_502_hung_up_and_keeps_its_slot(
+    repo: FakeRepository, second: str
+) -> None:
+    """Unlimited, then too small (or the reverse): which one the browser keeps is
+    unknown, so nothing shows the session update can be sent."""
+    first = "a=max-message-size:0" if second.endswith(":1024") else "a=max-message-size:1024"
+    answer = BROWSER_ANSWER.replace("a=max-message-size:262144\r\n", f"{first}\r\n{second}\r\n")
+    assert answer != BROWSER_ANSWER
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(answer, sent))
+    assert call(client, start(client), BROWSER_OFFER).status_code == 502
+    assert [r.url.path for r in sent] == [
+        "/v1/realtime/calls",
+        "/v1/realtime/calls/rtc_13/hangup",
+    ]
+    assert len(repo.voice_calls) == 1
 
 
 @pytest.mark.parametrize(

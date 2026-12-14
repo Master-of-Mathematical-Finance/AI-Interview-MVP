@@ -390,18 +390,27 @@ _SECTION_ONLY = {"rtpmap": "audio", "rtcp-fb": "audio", "sctp-port": "applicatio
 _REFUSED = {"crypto", "sctpmap", "rid", "simulcast"}
 
 
+# Attributes a section gives at most once (RFC 8841 §5, §6): two would leave
+# the data channel's port, or the largest message it takes, in doubt.
+_SINGLE = frozenset({"sctp-port", "max-message-size"})
+
+
 def _check_attributes(
     scope: list[str], formats: tuple[str, ...] = ()
 ) -> dict[int, tuple[str, str]]:
     """Checks every attribute in one scope against its grammar and returns the
     scope's RTP header extensions (id: URI and direction)."""
     extensions: dict[int, tuple[str, str]] = {}
+    given: set[str] = set()
     for line in scope:
         if not line.startswith("a="):
             continue
         name, colon, value = line[2:].partition(":")
         _require(_ATTRIBUTE_NAME.fullmatch(name) is not None, "An attribute has no name")
         _require(name not in _REFUSED, f"a={name} isn't allowed")
+        if name in _SINGLE:
+            _require(name not in given, f"More than one a={name}")
+            given.add(name)
         if name in _FLAGS:
             _require(not colon, f"a={name} takes no value")
             continue

@@ -163,6 +163,9 @@ NOT_CONFIGURED = "The voice interviewer is not configured"
 # How long a client has to send its whole offer (a few KiB): one that trickles
 # or stalls can't hold the request open, reserving nothing, for ever.
 UPLOAD_SECONDS = 10.0
+# How long the interview's row may take to read once OpenAI has opened the call:
+# a lock held that long can't keep an open call waiting, unanswered.
+CONFIRM_SECONDS = 5.0
 
 
 async def read_capped(request: Request, limit: int) -> bytes:
@@ -422,12 +425,17 @@ async def _open_voice_call(
     # this read, so the call started before the interview finished, as any call
     # that is open when the student ends the interview.
     try:
-        active = await repo.confirm_voice_call(session_id=session_id)
-    except BaseException:
-        # Unknown whether the interview is still on (the read failed, or the
-        # request was cancelled during it): the call can't be handed over, so it
-        # is hung up (its slot stays used), even while being cancelled.
+        async with asyncio.timeout(CONFIRM_SECONDS):
+            active = await repo.confirm_voice_call(session_id=session_id)
+    except BaseException as exc:
+        # Unknown whether the interview is still on (the read failed or stalled,
+        # or the request was cancelled during it): the call can't be handed
+        # over, so it is hung up (its slot stays used), even while being cancelled.
         await agent.hang_up_regardless(started.call_id)
+        if isinstance(exc, TimeoutError):
+            raise HTTPException(
+                status.HTTP_502_BAD_GATEWAY, detail="Could not start the voice interviewer"
+            ) from exc
         raise
     if not active:
         await agent.hang_up_regardless(started.call_id)
@@ -471,9 +479,12 @@ async def start_voice_call(
         agent.require_key()
     except VoiceAgentUnavailableError as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=NOT_CONFIGURED) from exc
-    # The reservation commits in its own task: a request cancelled while the
-    # commit is acknowledged lets it finish, then gives the slot back (no call
-    # was started for it).
+    # The whole offer is in: from now on the browser may leave (close the tab),
+    # and then nothing is started for it.
+    gone = asyncio.ensure_future(_until_disconnected(request))
+    # The reservation commits in its own task: a request cancelled, or a browser
+    # that leaves, while the commit is acknowledged lets it finish, then gives
+    # the slot back (no call was started for it).
     reserving = _keep(
         asyncio.ensure_future(
             repo.reserve_voice_call(
@@ -485,29 +496,42 @@ async def start_voice_call(
         )
     )
     try:
-        reservation = await asyncio.shield(reserving)
-    except asyncio.CancelledError:
+        await asyncio.wait({reserving, gone}, return_when=asyncio.FIRST_COMPLETED)
+    except BaseException:
+        with contextlib.suppress(BaseException):
+            await _stop(gone)
         with contextlib.suppress(Exception):
             await _to_the_end(_give_back(reserving, repo))
         raise
-    except InterviewNotActiveError as exc:
-        # It finished after voice_material() looked.
-        raise HTTPException(status.HTTP_409_CONFLICT, detail=NOT_ACTIVE) from exc
-    if reservation.call_id is None:
-        raise HTTPException(
-            status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="Too many voice calls started. Try again later.",
-            headers={"Retry-After": str(reservation.retry_after or 60)},
-        )
-    config = realtime_session(agent.settings, material, voice)
-    # The browser may leave (close the tab) while OpenAI opens the call: then the
-    # call is never handed over, so stop opening it and hang up what was opened.
+    if gone.done():
+        # The browser left while the slot was being reserved: OpenAI is never
+        # called, and the slot, once it is granted, is given back.
+        with contextlib.suppress(Exception):
+            await _to_the_end(_give_back(reserving, repo))
+        return Response(status_code=499)
+    try:
+        try:
+            reservation = reserving.result()
+        except InterviewNotActiveError as exc:
+            # It finished after voice_material() looked.
+            raise HTTPException(status.HTTP_409_CONFLICT, detail=NOT_ACTIVE) from exc
+        if reservation.call_id is None:
+            raise HTTPException(
+                status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many voice calls started. Try again later.",
+                headers={"Retry-After": str(reservation.retry_after or 60)},
+            )
+        config = realtime_session(agent.settings, material, voice)
+    except BaseException:
+        await _stop(gone)
+        raise
+    # The browser may leave while OpenAI opens the call: then the call is never
+    # handed over, so stop opening it and hang up what was opened.
     opening = _keep(
         asyncio.ensure_future(
             _open_voice_call(repo, agent, session.id, reservation.call_id, offer, config, user.id)
         )
     )
-    gone = asyncio.ensure_future(_until_disconnected(request))
     try:
         await asyncio.wait({opening, gone}, return_when=asyncio.FIRST_COMPLETED)
     except BaseException:
