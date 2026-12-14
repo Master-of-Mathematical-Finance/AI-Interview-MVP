@@ -690,10 +690,10 @@ def test_with_no_marker_only_the_latest_answers_attempt_is_graded() -> None:
         on("A, first."),
         on("A, again."),
     ]
-    transcript = [said("A whole answer."), said("B, first.", b), said("B, again.", b)]
+    transcript = [said("A, first.", a), said("B, first.", b), said("A, again.", a), said("B.", b)]
     assert candidate_lines(build_scoring_input(material(), transcript)) == [
         on("B, first."),
-        on("B, again."),
+        on("B."),
     ]
 
 
