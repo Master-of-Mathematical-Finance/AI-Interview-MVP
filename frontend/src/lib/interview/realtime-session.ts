@@ -87,6 +87,8 @@ export interface VoiceSession {
   connect(): Promise<void>;
   /**
    * Tells the agent something as the app (a system message) and lets it respond.
+   * With `received`, the reply is asked for once the server has the message,
+   * once however many times it was sent (so the agent answers it once).
    * `received` runs once the server has the message (its `conversation.item.added`):
    * server events that arrive before it were sent before the server knew of
    * the message. Never assumed: unconfirmed after `APP_MESSAGE_ACK_MS`, the
@@ -398,9 +400,11 @@ function openSession(
             if (id !== itemId) copies.add(id);
           }
           clearTimeout(timer);
-          // Only the first send asked for a reply: the server has the message
-          // through a resend, so the first was lost (with its request): ask now.
-          if (itemId !== undefined && itemId !== ids[0]) {
+          // The reply is asked for once the server has the message, and once
+          // only: never with a send it may yet confirm under another id, so a
+          // resend can't make the agent answer twice. One superseded by a newer
+          // message (no id of its own) needs none: the newer one's reply covers it.
+          if (itemId !== undefined) {
             if (responding) owed = true;
             else requestReply();
           }
@@ -435,10 +439,8 @@ function openSession(
           type: "conversation.item.create",
           item: { id: itemId, type: "message", role: "system", content: [{ type: "input_text", text: appMessage }] },
         });
-        // A resend asks for no reply: the first send's request stands if the
-        // server had it (a late confirmation), and one is asked for on the
-        // resend's confirmation otherwise. The agent speaks to it once.
-        if (tries > 1) return;
+        // Awaiting confirmation: its reply is asked for then (above).
+        if (received) return;
         // Asked for once the reply under way is done, if one is.
         if (responding) owed = true;
         else requestReply();

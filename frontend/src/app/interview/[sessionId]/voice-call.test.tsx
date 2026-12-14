@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/components/ui/toast";
 import type { SaveOptions, TurnIn } from "@/lib/interview/api";
 import { CALL_QUESTIONS, FEEDBACK, VOICE_SETUP, fakeInterviewApi, fakeSpeaker } from "@/test/fake-interview";
-import { answersFromTurns, toolResults } from "@/lib/interview/voice-agent";
+import { answersFromTurns, appMessages, toolResults } from "@/lib/interview/voice-agent";
 import { FakeVoice } from "@/test/fake-voice";
 
 import { InterviewCall } from "./interview-call";
@@ -392,6 +392,30 @@ describe("the voice-agent interview", () => {
     const status = () => within(within(rail()).getAllByRole("button")[0]).getByRole("img");
     expect(status()).toHaveAccessibleName("Skipped");
     act(() => voice.transcribed(id, "Three point five."));
+    expect(status()).toHaveAccessibleName("Answered");
+    expect(screen.getByText("1/3")).toBeInTheDocument();
+  });
+
+  it("a question revisited and left with nothing said again isn't shown as answered, and the agent is told so", async () => {
+    const { voice } = await connected();
+    act(() => voice.candidateSays("Answer one."));
+    await act(async () => {
+      await voice.handlers.nextQuestion("answered");
+    });
+    const status = () => within(within(rail()).getAllByRole("button")[0]).getByRole("img");
+    expect(status()).toHaveAccessibleName("Answered");
+    expect(screen.getByText("1/3")).toBeInTheDocument();
+    await userEvent.click(within(rail()).getAllByRole("button")[0]); // back to question 1
+    expect(status()).not.toHaveAccessibleName("Answered"); // a fresh attempt, nothing said yet
+    expect(screen.getByText("0/3")).toBeInTheDocument();
+    await userEvent.click(within(rail()).getAllByRole("button")[1]); // leaves it, still nothing said
+    expect(status()).not.toHaveAccessibleName("Answered");
+    expect(screen.getByText("0/3")).toBeInTheDocument();
+    // Going back once more: the agent hears it has no answer, as a save reads it.
+    await userEvent.click(within(rail()).getAllByRole("button")[0]);
+    expect(voice.session.say.mock.calls.at(-1)?.[0]).toBe(appMessages.jumped(0, CALL_QUESTIONS[0], 3, false));
+    act(() => voice.candidateSays("Answer again."));
+    await userEvent.click(within(rail()).getAllByRole("button")[1]);
     expect(status()).toHaveAccessibleName("Answered");
     expect(screen.getByText("1/3")).toBeInTheDocument();
   });

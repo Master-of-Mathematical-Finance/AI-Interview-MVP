@@ -1210,10 +1210,25 @@ export function VoiceCallScreen({
     }
   };
 
+  /**
+   * A question's answer as the rail shows it: the words of its current attempt,
+   * as the caption, a fallback and a save read them. A question left behind is
+   * answered once its words are in, even if they landed after the move (the
+   * move only saw what was transcribed by then); one revisited with nothing
+   * said again isn't (the earlier answer stays in `call.answers` until the
+   * next move). The one on screen counts once it has been answered and has
+   * words in this attempt.
+   */
+  const answerOf = (state: CallState, i: number): CallState["answers"][number] => {
+    const text = log.candidateText(i);
+    if (!text || (i === state.current && !state.answers[i])) return undefined;
+    return { text, typed: state.answers[i]?.typed ?? false };
+  };
+
   const pick = (index: number) => {
     if (!voiceSession || !live) return;
     voiceSession.interrupt();
-    const answered = Boolean(callRef.current.answers[index]);
+    const answered = Boolean(answerOf(callRef.current, index));
     show(goToQuestion(callRef.current, index));
     tell(appMessages.jumped(index, questions[index], count, answered));
   };
@@ -1264,16 +1279,7 @@ export function VoiceCallScreen({
     phase === "connecting" ? "thinking" : agentSpeaking ? "speaking" : candidateSpeaking ? "listening" : "idle";
   const meta = [topicName(question.topic), question.firm, question.round].filter(Boolean);
   const toPlace = log.unplaced()[0];
-  // A question left behind is answered once its words are in, even if they
-  // landed after the move (the move only saw what was transcribed by then).
-  const railCall: CallState = {
-    ...call,
-    answers: call.answers.map((a, i) => {
-      if (i === call.current) return a;
-      const text = log.candidateText(i);
-      return text ? { text, typed: a?.typed ?? false } : a;
-    }),
-  };
+  const railCall: CallState = { ...call, answers: call.answers.map((_, i) => answerOf(call, i)) };
 
   return (
     <section className="call" ref={stageRef} data-state={orbMode} data-voice="agent" aria-label="Mock interview">
