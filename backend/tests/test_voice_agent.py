@@ -1461,6 +1461,48 @@ def test_a_refusal_whose_response_fails_to_close_frees_its_slot(
     assert call(client, session_id).status_code == 502  # the slot was free: not 429
 
 
+class AnswerFailsToClose(httpx.AsyncByteStream):
+    """A whole answer whose connection breaks, as a connect-class error, as it closes."""
+
+    def __init__(self, answer: str):
+        self.answer = answer
+
+    async def __aiter__(self):
+        yield self.answer.encode()
+
+    async def aclose(self) -> None:
+        raise httpx.ConnectError("connection lost while closing")
+
+
+def test_a_named_answer_whose_response_fails_to_close_keeps_its_slot_and_is_hung_up(
+    repo: FakeRepository,
+) -> None:
+    """The request reached OpenAI, which named the call: a connect-class error
+    as the response closes doesn't mean it never got there. The call is hung
+    up and its slot stays used, as for any call that may exist."""
+    sent: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        if request.url.path.endswith("/hangup"):
+            return httpx.Response(200)
+        return httpx.Response(
+            201,
+            headers={"Location": "/v1/realtime/calls/rtc_13"},
+            stream=AnswerFailsToClose(BROWSER_ANSWER),
+        )
+
+    client = make_client(repo, handler, realtime_calls_per_session_hour=1)
+    session_id = start(client)
+    assert call(client, session_id, BROWSER_OFFER).status_code == 502
+    assert [r.url.path for r in sent] == [
+        "/v1/realtime/calls",
+        "/v1/realtime/calls/rtc_13/hangup",
+    ]
+    assert len(repo.voice_calls) == 1
+    assert call(client, session_id, BROWSER_OFFER).status_code == 429  # still counted
+
+
 def test_a_failed_opening_stops_watching_for_the_browser_to_leave(repo: FakeRepository) -> None:
     """OpenAI fails (502 to the browser) while the server would still be
     listening for a disconnect: the watcher is stopped before the request ends."""
@@ -2548,6 +2590,101 @@ def media_lite(description: str) -> str:
     return description.replace("a=mid:0\r\n", "a=mid:0\r\na=ice-lite\r\n", 1)
 
 
+# Connection lines a browser can't send to, though their family is right: the
+# address packets would go to is broadcast or multicast.
+UNREACHABLE_CONNECTIONS = {
+    "limited broadcast": "c=IN IP4 255.255.255.255",
+    "IPv4-mapped multicast": "c=IN IP6 ::ffff:224.2.1.1",
+}
+# An active TCP candidate on a port other than the discard port (RFC 6544 §4.5).
+ACTIVE_ON_A_PORT = "7 1 tcp 1518280447 192.0.2.5 443 typ host tcptype active"
+
+
+@pytest.mark.parametrize(
+    "offer",
+    [
+        *(
+            BROWSER_OFFER.replace("c=IN IP4 0.0.0.0", line, 1)
+            for line in UNREACHABLE_CONNECTIONS.values()
+        ),
+        with_candidates(BROWSER_OFFER, ACTIVE_ON_A_PORT),
+    ],
+    ids=[*UNREACHABLE_CONNECTIONS, "active TCP candidate on port 443"],
+)
+def test_an_offer_with_an_unreachable_connection_or_a_ported_active_candidate_is_400(
+    repo: FakeRepository, offer: str
+) -> None:
+    assert offer != BROWSER_OFFER
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
+    assert call(client, start(client), offer).status_code == 400
+    assert sent == []
+    assert repo.voice_calls == {}
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        *(
+            BROWSER_ANSWER.replace("c=IN IP4 0.0.0.0", line, 1)
+            for line in UNREACHABLE_CONNECTIONS.values()
+        ),
+        with_candidates(BROWSER_ANSWER, ACTIVE_ON_A_PORT),
+    ],
+    ids=[*UNREACHABLE_CONNECTIONS, "active TCP candidate on port 443"],
+)
+def test_an_answer_with_an_unreachable_connection_or_a_ported_active_candidate_is_502_hung_up(
+    repo: FakeRepository, answer: str
+) -> None:
+    assert answer != BROWSER_ANSWER
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(answer, sent))
+    assert call(client, start(client), BROWSER_OFFER).status_code == 502
+    assert [r.url.path for r in sent] == [
+        "/v1/realtime/calls",
+        "/v1/realtime/calls/rtc_13/hangup",
+    ]
+    assert len(repo.voice_calls) == 1
+
+
+def test_an_answer_allowing_mixed_header_extensions_the_offer_didnt_is_502_hung_up(
+    repo: FakeRepository,
+) -> None:
+    offer = BROWSER_OFFER.replace("a=extmap-allow-mixed\r\n", "", 1)
+    assert "extmap-allow-mixed" not in offer
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(BROWSER_ANSWER, sent))
+    assert call(client, start(client), offer).status_code == 502
+    assert [r.url.path for r in sent] == [
+        "/v1/realtime/calls",
+        "/v1/realtime/calls/rtc_13/hangup",
+    ]
+    assert len(repo.voice_calls) == 1
+
+
+def test_an_answer_allowing_mixed_header_extensions_the_offer_allowed_is_sent(
+    repo: FakeRepository,
+) -> None:
+    """Allowed at the session level in the offer, the answer may accept it in the audio section."""
+    answer = BROWSER_ANSWER.replace("a=extmap-allow-mixed\r\n", "", 1)
+    head, _, rest = answer.partition("m=audio ")
+    before, _, after = rest.partition("a=mid:")
+    mid, _, tail = after.partition("\r\n")
+    answer = f"{head}m=audio {before}a=mid:{mid}\r\na=extmap-allow-mixed\r\n{tail}"
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(answer, sent))
+    response = call(client, start(client), BROWSER_OFFER)
+    assert response.status_code == 201, response.text
+    assert [r.url.path for r in sent] == ["/v1/realtime/calls"]
+
+
+def test_the_unspecified_connection_placeholders_are_still_accepted(repo: FakeRepository) -> None:
+    offer = BROWSER_OFFER.replace("c=IN IP4 0.0.0.0", "c=IN IP6 ::", 1)
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(BROWSER_ANSWER, sent))
+    assert call(client, start(client), offer).status_code == 201
+
+
 def test_an_offer_declaring_ice_lite_in_a_media_section_is_400_before_reserving(
     repo: FakeRepository,
 ) -> None:
@@ -2565,6 +2702,27 @@ def test_an_answer_declaring_ice_lite_in_a_media_section_is_502_hung_up(
 ) -> None:
     answer = media_lite(BROWSER_ANSWER)
     assert answer != BROWSER_ANSWER
+    sent: list[httpx.Request] = []
+    client = make_client(repo, openai_answers(answer, sent))
+    assert call(client, start(client), BROWSER_OFFER).status_code == 502
+    assert [r.url.path for r in sent] == [
+        "/v1/realtime/calls",
+        "/v1/realtime/calls/rtc_13/hangup",
+    ]
+    assert len(repo.voice_calls) == 1
+
+
+@pytest.mark.parametrize("section", ["audio", "application"])
+def test_an_answer_declaring_an_ice_mismatch_is_502_hung_up_and_keeps_its_slot(
+    repo: FakeRepository, section: str
+) -> None:
+    """a=ice-mismatch says ICE failed for that transport: its usable candidate
+    is kept, and the answer is still refused."""
+    head, _, rest = BROWSER_ANSWER.partition(f"m={section} ")
+    before, _, after = rest.partition("a=mid:")
+    mid, _, tail = after.partition("\r\n")
+    answer = f"{head}m={section} {before}a=mid:{mid}\r\na=ice-mismatch\r\n{tail}"
+    assert f"a=candidate:{SERVER_CANDIDATE}" in answer
     sent: list[httpx.Request] = []
     client = make_client(repo, openai_answers(answer, sent))
     assert call(client, start(client), BROWSER_OFFER).status_code == 502

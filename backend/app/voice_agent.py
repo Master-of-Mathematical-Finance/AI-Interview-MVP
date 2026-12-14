@@ -565,7 +565,10 @@ def _valid_fingerprint(value: str | None) -> bool:
 
 
 def _valid_connection(line: str) -> bool:
-    """A unicast address of the family the line declares (`c=IN IP4 0.0.0.0`)."""
+    """A unicast address of the family the line declares (`c=IN IP4 0.0.0.0`).
+    The unspecified placeholders WebRTC writes (`0.0.0.0`, `::`) are fine; a
+    multicast or limited broadcast address isn't, IPv4-mapped (`::ffff:224.2.1.1`)
+    or not: it is checked as the address packets would go to."""
     match = _CONNECTION.fullmatch(line)
     if not match:
         return False
@@ -573,7 +576,13 @@ def _valid_connection(line: str) -> bool:
         address = ipaddress.ip_address(match["address"])
     except ValueError:
         return False
-    return f"IP{address.version}" == match["family"] and not address.is_multicast
+    used = _as_used(address)
+    return (
+        f"IP{address.version}" == match["family"] and not used.is_multicast and used != _BROADCAST
+    )
+
+
+_BROADCAST = ipaddress.IPv4Address("255.255.255.255")
 
 
 def _as_used(
@@ -703,7 +712,7 @@ def _unspecified(address: str) -> bool:
         ip = _as_used(ipaddress.ip_address(address))
     except ValueError:
         return False
-    return ip.is_unspecified or ip == ipaddress.IPv4Address("255.255.255.255")
+    return ip.is_unspecified or ip == _BROADCAST
 
 
 def _valid_candidate_port(transport: str, port: str, extensions: dict[str, str]) -> bool:
@@ -711,7 +720,9 @@ def _valid_candidate_port(transport: str, port: str, extensions: dict[str, str])
         return "tcptype" not in extensions and _valid_port(port)
     tcptype = extensions.get("tcptype")
     if tcptype == "active":
-        return _valid_port(port, zero=True)
+        # An active candidate only connects out: its port is the discard
+        # port, 9 (RFC 6544 §4.5), and any other is malformed.
+        return port == "9"
     return tcptype in ("passive", "so") and _valid_port(port)
 
 
@@ -1186,6 +1197,32 @@ def check_answer(answer: str, offer: str, *, largest_message: int = 0) -> None:
         _max_message_size(answer) >= largest_message,
         "The answer's data channel can't carry the session update",
     )
+    # a=ice-mismatch (RFC 8839 §5.4) says ICE failed for that transport: the
+    # answerer found the offer's default address among none of its candidates.
+    # Every transport is needed (the audio and the data channel), and its
+    # candidates don't make it usable, so the answer is refused wherever it says so.
+    _require(
+        not re.search(r"^a=ice-mismatch(?::[^\r\n]*)?\r?$", answer, re.MULTILINE),
+        "The answer says ICE failed for a transport (a=ice-mismatch)",
+    )
+    # Mixed one- and two-byte header extensions (a=extmap-allow-mixed, RFC 8285
+    # §6) are an offerer's to allow: an answer may only accept them for RTP
+    # media the offer allowed them for (at the session level or the section's).
+    offer_session, offer_media = _sdp_sections(offer)
+    answer_session, answer_media = _sdp_sections(answer)
+
+    def allows_mixed(session: list[str], section: list[str]) -> bool:
+        return "a=extmap-allow-mixed" in session or "a=extmap-allow-mixed" in section
+
+    _require(
+        all(
+            allows_mixed(offer_session, offered_lines)
+            for offered_lines, answered_lines in zip(offer_media, answer_media, strict=True)
+            if answered_lines[0].startswith("m=audio ")
+            and allows_mixed(answer_session, answered_lines)
+        ),
+        "The answer allows mixed header extensions the offer didn't (a=extmap-allow-mixed)",
+    )
     # Someone must start the connectivity checks: a lite agent never does, so
     # two lite agents never connect (RFC 8445 §2.5).
     _require(
@@ -1479,18 +1516,21 @@ class VoiceAgentClient:
                 except _Redirected as exc:
                     logger.warning("OpenAI realtime call failed with status %s", exc.status)
                     raise VoiceAgentError(str(exc)) from exc
-                except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
-                    # Never reached OpenAI: no call.
-                    raise VoiceAgentError("Could not reach OpenAI") from exc
                 except (httpx.HTTPError, TimeoutError) as exc:
                     # TimeoutError: the whole opening took too long (`open_deadline`).
                     if refusal is not None:
                         # Refused, then closing that response failed: still no call.
                         logger.warning("OpenAI realtime call failed with status %s", refusal)
                         raise VoiceAgentError(f"OpenAI returned {refusal}") from exc
-                    if traced and not sending:
-                        # Failed before sending anything to OpenAI (say, an HTTPS
-                        # proxy refused the tunnel): no call.
+                    # Failed before sending anything to OpenAI: no call. A
+                    # connect-class error says so only until the request may
+                    # have gone out; after that (say, a named answer's response
+                    # breaking as it closes) the call may exist like any other.
+                    connecting = isinstance(
+                        exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+                    )
+                    if not sending and (connecting or traced):
+                        # Say, an HTTPS proxy refused the tunnel.
                         raise VoiceAgentError("Could not reach OpenAI") from exc
                     # Sent, but no (whole) answer came back: a call may have started.
                     await self._hang_up_at(client, location)
