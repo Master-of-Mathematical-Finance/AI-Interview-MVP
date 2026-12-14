@@ -2,7 +2,7 @@
 -- the start, but stops counting by itself once its window lapses unheld, so a
 -- call OpenAI refused frees its slot even if the API can't release it.
 begin;
-select plan(23);
+select plan(28);
 
 select has_column('public', 'voice_calls', 'pending_until', 'a call records when its reservation lapses');
 select ok(
@@ -133,6 +133,50 @@ select is(
 select cmp_ok(
   (select retry_after from public.reserve_voice_call('a0000000-0000-0000-0000-000000000001', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 1, 5)),
   '>', 3500, 'so the next call waits for it to leave the hour'
+);
+
+-- Mid-rollout, the two RPCs share the cap: the legacy one counts a pending
+-- reservation, waits for its lapse, and once it lapses records a held call.
+delete from public.voice_calls where user_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+delete from reserved;
+insert into reserved
+  select call_id from public.reserve_pending_voice_call('a0000000-0000-0000-0000-000000000001', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 1, 5);
+select is(
+  (select row(call_id is null, retry_after between 110 and 120)::text
+   from public.reserve_voice_call('a0000000-0000-0000-0000-000000000001', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 1, 5)),
+  '(t,t)', 'reserve_voice_call counts a pending reservation, and its retry waits for the lapse'
+);
+update public.voice_calls set pending_until = clock_timestamp() - interval '1 second'
+  where id = (select id from reserved);
+delete from reserved;
+insert into reserved
+  select call_id from public.reserve_voice_call('a0000000-0000-0000-0000-000000000001', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 1, 5);
+select isnt((select id from reserved), null, 'once it lapses, reserve_voice_call admits the next call');
+select is(
+  (select pending_until from public.voice_calls where id = (select id from reserved)),
+  null, 'and holds it'
+);
+
+-- Both caps binding, freeing at different times: the retry waits for the later.
+insert into public.interview_sessions (id, user_id, track_id) values
+  ('a0000000-0000-0000-0000-000000000002', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', (select id from public.tracks where slug = 'mixed'));
+delete from public.voice_calls where user_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+insert into public.voice_calls (session_id, user_id, started_at, pending_until) values
+  -- interview 1: a pending call, lapsing in a minute
+  ('a0000000-0000-0000-0000-000000000001', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+   clock_timestamp() - interval '5 minutes', clock_timestamp() + interval '60 seconds'),
+  -- interview 2: a held call, leaving the hour in 50 minutes
+  ('a0000000-0000-0000-0000-000000000002', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+   clock_timestamp() - interval '10 minutes', null);
+select is(
+  (select row(call_id is null, retry_after between 2990 and 3000)::text
+   from public.reserve_pending_voice_call('a0000000-0000-0000-0000-000000000001', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 1, 1)),
+  '(t,t)', 'the interview''s cap frees first (the lapse), the student''s later: the retry waits for the student''s'
+);
+select is(
+  (select row(call_id is null, retry_after between 2990 and 3000)::text
+   from public.reserve_pending_voice_call('a0000000-0000-0000-0000-000000000002', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 1, 2)),
+  '(t,t)', 'the student''s cap frees first (the lapse), the interview''s later: the retry waits for the interview''s'
 );
 
 select * from finish();
