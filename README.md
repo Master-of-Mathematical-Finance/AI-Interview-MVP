@@ -9,7 +9,7 @@ See [`PRODUCT.md`](PRODUCT.md) for who it's for, [`docs/architecture.md`](docs/a
 | Path | What |
 |---|---|
 | `frontend/` | Next.js (App Router, TypeScript), Vitest |
-| `backend/` | FastAPI, Python 3.13, `uv`, pytest, ruff |
+| `backend/` | FastAPI, Python 3.13, `uv`, pytest, ruff (lint), black (format) |
 | `supabase/` | Supabase CLI config, SQL migrations, seed data, pgTAP tests, email template |
 | `docs/` | Architecture decision record |
 | `.github/` | CI, the GPT PR review, issue and PR templates |
@@ -106,7 +106,7 @@ Full lists with defaults: `backend/.env.example` and `frontend/.env.example`.
 
 ```bash
 cd frontend && npm run lint && npm run typecheck && npm run test
-cd backend && uv run ruff check . && uv run ruff format --check . && uv run pytest
+cd backend && uv run ruff check . && uv run black --check . && uv run pytest   # `uv run black .` formats
 npx supabase@3.6.0 test db       # pgTAP: schema, row-level security, sign-up hook
 ```
 
