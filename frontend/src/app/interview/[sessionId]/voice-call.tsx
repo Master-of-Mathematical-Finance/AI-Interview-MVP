@@ -69,6 +69,12 @@ interface UnsettledResponse {
   latest: number;
   /** Tool calls waiting for it to settle. */
   waiting: (() => void)[];
+  /**
+   * Its connection is gone: its tool calls were refused, and `turns` and
+   * `latest` index these visits, the ones that connection saw. Its lines are
+   * still filed once the candidate places the turns it replied to.
+   */
+  retired?: Visit[];
 }
 
 /** How long to wait for the goodbye before ending anyway. */
@@ -515,13 +521,18 @@ export function VoiceCallScreen({
    */
   const startClosing = ({ confirmed = true, requested = false } = {}) => {
     if (closing.current) return closing.current;
+    // Ended by a tool call, with speech under way or ended and no reply begun
+    // to it yet: the server's next reply answers that speech, not the goodbye.
+    // As for speech during the wrap-up, the app asks for the goodbye after it.
+    // (When the app asks for the goodbye, only a reply it asked for counts.)
+    const speechPending = !requested && (turnOrigin.current !== null || endedTurns.current.length > 0);
     closing.current = {
       mark: log.mark(),
       timer: setTimeout(() => void finish(), CLOSING_TIMEOUT_MS),
       cut: new Set(),
       played: false,
-      heard: false,
-      turns: 0,
+      heard: speechPending,
+      turns: speechPending ? 1 : 0,
       confirmed,
       requested,
     };
@@ -727,9 +738,8 @@ export function VoiceCallScreen({
   };
 
   /** Files a reply's line under the visit the reply answers, before the next visit's marker if there is one. */
-  const fileReply = (responseId: string, itemId: string) => {
+  const fileReply = (responseId: string, itemId: string, visits = shown.current) => {
     const k = responseVisits.current.get(responseId);
-    const visits = shown.current;
     if (k !== undefined && k >= 0 && k < visits.length) {
       log.file(itemId, visits[k].question, visits[k + 1]?.mark, visits[k].attempt, "interviewer");
     }
@@ -766,7 +776,7 @@ export function VoiceCallScreen({
     });
     if (resolved.some((v) => v === undefined)) return;
     unsettled.current.delete(id);
-    const visits = shown.current;
+    const visits = origin.retired ?? shown.current;
     const known = resolved.filter((v): v is number => typeof v === "number");
     const ended = known.length ? Math.min(...known) : null;
     const earlier = ended !== null && ended < origin.latest ? visits[ended]?.moves : undefined;
@@ -774,11 +784,11 @@ export function VoiceCallScreen({
     // it hasn't been told of yet doesn't own the reply. A reply to an earlier
     // visit's turn belongs to that visit: its tools and its lines alike.
     const heard = earlier === undefined ? origin.serverMoves : Math.min(earlier, origin.serverMoves);
-    if (!giveUp) responseMoves.current.set(id, heard);
+    if (!giveUp && !origin.retired) responseMoves.current.set(id, heard);
     let k = Math.min(origin.latest, visits.length - 1);
     while (k > 0 && visits[k].moves > heard) k--;
     responseVisits.current.set(id, k);
-    for (const itemId of responseItems.current.get(id) ?? []) fileReply(id, itemId);
+    for (const itemId of responseItems.current.get(id) ?? []) fileReply(id, itemId, visits);
     origin.waiting.forEach((go) => go());
   };
 
@@ -787,13 +797,25 @@ export function VoiceCallScreen({
     for (const id of [...unsettled.current.keys()]) settleResponse(id, giveUp);
   };
 
-  /** A connection let go: its replies still unsettled are filed as best they can be; their tool calls are refused. */
+  /**
+   * A connection let go: its tool calls still waiting are refused. A reply to a
+   * turn the candidate hasn't placed yet keeps waiting for them, with the visits
+   * that connection saw: its lines are filed where they choose (or, if the call
+   * ends first, as best they can be).
+   */
   const forgetResponses = () => {
-    settleResponses(true);
+    for (const origin of unsettled.current.values()) {
+      origin.retired ??= shown.current;
+      origin.waiting.splice(0).forEach((go) => go());
+    }
+    settleResponses();
+    // What a reply still waiting needs to learn where its turns go.
+    const waitedOn = new Set([...unsettled.current.values()].flatMap((o) => o.turns.map((t) => t.itemId)));
+    for (const map of [placements.current, unplacedVisits.current]) {
+      for (const itemId of [...map.keys()]) if (!waitedOn.has(itemId)) map.delete(itemId);
+    }
     turnOrigin.current = null;
     endedTurns.current = [];
-    placements.current.clear();
-    unplacedVisits.current.clear();
     provisionalTurns.current.clear();
   };
 
@@ -829,7 +851,8 @@ export function VoiceCallScreen({
   /** Resolves once the response a tool call came from knows which visit it answers (at once, mostly). */
   const responseSettled = (call?: ToolCall): Promise<void> | null => {
     const origin = call?.responseId === undefined ? undefined : unsettled.current.get(call.responseId);
-    return origin ? new Promise((go) => origin.waiting.push(go)) : null;
+    // A connection gone: its tool calls are refused (stale), not held.
+    return origin && !origin.retired ? new Promise((go) => origin.waiting.push(go)) : null;
   };
 
   // The tools the agent calls, and what it hears back.

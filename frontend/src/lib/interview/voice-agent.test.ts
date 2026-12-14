@@ -321,6 +321,35 @@ describe("typed answers", () => {
   });
 });
 
+describe("ambiguous turns", () => {
+  it("one whose transcript came back empty holds no later save back", () => {
+    const log = new TranscriptLog();
+    const a = log.asked(0, Q[0]);
+    log.takeUnsaved(Q);
+    const b = log.asked(1, Q[1]);
+    log.reserveUnplaced("u1", [
+      { question: 0, attempt: a, seq: log.slot() },
+      { question: 1, attempt: b, seq: log.slot() },
+    ]);
+    log.observe(
+      [{ itemId: "u1", type: "message", role: "user", status: "completed", content: [{ type: "input_audio", transcript: "" }] }],
+      1,
+    ); // transcribed: nothing was said
+    expect(log.unplaced()).toEqual([]); // nothing to ask about
+    log.observe(
+      [
+        { itemId: "u1", type: "message", role: "user", status: "completed", content: [{ type: "input_audio", transcript: "" }] },
+        { itemId: "s2", type: "message", role: "user", status: "completed", content: [{ type: "input_audio", transcript: "An answer to two." }] },
+      ],
+      1,
+    );
+    expect(log.takeUnsaved(Q).turns.map((t) => t.content)).toEqual([
+      "Tell me about a conflict you resolved.",
+      "An answer to two.",
+    ]);
+  });
+});
+
 describe("answersFromTurns", () => {
   it("joins a question's candidate turns since it was last asked", () => {
     const asked = (i: number) => ({ speaker: "interviewer" as const, content: "What is E[X] for a fair die?", question_id: Q[i].id });

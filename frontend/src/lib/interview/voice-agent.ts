@@ -687,7 +687,10 @@ export class TranscriptLog {
       // an attempt's turns in the order they were saved). Once the call is
       // over (`force`), nothing more is waited for.
       if (line.choices) {
-        if (!force) line.choices.forEach((choice) => blocked.add(choice.question));
+        // One that came to nothing (its transcript is in, and empty) has
+        // nothing to place, and holds nothing back.
+        const placing = line.pending || !!line.text || !!line.interim;
+        if (!force && placing) line.choices.forEach((choice) => blocked.add(choice.question));
         continue;
       }
       if (question !== undefined && line.question !== question) continue;

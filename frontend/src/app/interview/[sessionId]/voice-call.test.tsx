@@ -2050,6 +2050,47 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     },
   );
 
+  it("a reply to a turn still being placed when the call is hidden is saved where the candidate places it after the reconnect", async () => {
+    const clock = stubClock(700); // connecting began at 700, connected at 1000; in fact the audio began at 800
+    try {
+      const { api, voice, hide, show } = await connectedBetween(clock, 1000);
+      clock.at(5000);
+      await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2 at 5000
+      clock.at(5600);
+      let turn = "";
+      act(() => {
+        turn = voice.candidateStarts(4150); // could be question 1 or 2
+      });
+      act(() => voice.transcribed(turn, "Three point five, because of symmetry."));
+      act(() => voice.responds("resp_amb")); // the reply to that turn
+      act(() => voice.agentSays("Why does symmetry apply here?", "resp_amb"));
+      let result: string | undefined;
+      act(() => {
+        void voice.handlers.nextQuestion("answered", { responseId: "resp_amb" }).then((r) => (result = r));
+      });
+      hide(); // mid-choice: the connection closes
+      await waitFor(() => expect(result).toBe(toolResults.stale(1, CALL_QUESTIONS[1], 3))); // its tool is refused
+      clock.at(9000);
+      show(); // a new connection
+      await waitFor(() => expect(voice.session.say).toHaveBeenCalledTimes(2));
+      const saved = () => vi.mocked(api.saveTurns).mock.calls.flatMap(([, turns]) => turns.map((t) => t.content));
+      expect(saved()).not.toContain("Why does symmetry apply here?"); // still held for the candidate's choice
+
+      await userEvent.click(within(placeChooser()).getByRole("button", { name: "Question 1" })); // the earlier visit
+      expect(progress()).toHaveTextContent("Question 2 of 3"); // the refused tool moved nothing
+      await waitFor(async () =>
+        expect((await api.turns("s1")).find((t) => t.content === "Why does symmetry apply here?")?.question_id).toBe("q1"),
+      );
+      await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+      await waitFor(() => expect(api.complete).toHaveBeenCalled());
+      const all = await api.turns("s1");
+      expect(all.filter((t) => t.content === "Why does symmetry apply here?")).toHaveLength(1);
+      expect(all.find((t) => t.content === "Three point five, because of symmetry.")?.question_id).toBe("q1");
+    } finally {
+      clock.restore();
+    }
+  });
+
   it.each(["End", "a drop"])(
     "on %s, a reply to a turn whose transcript failed with nothing heard is still saved",
     async (ending) => {
@@ -2633,6 +2674,27 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     act(() => voice.agentReplies("resp_answer", "You'll see the feedback next."));
     await new Promise((r) => setTimeout(r, 20));
     expect(screen.queryByText("Saving your answers…")).not.toBeInTheDocument();
+    expect(lastSaid(voice)).toMatch(/^\[Interview app\] The interview is over\. Close it now/);
+
+    act(() => voice.appReplies("resp_bye", "Thanks for your time, good luck."));
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+  });
+
+  it("speech under way when the agent ends the interview is answered first: that reply isn't the goodbye", async () => {
+    const { api, voice } = await connected();
+    act(() => voice.candidateSays("My answer."));
+    let turn = "";
+    act(() => {
+      turn = voice.candidateStarts(); // still speaking as the tool runs
+    });
+    await act(async () => {
+      await voice.handlers.endInterview();
+    });
+    act(() => voice.transcribed(turn, "Oh, and one more thing."));
+    act(() => voice.agentReplies("resp_answer", "Noted, thank you.")); // the reply to that speech, played out first
+    await new Promise((r) => setTimeout(r, 20));
+    expect(api.complete).not.toHaveBeenCalled();
+    expect(voice.session.close).not.toHaveBeenCalled();
     expect(lastSaid(voice)).toMatch(/^\[Interview app\] The interview is over\. Close it now/);
 
     act(() => voice.appReplies("resp_bye", "Thanks for your time, good luck."));
