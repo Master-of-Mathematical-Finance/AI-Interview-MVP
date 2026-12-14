@@ -38,12 +38,10 @@ async def interview(engines: list[AsyncEngine]) -> AsyncIterator[tuple[uuid.UUID
             {"id": user_id, "email": f"quota-{user_id}@mail.utoronto.ca"},
         )
         await conn.execute(
-            text(
-                """
+            text("""
                 insert into public.interview_sessions (id, user_id, track_id)
                 values (:id, :user_id, (select id from public.tracks order by position limit 1))
-                """
-            ),
+                """),
             {"id": session_id, "user_id": user_id},
         )
     try:
@@ -87,12 +85,10 @@ async def test_two_processes_share_the_student_cap_across_interviews(engines, in
         for _ in range(3):
             session_id = uuid.uuid4()
             await conn.execute(
-                text(
-                    """
+                text("""
                     insert into public.interview_sessions (id, user_id, track_id)
                     values (:id, :user_id, (select id from public.tracks order by position limit 1))
-                    """
-                ),
+                    """),
                 {"id": session_id, "user_id": user_id},
             )
             sessions.append(session_id)

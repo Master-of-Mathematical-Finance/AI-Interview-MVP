@@ -76,7 +76,8 @@ jobs:
           enable-cache: true
       - run: uv sync --locked
       - run: uv run ruff check .
-      - run: uv run ruff format --check .
+      # Black is the formatter; Ruff only lints (the two formatters disagree on a few constructs).
+      - run: uv run black --check .
       # Integration tests need the Supabase database; start it when the repo has one.
       - id: supabase
         run: echo "present=$([ -f ../supabase/config.jsonc ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
