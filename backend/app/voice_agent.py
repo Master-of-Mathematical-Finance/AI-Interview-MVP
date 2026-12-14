@@ -722,10 +722,17 @@ _PAIRS = {
 _ALWAYS_USABLE = {"udp", "tcp-passive"}
 
 
+def _always_usable(candidate: tuple[str, str | None]) -> bool:
+    """A candidate any browser can reach, whatever it gathers: of a usable kind,
+    and not IPv6 link-local, which only a peer on the same link reaches."""
+    kind, family = candidate
+    return kind in _ALWAYS_USABLE and family != "6-link-local"
+
+
 def _pairs_with(answered: tuple[str, str | None], offered: list[tuple[str, str | None]]) -> bool:
     kind, family = answered
     if not offered:
-        return kind in _ALWAYS_USABLE
+        return _always_usable(answered)
     return any(
         theirs in _PAIRS[kind] and (family is None or other is None or family == other)
         for theirs, other in offered
@@ -1358,7 +1365,7 @@ def check_answer(answer: str, offer: str, *, largest_message: int = 0) -> None:
         # OpenAI can be reached on.
         if mine.gathered or lite or not mine.trickle:
             return bool(mine.candidates) and _pairs_with(candidate, list(mine.candidates))
-        return _pairs_with(candidate, list(mine.candidates)) or candidate[0] in _ALWAYS_USABLE
+        return _pairs_with(candidate, list(mine.candidates)) or _always_usable(candidate)
 
     _require(
         all(any(usable(c, browser_side(s.mid)) for c in s.candidates) for s in transports),

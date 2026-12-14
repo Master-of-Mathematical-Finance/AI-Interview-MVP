@@ -516,6 +516,26 @@ def test_a_revisit_with_nothing_said_keeps_the_earlier_answer() -> None:
     assert candidate_lines(build_scoring_input(material(), again)) == [on("Third.")]
 
 
+def test_a_blank_answer_under_no_marker_doesnt_erase_the_one_before_it() -> None:
+    transcript = [said("A real answer."), said("   ")]
+    assert candidate_lines(build_scoring_input(material(), transcript)) == [on("A real answer.")]
+
+
+def test_an_attempt_id_reused_on_another_question_is_another_attempt() -> None:
+    """A marker on another question with the same id doesn't make an older
+    attempt here the latest one."""
+    q2 = Question(id=uuid.uuid4(), topic="probability", difficulty=2, prompt="Three heads?")
+    first, second = uuid.uuid4(), uuid.uuid4()
+    transcript = [
+        marker(first),
+        said("First try.", first),
+        marker(second),
+        said("Second.", second),
+        marker(first, q2),
+    ]
+    assert candidate_lines(build_scoring_input(material(Q1, q2), transcript)) == [on("Second.")]
+
+
 def test_an_older_answer_under_no_marker_stands_until_a_marked_visit_has_words() -> None:
     visit = uuid.uuid4()
     transcript = [said("Before any marker."), marker(visit)]

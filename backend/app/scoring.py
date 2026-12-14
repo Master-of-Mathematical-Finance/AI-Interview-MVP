@@ -152,6 +152,9 @@ def graded_transcript(questions: list[Question], transcript: list[TurnIn]) -> li
     # Each question's attempts with words.
     with_words: dict[uuid.UUID, set[str]] = {}
     attempts: list[str | None] = []  # each candidate turn's attempt
+    # Each attempt's last turn with words: of answers under no marker (`before:`),
+    # each replacing the last, only that one is graded; a blank one replaces nothing.
+    last_of: dict[str, int] = {}
     unnamed = 0
     for i, turn in enumerate(transcript):
         attempt = None
@@ -159,19 +162,22 @@ def graded_transcript(questions: list[Question], transcript: list[TurnIn]) -> li
             if turn.speaker == "interviewer" and asked.get(turn.question_id) == turn.content:
                 if turn.attempt_id is None:
                     unnamed += 1
-                marker = str(turn.attempt_id) if turn.attempt_id else f"unnamed:{unnamed}"
+                # Keyed by question too: an id reused on another question is
+                # another attempt there.
+                marker = f"{turn.question_id}:{turn.attempt_id or f'unnamed:{unnamed}'}"
                 opened[turn.question_id] = marker
                 marked_at[marker] = i
             elif turn.speaker == "candidate":
                 # Only a marker opens an attempt for turns that name none: before
                 # any, such a turn is a whole answer of its own.
                 attempt = (
-                    str(turn.attempt_id)
+                    f"{turn.question_id}:{turn.attempt_id}"
                     if turn.attempt_id
                     else opened.get(turn.question_id, f"before:{turn.question_id}")
                 )
                 if turn.content.strip():
                     answered_at[attempt] = i
+                    last_of[attempt] = i
                     with_words.setdefault(turn.question_id, set()).add(attempt)
         attempts.append(attempt)
     latest: dict[uuid.UUID, str] = {}
@@ -182,7 +188,6 @@ def graded_transcript(questions: list[Question], transcript: list[TurnIn]) -> li
             if marked
             else max(candidates, key=answered_at.__getitem__)
         )
-    last_of = {attempt: i for i, attempt in enumerate(attempts) if attempt is not None}
     return [
         turn
         for i, (turn, attempt) in enumerate(zip(transcript, attempts, strict=True))
@@ -190,7 +195,7 @@ def graded_transcript(questions: list[Question], transcript: list[TurnIn]) -> li
         or (
             turn.question_id is not None
             and attempt == latest.get(turn.question_id)
-            and (not attempt.startswith("before:") or last_of[attempt] == i)
+            and (not attempt.startswith("before:") or last_of.get(attempt) == i)
         )
     ]
 

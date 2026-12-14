@@ -2551,6 +2551,9 @@ GATHERED = "a=end-of-candidates"
         ((UDP_MAPPED,), "1 1 udp 2130706431 2001:db8::2 3478 typ host", True, 502),
         ((UDP_LINK_LOCAL,), SERVER_UDP_V6, True, 502),
         ((UDP_V6,), SERVER_UDP_LINK_LOCAL, True, 502),
+        # Link-local is reachable only on the same link: never assumed usable.
+        ((), SERVER_UDP_LINK_LOCAL, False, 502),
+        ((UDP_V4,), SERVER_UDP_LINK_LOCAL, False, 502),
         ((), SERVER_CANDIDATE, False, 201),  # before gathering: UDP is always usable
         ((), SERVER_TCP_PASSIVE_V4, False, 201),
         ((UDP_V4,), SERVER_CANDIDATE, True, 201),
@@ -2572,6 +2575,8 @@ GATHERED = "a=end-of-candidates"
         "IPv6 only, IPv4-mapped offered, gathering complete",
         "global IPv6 only, link-local IPv6 offered, gathering complete",
         "link-local IPv6 only, global IPv6 offered, gathering complete",
+        "link-local IPv6 only, no offered candidates",
+        "link-local IPv6 only, IPv4 offered so far",
         "UDP, no offered candidates",
         "passive TCP, no offered candidates",
         "UDP, UDP offered",
