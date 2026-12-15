@@ -114,7 +114,7 @@ class KeywordIssuesTest(unittest.TestCase):
         self.assertEqual(linked_issue.keyword_issues("Intro\r\n\r\nCloses #4\r\n"), {4})
 
     def test_a_sidebar_link_with_the_keyword_only_in_code_fails(self):
-        for body in ("> ```\n> Closes #42\n> ```", "`\nCloses #42\n`"):
+        for body in ("> ```\n> Closes #42\n> ```", "`\nCloses #42\n`", "Closes ![diagram](diagram.png) #42"):
             with self.subTest(body=body):
                 self.assertIn("no closing keyword", check([ref(42)], body=body)[0])
 
@@ -123,7 +123,11 @@ class FingerprintTest(unittest.TestCase):
     def test_changes_with_the_description_or_base(self):
         one = linked_issue.fingerprint("main", "Closes #1")
         self.assertEqual(one, linked_issue.fingerprint("main", "Closes #1"))
-        self.assertEqual(one, linked_issue.fingerprint("main", "Closes #1".replace("\n", "\r\n")))
+        multiline = "Intro\n\nCloses #1\n"
+        self.assertEqual(
+            linked_issue.fingerprint("main", multiline),
+            linked_issue.fingerprint("main", multiline.replace("\n", "\r\n")),
+        )
         self.assertNotEqual(one, linked_issue.fingerprint("main", "Closes #1\nmore"))
         self.assertNotEqual(one, linked_issue.fingerprint("dev", "Closes #1"))
         self.assertRegex(one, r"^[0-9a-f]{12}$")

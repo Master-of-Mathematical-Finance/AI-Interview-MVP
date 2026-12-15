@@ -51,7 +51,7 @@ def prose_runs(body: str) -> list[str]:
 
     Parsed with markdown-it-py (CommonMark plus GitHub's tables and strikethrough), so code
     blocks, fenced code (in quotes and lists too), indented code, inline code spans (also across
-    lines), HTML blocks and comments, and inline HTML never count as prose.
+    lines), images, HTML blocks and comments, and inline HTML never count as prose.
     """
     from markdown_it import MarkdownIt  # pinned in .github/pr-issue/requirements.txt
 
@@ -60,7 +60,7 @@ def prose_runs(body: str) -> list[str]:
     for token in tokens:
         if token.type != "inline":
             continue
-        # Code and inline HTML end a run, so a keyword and a number can't be joined across them,
+        # Code, images and inline HTML end a run, so a keyword and a number can't be joined across them,
         # and text inside an inline HTML element (`<code>Closes #1</code>`) isn't plain prose.
         parts: list[str] = []
         depth = 0
@@ -69,7 +69,7 @@ def prose_runs(body: str) -> list[str]:
                 runs.append("".join(parts))
                 parts = []
                 depth = max(0, depth + _tag_depth_change(child.content))
-            elif child.type == "code_inline":
+            elif child.type in ("code_inline", "image"):
                 runs.append("".join(parts))
                 parts = []
             elif depth:
