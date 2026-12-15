@@ -8,6 +8,18 @@ describe("routeDecision", () => {
     expect(routeDecision("/sign-in", false)).toEqual({ type: "next" });
   });
 
+  it("lets signed-out visitors reach the email-link callback", () => {
+    expect(routeDecision("/auth/callback", false)).toEqual({ type: "next" });
+  });
+
+  it("keeps the password reset page for signed-in users", () => {
+    expect(routeDecision("/reset-password", true)).toEqual({ type: "next" });
+    expect(routeDecision("/reset-password", false)).toEqual({
+      type: "redirect",
+      to: "/sign-in?next=%2Freset-password",
+    });
+  });
+
   it("sends signed-out visitors of app pages to sign-in, remembering where they were", () => {
     expect(routeDecision("/interview", false)).toEqual({
       type: "redirect",

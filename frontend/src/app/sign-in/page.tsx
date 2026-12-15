@@ -11,10 +11,17 @@ const PHOTO = "https://images.unsplash.com/photo-1759092563766-ebb1ef8259df?auto
 type SearchParams = Promise<Record<string, string | string[] | undefined>>;
 
 async function Form({ searchParams }: { searchParams: SearchParams }) {
-  const { mode, next } = await searchParams;
+  const { mode, next, error } = await searchParams;
   const authMode = mode === "create" ? "signup" : "signin";
   // key resets the form when switching between sign in and create account.
-  return <SignInForm key={authMode} mode={authMode} next={typeof next === "string" ? next : undefined} />;
+  return (
+    <SignInForm
+      key={authMode}
+      mode={authMode}
+      next={typeof next === "string" ? next : undefined}
+      pageError={typeof error === "string" ? error : undefined}
+    />
+  );
 }
 
 export default function SignInPage({ searchParams }: { searchParams: SearchParams }) {

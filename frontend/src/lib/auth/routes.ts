@@ -1,5 +1,6 @@
 export const HOME_AFTER_SIGN_IN = "/";
-const PUBLIC_PATHS = new Set(["/", "/sign-in"]);
+// /auth/callback must be public: email links land there before a session exists.
+const PUBLIC_PATHS = new Set(["/", "/sign-in", "/auth/callback"]);
 
 export type RouteDecision = { type: "next" } | { type: "redirect"; to: string };
 
