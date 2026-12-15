@@ -42,26 +42,40 @@ def wait_for_email(mailpit: str, address: str, timeout: float = 30) -> dict:
     raise SystemExit(f"No email reached {address} in Mailpit within {timeout:.0f}s.")
 
 
+VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+NEVER_SHOWN = {"style", "script", "head", "title", "template"}
+HIDING_STYLE = re.compile(r"display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0(?![.\d])|opacity\s*:\s*0(?![.\d])", re.I)
+
+
 class _Reader(HTMLParser):
-    """Collects the text a reader sees and every link target in an HTML email."""
+    """Collects the text a reader sees and every link target in an HTML email.
+
+    Text inside non-rendered elements, or inside an element (and its descendants) marked `hidden`
+    or styled out of sight, doesn't count as seen.
+    """
 
     def __init__(self) -> None:
         super().__init__()
         self.text: list[str] = []
         self.links: list[str] = []
-        self._hidden = 0
+        self._open: list[tuple[str, bool]] = []  # (tag, hides its content)
 
     def handle_starttag(self, tag, attrs):
-        if tag in ("style", "script", "head", "title"):
-            self._hidden += 1
         self.links += [value for name, value in attrs if name in ("href", "src", "action") and value]
+        if tag in VOID:
+            return
+        values = dict(attrs)
+        hides = tag in NEVER_SHOWN or "hidden" in values or bool(HIDING_STYLE.search(values.get("style") or ""))
+        self._open.append((tag, hides))
 
     def handle_endtag(self, tag):
-        if tag in ("style", "script", "head", "title") and self._hidden:
-            self._hidden -= 1
+        for index in range(len(self._open) - 1, -1, -1):
+            if self._open[index][0] == tag:
+                del self._open[index:]
+                return
 
     def handle_data(self, data):
-        if not self._hidden:
+        if not any(hides for _, hides in self._open):
             self.text.append(data)
 
 
@@ -96,13 +110,13 @@ def problems(message: dict, subject: str) -> list[str]:
         return found + ["the email has no body"]
     per_body = {}
     for name, text, links in parts:
-        shown = set(_six_digits(text))
+        shown = _six_digits(text)
         if not shown:
             found.append(f"no 6-digit code in the {name} body")
         elif len(shown) > 1:
-            found.append(f"more than one 6-digit number in the {name} body: {sorted(shown)}")
+            found.append(f"the {name} body shows {len(shown)} six-digit numbers ({shown}); it must show the code once")
         else:
-            per_body[name] = shown.pop()
+            per_body[name] = shown[0]
         if links or re.search(r"https?://|www\.", text):
             found.append(f"the {name} body contains a link")
     if len(set(per_body.values())) > 1:

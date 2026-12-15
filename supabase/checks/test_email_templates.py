@@ -97,9 +97,27 @@ class SmokeCheckTest(unittest.TestCase):
         linked = {"Subject": "S", "HTML": "<p>123456</p>", "Text": "123456 or https://example.org/c"}
         self.assertIn("the plain-text body contains a link", self.problems(linked, "S"))
 
+    def test_rejects_a_code_the_reader_cannot_see(self):
+        for html in (
+            '<p hidden>123456</p><p>See below.</p>',
+            '<div style="display:none"><span>123456</span></div><p>See below.</p>',
+            '<p style="font-size: 0">123456</p>',
+            "<head><title>123456</title></head><p>See below.</p>",
+        ):
+            with self.subTest(html=html):
+                self.assertIn("no 6-digit code in the HTML body", self.problems({"Subject": "S", "HTML": html}, "S"))
+
+    def test_counts_text_after_a_hidden_element(self):
+        html = '<p hidden>Preview text</p><br><p style="font-size:28px">123456</p>'
+        self.assertEqual(self.problems({"Subject": "S", "HTML": html}, "S"), [])
+
+    def test_rejects_the_same_code_shown_twice(self):
+        found = self.problems({"Subject": "S", "Text": "Code 123456. Again: 123456"}, "S")
+        self.assertTrue(any("show the code once" in f for f in found))
+
     def test_rejects_two_different_codes(self):
         found = self.problems({"Subject": "S", "Text": "Code 123456, reference 987654"}, "S")
-        self.assertTrue(any("more than one" in f for f in found))
+        self.assertTrue(any("show the code once" in f for f in found))
 
     def test_rejects_a_missing_code_and_wrong_subject(self):
         found = self.problems({"Subject": "Confirm Your Signup", "Text": "Hello"}, "S")
