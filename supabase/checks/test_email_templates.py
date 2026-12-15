@@ -139,6 +139,10 @@ class SmokeCheckTest(unittest.TestCase):
             f"<p>1{token}</p>",
             f"<p>{token}9</p>",
             f"<p>1 {token}</p>",
+            f"<p>1</span>{token}</p>",
+            f"<p>1</p></p>{token}",
+            f"<p>{token}",
+            f"<h2><p>{token}</h2></p>",
         ):
             with self.subTest(template=template):
                 self.assertNotEqual(self.module.template_problems(template), [])

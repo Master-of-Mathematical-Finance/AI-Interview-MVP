@@ -128,5 +128,11 @@ jobs:
       - run: supabase test db
       - name: Sign up and check the Confirm signup email
         run: |
-          eval "$(supabase status -o env | grep -E '^(API_URL|ANON_KEY)=')"
+          set -euo pipefail
+          status="$(supabase status -o env)"
+          eval "$(grep -E '^(API_URL|ANON_KEY)=' <<<"$status")"
+          if [ -z "${API_URL:-}" ] || [ -z "${ANON_KEY:-}" ]; then
+            echo "supabase status gave no API_URL or ANON_KEY" >&2
+            exit 1
+          fi
           API_URL="$API_URL" ANON_KEY="$ANON_KEY" python3 supabase/checks/smoke_signup_email.py

@@ -64,8 +64,23 @@ class _TemplateReader(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=False)
         self.found: list[str] = []
+        self.open: list[str] = []
+
+    def handle_endtag(self, tag):
+        # Every closing tag must close the element open at that point: a stray or crossed one
+        # (`1</span>{{ .Token }}`) is ignored by mail clients and would join text the check splits.
+        if not self.open or self.open[-1] != tag:
+            self.found.append(f"the template closes <{tag}> where it isn't the open element")
+        else:
+            self.open.pop()
+
+    def close(self):
+        super().close()
+        if self.open:
+            self.found.append(f"the template leaves <{self.open[-1]}> unclosed")
 
     def handle_starttag(self, tag, attrs):
+        self.open.append(tag)
         if tag not in TEMPLATE_TAGS:
             self.found.append(f"the template uses <{tag}>; only {', '.join(sorted(TEMPLATE_TAGS))} are allowed")
         for name, value in attrs:
@@ -80,6 +95,7 @@ class _TemplateReader(HTMLParser):
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)
+        self.open.pop()
 
     def handle_comment(self, data):
         self.found.append("the template has an HTML comment")
