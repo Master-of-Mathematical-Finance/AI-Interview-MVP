@@ -7,7 +7,7 @@ Check, in order of importance:
 2. **Security**: secrets reaching the browser or the repository (especially `OPENAI_API_KEY`, review API keys or the Supabase service-role key), missing auth or row-level-security checks, injection, unsafe CORS, HTML rendered without sanitising.
 3. **Acceptance criteria**: compare the change with each linked issue's acceptance criteria. Call out each criterion that is not met or not covered by a test.
 4. **Tests**: every behaviour change needs a meaningful unit test. Flag tests that assert nothing, were skipped or were weakened.
-5. **Scope rules**: a PR touches only one side: `frontend/**`, or `backend/**`, or only infra (`supabase/**`, `.github/**`, `.claude/**`, `docs/**`). Flag mixed PRs.
+5. **Scope rules**: a PR touches only one side: `frontend/**`, or `backend/**`, or only infra (`supabase/**`, `.github/**`, `.claude/**`, `docs/**`, and the root docs `README.md` and `CLAUDE.md`, which belong to neither side). Flag mixed PRs.
 6. Maintainability issues, only when they are likely to cause real problems.
 
 Reply in GitHub-flavoured Markdown, with no heading of your own:

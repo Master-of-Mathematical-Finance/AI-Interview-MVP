@@ -43,6 +43,21 @@ class LinkedIssuesTest(unittest.TestCase):
     def test_never_joins_text_across_an_html_comment(self):
         self.assertEqual(linked_issue.linked_issues("Clo<!-- note -->ses #12", REPO), [])
 
+    def test_ignores_keywords_in_inline_code(self):
+        self.assertEqual(linked_issue.linked_issues("`Closes #12`", REPO), [])
+        self.assertEqual(linked_issue.linked_issues("``Closes #12``", REPO), [])
+
+    def test_ignores_keywords_in_fenced_code(self):
+        for fence in ["```", "~~~", "```text"]:
+            with self.subTest(fence=fence):
+                body = f"{fence}\nCloses #12\n{fence[:3]}\nNo issue here"
+                self.assertEqual(linked_issue.linked_issues(body, REPO), [])
+        self.assertEqual(linked_issue.linked_issues("```\nCloses #12", REPO), [])
+
+    def test_finds_a_directive_next_to_code(self):
+        body = "Closes #12\n\n```\nnpm test\n```\nSee `Fixes #13` for syntax."
+        self.assertEqual(linked_issue.linked_issues(body, REPO), [("owner/repo", 12)])
+
     def test_ignores_keywords_inside_html_comments(self):
         self.assertEqual(linked_issue.linked_issues("<!-- Closes #12 -->\nNo issue", REPO), [])
 

@@ -22,9 +22,15 @@ from collections.abc import Callable
 # GitHub's closing keywords, optionally followed by a colon, then #n or owner/repo#n.
 KEYWORD = r"(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)"
 CLOSING = re.compile(rf"\b{KEYWORD}:?\s+(?:([\w.-]+/[\w.-]+))?#(\d+)\b", re.IGNORECASE)
-# HTML comments are not rendered, and GitHub ignores keywords inside them. Each becomes a space,
-# so text on either side of one can't join into a keyword ("Clo<!-- x -->ses #1").
-COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
+# Text where GitHub doesn't link closing keywords: HTML comments, fenced code blocks and inline
+# code spans. Each becomes a space, so text on either side can't join into a keyword
+# ("Clo<!-- x -->ses #1").
+UNLINKED = re.compile(
+    r"<!--.*?-->"  # HTML comment
+    r"|^[ \t]*(`{3,}|~{3,})[^\n]*\n.*?(?:^[ \t]*\1[ \t]*$|\Z)"  # fenced block, to its fence or the end
+    r"|(`+)(?:(?!\2).)+?\2",  # inline code span
+    re.DOTALL | re.MULTILINE,
+)
 
 HOW_TO = "Add a line like `Closes #123` to the description, naming the one issue this PR completes."
 
@@ -35,7 +41,7 @@ IssueLookup = Callable[[str, int], "dict | None"]
 def linked_issues(body: str | None, repo: str) -> list[tuple[str, int]]:
     """The (repository, number) pairs the description closes, in order, without repeats."""
     seen: list[tuple[str, int]] = []
-    for match in CLOSING.finditer(COMMENT.sub(" ", body or "")):
+    for match in CLOSING.finditer(UNLINKED.sub(" ", body or "")):
         target = ((match.group(1) or repo).lower(), int(match.group(2)))
         if target[1] > 0 and target not in seen:
             seen.append(target)

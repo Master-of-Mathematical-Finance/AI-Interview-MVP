@@ -3,8 +3,14 @@ name: Linked issue
 # Every PR must link exactly one issue of this repository with a closing keyword (`Closes #123`)
 # and target the default branch, so that merging it closes that issue. Re-checked when the
 # description or base branch is edited (both fire `edited`).
+#
+# pull_request_target runs this file and the checker from the default branch, never from the
+# PR, so a PR can't edit the check to pass itself. Nothing from the PR is checked out or run:
+# the description is read from the event as data. Changes to the checker are tested by the
+# `tooling` job in ci.yml and take effect once merged. (So the PR that adds this check isn't
+# checked by it: the file doesn't exist on the default branch yet.)
 on:
-  pull_request:
+  pull_request_target:
     types: [opened, edited, reopened, synchronize]
 
 permissions:
@@ -16,6 +22,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
