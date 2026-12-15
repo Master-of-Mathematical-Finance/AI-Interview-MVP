@@ -1,8 +1,8 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { RESEND_COOLDOWN_MS, SignInForm, switchHref } from "./sign-in-form";
+import { SignInForm, switchHref } from "./sign-in-form";
 
 const replace = vi.fn();
 const refresh = vi.fn();
@@ -584,7 +584,6 @@ describe("SignInForm: confirmation code", () => {
   });
 
   it("rests the resend button for a minute after every request, whatever the answer", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       for (const answer of [
         { data: {}, error: null },
@@ -597,14 +596,20 @@ describe("SignInForm: confirmation code", () => {
         await fillSignUp();
         await userEvent.click(screen.getByRole("button", { name: "Create account" }));
 
+        // From here time moves only when the test moves it.
+        vi.useFakeTimers();
         const resend = screen.getByRole("button", { name: "send a new code" });
-        await userEvent.click(resend);
+        await act(async () => fireEvent.click(resend));
         expect(resend).toBeDisabled();
-        await userEvent.click(resend);
+        await act(async () => fireEvent.click(resend));
         expect(auth.resend).toHaveBeenCalledTimes(1);
 
-        act(() => vi.advanceTimersByTime(RESEND_COOLDOWN_MS));
+        // Exactly one minute: still resting a millisecond before, available at 60 s.
+        act(() => vi.advanceTimersByTime(60_000 - 1));
+        expect(resend).toBeDisabled();
+        act(() => vi.advanceTimersByTime(1));
         expect(resend).toBeEnabled();
+        vi.useRealTimers();
         unmount();
       }
     } finally {
