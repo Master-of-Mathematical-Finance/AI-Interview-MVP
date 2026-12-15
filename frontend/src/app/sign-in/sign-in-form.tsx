@@ -491,13 +491,19 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
                 setCode(event.target.value.replace(/\s/g, ""));
                 setCodeError(null);
               }}
+              aria-describedby={codeError ? "confirmation-code-error" : undefined}
               aria-invalid={codeError ? true : undefined}
               required
             />
           </label>
-          {error || codeError ? (
+          {codeError ? (
+            <p id="confirmation-code-error" role="alert" className="auth__error">
+              {codeError}
+            </p>
+          ) : null}
+          {error ? (
             <p role="alert" className="auth__error">
-              {error ?? codeError}
+              {error}
             </p>
           ) : null}
           {notice ? (

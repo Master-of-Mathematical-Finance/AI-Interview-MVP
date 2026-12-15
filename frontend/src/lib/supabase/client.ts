@@ -13,11 +13,15 @@ export function getSupabaseBrowserClient() {
   return client;
 }
 
-// auth.resend has no signal parameter. Use one deadline at the transport layer so the
+// The auth form SDK has no signal parameter. Use one deadline at the transport layer so the
 // request is aborted before the form receives an error, even if fetch ignores cancellation.
 export async function supabaseFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const target = new URL(input instanceof Request ? input.url : String(input), window.location.origin);
-  if (!target.pathname.endsWith("/auth/v1/resend")) return fetch(input, init);
+  if (
+    !/\/auth\/v1\/(resend|verify|signup|recover)$/.test(target.pathname) &&
+    !(target.pathname.endsWith("/auth/v1/token") && target.searchParams.get("grant_type") === "password")
+  )
+    return fetch(input, init);
   const controller = new AbortController();
   const caller = init?.signal ?? (input instanceof Request ? input.signal : null);
   const signal = caller ? AbortSignal.any([caller, controller.signal]) : controller.signal;
@@ -26,7 +30,7 @@ export async function supabaseFetch(input: RequestInfo | URL, init?: RequestInit
     const deadline = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         controller.abort();
-        reject(new Error("Resend timed out"));
+        reject(new Error("Auth request timed out"));
       }, 15_000);
     });
     // Include reading the body. Fetch alone resolves as soon as response headers arrive.

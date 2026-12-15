@@ -953,6 +953,42 @@ describe("SignInForm: confirmation code", () => {
     expect(screen.getByRole("status")).toHaveTextContent("We asked for a new code");
   });
 
+  it("unlocks the same code after stalled verification and ignores a late response", async () => {
+    const auth = fakeAuth();
+    const sdk = createClient("https://example.org", "test-key", {
+      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+      global: { fetch: supabaseFetch },
+    });
+    let answer!: (response: Response) => void;
+    const transport = vi.fn().mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          answer = resolve;
+        }),
+    );
+    vi.stubGlobal("fetch", transport);
+    try {
+      auth.verifyOtp.mockImplementationOnce((args) => sdk.auth.verifyOtp(args));
+      await reachCodeView(auth);
+      const input = screen.getByLabelText("Confirmation code");
+      await userEvent.type(input, "123456");
+      await userEvent.click(screen.getByRole("button", { name: "Confirm" }));
+      await act(async () => vi.advanceTimersByTimeAsync(15_000));
+      expect(transport.mock.lastCall?.[1].signal.aborted).toBe(true);
+      expect(screen.getByRole("alert")).toHaveTextContent(/try again/i);
+      expect(input).toHaveValue("123456");
+      expect(input).not.toHaveAttribute("readonly");
+      expect(screen.getByRole("button", { name: "send a new code" })).toBeEnabled();
+      await act(async () => answer(Response.json({ error_code: "otp_expired" }, { status: 403 })));
+      expect(input).not.toHaveAttribute("aria-invalid");
+      await userEvent.click(screen.getByRole("button", { name: "Confirm" }));
+      expect(auth.verifyOtp.mock.calls[1]).toEqual(auth.verifyOtp.mock.calls[0]);
+      expect(replace).toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("preserves rejected code validity across a failed resend", async () => {
     const auth = fakeAuth();
     auth.verifyOtp.mockResolvedValueOnce({
@@ -966,6 +1002,8 @@ describe("SignInForm: confirmation code", () => {
     await userEvent.click(screen.getByRole("button", { name: "Confirm" }));
     await userEvent.click(screen.getByRole("button", { name: "send a new code" }));
     expect(input).toHaveAttribute("aria-invalid", "true");
+    expect(input).toHaveAccessibleDescription(/wrong or has expired/);
+    expect(screen.getByText(/newest code/)).toBeInTheDocument();
     await userEvent.clear(input);
     expect(screen.getByRole("alert")).toHaveTextContent(/newest code/);
     expect(input).not.toHaveAttribute("aria-invalid");
