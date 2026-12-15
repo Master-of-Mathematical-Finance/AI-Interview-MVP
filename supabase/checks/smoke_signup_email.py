@@ -56,7 +56,10 @@ TEMPLATE_STYLES = {
     "letter-spacing": re.compile(r"6px"),
 }
 BIDI_CONTROL = re.compile(r"[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
-LINK = re.compile(r"https?:|www\.|mailto:|//", re.IGNORECASE)
+LINK = re.compile(
+    r"https?:|www\.|mailto:|//|\b(?:[\w-]+\.)+(?:[a-z]{2,}|xn--[\w-]+)\b|\b(?:\d{1,3}\.){3}\d{1,3}\b",
+    re.IGNORECASE,
+)
 
 
 class _TemplateReader(HTMLParser):
