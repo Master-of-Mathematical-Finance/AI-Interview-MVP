@@ -12,13 +12,16 @@ def api(path, *options):
     return json.loads(subprocess.check_output(["gh", "api", path, *options]))
 
 
-def ensure_closed(repo, number):
+def ensure_closed(repo, number, merged_at=None):
     """Only for the verified linked issue after a confirmed merge."""
     path = f"repos/{repo}/issues/{int(number)}"
     issue = api(path)
     if "pull_request" in issue:
         raise ValueError("Expected an issue, got a pull request")
     if issue["state"] == "open":
+        if merged_at and any(e["event"] == "reopened" and e["created_at"] >= merged_at
+                             for e in pages(f"{path}/events?per_page=100")):
+            raise RuntimeError("Issue reopened after merge. Leave it open for review.")
         api(path, "-X", "PATCH", "-f", "state=closed", "-f", "state_reason=completed")
         issue = api(path)
     if issue["state"] != "closed":
@@ -77,7 +80,7 @@ def main(args):
         if (len(commit["parents"]) != 2 or commit["parents"][1]["sha"] != sha
                 or commit["message"].strip() != expected):
             raise SystemExit("Merge record does not match the verified PR, head and issue")
-        ensure_closed(repo, issue)
+        ensure_closed(repo, issue, pr["merged_at"])
         return
     # Compare against the first parent to include exactly the commits introduced at merge.
     parent = api(f"repos/{repo}/git/commits/{merge}")["parents"][0]["sha"]

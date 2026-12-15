@@ -27,6 +27,10 @@ class ProblemsTest(unittest.TestCase):
         self.assertEqual(check([ref(42)]), [])
         self.assertEqual(linked_issue.problems([ref(42, repo="owner/repo")], REPO, "main", "main", "Fixes #42"), [])
 
+    def test_sidebar_link_with_escaped_backtick_or_multiblock_code(self):
+        for body in (r"\`literal `Closes #42`", "<code>\n\nCloses #42\n\n</code>"):
+            self.assertTrue(check([ref(42)], body=body), body)
+
     def test_qualified_local_references(self):
         for body in ("Fixes Owner/Repo#42", "Resolves https://github.com/Owner/Repo/issues/42"):
             self.assertEqual(check([ref(42)], body=body), [])
@@ -248,7 +252,7 @@ class GitHubTest(unittest.TestCase):
             return {"data": {"repository": {"defaultBranchRef": {"name": "main"}, "pullRequest": pr}}}
 
         for message, expected in (("Work", "success"), ("Closes #99", "failure")):
-            with mock.patch.object(linked_issue, "is_issue", return_value=True), mock.patch.object(linked_issue, "_api", side_effect=[page(["Work"]*100, True), page([message], False)]) as api:
+            with mock.patch.object(linked_issue, "is_issue", return_value=True), mock.patch.object(linked_issue, "_api", side_effect=[page(["Work"]*100, True), page([message], False), page(["Work"]*100, True), page([message], False)]) as api:
                 state, detail = linked_issue.judge("token", REPO, 132, "abc", "main")
                 self.assertEqual(state, expected, detail)
                 self.assertEqual(api.call_args.args[-1]["variables"]["after"], "cursor")
@@ -363,6 +367,19 @@ class MainTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("incomplete", calls[-1][4])
 
+    def test_push_between_reads(self):
+        pr = {"title": "T", "body": "Closes #131", "baseRefName": "main", "headRefOid": "abc",
+              "closingIssuesReferences": {"nodes": [ref(131)]},
+              "commits": {"totalCount": 1, "nodes": [{"commit": {"message": "Work"}}]}}
+        with mock.patch.object(linked_issue, "pull_request", side_effect=[pr, dict(pr, headRefOid="def")]):
+            self.assertEqual(linked_issue.judge("t", REPO, 131, "abc", "main")[0], "failure")
+
+    def test_wrong_run(self):
+        status = {"state":"success", "description":"Closes #131 · PR #132 · inputs abc", "target_url":"url/1"}
+        with self.assertRaises(ValueError):
+            linked_issue.verify_run(status, "url/2", 132, 131, "abc")
+        linked_issue.verify_run(status, "url/1", 132, 131, "abc")
+
     def test_a_push_during_the_check_fails_the_old_head(self):
         # The lookup saw a newer head: its references must not be credited to this commit.
         code, calls = self.run_main([ref(131)], body="Closes #131", head="def4567")
@@ -463,7 +480,8 @@ class AuditTest(unittest.TestCase):
         with mock.patch("audit_merge.pages", side_effect=[[{"number": 1}, {"number": 2}], events[:1], events[1:]]):
             self.assertEqual(list(candidates(REPO, pr, {"merge", "head"})), [1, 2])
 
-    def test_closure_cli(self):
+    @mock.patch("audit_merge.pages", return_value=[])
+    def test_closure_cli(self, events):
         import audit_merge
 
         pr = {"merged_at": "2026-01-01T00:00:00Z", "merge_commit_sha": "merge", "body": "Edited after merge",
@@ -498,6 +516,15 @@ class AuditTest(unittest.TestCase):
                 else:
                     with self.assertRaises(SystemExit):
                         audit_merge.main([REPO, "132"])
+
+    def test_reopened_issue_is_not_closed_again(self):
+        import audit_merge
+        with mock.patch("audit_merge.api", return_value={"state":"open"}) as api, mock.patch(
+            "audit_merge.pages", return_value=[{"event":"reopened","created_at":"2026-01-01T01:00:00Z"}]
+        ):
+            with self.assertRaises(RuntimeError):
+                audit_merge.ensure_closed(REPO, 131, "2026-01-01T00:00:00Z")
+            api.assert_called_once()
 
     def test_ensure_closed(self):
         from audit_merge import ensure_closed

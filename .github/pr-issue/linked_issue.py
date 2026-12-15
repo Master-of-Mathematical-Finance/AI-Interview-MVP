@@ -62,13 +62,21 @@ def visible_text(body: str):
     """Read literal closing references in visible prose. GitHub must also link the issue."""
     from markdown_it import MarkdownIt
 
-    md = MarkdownIt("commonmark", {"html": True}).enable(["table", "strikethrough"]).disable(["entity", "escape"])
+    md = MarkdownIt("commonmark", {"html": True}).enable(["table", "strikethrough"]).disable(["entity", "text_join"])
+    tags = []
     for inline in md.parse(body or ""):
+        if inline.type == "html_block":
+            for tag in re.finditer(r"</?(?:code|pre|kbd|samp)\b[^>]*>", re.sub(r"<!--.*?-->", "", inline.content, flags=re.S), re.I):
+                name = re.match(r"</?(\w+)", tag[0])[1].lower()
+                if tag[0].startswith("</"):
+                    if tags and tags[-1] == name:
+                        tags.pop()
+                else:
+                    tags.append(name)
         children = inline.children or []
         if inline.type != "inline":
             continue
         excluded = 0
-        tags = []
         for token in children:
             if token.type == "html_inline":
                 # Comments are self-contained. Ignore wrapped text until the matching end tag.
@@ -231,12 +239,16 @@ def pull_request(token: str, repo: str, number: int) -> dict:
 
 
 def post_status(token: str, repo: str, sha: str, state: str, description: str) -> None:
-    _api(
-        token,
-        "POST",
-        f"https://api.github.com/repos/{repo}/statuses/{sha}",
-        {"state": state, "context": STATUS_CONTEXT, "description": description[:140]},
-    )
+    payload = {"state": state, "context": STATUS_CONTEXT, "description": description[:140]}
+    if os.environ.get("GITHUB_RUN_ID"):
+        payload["target_url"] = f"https://github.com/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+    _api(token, "POST", f"https://api.github.com/repos/{repo}/statuses/{sha}", payload)
+
+
+def verify_run(status, url, number, issue, fp):
+    expected = f"Closes #{issue} · PR #{number} · inputs {fp}"
+    if status["state"] != "success" or status["description"] != expected or status.get("target_url") != url:
+        raise ValueError("The current status does not match the verified workflow run")
 
 
 def main() -> int:
@@ -269,11 +281,8 @@ def judge(token: str, repo: str, number: int, sha: str, default_branch: str) -> 
     if commits["totalCount"] != len(commits["nodes"]):
         return "failure", f"This PR has {commits['totalCount']} commits; incomplete commit response. Retry the check."
     landing = [node["commit"]["message"] for node in commits["nodes"]]
-    checked_target = False
 
     def lookup(target, issue):
-        nonlocal checked_target
-        checked_target = True
         return is_issue(token, target, issue, repo)
 
     found = problems(references, repo, base, pr.get("liveDefault", default_branch), body, landing, lookup)
@@ -281,7 +290,7 @@ def judge(token: str, repo: str, number: int, sha: str, default_branch: str) -> 
         for problem in found[1:]:
             print(problem)
         return "failure", found[0]
-    if checked_target and pull_request(token, repo, number) != pr:
+    if pull_request(token, repo, number) != pr:
         return "failure", "PR or closing references changed during issue lookups. Retry the check."
     # The fingerprint binds the success to the description and base it was judged on; the merge
     # checklist recomputes it from the live PR (`fingerprint` mode) and must get the same value.
@@ -333,6 +342,10 @@ def print_fingerprint() -> int:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["verify-run"]:
+        _, _, url, number, issue, fp = sys.argv
+        verify_run(json.load(sys.stdin), url, int(number), int(issue), fp)
+        sys.exit(0)
     if sys.argv[1:2] == ["dispatch-run"]:
         _, _, number, nonce = sys.argv
         print(json.dumps(dispatch_run(json.load(sys.stdin)["workflow_runs"], int(number), nonce)))
