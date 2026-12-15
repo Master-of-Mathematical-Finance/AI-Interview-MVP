@@ -162,6 +162,8 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
   );
   const [pending, setPending] = useState(false);
   /** "forgot" asks for the email to reset; the "sent-*" views follow an email being sent. */
+  const [resending, setResending] = useState(false);
+  const [invalidCode, setInvalidCode] = useState(false);
   const [code, setCode] = useState("");
   /** A quiet confirmation, e.g. "We sent a new code", shown on the code view. */
   const [notice, setNotice] = useState<string | null>(null);
@@ -239,6 +241,10 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
       setError(emailRequirement());
       return;
     }
+    if (mode === "signup" && restingNow.current.has(address)) {
+      setError("Wait a minute after your last request before trying this address again.");
+      return;
+    }
     if (!password) {
       setError("Enter your password.");
       return;
@@ -305,6 +311,7 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
 
   function showCodeEntry(address: string, state: CodeState) {
     setPending(false);
+    setInvalidCode(false);
     setCodeState(state);
     setCode("");
     setSentTo(address);
@@ -389,15 +396,21 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
 
   async function resendCode() {
     setPending(true);
+    setResending(true);
+    setInvalidCode(false);
     if (await sendNewCode(sentTo)) setCodeState("sent");
+    setResending(false);
     setPending(false);
   }
 
   async function verifyCode(event: FormEvent) {
     event.preventDefault();
+    if (pending) return;
+    setInvalidCode(false);
     const token = code.replace(/\s/g, "");
     setNotice(null);
     if (!new RegExp(`^\\d{${CODE_LENGTH}}$`).test(token)) {
+      setInvalidCode(true);
       setError(`Enter the ${CODE_LENGTH}-digit code from the email.`);
       return;
     }
@@ -413,6 +426,7 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
       }
       if (verifyError || !data.session) {
         setPending(false);
+        setInvalidCode(verifyError?.code === "otp_expired");
         setError(verifyError ? verifyErrorMessage(verifyError) : UNEXPECTED);
         return;
       }
@@ -473,8 +487,14 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
               pattern="[0-9]*"
               placeholder={"0".repeat(CODE_LENGTH)}
               value={code}
-              onChange={(event) => setCode(event.target.value.replace(/\s/g, ""))}
-              aria-invalid={error ? true : undefined}
+              onChange={(event) => {
+                setCode(event.target.value.replace(/\s/g, ""));
+                if (invalidCode) {
+                  setInvalidCode(false);
+                  setError(null);
+                }
+              }}
+              aria-invalid={invalidCode || undefined}
               required
             />
           </label>
@@ -489,12 +509,12 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
             </p>
           ) : null}
           <button className="btn btn--primary btn--lg auth__submit" type="submit" disabled={pending}>
-            {pending ? "Confirming…" : "Confirm"}
+            {pending && !resending ? "Confirming…" : "Confirm"}
           </button>
           <p className="auth__switch">
             No email after a minute? Check spam, or{" "}
             <button className="link-btn" type="button" onClick={resendCode} disabled={pending || resting.has(sentTo)}>
-              send a new code
+              {resending ? "Sending…" : "send a new code"}
             </button>
             .
           </p>

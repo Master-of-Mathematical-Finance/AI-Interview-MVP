@@ -527,6 +527,11 @@ describe("SignInForm: create account", () => {
     expect(screen.getByLabelText("Email")).toHaveValue("alice@gmail.com");
     await userEvent.type(screen.getByLabelText("Password"), "long enough");
     await userEvent.click(screen.getByRole("button", { name: "Create account" }));
+    expect(auth.signUp).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("alert")).toHaveTextContent(/Wait a minute/);
+    await userEvent.clear(screen.getByLabelText("Email"));
+    await userEvent.type(screen.getByLabelText("Email"), "bob@gmail.com");
+    await userEvent.click(screen.getByRole("button", { name: "Create account" }));
     expect(auth.signUp).toHaveBeenCalledTimes(2);
     expect(screen.getByLabelText("Confirmation code")).toBeInTheDocument();
   });
@@ -873,6 +878,24 @@ describe("SignInForm: confirmation code", () => {
     await userEvent.click(resend);
     expect(auth.resend).toHaveBeenCalledTimes(2);
     expect(screen.getByRole("status")).toHaveTextContent("We asked for a new code");
+  });
+
+  it("labels a pending resend and keeps delivery errors off the code field", async () => {
+    const auth = fakeAuth();
+    let fail!: (error: Error) => void;
+    auth.resend.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          fail = reject;
+        }),
+    );
+    await reachCodeView(auth);
+    await userEvent.click(screen.getByRole("button", { name: "send a new code" }));
+    expect(screen.getByRole("button", { name: "Sending…" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Confirm" })).toBeDisabled();
+    await act(async () => fail(new Error("offline")));
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+    expect(screen.getByLabelText("Confirmation code")).not.toHaveAttribute("aria-invalid");
   });
 
   it("explains a resend request that never got an answer", async () => {
