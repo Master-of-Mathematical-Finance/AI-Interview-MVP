@@ -5,9 +5,12 @@ must carry the code ({{ .Token }}) and never a confirmation link. Run from the r
 python3 -m unittest discover -s supabase/checks -p 'test_*.py'
 """
 
+import io
 import json
 import re
 import unittest
+import urllib.error
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -50,10 +53,6 @@ class ConfirmSignupEmailTest(unittest.TestCase):
         self.assertNotRegex(body, r"\d+\s*(minute|hour|second)")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class SmokeCheckTest(unittest.TestCase):
     """The end-to-end check's verdict on an email, without a running Supabase."""
 
@@ -62,13 +61,68 @@ class SmokeCheckTest(unittest.TestCase):
 
         self.problems = smoke_signup_email.problems
 
+        self.codes = smoke_signup_email.codes
+
     def test_accepts_a_code_email(self):
         self.assertEqual(self.problems({"Subject": "S", "Text": "Your code: 123456"}, "S"), [])
+        html = '<p style="font-size: 28px">654321</p>'
+        self.assertEqual(self.problems({"Subject": "S", "HTML": html}, "S"), [])
+        self.assertEqual(self.codes({"HTML": html}), ["654321"])
 
-    def test_rejects_a_link_email(self):
-        message = {"Subject": "S", "HTML": '<a href="http://127.0.0.1:54321/auth/v1/verify?token=abc">x</a> 123456'}
-        self.assertIn("the email contains a confirmation link", self.problems(message, "S"))
+    def test_accepts_the_real_template_with_a_code_in_place(self):
+        body = (ROOT / "supabase" / "templates" / "confirmation.html").read_text()
+        message = {"Subject": "S", "HTML": body.replace("{{ .Token }}", "246810")}
+        self.assertEqual(self.problems(message, "S"), [])
+
+    def test_rejects_digits_that_appear_only_in_markup(self):
+        html = '<p data-id="123456" style="width:123456px">Your code is below.</p>'
+        self.assertIn("no 6-digit code in the text of the email", self.problems({"Subject": "S", "HTML": html}, "S"))
+
+    def test_rejects_any_link(self):
+        for html in (
+            '<a href="http://127.0.0.1:54321/auth/v1/verify?token=abc">x</a> 123456',
+            '<a href="https://example.org/confirm/abc">Confirm</a> 123456',
+            "<p>123456</p><p>Or open https://example.org/c/abc</p>",
+        ):
+            with self.subTest(html=html):
+                self.assertIn("the email contains a link", self.problems({"Subject": "S", "HTML": html}, "S"))
+
+    def test_rejects_two_different_codes(self):
+        found = self.problems({"Subject": "S", "Text": "Code 123456, reference 987654"}, "S")
+        self.assertTrue(any("more than one" in f for f in found))
 
     def test_rejects_a_missing_code_and_wrong_subject(self):
         found = self.problems({"Subject": "Confirm Your Signup", "Text": "Hello"}, "S")
         self.assertEqual(len(found), 2)
+
+
+class VerifyTest(unittest.TestCase):
+    """The smoke check submits the emailed code to Auth and needs a session back."""
+
+    def setUp(self):
+        import smoke_signup_email
+
+        self.module = smoke_signup_email
+
+    def test_accepts_a_session_for_the_address(self):
+        answer = {"access_token": "t", "user": {"email": "a@b.dev"}}
+        with mock.patch.object(self.module, "request", return_value=answer) as request:
+            self.assertIsNone(self.module.verify("http://api", "k", "a@b.dev", "123456"))
+        url, payload, _ = request.call_args.args
+        self.assertEqual(url, "http://api/auth/v1/verify")
+        self.assertEqual(payload, {"type": "signup", "email": "a@b.dev", "token": "123456"})
+
+    def test_rejects_no_session_or_another_address(self):
+        with mock.patch.object(self.module, "request", return_value={"user": {"email": "a@b.dev"}}):
+            self.assertIn("no session", self.module.verify("http://api", "k", "a@b.dev", "1"))
+        with mock.patch.object(self.module, "request", return_value={"access_token": "t", "user": {"email": "x@y.dev"}}):
+            self.assertIn("different address", self.module.verify("http://api", "k", "a@b.dev", "1"))
+
+    def test_reports_a_refused_code(self):
+        error = urllib.error.HTTPError("u", 403, "Forbidden", {}, io.BytesIO(b'{"error_code":"otp_expired"}'))
+        with mock.patch.object(self.module, "request", side_effect=error):
+            self.assertIn("otp_expired", self.module.verify("http://api", "k", "a@b.dev", "1"))
+
+
+if __name__ == "__main__":
+    unittest.main()
