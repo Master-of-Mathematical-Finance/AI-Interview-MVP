@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import tempfile
 import unittest
 from unittest import mock
 
@@ -68,6 +69,12 @@ class KeywordIssuesTest(unittest.TestCase):
     def test_ignores_comments_html_and_inline_code(self):
         body = ("<!-- Closes #1 -->", "<pre>", "Closes #2", "</pre>", "", "Use `Closes #3`")
         self.assertEqual(self.issues(*body), set())
+
+    def test_ignores_text_inside_inline_html(self):
+        self.assertEqual(self.issues("Example: <code>Closes #42</code>."), set())
+        self.assertEqual(self.issues("<kbd>fixes</kbd> #42"), set())
+        self.assertEqual(self.issues("Line<br>Closes #9"), {9})  # a void tag hides nothing
+        self.assertIn("no closing keyword", check([ref(42)], body="Example: <code>Closes #42</code>.")[0])
 
     def test_code_between_keyword_and_number_breaks_the_reference(self):
         self.assertEqual(self.issues("Closes `example` #42"), set())
@@ -152,15 +159,22 @@ class GitHubTest(unittest.TestCase):
 class MainTest(unittest.TestCase):
     ENV = {"REPO": REPO, "PR_NUMBER": "131", "HEAD_SHA": "abc", "DEFAULT_BRANCH": "main", "GITHUB_TOKEN": "t"}
 
-    def run_main(self, references=None, body="", base="main", lookup_error=None, head="abc"):
-        pr = {
-            "body": body,
-            "baseRefName": base,
-            "headRefOid": head,
-            "closingIssuesReferences": {"nodes": references or []},
-        }
+    def setUp(self):
+        handle, self.env_file = tempfile.mkstemp()
+        os.close(handle)
+        self.addCleanup(os.remove, self.env_file)
+
+    def run_main(self, references=None, body="", base="main", lookup_error=None, head="abc", pr=None):
+        if pr is None:
+            pr = {
+                "body": body,
+                "baseRefName": base,
+                "headRefOid": head,
+                "closingIssuesReferences": {"nodes": references or []},
+            }
         lookup = mock.Mock(return_value=pr, side_effect=lookup_error)
-        with mock.patch.dict(os.environ, self.ENV), mock.patch.object(
+        env = {**self.ENV, "GITHUB_ENV": self.env_file}
+        with mock.patch.dict(os.environ, env), mock.patch.object(
             linked_issue, "pull_request", lookup
         ), mock.patch.object(linked_issue, "post_status") as status, mock.patch("builtins.print"):
             code = linked_issue.main()
@@ -197,6 +211,29 @@ class MainTest(unittest.TestCase):
         code, calls = self.run_main(lookup_error=OSError("timed out"))
         self.assertEqual(code, 1)
         self.assertEqual([c[3] for c in calls], ["pending", "failure"])
+
+    def test_an_unexpected_answer_after_the_lookup_still_posts_failure(self):
+        code, calls = self.run_main(pr={"body": "Closes #131", "headRefOid": "abc"})  # fields missing
+        self.assertEqual(code, 1)
+        self.assertEqual([c[3] for c in calls], ["pending", "failure"])
+
+    def test_marks_the_verdict_posted_for_the_workflow_fallback(self):
+        self.run_main([ref(131)], body="Closes #131")
+        with open(self.env_file, encoding="utf-8") as env_file:
+            self.assertIn("LINKED_ISSUE_POSTED=1", env_file.read())
+
+    def test_a_failed_status_write_leaves_the_verdict_unmarked(self):
+        # The workflow's fallback step then fails the status instead.
+        env = {**self.ENV, "GITHUB_ENV": self.env_file}
+        pr = {"body": "Closes #131", "baseRefName": "main", "headRefOid": "abc",
+              "closingIssuesReferences": {"nodes": [ref(131)]}}
+        with mock.patch.dict(os.environ, env), mock.patch.object(linked_issue, "pull_request", return_value=pr), \
+                mock.patch.object(linked_issue, "post_status", side_effect=[None, OSError("down")]), \
+                mock.patch("builtins.print"):
+            with self.assertRaises(OSError):
+                linked_issue.main()
+        with open(self.env_file, encoding="utf-8") as env_file:
+            self.assertNotIn("LINKED_ISSUE_POSTED", env_file.read())
 
     def test_a_closed_issue_fails_a_re_run(self):
         # The pre-merge re-check (and any later run) fails once the issue is closed.

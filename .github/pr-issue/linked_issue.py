@@ -60,18 +60,40 @@ def prose_runs(body: str) -> list[str]:
     for token in tokens:
         if token.type != "inline":
             continue
-        # Code and inline HTML end a run, so a keyword and a number can't be joined across them.
+        # Code and inline HTML end a run, so a keyword and a number can't be joined across them,
+        # and text inside an inline HTML element (`<code>Closes #1</code>`) isn't plain prose.
         parts: list[str] = []
+        depth = 0
         for child in token.children or []:
-            if child.type == "text":
+            if child.type == "html_inline":
+                runs.append("".join(parts))
+                parts = []
+                depth = max(0, depth + _tag_depth_change(child.content))
+            elif child.type == "code_inline":
+                runs.append("".join(parts))
+                parts = []
+            elif depth:
+                continue
+            elif child.type == "text":
                 parts.append(child.content)
             elif child.type in ("softbreak", "hardbreak"):
                 parts.append(" ")
-            elif child.type in ("code_inline", "html_inline"):
-                runs.append("".join(parts))
-                parts = []
         runs.append("".join(parts))
     return runs
+
+
+VOID_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+
+
+def _tag_depth_change(html: str) -> int:
+    """+1 for an opening tag, -1 for a closing one, 0 for comments, void and self-closing tags."""
+    match = re.match(r"<(/?)([A-Za-z][\w-]*)[^>]*?(/?)>", html)
+    if not match:
+        return 0
+    closing, name, self_closing = match.groups()
+    if closing:
+        return -1
+    return 0 if self_closing or name.lower() in VOID_TAGS else 1
 
 
 def keyword_issues(body: str) -> set[int]:
@@ -166,33 +188,42 @@ def main() -> int:
     repo, token, number, sha = env["REPO"], env["GITHUB_TOKEN"], int(env["PR_NUMBER"]), env["HEAD_SHA"]
     post_status(token, repo, sha, "pending", f"Checking the linked issue · PR #{number}")
     try:
-        pr = pull_request(token, repo, number)
-    except Exception as error:  # noqa: BLE001 - any failed lookup must fail the status
-        print(f"Couldn't ask GitHub about PR #{number}: {error}")
-        post_status(token, repo, sha, "failure", "Couldn't check the linked issue; re-run this job")
-        return 1
+        state, message = judge(token, repo, number, sha, env["DEFAULT_BRANCH"])
+    except Exception as error:  # noqa: BLE001 - anything unexpected must fail the status
+        state, message = "failure", "Couldn't check the linked issue; re-run this job"
+        print(f"{message}: {error!r}")
+    print(message)
+    post_status(token, repo, sha, state, message)
+    mark_posted()
+    return 0 if state == "success" else 1
+
+
+def judge(token: str, repo: str, number: int, sha: str, default_branch: str) -> tuple[str, str]:
+    """The terminal status for this run: ("success" | "failure", description)."""
+    pr = pull_request(token, repo, number)
     head = pr["headRefOid"]
     if head != sha:
         # Someone pushed meanwhile: this run's commit is no longer the PR's head, and the push
         # starts a run of its own for the new head.
-        message = f"Head moved to {head[:7]} during the check; that commit is checked separately"
-        print(message)
-        post_status(token, repo, sha, "failure", message)
-        return 1
+        return "failure", f"Head moved to {head[:7]} during the check; that commit is checked separately"
     references = pr["closingIssuesReferences"]["nodes"]
     body, base = pr["body"] or "", pr["baseRefName"]
-    found = problems(references, repo, base, env["DEFAULT_BRANCH"], body)
+    found = problems(references, repo, base, default_branch, body)
     if found:
-        for problem in found:
+        for problem in found[1:]:
             print(problem)
-        post_status(token, repo, sha, "failure", found[0])
-        return 1
+        return "failure", found[0]
     # The fingerprint binds the success to the description and base it was judged on; the merge
     # checklist recomputes it from the live PR (`fingerprint` mode) and must get the same value.
-    message = f"Closes #{references[0]['number']} · PR #{number} · inputs {fingerprint(base, body)}"
-    print(message)
-    post_status(token, repo, sha, "success", message)
-    return 0
+    return "success", f"Closes #{references[0]['number']} · PR #{number} · inputs {fingerprint(base, body)}"
+
+
+def mark_posted() -> None:
+    """Tells the workflow a terminal status is up, so its fallback step stays out of the way."""
+    path = os.environ.get("GITHUB_ENV")
+    if path:
+        with open(path, "a", encoding="utf-8") as env_file:
+            env_file.write("LINKED_ISSUE_POSTED=1\n")
 
 
 def print_fingerprint() -> int:
