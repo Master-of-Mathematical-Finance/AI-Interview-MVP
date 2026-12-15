@@ -552,8 +552,9 @@ describe("SignInForm: confirmation code", () => {
 
     expect(auth.resend).toHaveBeenCalledWith({ type: "signup", email: "alice@gmail.com" });
     expect(screen.getByRole("status")).toHaveTextContent("We asked for a new code");
-    // No delivery claim: Supabase may have throttled or skipped the send.
-    expect(screen.getByRole("status")).not.toHaveTextContent(/we sent/i);
+    // No delivery claim or promise: Supabase may have throttled or skipped the send.
+    expect(screen.getByRole("status")).toHaveTextContent("If one arrives, it replaces the earlier code");
+    expect(screen.getByRole("status")).not.toHaveTextContent(/we sent|arrives within|will arrive/i);
   });
 
   it("rests the resend button for a minute after every request, whatever the answer", async () => {

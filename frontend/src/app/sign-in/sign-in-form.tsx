@@ -58,9 +58,8 @@ const UNEXPECTED = "Something went wrong on our side. Wait a minute and try agai
  * claims no delivery: Supabase may have throttled or skipped the send for this address.
  */
 const NEUTRAL_RESEND =
-  "We asked for a new code for this address. If the account is still waiting for confirmation, it " +
-  "arrives within a few minutes and replaces the earlier one; until then, keep using the code you have. " +
-  "You can ask again in a minute.";
+  "We asked for a new code for this address. If one arrives, it replaces the earlier code; until then, " +
+  "keep using the code you have. You can ask again in a minute.";
 
 /**
  * After any request for a new code, the button rests this long, whatever the account or the answer.
