@@ -55,7 +55,8 @@ TEMPLATE_STYLES = {
     "font-weight": re.compile(r"[4-9]00"),
     "letter-spacing": re.compile(r"6px"),
 }
-BIDI_CONTROL = re.compile(r"[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+# The English confirmation email only needs printable ASCII and line whitespace.
+UNEXPECTED_CHAR = re.compile(r"[^\x20-\x7e\r\n\t]")
 LINK = re.compile(
     r"https?:|www\.|mailto:|//|\b(?:[\w-]+\.)+(?:[a-z]{2,}|xn--[\w-]+)\b|\b(?:\d{1,3}\.){3}\d{1,3}\b",
     re.IGNORECASE,
@@ -120,8 +121,8 @@ class _TemplateReader(HTMLParser):
 def template_problems(template: str) -> list[str]:
     """Why the template could hide its code or carry a link, by a strict allowlist."""
     found = []
-    if BIDI_CONTROL.search(template):
-        found.append("the template contains bidirectional text controls")
+    if UNEXPECTED_CHAR.search(template):
+        found.append("the template contains unexpected or invisible characters")
     if template.count(TOKEN) != 1:
         found.append(f"the template must contain {TOKEN} exactly once")
     if template.count("{{") != 1:
@@ -165,8 +166,8 @@ def problems(message: dict, subject: str, template: str) -> tuple[list[str], str
         found.append("the HTML body isn't the confirmation template with a 6-digit code in place of the token")
     text = message.get("Text")
     if text:
-        if BIDI_CONTROL.search(text):
-            found.append("the plain-text body contains bidirectional text controls")
+        if UNEXPECTED_CHAR.search(text):
+            found.append("the plain-text body contains unexpected or invisible characters")
         shown = _six_digits(text)
         if len(shown) != 1:
             found.append(f"the plain-text body must show the code once; it shows {shown}")

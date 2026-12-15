@@ -73,6 +73,14 @@ class SmokeCheckTest(unittest.TestCase):
         # Line breaks and indentation may differ from the file.
         self.assertEqual(self.check("\n  " + html.replace("\n\n", "\n")), ([], "246810"))
 
+    def test_rejects_invisible_characters_in_either_body(self):
+        html = self.template.replace("{{ .Token }}", "246810")
+        for invisible in ("\u200b", "\u200d", "\ufeff", "\u00ad", "\ufe0f", "\x00"):
+            with self.subTest(invisible=invisible):
+                template = self.template.replace("{{ .Token }}", "1" + invisible + "{{ .Token }}")
+                self.assertTrue(self.module.template_problems(template))
+                self.assertTrue(self.check(html, text="1" + invisible + "246810")[0])
+
     def test_rejects_bare_domains_in_either_body(self):
         html = self.template.replace("{{ .Token }}", "246810")
         for url in ("example.org/confirm", "auth.example.co.uk", "127.0.0.1:3000/verify"):
