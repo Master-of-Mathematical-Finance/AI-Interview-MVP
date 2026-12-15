@@ -1,3 +1,5 @@
+import io
+import json
 import os
 import unittest
 from unittest import mock
@@ -53,36 +55,43 @@ class KeywordIssuesTest(unittest.TestCase):
     def issues(self, *lines):
         return linked_issue.keyword_issues("\n".join(lines))
 
-    def test_reads_a_closing_line_with_any_keyword(self):
-        self.assertEqual(self.issues("Closes #1", "fixes #2", "Resolved: #3", "RESOLVES #4.", "Fix #5 "), {1, 2, 3, 4, 5})
+    def test_reads_every_closing_keyword(self):
+        self.assertEqual(self.issues("Closes #1", "fixes #2", "Resolved: #3", "RESOLVES #4.", "Fix #5"), {1, 2, 3, 4, 5})
 
-    def test_only_a_line_that_is_just_the_keyword_counts(self):
-        self.assertEqual(self.issues("Part of #5, see #6", "This closes #7 too", "Closes #8 and #9"), set())
+    def test_reads_a_reference_inside_a_sentence(self):
+        self.assertEqual(self.issues("This fixes #42."), {42})
+        self.assertEqual(self.issues("> Quoted: closes #7", "- listed, resolves #8"), {7, 8})
 
-    def test_ignores_comments_pre_and_indented_or_quoted_lines(self):
-        self.assertEqual(
-            self.issues("<!-- Closes #1 -->", "<pre>", "Closes #2", "</pre>", "    Closes #3", "> Closes #4", "- Closes #5"),
-            set(),
-        )
+    def test_ignores_plain_mentions(self):
+        self.assertEqual(self.issues("Part of #5, see #6"), set())
 
-    def test_ignores_fenced_code_by_githubs_closing_rules(self):
+    def test_ignores_comments_html_and_inline_code(self):
+        body = ("<!-- Closes #1 -->", "<pre>", "Closes #2", "</pre>", "", "Use `Closes #3`")
+        self.assertEqual(self.issues(*body), set())
+
+    def test_ignores_a_code_span_across_lines(self):
+        self.assertEqual(self.issues("Example: `", "Closes #42", "` done"), set())
+
+    def test_ignores_fenced_code_by_githubs_rules(self):
         lines = [
             "```",
             "Closes #1",
-            "```example",  # text after the fence: still inside the block
+            "```text",  # text after the fence: still inside the block
             "Closes #2",
-            "``",  # too short to close
+            "``",
             "Closes #3",
-            "~~~",  # other fence character
+            "~~~",
             "Closes #4",
             "````",  # same character, longer, nothing after it: closes
+            "",
             "Closes #9",
         ]
         self.assertEqual(self.issues(*lines), {9})
 
-    def test_ignores_fences_inside_blockquotes_and_lists(self):
-        self.assertEqual(self.issues("> ~~~", "Closes #1", "> ~~~", "- ```", "Closes #2", "  ```", "Closes #9"), {9})
-        self.assertEqual(self.issues("1. ```", "Closes #1", "   ```"), set())
+    def test_ignores_indented_code_and_fences_in_quotes_and_lists(self):
+        self.assertEqual(self.issues("Intro", "", "    Closes #1"), set())
+        self.assertEqual(self.issues("> ~~~", "> Closes #2", "> ~~~"), set())
+        self.assertEqual(self.issues("- ```", "  Closes #3", "  ```"), set())
 
     def test_an_unclosed_fence_or_comment_hides_the_rest(self):
         self.assertEqual(self.issues("```", "Closes #1"), set())
@@ -90,10 +99,12 @@ class KeywordIssuesTest(unittest.TestCase):
 
     def test_handles_an_empty_description_and_windows_line_endings(self):
         self.assertEqual(linked_issue.keyword_issues(None), set())
-        self.assertEqual(linked_issue.keyword_issues("Intro\r\nCloses #4\r\n"), {4})
+        self.assertEqual(linked_issue.keyword_issues("Intro\r\n\r\nCloses #4\r\n"), {4})
 
-    def test_a_sidebar_link_with_the_keyword_only_in_quoted_code_fails(self):
-        self.assertIn("no closing keyword", check([ref(42)], body="> ```\n> Closes #42\n> ```")[0])
+    def test_a_sidebar_link_with_the_keyword_only_in_code_fails(self):
+        for body in ("> ```\n> Closes #42\n> ```", "`\nCloses #42\n`"):
+            with self.subTest(body=body):
+                self.assertIn("no closing keyword", check([ref(42)], body=body)[0])
 
 
 class FingerprintTest(unittest.TestCase):
@@ -105,11 +116,14 @@ class FingerprintTest(unittest.TestCase):
         self.assertNotEqual(one, linked_issue.fingerprint("dev", "Closes #1"))
         self.assertRegex(one, r"^[0-9a-f]{12}$")
 
-    def test_cli_prints_the_live_fingerprint(self):
-        env = {"BASE_REF": "main", "PR_BODY": "Closes #1"}
-        with mock.patch.dict(os.environ, env), mock.patch("builtins.print") as printed:
+    def test_cli_hashes_the_pr_json_from_stdin_byte_for_byte(self):
+        # A description ending in newlines must hash as the checker saw it.
+        body = "Closes #1\n\n"
+        pr = json.dumps({"base": {"ref": "main"}, "body": body})
+        with mock.patch("sys.stdin", io.StringIO(pr)), mock.patch("builtins.print") as printed:
             self.assertEqual(linked_issue.print_fingerprint(), 0)
-        printed.assert_called_once_with(linked_issue.fingerprint("main", "Closes #1"))
+        printed.assert_called_once_with(linked_issue.fingerprint("main", body))
+        self.assertNotEqual(linked_issue.fingerprint("main", body), linked_issue.fingerprint("main", "Closes #1"))
 
 
 class GitHubTest(unittest.TestCase):

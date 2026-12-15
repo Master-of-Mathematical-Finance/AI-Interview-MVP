@@ -25,7 +25,7 @@ import sys
 import urllib.request
 from collections.abc import Callable
 
-HOW_TO = "Add a line of its own, `Closes #123`, at the start of a line in the description, naming the one open issue this PR completes."
+HOW_TO = "Add a line like `Closes #123` to the description (not in code or a comment), naming the one open issue this PR completes."
 STATUS_CONTEXT = "linked-issue"
 
 QUERY = """
@@ -43,43 +43,40 @@ query($owner: String!, $name: String!, $number: Int!) {
 }
 """
 
-# A closing line on its own: `Closes #12`, at the start of the line, nothing else on it but an
-# optional colon after the keyword and a full stop at the end.
-KEYWORD_LINE = re.compile(r"^(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):? #(\d+)\.?[ \t]*$", re.IGNORECASE)
-# A fence opener anywhere a block can start: after spaces, blockquote markers or list markers.
-FENCE_OPEN = re.compile(r"^[ \t]*(?:(?:>|[-*+]|\d+[.)])[ \t]*)*(`{3,}|~{3,})")
-FENCE_CLOSE = re.compile(r"^[ \t]*(?:>[ \t]*)*(`{3,}|~{3,})[ \t]*$")
+KEYWORD = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+#(\d+)\b", re.IGNORECASE)
+
+
+def prose_runs(body: str) -> list[str]:
+    """The prose of the description, one string per paragraph or heading, without any code.
+
+    Parsed with markdown-it-py (CommonMark plus GitHub's tables and strikethrough), so code
+    blocks, fenced code (in quotes and lists too), indented code, inline code spans (also across
+    lines), HTML blocks and comments, and inline HTML never count as prose.
+    """
+    from markdown_it import MarkdownIt  # pinned in .github/pr-issue/requirements.txt
+
+    tokens = MarkdownIt("commonmark", {"html": True}).enable(["table", "strikethrough"]).parse(body or "")
+    runs = []
+    for token in tokens:
+        if token.type != "inline":
+            continue
+        parts = []
+        for child in token.children or []:
+            if child.type == "text":
+                parts.append(child.content)
+            elif child.type in ("softbreak", "hardbreak", "code_inline", "html_inline"):
+                parts.append(" ")
+        runs.append("".join(parts))
+    return runs
 
 
 def keyword_issues(body: str) -> set[int]:
-    """Issue numbers named on a closing line of the description's prose.
+    """Issue numbers named after a closing keyword (`Closes #12`, `this fixes #12.`) in prose.
 
-    Deliberately strict rather than a full Markdown parser: only a line that *starts* at column 0
-    with the keyword and holds nothing but `Closes #N` counts. Indented lines, blockquotes and
-    list items never count, and neither do lines inside HTML comments, `<pre>` blocks or fenced
-    code (a fence closes only on a line of the same fence character, at least as long, with
-    nothing after it, as in GitHub Flavored Markdown). A description that hides its only keyword
-    in an odd spot fails, which is the safe direction: write the plain line. GitHub's own closing
-    references stay the authority; this only checks the description states the link too.
+    GitHub's own closing references stay the authority; this only checks the description states
+    the link too, outside code and comments.
     """
-    text = (body or "").replace("\r\n", "\n")
-    text = re.sub(r"<!--.*?(?:-->|\Z)", "", text, flags=re.DOTALL)
-    text = re.sub(r"<pre\b.*?(?:</pre>|\Z)", "", text, flags=re.DOTALL | re.IGNORECASE)
-    found, fence = set(), None
-    for line in text.split("\n"):
-        if fence:
-            close = FENCE_CLOSE.match(line)
-            if close and close.group(1)[0] == fence[0] and len(close.group(1)) >= len(fence):
-                fence = None
-            continue
-        opener = FENCE_OPEN.match(line)
-        if opener:
-            fence = opener.group(1)
-            continue
-        match = KEYWORD_LINE.match(line)
-        if match:
-            found.add(int(match.group(1)))
-    return found
+    return {int(n) for run in prose_runs(body) for n in KEYWORD.findall(run)}
 
 
 def fingerprint(base_ref: str, body: str) -> str:
@@ -195,8 +192,13 @@ def main() -> int:
 
 
 def print_fingerprint() -> int:
-    """`python3 linked_issue.py fingerprint` with BASE_REF and PR_BODY set: the live inputs' hash."""
-    print(fingerprint(os.environ["BASE_REF"], os.environ.get("PR_BODY", "")))
+    """`gh api repos/{repo}/pulls/{n} | python3 linked_issue.py fingerprint`: the live inputs' hash.
+
+    Reads the PR's JSON from stdin, so the description reaches the hash byte for byte (a shell
+    variable would drop its trailing newlines).
+    """
+    pr = json.load(sys.stdin)
+    print(fingerprint(pr["base"]["ref"], pr.get("body") or ""))
     return 0
 
 

@@ -28,8 +28,8 @@ Repo: `master-of-mathematical-finance/ai-interview-mvp`. In cloud sessions only 
      ```
      Repeat the last command until that run is `completed`; its conclusion must be `success`. Then the status on the head you will merge must read `success` with description `Closes #<issue> · PR #<n> · inputs <fp>`, and `<fp>` must equal the fingerprint of the live PR:
      ```bash
-     pr=$(gh api $R/pulls/<n>)
-     BASE_REF="$(jq -r .base.ref <<<"$pr")" PR_BODY="$(jq -r '.body // ""' <<<"$pr")" python3 .github/pr-issue/linked_issue.py fingerprint
+     pip install --require-hashes -r .github/pr-issue/requirements.txt   # once per session
+     gh api $R/pulls/<n> | python3 .github/pr-issue/linked_issue.py fingerprint
      gh api $R/commits/<head sha>/status --jq '.statuses[] | select(.context=="linked-issue") | [.state,.description] | @tsv'
      ```
      Merge pinned to that head (`-f sha=<head sha>`). Runs for one PR are serialized; each sets pending before it asks GitHub, fails if the head moved during the check, and binds its success to the description and base it read, so neither an older run, a failed one nor a later edit can pass for the current PR.

@@ -62,6 +62,7 @@ jobs:
           python-version: "3.12"
       - run: python -m unittest discover -s .github/review -v
       - run: python -m unittest discover -s .github/branches -v
+      - run: pip install --require-hashes -r .github/pr-issue/requirements.txt
       - run: python -m unittest discover -s .github/pr-issue -v
       - run: bash .claude/hooks/test-block-main-push.sh
 

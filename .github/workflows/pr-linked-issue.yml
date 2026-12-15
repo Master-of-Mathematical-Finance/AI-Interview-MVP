@@ -55,6 +55,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - run: pip install --require-hashes -r .github/pr-issue/requirements.txt
       - name: Check merging closes exactly one open issue
         env:
           REPO: ${{ github.repository }}
