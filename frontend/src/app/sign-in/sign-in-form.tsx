@@ -263,7 +263,7 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
           Enter your email and we will send you a link to choose a new password. Use this too if you signed up with a
           sign-in code and never set a password.
         </p>
-        <form className="auth__form" onSubmit={sendReset} noValidate aria-labelledby="auth-title">
+        <form className="auth__form" method="post" onSubmit={sendReset} noValidate aria-labelledby="auth-title">
           <label className="field">
             <span className="field__label">Email</span>
             <input
@@ -311,7 +311,7 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
       </h1>
       <p className="lede auth__lede">{copy.lede}</p>
 
-      <form className="auth__form" onSubmit={submit} noValidate aria-labelledby="auth-title">
+      <form className="auth__form" method="post" onSubmit={submit} noValidate aria-labelledby="auth-title">
         {mode === "signup" ? (
           <label className="field">
             <span className="field__label">Name</span>

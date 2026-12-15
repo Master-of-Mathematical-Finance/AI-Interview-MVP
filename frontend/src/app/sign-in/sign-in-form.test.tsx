@@ -158,6 +158,14 @@ describe("SignInForm: sign in", () => {
     expect(screen.getByLabelText("Password")).toHaveAttribute("autocomplete", "current-password");
   });
 
+  it("posts its forms natively, so a submit before hydration never puts the password in the URL", async () => {
+    const { container } = render(<SignInForm auth={fakeAuth()} />);
+    expect(container.querySelector("form")).toHaveAttribute("method", "post");
+
+    await userEvent.click(screen.getByRole("button", { name: "Forgot your password?" }));
+    expect(container.querySelector("form")).toHaveAttribute("method", "post");
+  });
+
   it("explains a bad email link when /auth/callback sends the student back", () => {
     render(<SignInForm auth={fakeAuth()} pageError="link" />);
 

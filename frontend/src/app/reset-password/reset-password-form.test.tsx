@@ -36,6 +36,11 @@ describe("ResetPasswordForm", () => {
     expect(replace).toHaveBeenCalledWith("/");
   });
 
+  it("posts natively, so a submit before hydration never puts the password in the URL", () => {
+    const { container } = render(<ResetPasswordForm auth={fakeAuth()} />);
+    expect(container.querySelector("form")).toHaveAttribute("method", "post");
+  });
+
   it("needs 8 characters and two matching entries", async () => {
     const auth = fakeAuth();
     const { unmount } = render(<ResetPasswordForm auth={auth} />);

@@ -61,7 +61,7 @@ export function ResetPasswordForm({ auth }: { auth?: PasswordUpdater }) {
         Choose a new password.
       </h1>
       <p className="lede auth__lede">You will use it with your email to sign in from now on.</p>
-      <form className="auth__form" onSubmit={submit} noValidate aria-labelledby="auth-title">
+      <form className="auth__form" method="post" onSubmit={submit} noValidate aria-labelledby="auth-title">
         <label className="field">
           <span className="field__label">New password</span>
           <input
