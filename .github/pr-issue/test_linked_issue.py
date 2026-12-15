@@ -328,5 +328,15 @@ class MainTest(unittest.TestCase):
         self.assertEqual(api.call_args.args[3]["context"], "linked-issue")
 
 
+class AuditTest(unittest.TestCase):
+    def test_includes_late_and_reopened_candidates(self):
+        from audit_merge import poll
+
+        fetch = mock.Mock(side_effect=[{131}, {131, 133}, {131}])
+        wait = mock.Mock()
+        self.assertEqual(poll(fetch, wait, intervals=2), {131, 133})
+        self.assertEqual(wait.call_count, 2)
+
+
 if __name__ == "__main__":
     unittest.main()
