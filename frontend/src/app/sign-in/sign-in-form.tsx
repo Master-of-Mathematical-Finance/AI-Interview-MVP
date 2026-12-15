@@ -110,7 +110,9 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [cohort, setCohort] = useState<string>(COHORTS[0]);
-  const [error, setError] = useState<string | null>((pageError && PAGE_ERRORS[pageError]) || null);
+  const [error, setError] = useState<string | null>(
+    pageError && Object.hasOwn(PAGE_ERRORS, pageError) ? PAGE_ERRORS[pageError] : null,
+  );
   const [pending, setPending] = useState(false);
   /** "forgot" asks for the email to reset; the "sent-*" views follow an email being sent. */
   const [view, setView] = useState<"form" | "forgot" | "sent-confirm" | "sent-reset">("form");

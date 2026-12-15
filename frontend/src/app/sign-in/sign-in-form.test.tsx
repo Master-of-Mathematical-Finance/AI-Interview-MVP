@@ -172,11 +172,14 @@ describe("SignInForm: sign in", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(/link has expired or was already used/);
   });
 
-  it("ignores unknown error codes in the URL", () => {
-    render(<SignInForm auth={fakeAuth()} pageError="<script>" />);
+  it.each(["<script>", "constructor", "__proto__", "toString", "hasOwnProperty"])(
+    "ignores the unknown or inherited error code %s in the URL",
+    (code) => {
+      render(<SignInForm auth={fakeAuth()} pageError={code} />);
 
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-  });
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    },
+  );
 });
 
 describe("SignInForm: create account", () => {
