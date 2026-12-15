@@ -67,6 +67,10 @@ describe("emailLinkLanding", () => {
     expect(emailLinkLanding(at("/questions?error_code=quota&error_description=Too+many"))).toBeNull();
   });
 
+  it("leaves a non-UUID code on the site URL alone", () => {
+    expect(emailLinkLanding(at("/?code=python"))).toBeNull();
+  });
+
   it("leaves an unknown error code with a description alone on the site URL", () => {
     expect(emailLinkLanding(at("/?error_code=quota&error_description=Too+many"))).toBeNull();
   });
@@ -80,7 +84,13 @@ describe("emailLinkLanding", () => {
   });
 
   it("sends a bare Supabase link error code to sign-in", () => {
-    for (const code of ["otp_expired", "flow_state_expired", "flow_state_not_found", "bad_code_verifier"]) {
+    for (const code of [
+      "otp_expired",
+      "otp_disabled",
+      "flow_state_expired",
+      "flow_state_not_found",
+      "bad_code_verifier",
+    ]) {
       expect(emailLinkLanding(at(`/?error_code=${code}`))).toBe("/sign-in?error=link");
     }
   });

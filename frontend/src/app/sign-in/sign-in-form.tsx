@@ -62,8 +62,8 @@ const UNEXPECTED = "Something went wrong on our side. Wait a minute and try agai
  * claims no delivery: Supabase may have throttled or skipped the send for this address.
  */
 const NEUTRAL_RESEND =
-  "We asked for a new code for this address. If one arrives, it replaces the earlier code; until then, " +
-  "keep using the code you have. You can ask again in a minute.";
+  "We asked for a new code for this address. Asking can replace the earlier code, so use the code " +
+  "in the newest email you get. You can ask again in a minute.";
 
 /**
  * After any request for a new code, the button rests this long, whatever the account or the answer.
@@ -181,8 +181,8 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
   const [notice, setNotice] = useState<string | null>(null);
   /** Whether a code was just sent; the code view says so only when it was. */
   const [codeSent, setCodeSent] = useState(false);
-  /** True while "send a new code" rests after a request (see RESEND_COOLDOWN_MS). */
-  const [resendResting, setResendResting] = useState(false);
+  /** The address whose "send a new code" is resting after a request (see RESEND_COOLDOWN_MS). */
+  const [restingFor, setRestingFor] = useState<string | null>(null);
   const restTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(
     () => () => {
@@ -339,13 +339,13 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
       return false;
     }
     if (!exact) {
-      rest();
+      rest(address);
       if (!quiet) setNotice(NEUTRAL_RESEND);
       return true;
     }
     // After a password sign-in the account is proven, so only a send or a rate limit rests the
     // button; a failed send can be retried at once.
-    if (!resendError || isRateLimited(resendError)) rest();
+    if (!resendError || isRateLimited(resendError)) rest(address);
     if (resendError) {
       setError(
         isRateLimited(resendError)
@@ -358,10 +358,11 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
     return true;
   }
 
-  function rest() {
+  /** Rests the button for this address only, so another address's code view isn't blocked. */
+  function rest(address: string) {
     if (restTimer.current) clearTimeout(restTimer.current);
-    setResendResting(true);
-    restTimer.current = setTimeout(() => setResendResting(false), RESEND_COOLDOWN_MS);
+    setRestingFor(address);
+    restTimer.current = setTimeout(() => setRestingFor(null), RESEND_COOLDOWN_MS);
   }
 
   async function resendCode() {
@@ -464,7 +465,7 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
           </button>
           <p className="auth__switch">
             No email after a minute? Check spam, or{" "}
-            <button className="link-btn" type="button" onClick={resendCode} disabled={pending || resendResting}>
+            <button className="link-btn" type="button" onClick={resendCode} disabled={pending || restingFor === sentTo}>
               send a new code
             </button>
             .

@@ -168,6 +168,42 @@ describe("SignInForm: sign in", () => {
     }
   });
 
+  it("explains a rate limit on send a new code after a password sign-in and rests the button", async () => {
+    const auth = fakeAuth();
+    auth.signInWithPassword.mockResolvedValueOnce({
+      data: {},
+      error: { message: "Email not confirmed", code: "email_not_confirmed" },
+    });
+    auth.resend
+      .mockResolvedValueOnce({ data: {}, error: { message: "Error sending", code: "unexpected_failure" } })
+      .mockResolvedValueOnce({ data: {}, error: { message: "rate limit", code: "over_email_send_rate_limit" } });
+    render(<SignInForm auth={auth} />);
+    await signIn("alice@gmail.com");
+
+    await userEvent.click(screen.getByRole("button", { name: "send a new code" }));
+    expect(screen.getByRole("alert")).toHaveTextContent(/Too many emails/);
+    expect(screen.getByRole("button", { name: "send a new code" })).toBeDisabled();
+  });
+
+  it("rests the resend button only for the address it was used for", async () => {
+    const auth = fakeAuth();
+    const unconfirmed = { data: {}, error: { message: "Email not confirmed", code: "email_not_confirmed" } };
+    auth.signInWithPassword.mockResolvedValueOnce(unconfirmed).mockResolvedValueOnce(unconfirmed);
+    auth.resend
+      .mockResolvedValueOnce({ data: {}, error: null }) // A's code: sent, A rests
+      .mockResolvedValueOnce({ data: {}, error: { message: "Error sending", code: "unexpected_failure" } });
+    render(<SignInForm auth={auth} />);
+
+    await signIn("alice@gmail.com");
+    await userEvent.click(screen.getByRole("button", { name: "Back to sign in" }));
+    await userEvent.clear(screen.getByLabelText("Email"));
+    await userEvent.clear(screen.getByLabelText("Password"));
+    await signIn("bob@gmail.com");
+
+    expect(screen.getByRole("alert")).toHaveTextContent(/send the email/);
+    expect(screen.getByRole("button", { name: "send a new code" })).toBeEnabled();
+  });
+
   it("goes back to the sign-in form from the code view", async () => {
     const auth = fakeAuth();
     auth.signInWithPassword.mockResolvedValueOnce({
@@ -579,7 +615,9 @@ describe("SignInForm: confirmation code", () => {
     });
     expect(screen.getByRole("status")).toHaveTextContent("We asked for a new code");
     // No delivery claim or promise: Supabase may have throttled or skipped the send.
-    expect(screen.getByRole("status")).toHaveTextContent("If one arrives, it replaces the earlier code");
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "We asked for a new code for this address. Asking can replace the earlier code, so use the code in the newest email you get. You can ask again in a minute.",
+    );
     expect(screen.getByRole("status")).not.toHaveTextContent(/we sent|arrives within|will arrive/i);
   });
 
