@@ -67,6 +67,12 @@ class KeywordIssuesTest(unittest.TestCase):
                      "- Closes #42", "This **fixes #42**."):
             self.assertEqual(check([ref(42)], body=body), [], body)
 
+    def test_adjacent_html(self):
+        for body in ("Closes #42 <!-- tracking note -->", "This <b>change</b> fixes #42."):
+            self.assertEqual(check([ref(42)], body=body), [], body)
+        for body in ("Note <!-- fixes #42 -->", "Intro <span hidden>Closes #42</span>"):
+            self.assertEqual(self.issues(body), set(), body)
+
     def test_ignores_non_references(self):
         for body in ("prefixes #42", "Fixes #42abc", "~~Fixes #42~~",
                      "[Fixes #42](url)", "Fixes #42.0", "Fixes #42_extra"):
@@ -329,6 +335,23 @@ class MainTest(unittest.TestCase):
 
 
 class AuditTest(unittest.TestCase):
+    def test_pagination_and_closure_filters(self):
+        from audit_merge import candidates
+
+        def closure(actor, stamp):
+            return {"event": "closed", "actor": {"login": actor}, "created_at": f"2026-01-01T00:{stamp}Z"}
+
+        pr = {"merged_at": "2026-01-01T00:01:00Z", "merged_by": {"login": "owner"}}
+        responses = [
+            [[{"number": 1}], [{"number": 2}]],
+            [[closure("other", "01:01"), closure("owner", "00:59"), closure("owner", "03:00")]],
+            [[], [closure("owner", "02:59")]],
+        ]
+        with mock.patch("audit_merge.subprocess.check_output", side_effect=list(map(json.dumps, responses))) as api:
+            self.assertEqual(list(candidates(REPO, pr)), [2])
+            for call in api.call_args_list:
+                self.assertIn("--paginate", call.args[0])
+
     def test_includes_late_and_reopened_candidates(self):
         from audit_merge import poll
 

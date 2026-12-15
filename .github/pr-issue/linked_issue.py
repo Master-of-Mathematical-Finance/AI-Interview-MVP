@@ -63,14 +63,25 @@ def keyword_issues(body: str) -> set[int]:
     found = set()
     for inline in md.parse(body or ""):
         children = inline.children or []
-        # Inline HTML may wrap or hide arbitrary text in this block.
-        if inline.type != "inline" or any(t.type == "html_inline" for t in children):
+        if inline.type != "inline":
             continue
         excluded = 0
+        tags = []
         for token in children:
-            if token.type in {"link_open", "link_close", "s_open", "s_close"}:
+            if token.type == "html_inline":
+                # Comments are self-contained. Ignore wrapped text until the matching end tag.
+                tag = re.match(r"<(/?)([a-zA-Z][\w:-]*)", token.content)
+                if tag:
+                    name = tag[2].lower()
+                    if tag[1]:
+                        if tags and tags[-1] == name:
+                            tags.pop()
+                    elif name not in {"area", "base", "br", "col", "embed", "hr", "img", "input",
+                                     "link", "meta", "param", "source", "track", "wbr"}:
+                        tags.append(name)
+            elif token.type in {"link_open", "link_close", "s_open", "s_close"}:
                 excluded += token.nesting
-            elif token.type == "text" and not excluded:
+            elif token.type == "text" and not excluded and not tags:
                 found.update(int(n) for n in CLOSING.findall(token.content))
     return found
 
