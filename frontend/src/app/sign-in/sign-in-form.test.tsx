@@ -109,7 +109,10 @@ describe("SignInForm: sign in", () => {
         data: {},
         error: { message: "Email not confirmed", code: "email_not_confirmed" },
       });
-      const transport = vi.fn().mockImplementation(() => new Promise(() => {}));
+      const transport = vi
+        .fn()
+        .mockImplementationOnce(() => new Promise(() => {}))
+        .mockImplementationOnce(() => Promise.resolve(new Response(new ReadableStream())));
       vi.stubGlobal("fetch", transport);
       auth.resend.mockImplementation(() => supabaseFetch("https://example.org/auth/v1/resend"));
       render(<SignInForm auth={auth} />);
@@ -958,6 +961,7 @@ describe("SignInForm: confirmation code", () => {
     await userEvent.click(screen.getByRole("button", { name: "send a new code" }));
     expect(input).toHaveAttribute("aria-invalid", "true");
     await userEvent.clear(input);
+    expect(screen.getByRole("alert")).toHaveTextContent(/newest code/);
     expect(input).not.toHaveAttribute("aria-invalid");
   });
 

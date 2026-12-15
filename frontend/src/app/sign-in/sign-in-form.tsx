@@ -163,7 +163,7 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
   const [pending, setPending] = useState(false);
   /** "forgot" asks for the email to reset; the "sent-*" views follow an email being sent. */
   const [resending, setResending] = useState(false);
-  const [invalidCode, setInvalidCode] = useState(false);
+  const [codeError, setCodeError] = useState<string | null>(null);
   const [code, setCode] = useState("");
   /** A quiet confirmation, e.g. "We sent a new code", shown on the code view. */
   const [notice, setNotice] = useState<string | null>(null);
@@ -311,7 +311,7 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
 
   function showCodeEntry(address: string, state: CodeState) {
     setPending(false);
-    setInvalidCode(false);
+    setCodeError(null);
     setCodeState(state);
     setCode("");
     setSentTo(address);
@@ -405,12 +405,12 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
   async function verifyCode(event: FormEvent) {
     event.preventDefault();
     if (pending) return;
-    setInvalidCode(false);
+    setCodeError(null);
     const token = code.replace(/\s/g, "");
     setNotice(null);
     if (!new RegExp(`^\\d{${CODE_LENGTH}}$`).test(token)) {
-      setInvalidCode(true);
-      setError(`Enter the ${CODE_LENGTH}-digit code from the email.`);
+      setError(null);
+      setCodeError(`Enter the ${CODE_LENGTH}-digit code from the email.`);
       return;
     }
     setError(null);
@@ -425,8 +425,8 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
       }
       if (verifyError || !data.session) {
         setPending(false);
-        setInvalidCode(verifyError?.code === "otp_expired");
-        setError(verifyError ? verifyErrorMessage(verifyError) : UNEXPECTED);
+        if (verifyError?.code === "otp_expired") setCodeError(verifyErrorMessage(verifyError));
+        else setError(verifyError ? verifyErrorMessage(verifyError) : UNEXPECTED);
         return;
       }
     } catch {
@@ -489,18 +489,15 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
               readOnly={pending && !resending}
               onChange={(event) => {
                 setCode(event.target.value.replace(/\s/g, ""));
-                if (invalidCode) {
-                  setInvalidCode(false);
-                  setError(null);
-                }
+                setCodeError(null);
               }}
-              aria-invalid={invalidCode || undefined}
+              aria-invalid={codeError ? true : undefined}
               required
             />
           </label>
-          {error ? (
+          {error || codeError ? (
             <p role="alert" className="auth__error">
-              {error}
+              {error ?? codeError}
             </p>
           ) : null}
           {notice ? (
