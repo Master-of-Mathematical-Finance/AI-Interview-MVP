@@ -69,6 +69,11 @@ class KeywordIssuesTest(unittest.TestCase):
         body = ("<!-- Closes #1 -->", "<pre>", "Closes #2", "</pre>", "", "Use `Closes #3`")
         self.assertEqual(self.issues(*body), set())
 
+    def test_code_between_keyword_and_number_breaks_the_reference(self):
+        self.assertEqual(self.issues("Closes `example` #42"), set())
+        self.assertEqual(self.issues("Closes <b></b> #42"), set())
+        self.assertIn("no closing keyword", check([ref(42)], body="Closes `example` #42")[0])
+
     def test_ignores_a_code_span_across_lines(self):
         self.assertEqual(self.issues("Example: `", "Closes #42", "` done"), set())
 

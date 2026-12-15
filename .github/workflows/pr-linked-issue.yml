@@ -47,7 +47,22 @@ permissions:
 jobs:
   linked-issue:
     runs-on: ubuntu-latest
+    env:
+      REPO: ${{ github.repository }}
+      PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr }}
+      EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      GITHUB_TOKEN: ${{ github.token }}
+      GH_TOKEN: ${{ github.token }}
     steps:
+      # Pending goes up before anything else can fail, so an earlier success never survives a
+      # run that breaks during setup; the last step turns a setup failure into a failed status.
+      - name: Mark the check pending
+        run: |
+          HEAD_SHA="${EVENT_HEAD_SHA:-$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq .head.sha)}"
+          echo "HEAD_SHA=$HEAD_SHA" >> "$GITHUB_ENV"
+          gh api -X POST "repos/$REPO/statuses/$HEAD_SHA" -f state=pending -f context=linked-issue \
+            -f description="Checking the linked issue · PR #$PR_NUMBER"
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.repository.default_branch }}
@@ -56,18 +71,15 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install --require-hashes -r .github/pr-issue/requirements.txt
+      # GitHub links closing references a few seconds after the description is saved.
       - name: Check merging closes exactly one open issue
-        env:
-          REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr }}
-          EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          GITHUB_TOKEN: ${{ github.token }}
-          GH_TOKEN: ${{ github.token }}
-        # GitHub links closing references a few seconds after the description is saved. A manual
-        # run checks the PR's current head.
+        id: check
         run: |
           sleep 10
-          HEAD_SHA="${EVENT_HEAD_SHA:-$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq .head.sha)}"
-          export HEAD_SHA
           python .github/pr-issue/linked_issue.py
+      # The checker posts its own failure with the reason; this covers every other step.
+      - name: Fail the status if setup failed
+        if: failure() && env.HEAD_SHA != '' && steps.check.outcome != 'failure'
+        run: |
+          gh api -X POST "repos/$REPO/statuses/$HEAD_SHA" -f state=failure -f context=linked-issue \
+            -f description="The linked-issue run failed; see its log and re-run it"

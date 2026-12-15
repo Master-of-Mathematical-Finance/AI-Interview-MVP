@@ -60,12 +60,16 @@ def prose_runs(body: str) -> list[str]:
     for token in tokens:
         if token.type != "inline":
             continue
-        parts = []
+        # Code and inline HTML end a run, so a keyword and a number can't be joined across them.
+        parts: list[str] = []
         for child in token.children or []:
             if child.type == "text":
                 parts.append(child.content)
-            elif child.type in ("softbreak", "hardbreak", "code_inline", "html_inline"):
+            elif child.type in ("softbreak", "hardbreak"):
                 parts.append(" ")
+            elif child.type in ("code_inline", "html_inline"):
+                runs.append("".join(parts))
+                parts = []
         runs.append("".join(parts))
     return runs
 
