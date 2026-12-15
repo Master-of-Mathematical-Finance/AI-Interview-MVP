@@ -100,6 +100,30 @@ describe("SignInForm: sign in", () => {
     expect(screen.getByRole("button", { name: "Sign in" })).toBeEnabled();
   });
 
+  it("allows confirmation after stalled automatic and manual resends", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const auth = fakeAuth();
+      auth.signInWithPassword.mockResolvedValueOnce({
+        data: {},
+        error: { message: "Email not confirmed", code: "email_not_confirmed" },
+      });
+      auth.resend.mockImplementation(() => new Promise(() => {}));
+      render(<SignInForm auth={auth} />);
+      await signIn("alice@gmail.com");
+      await act(async () => vi.advanceTimersByTimeAsync(15_000));
+      expect(screen.getByRole("alert")).toHaveTextContent(/newest code/);
+      await userEvent.type(screen.getByLabelText("Confirmation code"), "123456");
+      await userEvent.click(screen.getByRole("button", { name: "send a new code" }));
+      await act(async () => vi.advanceTimersByTimeAsync(15_000));
+      expect(screen.getByRole("alert")).toHaveTextContent(/newest code/);
+      await userEvent.click(screen.getByRole("button", { name: "Confirm" }));
+      expect(auth.verifyOtp).toHaveBeenCalledWith({ email: "alice@gmail.com", token: "123456", type: "signup" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("sends a fresh code and asks for it when the account isn't confirmed yet", async () => {
     const auth = fakeAuth();
     auth.signInWithPassword.mockResolvedValueOnce({
@@ -153,7 +177,7 @@ describe("SignInForm: sign in", () => {
     for (const [error, expected] of [
       [{ message: "Email address not authorized", code: "email_address_not_authorized" }, /only reaches its team/],
       [{ message: "rate limit", code: "over_email_send_rate_limit" }, /Too many emails/],
-      [{ message: "For security purposes…", code: "over_request_rate_limit" }, /Too many requests from this browser/],
+      [{ message: "For security purposes…", code: "over_request_rate_limit" }, /Too many requests right now/],
       [{ message: "Database error", code: "unexpected_failure" }, /couldn't send a new code/],
     ] as const) {
       const auth = fakeAuth();

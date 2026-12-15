@@ -330,21 +330,28 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
   async function sendNewCode(address: string, { quiet = false, exact = mode === "signin" } = {}): Promise<boolean> {
     setError(null);
     setNotice(null);
+    const retry = "Something went wrong. Try again, or use the newest code if another email arrives.";
+    let timer: ReturnType<typeof setTimeout> | undefined;
     let resendError: AuthError;
     try {
-      // Same redirect as sign-up, so a project still on the default link template sends the
-      // replacement link to /auth/callback and the student's destination survives.
-      ({ error: resendError } = await getAuth().resend({
+      // Bound the UI wait too, in case the SDK never settles. A late result cannot update state.
+      const deadline = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Resend timed out")), 15_000);
+      });
+      const request = getAuth().resend({
         type: "signup",
         email: address,
         options: { emailRedirectTo: emailLinkRedirect(destination) },
-      }));
+      });
+      ({ error: resendError } = await Promise.race([request, deadline]));
     } catch {
-      setError(UNEXPECTED);
+      setError(retry);
       return false;
+    } finally {
+      clearTimeout(timer);
     }
     if (isNoAnswer(resendError)) {
-      setError(UNEXPECTED);
+      setError(retry);
       return false;
     }
     if (!exact) {
@@ -357,7 +364,7 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
     if (resendError) {
       const message =
         resendError.code === "over_request_rate_limit"
-          ? "Too many requests from this browser just now. Wait a few minutes, then send a new code."
+          ? "Too many requests right now. Wait a few minutes, then send a new code."
           : isRateLimited(resendError)
             ? "Too many emails were sent just now. Wait a few minutes, then send a new code."
             : (deliveryErrorMessage(resendError) ??
