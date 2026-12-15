@@ -93,7 +93,7 @@ Before real students use it: set up custom SMTP, turn on CAPTCHA (Auth → Attac
 | backend | `SUPABASE_URL` | Supabase project; access tokens are checked against its JWKS |
 | backend | `DATABASE_URL` | Postgres connection (privileged role) |
 | backend | `FRONTEND_ORIGIN` | Allowed CORS origin |
-| backend | `ALLOWED_EMAIL_DOMAINS` | Optional email-domain allow-list for the API (blank: any email) |
+| backend | `ALLOWED_EMAIL_DOMAINS` | Email domains the API accepts |
 | backend | `OPENAI_API_KEY` | Server-only. Voice interviews and scoring |
 | backend | `REALTIME_MODEL`, `REALTIME_VOICE`, `SCORING_MODEL` | OpenAI models and voice |
 | frontend | `NEXT_PUBLIC_API_URL` | Backend URL |

@@ -178,7 +178,9 @@ def test_token_without_authenticated_role_is_401(auth_client: TestClient) -> Non
 @pytest.fixture
 def open_client() -> TestClient:
     """No ALLOWED_EMAIL_DOMAINS configured: any signed-in email address is accepted."""
-    settings = Settings(environment="test", supabase_url=SUPABASE_URL)
+    settings = Settings(
+        _env_file=None, environment="test", supabase_url=SUPABASE_URL, allowed_email_domains=[]
+    )
     app = create_app(settings)
     resolver: Callable[[str], Any] = lambda _token: signing_key.public_key()  # noqa: E731
     app.dependency_overrides[get_signing_key_resolver] = lambda: resolver
@@ -197,7 +199,22 @@ def test_any_email_is_accepted_when_no_domains_are_configured(
     assert response.json()["email"] == email.lower()
 
 
-@pytest.mark.parametrize("email", [None, "", "no-at-sign", "@example.org", "alice@"])
+@pytest.mark.parametrize(
+    "email",
+    [
+        None,
+        "",
+        "no-at-sign",
+        "@example.org",
+        "alice@",
+        " @example.org",
+        "alice@ ",
+        "alice@@example.org",
+        "a@b@example.org",
+        "al ice@example.org",
+        "alice@localhost",
+    ],
+)
 def test_a_missing_or_malformed_email_is_403_without_domains(
     open_client: TestClient, email: str | None
 ) -> None:
@@ -212,6 +229,12 @@ def test_anonymous_user_is_403_without_domains(open_client: TestClient) -> None:
 
     assert response.status_code == 403
     assert "Toronto" not in response.json()["detail"]
+
+
+def test_an_extra_at_sign_cannot_slip_past_the_allow_list(auth_client: TestClient) -> None:
+    token = make_token(email="alice@@utoronto.ca")
+
+    assert auth_client.get("/api/v1/me", headers=bearer(token)).status_code == 403
 
 
 def test_configured_domains_are_named_in_the_refusal(auth_client: TestClient) -> None:

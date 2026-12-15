@@ -7,6 +7,7 @@ email belongs to an allowed UofT domain. The backend never trusts a user id
 sent any other way.
 """
 
+import re
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -64,12 +65,16 @@ def _unauthorized(detail: str) -> HTTPException:
     )
 
 
+# A local part, exactly one "@", and a dotted domain, with no whitespace anywhere.
+_WELL_FORMED_EMAIL = re.compile(r"[^\s@]+@[^\s@]+\.[^\s@]+")
+
+
 def email_domain_allowed(email: str, allowed_domains: list[str]) -> bool:
-    """True when the address has a local part and a domain, and, if domains are configured,
-    the domain is one of them. An empty list accepts any domain."""
-    local, at, domain = email.rpartition("@")
-    if not (at and local and domain):
+    """True when the address is well formed and, if domains are configured, its domain is one
+    of them. An empty list accepts any domain."""
+    if not _WELL_FORMED_EMAIL.fullmatch(email):
         return False
+    domain = email.rpartition("@")[2]
     return not allowed_domains or domain.lower() in {d.lower() for d in allowed_domains}
 
 
