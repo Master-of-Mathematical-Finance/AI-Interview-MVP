@@ -745,11 +745,14 @@ describe("SignInForm: confirmation code", () => {
     expect(replace).toHaveBeenCalledWith("/questions");
   });
 
-  it("lets the student resend the same code when verification got no answer", async () => {
+  it.each([
+    { name: "AuthRetryableFetchError", message: "Failed to fetch" },
+    { code: "unexpected_failure", message: "Database error" },
+  ])("keeps the code for retry after verification fails with $message", async (error) => {
     const auth = fakeAuth();
     auth.verifyOtp.mockResolvedValueOnce({
       data: { session: null },
-      error: { name: "AuthRetryableFetchError", message: "Failed to fetch" },
+      error,
     });
     await reachCodeView(auth, "/questions");
 

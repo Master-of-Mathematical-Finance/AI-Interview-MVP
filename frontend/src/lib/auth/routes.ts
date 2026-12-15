@@ -35,6 +35,11 @@ const LINK_ERROR_CODES = new Set([
   "bad_code_verifier",
 ]);
 
+export function emailLinkError(params: URLSearchParams): string | null {
+  const errorCode = params.get("error_code");
+  return errorCode && LINK_ERROR_CODES.has(errorCode) ? "/sign-in?error=link" : null;
+}
+
 /** Where Supabase sends an email link whose redirect isn't allow-listed: the project's site URL. */
 const SITE_URL_PATH = "/";
 
@@ -51,8 +56,8 @@ export function emailLinkLanding(url: URL): string | null {
   if (url.pathname !== SITE_URL_PATH) return null;
   // An error wins over a code: Supabase reports a used or expired link with its error code.
   const params = url.searchParams;
-  const errorCode = params.get("error_code");
-  if (errorCode && LINK_ERROR_CODES.has(errorCode)) return "/sign-in?error=link";
+  const error = emailLinkError(params);
+  if (error) return error;
   const code = params.get("code");
   if (code && AUTH_CODE.test(code)) {
     const params = new URLSearchParams({ code, next: SITE_URL_PATH });

@@ -179,6 +179,7 @@ function deliveryErrorMessage(error: NonNullable<AuthError>): string | null {
 
 function verifyErrorMessage(error: NonNullable<AuthError>): string {
   if (isRateLimited(error)) return "Too many attempts just now. Wait a few minutes and try again.";
+  if (error.code !== "otp_expired") return UNEXPECTED;
   return "That code is wrong or has expired. Check the newest email from Superday, or send a new code.";
 }
 

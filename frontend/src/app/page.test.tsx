@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Home from "./page";
 
 vi.mock("next/cache", () => ({ cacheLife: vi.fn() }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ replace: vi.fn() }) }));
 
 const SUMMARY = { interview_questions: 297, brain_teasers: 25, firms: ["AON", "Acme Capital", "RBC"] };
 
