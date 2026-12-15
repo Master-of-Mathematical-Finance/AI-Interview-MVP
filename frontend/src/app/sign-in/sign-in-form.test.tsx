@@ -292,6 +292,8 @@ describe("SignInForm: create account", () => {
     expect(input).toHaveAttribute("autocomplete", "one-time-code");
     expect(input).toHaveAttribute("inputmode", "numeric");
     expect(screen.getByRole("link", { name: "Go to sign in" })).toHaveAttribute("href", "/sign-in");
+    // Projects that can't customise the email still send Supabase's default link.
+    expect(screen.getByText(/Got a link instead of a code\? Open it in this browser/)).toBeInTheDocument();
     expect(replace).not.toHaveBeenCalled();
   });
 

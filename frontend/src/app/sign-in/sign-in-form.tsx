@@ -372,6 +372,10 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
             then enter it here.
           </p>
         )}
+        {/* Supabase projects that can't customise their email (new Free-plan projects on the built-in
+            sender) send the default Confirm signup email, which has a link instead of a code. The link
+            lands on /auth/callback, which signs the student in. */}
+        <p className="auth__switch">Got a link instead of a code? Open it in this browser and it signs you in.</p>
         <form className="auth__form" method="post" onSubmit={verifyCode} noValidate aria-labelledby="auth-title">
           <label className="field">
             <span className="field__label">Confirmation code</span>
