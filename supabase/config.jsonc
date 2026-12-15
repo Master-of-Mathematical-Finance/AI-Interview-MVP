@@ -286,7 +286,15 @@
       //   "sender_name": "Admin"
       // },
 
-      // Superday signs in with email + password, so the default confirmation email (a link) is used.
+      // Sign-up is confirmed with a 6-digit code typed into the sign-up page ({{ .Token }}), not a
+      // link: links break when the app is opened at another host, in another browser, or are
+      // used up by mail scanners. Password-reset emails keep Supabase's default link.
+      "template": {
+        "confirmation": {
+          "subject": "Your Superday confirmation code",
+          "content_path": "./supabase/templates/confirm-signup-code.html"
+        }
+      },
 
       // Uncomment to customize notification email template
       // "notification": {
