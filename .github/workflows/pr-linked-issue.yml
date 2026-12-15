@@ -1,0 +1,23 @@
+name: Linked issue
+
+# Every PR must link the issue it completes with a closing keyword (`Closes #123`), so that
+# merging it closes that issue. Re-checked whenever the description is edited.
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+
+jobs:
+  linked-issue:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check the description links an issue
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: python .github/pr-issue/linked_issue.py

@@ -1,3 +1,4 @@
+<!-- Required: the one issue this PR completes. Merging closes it, and the "Linked issue" check fails without it. -->
 Closes #
 
 **Side:** frontend / backend / infra (one only)
