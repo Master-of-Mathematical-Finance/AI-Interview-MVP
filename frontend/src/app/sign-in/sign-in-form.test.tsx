@@ -118,6 +118,30 @@ describe("SignInForm: sign in", () => {
     expect(replace).toHaveBeenCalledWith("/interview");
   });
 
+  it("doesn't claim a code was sent when the unconfirmed sign-in's resend fails", async () => {
+    const auth = fakeAuth();
+    auth.signInWithPassword.mockResolvedValueOnce({
+      data: {},
+      error: { message: "Email not confirmed", code: "email_not_confirmed" },
+    });
+    auth.resend
+      .mockResolvedValueOnce({
+        data: {},
+        error: { message: "Error sending confirmation email", code: "unexpected_failure" },
+      })
+      .mockResolvedValueOnce({ data: {}, error: null });
+    render(<SignInForm auth={auth} />);
+
+    await signIn("alice@gmail.com");
+
+    expect(screen.getByText(/Send a new 6-digit code to/)).toBeInTheDocument();
+    expect(screen.queryByText(/We sent a 6-digit code/)).not.toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent(/send the email/);
+
+    await userEvent.click(screen.getByRole("button", { name: "send a new code" }));
+    expect(screen.getByText(/We sent a 6-digit code to/)).toBeInTheDocument();
+  });
+
   it("goes back to the sign-in form from the code view", async () => {
     const auth = fakeAuth();
     auth.signInWithPassword.mockResolvedValueOnce({
@@ -379,6 +403,52 @@ describe("SignInForm: confirmation code", () => {
     expect(replace).toHaveBeenCalledWith("/");
   });
 
+  it("takes a pasted code with spaces in full", async () => {
+    const auth = fakeAuth();
+    await reachCodeView(auth);
+
+    await userEvent.click(screen.getByLabelText("Confirmation code"));
+    await userEvent.paste("123 456");
+    expect(screen.getByLabelText("Confirmation code")).toHaveValue("123456");
+    await userEvent.click(screen.getByRole("button", { name: "Confirm" }));
+
+    expect(auth.verifyOtp).toHaveBeenCalledWith({ email: "alice@gmail.com", token: "123456", type: "signup" });
+  });
+
+  it("refuses a pasted code that is too long instead of cutting it short", async () => {
+    const auth = fakeAuth();
+    await reachCodeView(auth);
+
+    await userEvent.click(screen.getByLabelText("Confirmation code"));
+    await userEvent.paste("1234567");
+    expect(screen.getByLabelText("Confirmation code")).toHaveValue("1234567");
+    await userEvent.click(screen.getByRole("button", { name: "Confirm" }));
+
+    expect(screen.getByRole("alert")).toHaveTextContent("Enter the 6-digit code from the email.");
+    expect(auth.verifyOtp).not.toHaveBeenCalled();
+  });
+
+  it("explains a failed delivery instead of saying a code was sent", async () => {
+    const auth = fakeAuth();
+    auth.resend
+      .mockResolvedValueOnce({
+        data: {},
+        error: { message: "Error sending confirmation email", code: "unexpected_failure" },
+      })
+      .mockResolvedValueOnce({
+        data: {},
+        error: { message: "Email address not authorized", code: "email_address_not_authorized" },
+      });
+    await reachCodeView(auth);
+
+    await userEvent.click(screen.getByRole("button", { name: "send a new code" }));
+    expect(screen.getByRole("alert")).toHaveTextContent(/couldn’t send the email|couldn't send the email/);
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "send a new code" }));
+    expect(screen.getByRole("alert")).toHaveTextContent(/only reaches its team/);
+  });
+
   it("refuses anything but 6 digits before calling Supabase", async () => {
     const auth = fakeAuth();
     await reachCodeView(auth);
@@ -436,7 +506,7 @@ describe("SignInForm: confirmation code", () => {
     await userEvent.click(screen.getByRole("button", { name: "send a new code" }));
 
     expect(auth.resend).toHaveBeenCalledWith({ type: "signup", email: "alice@gmail.com" });
-    expect(screen.getByRole("status")).toHaveTextContent("We sent a new code.");
+    expect(screen.getByRole("status")).toHaveTextContent("we sent it a new code");
   });
 
   it("acknowledges a resend the same way whatever Supabase answers, except rate limits", async () => {
@@ -447,7 +517,7 @@ describe("SignInForm: confirmation code", () => {
     await reachCodeView(auth);
 
     await userEvent.click(screen.getByRole("button", { name: "send a new code" }));
-    expect(screen.getByRole("status")).toHaveTextContent("We sent a new code.");
+    expect(screen.getByRole("status")).toHaveTextContent("we sent it a new code");
 
     await userEvent.click(screen.getByRole("button", { name: "send a new code" }));
     expect(screen.getByRole("alert")).toHaveTextContent(/Too many emails/);

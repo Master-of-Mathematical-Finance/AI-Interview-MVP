@@ -67,6 +67,10 @@ describe("emailLinkLanding", () => {
     ).toBe("/sign-in?error=link");
   });
 
+  it("prefers the error when a landing has both a code and an error_code", () => {
+    expect(emailLinkLanding(at("/?code=abc&error=access_denied&error_code=otp_expired"))).toBe("/sign-in?error=link");
+  });
+
   it("leaves /auth/callback and ordinary pages alone", () => {
     expect(emailLinkLanding(at("/auth/callback?code=abc&next=%2F"))).toBeNull();
     expect(emailLinkLanding(at("/"))).toBeNull();

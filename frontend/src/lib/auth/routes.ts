@@ -34,11 +34,12 @@ const AUTH_CALLBACK = "/auth/callback";
  */
 export function emailLinkLanding(url: URL): string | null {
   if (url.pathname === AUTH_CALLBACK) return null;
+  // An error wins over a code: Supabase reports a used or expired link with error_code.
+  if (url.searchParams.has("error_code")) return "/sign-in?error=link";
   const code = url.searchParams.get("code");
   if (code) {
     const params = new URLSearchParams({ code, next: safeNextPath(url.pathname) });
     return `${AUTH_CALLBACK}?${params.toString()}`;
   }
-  if (url.searchParams.has("error_code")) return "/sign-in?error=link";
   return null;
 }

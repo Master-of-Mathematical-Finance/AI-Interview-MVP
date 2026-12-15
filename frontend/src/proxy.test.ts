@@ -54,6 +54,30 @@ describe("proxy", () => {
     expect(response.headers.get("expires")).toBe("0");
   });
 
+  it("forwards a stray email-link code on the home page to /auth/callback", async () => {
+    signedIn = false;
+    const response = await proxy(new NextRequest("http://localhost:3000/?code=af41-59"));
+
+    expect(response.headers.get("location")).toBe("http://localhost:3000/auth/callback?code=af41-59&next=%2F");
+    expect(response.cookies.get("sb-test-auth-token")?.value).toBe("refreshed");
+  });
+
+  it("sends an expired email link's error to sign-in", async () => {
+    signedIn = false;
+    const response = await proxy(
+      new NextRequest("http://localhost:3000/?error=access_denied&error_code=otp_expired&error_description=x"),
+    );
+
+    expect(response.headers.get("location")).toBe("http://localhost:3000/sign-in?error=link");
+  });
+
+  it("lets /auth/callback handle its own code", async () => {
+    signedIn = false;
+    const response = await proxy(new NextRequest("http://localhost:3000/auth/callback?code=abc&next=%2F"));
+
+    expect(response.headers.get("location")).toBeNull();
+  });
+
   it("explains missing Supabase settings", async () => {
     vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", "");
     await expect(proxy(new NextRequest("http://localhost:3000/practice"))).rejects.toThrow(/NEXT_PUBLIC_SUPABASE_URL/);

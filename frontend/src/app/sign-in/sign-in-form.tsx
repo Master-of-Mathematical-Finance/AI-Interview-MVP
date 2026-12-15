@@ -119,6 +119,17 @@ function signUpErrorMessage(error: NonNullable<AuthError>): string {
   return "We couldn't create your account just now. Wait a minute and try again.";
 }
 
+/** Supabase couldn't send the email (SMTP failure, or built-in email refusing a non-team address). */
+function deliveryErrorMessage(error: NonNullable<AuthError>): string | null {
+  if (error.code === "email_address_not_authorized") {
+    return "We can't email that address yet: this site's email service only reaches its team. Try again later.";
+  }
+  if (error.code === "email_send_failed" || /error sending/i.test(error.message)) {
+    return "We couldn't send the email just now. Wait a minute, then send a new code.";
+  }
+  return null;
+}
+
 function verifyErrorMessage(error: NonNullable<AuthError>): string {
   if (isRateLimited(error)) return "Too many attempts just now. Wait a few minutes and try again.";
   return "That code is wrong or has expired. Check the newest email from Superday, or send a new code.";
@@ -138,6 +149,8 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
   const [code, setCode] = useState("");
   /** A quiet confirmation, e.g. "We sent a new code", shown on the code view. */
   const [notice, setNotice] = useState<string | null>(null);
+  /** Whether a code was just sent; the code view says so only when it was. */
+  const [codeSent, setCodeSent] = useState(false);
   const [view, setView] = useState<"form" | "forgot" | "verify" | "sent-reset">("form");
   const [sentTo, setSentTo] = useState("");
   const copy = COPY[mode];
@@ -214,8 +227,8 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
       if (signInError && isUnconfirmed(signInError)) {
         // The password was right but the account was never confirmed: send a fresh code.
         setPassword("");
-        await sendNewCode(address, { quiet: true });
-        showCodeEntry(address);
+        const sent = await sendNewCode(address, { quiet: true });
+        showCodeEntry(address, sent);
         return;
       }
       if (signInError) {
@@ -246,37 +259,46 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
     // With "Confirm email" on, Supabase answers an existing email the same way as a new one
     // (no session), so this screen must not say which it was.
     setPassword("");
-    showCodeEntry(address);
+    showCodeEntry(address, true);
   }
 
-  function showCodeEntry(address: string) {
+  function showCodeEntry(address: string, sent: boolean) {
     setPending(false);
+    setCodeSent(sent);
     setCode("");
     setSentTo(address);
     setView("verify");
   }
 
-  /** Asks Supabase for another Confirm signup email. Rate limits are explained; any other answer
-   * is acknowledged the same way, so this can't reveal whether the address has an account. */
-  async function sendNewCode(address: string, { quiet = false } = {}) {
+  /** Asks Supabase for another Confirm signup email and says whether it went. Rate limits and
+   * failed deliveries are explained; any other answer gets the same account-neutral
+   * acknowledgement, so this can't reveal whether the address has an account waiting. */
+  async function sendNewCode(address: string, { quiet = false } = {}): Promise<boolean> {
     setError(null);
     setNotice(null);
     try {
       const { error: resendError } = await getAuth().resend({ type: "signup", email: address });
       if (resendError && isRateLimited(resendError)) {
         setError("Too many emails were sent just now. Wait a few minutes, then send a new code.");
-        return;
+        return false;
+      }
+      const delivery = resendError ? deliveryErrorMessage(resendError) : null;
+      if (delivery) {
+        setError(delivery);
+        return false;
       }
     } catch {
       setError(UNEXPECTED);
-      return;
+      return false;
     }
-    if (!quiet) setNotice("We sent a new code. It replaces any earlier one.");
+    if (!quiet)
+      setNotice("If this address is waiting for confirmation, we sent it a new code. It replaces any earlier one.");
+    return true;
   }
 
   async function resendCode() {
     setPending(true);
-    await sendNewCode(sentTo);
+    if (await sendNewCode(sentTo)) setCodeSent(true);
     setPending(false);
   }
 
@@ -322,10 +344,15 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
             If <strong>{sentTo}</strong> is new to Superday, we sent it a {CODE_LENGTH}-digit code. Enter it to finish
             creating your account. If you already have an account, sign in instead, or reset your password.
           </p>
-        ) : (
+        ) : codeSent ? (
           <p className="lede auth__lede">
             Your account isn&rsquo;t confirmed yet. We sent a {CODE_LENGTH}-digit code to <strong>{sentTo}</strong>.
             Enter it to finish signing in.
+          </p>
+        ) : (
+          <p className="lede auth__lede">
+            Your account isn&rsquo;t confirmed yet. Send a new {CODE_LENGTH}-digit code to <strong>{sentTo}</strong>,
+            then enter it here.
           </p>
         )}
         <form className="auth__form" method="post" onSubmit={verifyCode} noValidate aria-labelledby="auth-title">
@@ -337,7 +364,6 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
               autoComplete="one-time-code"
               inputMode="numeric"
               pattern="[0-9]*"
-              maxLength={CODE_LENGTH}
               placeholder={"0".repeat(CODE_LENGTH)}
               value={code}
               onChange={(event) => setCode(event.target.value.replace(/\D/g, ""))}
