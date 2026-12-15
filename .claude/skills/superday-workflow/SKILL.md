@@ -26,7 +26,7 @@ Repo: `master-of-mathematical-finance/ai-interview-mvp`. In cloud sessions only 
      gh api "$R/actions/workflows/pr-linked-issue.yml/runs?event=workflow_dispatch&per_page=20" \
        | python3 .github/pr-issue/linked_issue.py dispatch-run "$n" "$nonce"
      ```
-     Repeat the last command about every 15 seconds for at most 5 minutes until that run is `completed`; its conclusion must be `success`. If the run never shows up, or ends `cancelled` (GitHub keeps only one pending run per PR, so a later PR event can replace a queued one), the check has **not** passed: dispatch again with a fresh nonce. Never merge on a run you didn't see succeed. Then the status on the head you will merge must read `success` with description `Closes #<issue> · PR #<n> · inputs <fp>`, and `<fp>` must equal the fingerprint of the live PR:
+     Repeat the last command about every 15 seconds for at most 5 minutes until that run is `completed`; its conclusion must be `success`. If the run never shows up, or ends `cancelled` (GitHub keeps only one pending run per PR, so a later PR event can replace a queued one), the check has **not** passed: dispatch again with a fresh nonce. A failed manual head lookup cannot replace the old status because the SHA is unknown. An older green status never counts. Never merge on a run you did not see succeed. Then the status on the head you will merge must read `success` with description `Closes #<issue> · PR #<n> · inputs <fp>`, and `<fp>` must equal the fingerprint of the live PR:
      ```bash
      pip install --require-hashes -r .github/pr-issue/requirements.txt   # once per session
      gh api $R/pulls/<n> | python3 .github/pr-issue/linked_issue.py fingerprint

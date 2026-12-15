@@ -173,7 +173,7 @@ def problems(
     return []
 
 
-def is_open_issue(token, repo, number, current_repo):
+def is_issue(token, repo, number, current_repo):
     """GitHub's Issues endpoint also returns PRs. Ignore those and missing numbers."""
     try:
         issue = _api(token, "GET", f"https://api.github.com/repos/{repo}/issues/{number}", None)
@@ -181,7 +181,7 @@ def is_open_issue(token, repo, number, current_repo):
         if error.code == 404 and repo.lower() == current_repo.lower():
             return False
         raise
-    return "pull_request" not in issue and issue["state"] == "open"
+    return "pull_request" not in issue  # Closed issues can reopen before merge.
 
 
 def _api(token: str, method: str, url: str, payload: dict | None) -> dict:
@@ -274,7 +274,7 @@ def judge(token: str, repo: str, number: int, sha: str, default_branch: str) -> 
     def lookup(target, issue):
         nonlocal checked_target
         checked_target = True
-        return is_open_issue(token, target, issue, repo)
+        return is_issue(token, target, issue, repo)
 
     found = problems(references, repo, base, pr.get("liveDefault", default_branch), body, landing, lookup)
     if found:
@@ -315,7 +315,10 @@ def checked_payload(pr, number, sha, expected, issue=None):
 
 def dispatch_run(runs, number, nonce):
     title = f"Linked issue · PR #{number} · {nonce}"
-    return next((run for run in runs if run["display_title"] == title), None)
+    run = next((run for run in runs if run["display_title"] == title), None)
+    if run and run.get("status") == "completed" and run.get("conclusion") != "success":
+        raise RuntimeError("Dispatch did not succeed. Do not rely on an earlier commit status.")
+    return run
 
 
 def print_fingerprint() -> int:

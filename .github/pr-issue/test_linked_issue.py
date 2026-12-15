@@ -183,6 +183,12 @@ class WorkflowTest(unittest.TestCase):
         runs = [{"display_title": "Linked issue · PR #132 · abc1"}, {"display_title": "Linked issue · PR #132 · abc"}]
         self.assertEqual(linked_issue.dispatch_run(runs, 132, "abc"), runs[1])
 
+    def test_failed_dispatch_cannot_reuse_an_earlier_success(self):
+        runs = [{"display_title": "Linked issue · PR #132 · old", "status": "completed", "conclusion": "success"},
+                {"display_title": "Linked issue · PR #132 · new", "status": "completed", "conclusion": "failure"}]
+        with self.assertRaises(RuntimeError):
+            linked_issue.dispatch_run(runs, 132, "new")
+
     def test_setup_failure_posts_both_statuses_on_event_head(self):
         steps = self.text.split("        run: |\n")
         with tempfile.TemporaryDirectory() as folder:
@@ -242,7 +248,7 @@ class GitHubTest(unittest.TestCase):
             return {"data": {"repository": {"defaultBranchRef": {"name": "main"}, "pullRequest": pr}}}
 
         for message, expected in (("Work", "success"), ("Closes #99", "failure")):
-            with mock.patch.object(linked_issue, "is_open_issue", return_value=True), mock.patch.object(linked_issue, "_api", side_effect=[page(["Work"]*100, True), page([message], False)]) as api:
+            with mock.patch.object(linked_issue, "is_issue", return_value=True), mock.patch.object(linked_issue, "_api", side_effect=[page(["Work"]*100, True), page([message], False)]) as api:
                 state, detail = linked_issue.judge("token", REPO, 132, "abc", "main")
                 self.assertEqual(state, expected, detail)
                 self.assertEqual(api.call_args.args[-1]["variables"]["after"], "cursor")
@@ -311,7 +317,7 @@ class MainTest(unittest.TestCase):
 
     def test_ignores_incomplete_numbers(self):
         for message in ("Fixes #132abc", "Fixes Owner/Repo#132abc", "Fixes https://github.com/Owner/Repo/issues/132abc"):
-            with mock.patch.object(linked_issue, "is_open_issue", return_value=True) as lookup:
+            with mock.patch.object(linked_issue, "is_issue", return_value=True) as lookup:
                 code, _ = self.run_main([ref(131)], body="Closes #131", messages=(message,))
                 self.assertEqual(code, 0)
                 lookup.assert_not_called()
@@ -322,18 +328,18 @@ class MainTest(unittest.TestCase):
               "commits": {"totalCount": 1, "nodes": [{"commit": {"message": "Fixes #132"}}]}}
         changed = {**pr, "closingIssuesReferences": {"nodes": [ref(131), ref(133)]}}
         with mock.patch.object(linked_issue, "pull_request", side_effect=[pr, changed]), \
-             mock.patch.object(linked_issue, "is_open_issue", return_value=False):
+             mock.patch.object(linked_issue, "is_issue", return_value=False):
             self.assertEqual(linked_issue.judge("t", REPO, 131, "abc", "main")[0], "failure")
 
     def test_commit_target_types(self):
         from urllib.error import HTTPError
-        for result, expected in (({"pull_request": {}, "state":"open"}, 0), ({"state":"closed"}, 0),
+        for result, expected in (({"pull_request": {}, "state":"open"}, 0), ({"state":"closed"}, 1),
                                  (HTTPError("url", 404, "missing", {}, None), 0), ({"state":"open"}, 1)):
             with mock.patch.object(linked_issue, "_api", side_effect=[result]):
                 code, _ = self.run_main([ref(131)], body="Closes #131", messages=("Fixes #132",))
                 self.assertEqual(code, expected, result)
 
-    @mock.patch("linked_issue.is_open_issue", return_value=True)
+    @mock.patch("linked_issue.is_issue", return_value=True)
     def test_fails_when_a_commit_message_closes_another_issue(self, lookup):
         for title, messages in (
             ("T", ("Work", "Fixes #132")),
