@@ -11,9 +11,19 @@ name: Linked issue
 # the description is read from the event as data. Changes to the checker are tested by the
 # `tooling` job in ci.yml and take effect once merged. (So the PR that adds this check isn't
 # checked by it: the file doesn't exist on the default branch yet.)
+#
+# A success can go stale without a PR event (the issue gets closed), so the merge procedure runs
+# the check again by hand right before merging: Actions → Linked issue → Run workflow, with the
+# PR number (or the workflow_dispatch API call in the superday-workflow skill).
 on:
   pull_request_target:
     types: [opened, edited, reopened, synchronize]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number to re-check
+        required: true
+        type: number
 
 permissions:
   contents: read
@@ -35,12 +45,15 @@ jobs:
       - name: Check merging closes exactly one open issue
         env:
           REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr }}
+          EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           GITHUB_TOKEN: ${{ github.token }}
-        # GitHub links closing references a few seconds after the description is saved.
+          GH_TOKEN: ${{ github.token }}
+        # GitHub links closing references a few seconds after the description is saved. A manual
+        # run checks the PR's current head.
         run: |
           sleep 10
+          HEAD_SHA="${EVENT_HEAD_SHA:-$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq .head.sha)}"
+          export HEAD_SHA
           python .github/pr-issue/linked_issue.py
