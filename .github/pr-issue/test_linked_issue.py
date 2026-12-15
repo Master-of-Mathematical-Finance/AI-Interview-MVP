@@ -27,6 +27,17 @@ class ProblemsTest(unittest.TestCase):
         self.assertEqual(check([ref(42)]), [])
         self.assertEqual(linked_issue.problems([ref(42, repo="owner/repo")], REPO, "main", "main", "Fixes #42"), [])
 
+    def test_rejects_external_references_invisible_to_workflow(self):
+        for extra in ("Fixes Other/Private#99", "Resolves https://github.com/Other/Private/issues/99"):
+            self.assertIn("external", check([ref(42)], body="Closes #42\n\n" + extra)[0])
+
+    def test_same_head_metadata_edit_prevents_payload(self):
+        pr = {"head": {"sha": "a"*40}, "base": {"ref": "main"}, "title": "T", "body": "Closes #42"}
+        fp = linked_issue.fingerprint("main", pr["body"], "T")
+        self.assertEqual(linked_issue.checked_payload(pr, 12, "a"*40, fp)["sha"], "a"*40)
+        with self.assertRaises(ValueError):
+            linked_issue.checked_payload({**pr, "body": "Closes #43"}, 12, "a"*40, fp)
+
     def test_fails_when_merging_closes_no_issue(self):
         # Covers every description GitHub doesn't link: no keyword, keyword in a comment or any
         # kind of code block, the empty template line, or a reference to a pull request.
@@ -146,6 +157,17 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(self.text.count("state=pending"), 1)
         self.assertIn("if: failure() && env.HEAD_SHA != '' && env.LINKED_ISSUE_POSTED != '1'", self.text)
 
+
+    def test_dispatch_resolves_live_head_and_names_run(self):
+        step = self.text.split("        run: |\n")[1].split("\n      - ")[0]
+        with tempfile.NamedTemporaryFile() as env_file:
+            env = dict(REPO=REPO, PR_NUMBER="132", EVENT_HEAD_SHA="", GITHUB_ENV=env_file.name)
+            stub = 'gh() { if [[ "$2" == repos/Owner/Repo/pulls/132 ]]; then echo live; else echo "$@"; fi; }\n'
+            out = subprocess.check_output(["bash", "-ec", stub + textwrap.dedent(step)], env=env, text=True)
+            self.assertIn("/statuses/live -f state=pending", out)
+        self.assertIn("inputs.nonce", self.text)
+        runs = [{"display_title": "Linked issue · PR #132 · abc1"}, {"display_title": "Linked issue · PR #132 · abc"}]
+        self.assertEqual(linked_issue.dispatch_run(runs, 132, "abc"), runs[1])
 
     def test_setup_failure_posts_both_statuses_on_event_head(self):
         steps = self.text.split("        run: |\n")

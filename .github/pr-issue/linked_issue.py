@@ -150,6 +150,9 @@ def problems(
         return [f"{ref['repository']['nameWithOwner']}#{ref['number']} is in another repository; link an issue of {repo}."]
     if ref["state"] != "OPEN":
         return [f"#{ref['number']} is already closed. Link the open issue this PR completes."]
+    # Explicit external targets can be hidden from this repository's workflow token.
+    if any(target != repo.lower() for target, _ in closing_mentions(body, repo)):
+        return ["Remove external closing references from the description. Use a plain mention instead."]
     named = keyword_issues(body)
     if not named:
         return [f"#{ref['number']} is linked, but the description has no closing keyword for it. {HOW_TO}"]
@@ -291,6 +294,18 @@ def mark_posted() -> None:
             env_file.write("LINKED_ISSUE_POSTED=1\n")
 
 
+def checked_payload(pr, number, sha, expected):
+    actual = fingerprint(pr["base"]["ref"], pr.get("body") or "", pr.get("title") or "")
+    if pr["head"]["sha"] != sha or actual != expected:
+        raise ValueError("PR changed since the linked-issue check. Recheck before merging.")
+    return merge_payload(number, sha)
+
+
+def dispatch_run(runs, number, nonce):
+    title = f"Linked issue · PR #{number} · {nonce}"
+    return next((run for run in runs if run["display_title"] == title), None)
+
+
 def print_fingerprint() -> int:
     """`gh api repos/{repo}/pulls/{n} | python3 linked_issue.py fingerprint`: the live inputs' hash.
 
@@ -303,8 +318,12 @@ def print_fingerprint() -> int:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["dispatch-run"]:
+        _, _, number, nonce = sys.argv
+        print(json.dumps(dispatch_run(json.load(sys.stdin)["workflow_runs"], int(number), nonce)))
+        sys.exit(0)
     if sys.argv[1:2] == ["merge-payload"]:
-        _, _, number, sha = sys.argv
-        print(json.dumps(merge_payload(int(number), sha)))
+        _, _, number, sha, expected = sys.argv
+        print(json.dumps(checked_payload(json.load(sys.stdin), int(number), sha, expected)))
         sys.exit(0)
     sys.exit(print_fingerprint() if sys.argv[1:] == ["fingerprint"] else main())
