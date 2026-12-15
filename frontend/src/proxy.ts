@@ -1,7 +1,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { type NextRequest, NextResponse } from "next/server";
 
-import { routeDecision } from "@/lib/auth/routes";
+import { emailLinkLanding, routeDecision } from "@/lib/auth/routes";
 import { supabaseEnv } from "@/lib/supabase/env";
 
 /**
@@ -34,7 +34,10 @@ export async function proxy(request: NextRequest) {
 
   // getClaims verifies the token signature; never trust getSession() on the server.
   const { data } = await supabase.auth.getClaims();
-  const decision = routeDecision(request.nextUrl.pathname, Boolean(data?.claims));
+  const landing = emailLinkLanding(request.nextUrl);
+  const decision = landing
+    ? ({ type: "redirect", to: landing } as const)
+    : routeDecision(request.nextUrl.pathname, Boolean(data?.claims));
 
   if (decision.type === "redirect") {
     const redirect = NextResponse.redirect(new URL(decision.to, request.url));

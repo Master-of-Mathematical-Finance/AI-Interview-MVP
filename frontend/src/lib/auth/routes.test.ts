@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { routeDecision } from "./routes";
+import { emailLinkLanding, routeDecision } from "./routes";
 
 describe("routeDecision", () => {
   it("lets anyone see the home and sign-in pages", () => {
@@ -48,5 +48,29 @@ describe("safeNextPath", async () => {
     expect(safeNextPath("//evil.example")).toBe("/");
     expect(safeNextPath("https://evil.example")).toBe("/");
     expect(safeNextPath(null)).toBe("/");
+  });
+});
+
+describe("emailLinkLanding", () => {
+  const at = (path: string) => new URL(path, "http://localhost:3000");
+
+  it("forwards a stray one-time code to /auth/callback, keeping the page as next", () => {
+    expect(emailLinkLanding(at("/?code=af41-59"))).toBe("/auth/callback?code=af41-59&next=%2F");
+    expect(emailLinkLanding(at("/interview?code=abc"))).toBe("/auth/callback?code=abc&next=%2Finterview");
+  });
+
+  it("sends an expired or used link's error to sign-in", () => {
+    expect(
+      emailLinkLanding(
+        at("/?error=access_denied&error_code=otp_expired&error_description=Email+link+is+invalid+or+has+expired"),
+      ),
+    ).toBe("/sign-in?error=link");
+  });
+
+  it("leaves /auth/callback and ordinary pages alone", () => {
+    expect(emailLinkLanding(at("/auth/callback?code=abc&next=%2F"))).toBeNull();
+    expect(emailLinkLanding(at("/"))).toBeNull();
+    expect(emailLinkLanding(at("/questions?track=probability"))).toBeNull();
+    expect(emailLinkLanding(at("/?code="))).toBeNull();
   });
 });

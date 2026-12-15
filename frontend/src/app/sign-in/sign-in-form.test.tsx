@@ -18,6 +18,8 @@ function fakeAuth() {
       error: null,
     }),
     resetPasswordForEmail: vi.fn().mockResolvedValue({ data: {}, error: null }),
+    verifyOtp: vi.fn().mockResolvedValue({ data: { session: { access_token: "t" } }, error: null }),
+    resend: vi.fn().mockResolvedValue({ data: {}, error: null }),
   };
 }
 
@@ -98,17 +100,36 @@ describe("SignInForm: sign in", () => {
     expect(screen.getByRole("button", { name: "Sign in" })).toBeEnabled();
   });
 
-  it("explains that the email must be confirmed first", async () => {
+  it("sends a fresh code and asks for it when the account isn't confirmed yet", async () => {
+    const auth = fakeAuth();
+    auth.signInWithPassword.mockResolvedValueOnce({
+      data: {},
+      error: { message: "Email not confirmed", code: "email_not_confirmed" },
+    });
+    render(<SignInForm next="/interview" auth={auth} />);
+
+    await signIn("alice@gmail.com");
+
+    expect(auth.resend).toHaveBeenCalledWith({ type: "signup", email: "alice@gmail.com" });
+    expect(screen.getByText(/isn’t confirmed yet/)).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText("Confirmation code"), "123456");
+    await userEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    expect(auth.verifyOtp).toHaveBeenCalledWith({ email: "alice@gmail.com", token: "123456", type: "signup" });
+    expect(replace).toHaveBeenCalledWith("/interview");
+  });
+
+  it("goes back to the sign-in form from the code view", async () => {
     const auth = fakeAuth();
     auth.signInWithPassword.mockResolvedValueOnce({
       data: {},
       error: { message: "Email not confirmed", code: "email_not_confirmed" },
     });
     render(<SignInForm auth={auth} />);
-
     await signIn("alice@gmail.com");
 
-    expect(screen.getByRole("alert")).toHaveTextContent(/Confirm your email first/);
+    await userEvent.click(screen.getByRole("button", { name: "Back to sign in" }));
+
+    expect(screen.getByRole("heading", { level: 1, name: "Welcome back." })).toBeInTheDocument();
   });
 
   it("shows a recoverable error for anything else", async () => {
@@ -212,7 +233,7 @@ describe("SignInForm: create account", () => {
     expect(screen.getByLabelText("Password")).toHaveAttribute("autocomplete", "new-password");
   });
 
-  it("asks the student to confirm their email when Supabase returns no session", async () => {
+  it("asks for the 6-digit code when Supabase returns no session", async () => {
     const auth = fakeAuth();
     auth.signUp.mockResolvedValueOnce({ data: { session: null, user: { identities: [{}] } }, error: null });
     render(<SignInForm mode="signup" auth={auth} />);
@@ -222,6 +243,10 @@ describe("SignInForm: create account", () => {
 
     expect(screen.getByRole("heading", { level: 1, name: "Check your email." })).toBeInTheDocument();
     expect(screen.getByText("alice@gmail.com")).toBeInTheDocument();
+    expect(screen.getByText(/6-digit code/)).toBeInTheDocument();
+    const input = screen.getByLabelText("Confirmation code");
+    expect(input).toHaveAttribute("autocomplete", "one-time-code");
+    expect(input).toHaveAttribute("inputmode", "numeric");
     expect(screen.getByRole("link", { name: "Go to sign in" })).toHaveAttribute("href", "/sign-in");
     expect(replace).not.toHaveBeenCalled();
   });
@@ -316,6 +341,116 @@ describe("SignInForm: create account", () => {
 
     expect(screen.getByRole("alert")).toHaveTextContent("Use a password of at least 8 characters.");
     expect(auth.signUp).not.toHaveBeenCalled();
+  });
+});
+
+describe("SignInForm: confirmation code", () => {
+  beforeEach(() => {
+    replace.mockReset();
+    refresh.mockReset();
+    window.history.replaceState(null, "", "/sign-in?mode=create");
+    vi.unstubAllEnvs();
+  });
+
+  async function reachCodeView(auth: ReturnType<typeof fakeAuth>, next?: string) {
+    auth.signUp.mockResolvedValueOnce({ data: { session: null, user: { identities: [{}] } }, error: null });
+    render(<SignInForm mode="signup" next={next} auth={auth} />);
+    await fillSignUp();
+    await userEvent.click(screen.getByRole("button", { name: "Create account" }));
+  }
+
+  it("confirms the account with the code and goes on to next", async () => {
+    const auth = fakeAuth();
+    await reachCodeView(auth, "/questions");
+
+    await userEvent.type(screen.getByLabelText("Confirmation code"), " 12 34 56");
+    await userEvent.click(screen.getByRole("button", { name: "Confirm" }));
+
+    expect(auth.verifyOtp).toHaveBeenCalledWith({ email: "alice@gmail.com", token: "123456", type: "signup" });
+    expect(replace).toHaveBeenCalledWith("/questions");
+    expect(refresh).toHaveBeenCalled();
+  });
+
+  it("never goes to another site after confirming", async () => {
+    const auth = fakeAuth();
+    await reachCodeView(auth, "//evil.example");
+    await userEvent.type(screen.getByLabelText("Confirmation code"), "123456");
+    await userEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    expect(replace).toHaveBeenCalledWith("/");
+  });
+
+  it("refuses anything but 6 digits before calling Supabase", async () => {
+    const auth = fakeAuth();
+    await reachCodeView(auth);
+
+    await userEvent.type(screen.getByLabelText("Confirmation code"), "12a45");
+    expect(screen.getByLabelText("Confirmation code")).toHaveValue("1245");
+    await userEvent.click(screen.getByRole("button", { name: "Confirm" }));
+
+    expect(screen.getByRole("alert")).toHaveTextContent("Enter the 6-digit code from the email.");
+    expect(auth.verifyOtp).not.toHaveBeenCalled();
+  });
+
+  it("explains a wrong or expired code and lets the student try again", async () => {
+    const auth = fakeAuth();
+    auth.verifyOtp.mockResolvedValueOnce({
+      data: { session: null },
+      error: { message: "Token has expired or is invalid", code: "otp_expired" },
+    });
+    await reachCodeView(auth, "/questions");
+
+    await userEvent.type(screen.getByLabelText("Confirmation code"), "111111");
+    await userEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    expect(screen.getByRole("alert")).toHaveTextContent(/wrong or has expired/);
+    expect(replace).not.toHaveBeenCalled();
+
+    await userEvent.clear(screen.getByLabelText("Confirmation code"));
+    await userEvent.type(screen.getByLabelText("Confirmation code"), "222222");
+    await userEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    expect(replace).toHaveBeenCalledWith("/questions");
+  });
+
+  it("explains too many attempts and a failed request", async () => {
+    const auth = fakeAuth();
+    auth.verifyOtp
+      .mockResolvedValueOnce({
+        data: { session: null },
+        error: { message: "rate limit", code: "over_request_rate_limit" },
+      })
+      .mockRejectedValueOnce(new Error("offline"));
+    await reachCodeView(auth);
+
+    await userEvent.type(screen.getByLabelText("Confirmation code"), "111111");
+    await userEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    expect(screen.getByRole("alert")).toHaveTextContent(/Too many attempts/);
+
+    await userEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    expect(screen.getByRole("alert")).toHaveTextContent(/Something went wrong/);
+    expect(screen.getByRole("button", { name: "Confirm" })).toBeEnabled();
+  });
+
+  it("sends a new code on request", async () => {
+    const auth = fakeAuth();
+    await reachCodeView(auth);
+
+    await userEvent.click(screen.getByRole("button", { name: "send a new code" }));
+
+    expect(auth.resend).toHaveBeenCalledWith({ type: "signup", email: "alice@gmail.com" });
+    expect(screen.getByRole("status")).toHaveTextContent("We sent a new code.");
+  });
+
+  it("acknowledges a resend the same way whatever Supabase answers, except rate limits", async () => {
+    const auth = fakeAuth();
+    auth.resend
+      .mockResolvedValueOnce({ data: {}, error: { message: "User already confirmed", code: "unexpected" } })
+      .mockResolvedValueOnce({ data: {}, error: { message: "rate limit", code: "over_email_send_rate_limit" } });
+    await reachCodeView(auth);
+
+    await userEvent.click(screen.getByRole("button", { name: "send a new code" }));
+    expect(screen.getByRole("status")).toHaveTextContent("We sent a new code.");
+
+    await userEvent.click(screen.getByRole("button", { name: "send a new code" }));
+    expect(screen.getByRole("alert")).toHaveTextContent(/Too many emails/);
   });
 });
 

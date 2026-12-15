@@ -24,6 +24,12 @@ export interface PasswordAuth {
   }>;
   signInWithPassword(args: { email: string; password: string }): Promise<{ error: AuthError }>;
   resetPasswordForEmail(email: string, options: { redirectTo: string }): Promise<{ error: AuthError }>;
+  /** Confirms a new account with the 6-digit code from its Confirm signup email. */
+  verifyOtp(args: { email: string; token: string; type: "signup" }): Promise<{
+    data: { session: unknown };
+    error: AuthError;
+  }>;
+  resend(args: { type: "signup"; email: string }): Promise<{ error: AuthError }>;
 }
 
 export type AuthMode = "signin" | "signup";
@@ -47,6 +53,9 @@ const COPY = {
 } as const;
 
 const UNEXPECTED = "Something went wrong on our side. Wait a minute and try again.";
+
+/** The Confirm signup email carries this many digits (Supabase's email OTP length). */
+export const CODE_LENGTH = 6;
 
 /** Errors carried back to /sign-in in `?error=`, e.g. by /auth/callback. */
 const PAGE_ERRORS: Record<string, string> = {
@@ -80,10 +89,15 @@ export function emailLinkRedirect(next: string): string {
   return `${window.location.origin}/auth/callback?${params.toString()}`;
 }
 
+function isUnconfirmed(error: NonNullable<AuthError>): boolean {
+  return error.code === "email_not_confirmed" || /email not confirmed/i.test(error.message);
+}
+
+function isRateLimited(error: NonNullable<AuthError>): boolean {
+  return Boolean(error.code?.startsWith("over_")) || /rate limit/i.test(error.message);
+}
+
 function signInErrorMessage(error: NonNullable<AuthError>): string {
-  if (error.code === "email_not_confirmed" || /email not confirmed/i.test(error.message)) {
-    return "Confirm your email first: open the link we sent you, then sign in.";
-  }
   if (error.code === "invalid_credentials" || /invalid login credentials/i.test(error.message)) {
     return "That email and password don't match. Check them and try again.";
   }
@@ -99,10 +113,15 @@ function signUpErrorMessage(error: NonNullable<AuthError>): string {
   if (error.code === "weak_password") {
     return "Choose a stronger password: longer, and not a common one.";
   }
-  if (error.code?.startsWith("over_") || /rate limit/i.test(error.message)) {
+  if (isRateLimited(error)) {
     return "Too many sign-up emails were sent just now. Wait a while and try again.";
   }
   return "We couldn't create your account just now. Wait a minute and try again.";
+}
+
+function verifyErrorMessage(error: NonNullable<AuthError>): string {
+  if (isRateLimited(error)) return "Too many attempts just now. Wait a few minutes and try again.";
+  return "That code is wrong or has expired. Check the newest email from Superday, or send a new code.";
 }
 
 export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFormProps) {
@@ -116,7 +135,10 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
   );
   const [pending, setPending] = useState(false);
   /** "forgot" asks for the email to reset; the "sent-*" views follow an email being sent. */
-  const [view, setView] = useState<"form" | "forgot" | "sent-confirm" | "sent-reset">("form");
+  const [code, setCode] = useState("");
+  /** A quiet confirmation, e.g. "We sent a new code", shown on the code view. */
+  const [notice, setNotice] = useState<string | null>(null);
+  const [view, setView] = useState<"form" | "forgot" | "verify" | "sent-reset">("form");
   const [sentTo, setSentTo] = useState("");
   const copy = COPY[mode];
   const destination = safeNextPath(next);
@@ -189,6 +211,13 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
 
     if (mode === "signin") {
       const { error: signInError } = await getAuth().signInWithPassword({ email: address, password });
+      if (signInError && isUnconfirmed(signInError)) {
+        // The password was right but the account was never confirmed: send a fresh code.
+        setPassword("");
+        await sendNewCode(address, { quiet: true });
+        showCodeEntry(address);
+        return;
+      }
       if (signInError) {
         setPending(false);
         setError(signInErrorMessage(signInError));
@@ -217,8 +246,63 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
     // With "Confirm email" on, Supabase answers an existing email the same way as a new one
     // (no session), so this screen must not say which it was.
     setPassword("");
+    showCodeEntry(address);
+  }
+
+  function showCodeEntry(address: string) {
+    setPending(false);
+    setCode("");
     setSentTo(address);
-    setView("sent-confirm");
+    setView("verify");
+  }
+
+  /** Asks Supabase for another Confirm signup email. Rate limits are explained; any other answer
+   * is acknowledged the same way, so this can't reveal whether the address has an account. */
+  async function sendNewCode(address: string, { quiet = false } = {}) {
+    setError(null);
+    setNotice(null);
+    try {
+      const { error: resendError } = await getAuth().resend({ type: "signup", email: address });
+      if (resendError && isRateLimited(resendError)) {
+        setError("Too many emails were sent just now. Wait a few minutes, then send a new code.");
+        return;
+      }
+    } catch {
+      setError(UNEXPECTED);
+      return;
+    }
+    if (!quiet) setNotice("We sent a new code. It replaces any earlier one.");
+  }
+
+  async function resendCode() {
+    setPending(true);
+    await sendNewCode(sentTo);
+    setPending(false);
+  }
+
+  async function verifyCode(event: FormEvent) {
+    event.preventDefault();
+    const token = code.replace(/\s/g, "");
+    setNotice(null);
+    if (!new RegExp(`^\\d{${CODE_LENGTH}}$`).test(token)) {
+      setError(`Enter the ${CODE_LENGTH}-digit code from the email.`);
+      return;
+    }
+    setError(null);
+    setPending(true);
+    try {
+      const { data, error: verifyError } = await getAuth().verifyOtp({ email: sentTo, token, type: "signup" });
+      if (verifyError || !data.session) {
+        setPending(false);
+        setError(verifyError ? verifyErrorMessage(verifyError) : UNEXPECTED);
+        return;
+      }
+    } catch {
+      setPending(false);
+      setError(UNEXPECTED);
+      return;
+    }
+    enterApp();
   }
 
   function showForgot() {
@@ -227,23 +311,93 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
     setView("forgot");
   }
 
-  if (view === "sent-confirm" || view === "sent-reset") {
+  if (view === "verify") {
     return (
       <div className="auth__form-wrap">
         <h1 className="display auth__title" id="auth-title">
           Check your email.
         </h1>
-        {view === "sent-confirm" ? (
+        {mode === "signup" ? (
           <p className="lede auth__lede">
-            If <strong>{sentTo}</strong> is new to Superday, we sent it a link to confirm your account. Opening it signs
-            you in. If you already have an account, sign in instead, or reset your password.
+            If <strong>{sentTo}</strong> is new to Superday, we sent it a {CODE_LENGTH}-digit code. Enter it to finish
+            creating your account. If you already have an account, sign in instead, or reset your password.
           </p>
         ) : (
           <p className="lede auth__lede">
-            If <strong>{sentTo}</strong> has a Superday account, we sent it a link to choose a new password. It works
-            once, in this browser.
+            Your account isn&rsquo;t confirmed yet. We sent a {CODE_LENGTH}-digit code to <strong>{sentTo}</strong>.
+            Enter it to finish signing in.
           </p>
         )}
+        <form className="auth__form" method="post" onSubmit={verifyCode} noValidate aria-labelledby="auth-title">
+          <label className="field">
+            <span className="field__label">Confirmation code</span>
+            <input
+              className="input"
+              name="code"
+              autoComplete="one-time-code"
+              inputMode="numeric"
+              pattern="[0-9]*"
+              maxLength={CODE_LENGTH}
+              placeholder={"0".repeat(CODE_LENGTH)}
+              value={code}
+              onChange={(event) => setCode(event.target.value.replace(/\D/g, ""))}
+              aria-invalid={error ? true : undefined}
+              required
+            />
+          </label>
+          {error ? (
+            <p role="alert" className="auth__error">
+              {error}
+            </p>
+          ) : null}
+          {notice ? (
+            <p role="status" className="auth__switch">
+              {notice}
+            </p>
+          ) : null}
+          <button className="btn btn--primary btn--lg auth__submit" type="submit" disabled={pending}>
+            {pending ? "Confirming…" : "Confirm"}
+          </button>
+          <p className="auth__switch">
+            No email after a minute? Check spam, or{" "}
+            <button className="link-btn" type="button" onClick={resendCode} disabled={pending}>
+              send a new code
+            </button>
+            .
+          </p>
+          <p className="auth__switch">
+            {mode === "signin" ? (
+              <button
+                className="link-btn"
+                type="button"
+                disabled={pending}
+                onClick={() => {
+                  setError(null);
+                  setNotice(null);
+                  setView("form");
+                }}
+              >
+                Back to sign in
+              </button>
+            ) : (
+              <Link href={switchHref("signin", next)}>Go to sign in</Link>
+            )}
+          </p>
+        </form>
+      </div>
+    );
+  }
+
+  if (view === "sent-reset") {
+    return (
+      <div className="auth__form-wrap">
+        <h1 className="display auth__title" id="auth-title">
+          Check your email.
+        </h1>
+        <p className="lede auth__lede">
+          If <strong>{sentTo}</strong> has a Superday account, we sent it a link to choose a new password. It works
+          once, in this browser.
+        </p>
         <p className="auth__switch">
           {mode === "signin" ? (
             <button className="link-btn" type="button" onClick={() => setView("form")}>

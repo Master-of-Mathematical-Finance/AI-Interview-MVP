@@ -21,3 +21,24 @@ export function safeNextPath(next: string | null | undefined): string {
   }
   return next;
 }
+
+const AUTH_CALLBACK = "/auth/callback";
+
+/**
+ * Where to send an email link that landed somewhere other than /auth/callback, or null to carry on.
+ * Supabase falls back to the site URL (usually "/") when the redirect it was given isn't allow-listed,
+ * e.g. when the app was opened at the Network address `next dev` prints. A `?code=` there is still a
+ * usable one-time code, so it goes on to /auth/callback with the page it landed on as `next`. An
+ * `?error_code=` (such as `otp_expired`: the link was already used or is too old) goes to sign-in,
+ * which explains it.
+ */
+export function emailLinkLanding(url: URL): string | null {
+  if (url.pathname === AUTH_CALLBACK) return null;
+  const code = url.searchParams.get("code");
+  if (code) {
+    const params = new URLSearchParams({ code, next: safeNextPath(url.pathname) });
+    return `${AUTH_CALLBACK}?${params.toString()}`;
+  }
+  if (url.searchParams.has("error_code")) return "/sign-in?error=link";
+  return null;
+}
