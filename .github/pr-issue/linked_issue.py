@@ -52,36 +52,35 @@ query($owner: String!, $name: String!, $number: Int!) {
 }
 """
 
-# The whole closing line: a keyword, an optional colon, and the issue number, nothing else.
-CLOSING_LINE = re.compile(r"(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?[ \t]+#(\d+)", re.IGNORECASE)
+CLOSING = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?[ \t]+#([0-9]+)\b(?!\.\d)", re.I)
 
 
 def keyword_issues(body: str) -> set[int]:
-    """Issue numbers named on a closing line of their own: a paragraph that is exactly `Closes #12`.
+    """Read literal closing references in visible prose. GitHub must also link the issue."""
+    from markdown_it import MarkdownIt
 
-    Only a top-level, one-line paragraph whose source is exactly a closing keyword and an issue
-    number counts, so nothing Markdown renders (code, comments, HTML, links, images, entities,
-    escapes, quotes, lists) can make or hide one. GitHub's own closing references stay the
-    authority; this only checks the description states the link in plain sight.
-    """
-    from markdown_it import MarkdownIt  # pinned in .github/pr-issue/requirements.txt
-
-    source = (body or "").replace("\r\n", "\n").split("\n")
     md = MarkdownIt("commonmark", {"html": True}).enable(["table", "strikethrough"]).disable(["entity", "escape"])
-    tokens = md.parse("\n".join(source))
     found = set()
-    for opening, inline in zip(tokens, tokens[1:]):
-        if opening.type != "paragraph_open" or opening.level != 0 or not opening.map:
-            continue
-        start, end = opening.map
+    for inline in md.parse(body or ""):
         children = inline.children or []
-        if end - start != 1 or len(children) != 1 or children[0].type != "text":
+        # Inline HTML may wrap or hide arbitrary text in this block.
+        if inline.type != "inline" or any(t.type == "html_inline" for t in children):
             continue
-        line = source[start].strip()
-        match = CLOSING_LINE.fullmatch(line)
-        if match and children[0].content == line:
-            found.add(int(match.group(1)))
+        excluded = 0
+        for token in children:
+            if token.type in {"link_open", "link_close", "s_open", "s_close"}:
+                excluded += token.nesting
+            elif token.type == "text" and not excluded:
+                found.update(int(n) for n in CLOSING.findall(token.content))
     return found
+
+
+def merge_payload(number: int, sha: str, message: str = "Reviewed and tested.") -> dict:
+    """Generate the complete merge request. Only the verified PR supplies closing references."""
+    if number <= 0 or not re.fullmatch("[0-9a-f]{40}", sha) or message != "Reviewed and tested.":
+        raise ValueError("Expected a PR number, reviewed commit SHA and fixed merge message")
+    return {"commit_title": f"Merge pull request #{number}", "commit_message": message,
+            "merge_method": "merge", "sha": sha}
 
 
 # A closing reference anywhere in a commit message or the PR title (both land on the default
@@ -252,4 +251,8 @@ def print_fingerprint() -> int:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["merge-payload"]:
+        _, _, number, sha = sys.argv
+        print(json.dumps(merge_payload(int(number), sha)))
+        sys.exit(0)
     sys.exit(print_fingerprint() if sys.argv[1:] == ["fingerprint"] else main())

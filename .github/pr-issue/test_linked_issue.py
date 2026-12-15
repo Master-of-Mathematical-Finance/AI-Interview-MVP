@@ -1,6 +1,8 @@
 import io
 import json
 import os
+import subprocess
+import textwrap
 import tempfile
 import unittest
 from unittest import mock
@@ -60,19 +62,22 @@ class KeywordIssuesTest(unittest.TestCase):
         self.assertEqual(self.issues("Closes #1", "", "fixes #2", "", "Resolved: #3", "", "  RESOLVES #4  ", "", "Fix #5"), {1, 2, 3, 4, 5})
         self.assertEqual(self.issues("Intro.", "", "Closes #42", "", "More."), {42})
 
-    def test_ignores_a_keyword_inside_a_sentence_list_or_quote(self):
-        for lines in (
-            ("This fixes #42.",),
-            ("Closes #42.",),
-            ("Intro", "Closes #42"),  # one paragraph with the line above
-            ("> Closes #42",),
-            ("- Closes #42",),
-            ("1. Closes #42",),
-            ("# Closes #42",),
-            ("| Closes #42 |", "|---|"),
-        ):
-            with self.subTest(lines=lines):
-                self.assertEqual(self.issues(*lines), set())
+    def test_accepts_visible_prose(self):
+        for body in ("This fixes #42.", "Closes #42.", "Intro\nCloses #42",
+                     "- Closes #42", "This **fixes #42**."):
+            self.assertEqual(check([ref(42)], body=body), [], body)
+
+    def test_ignores_non_references(self):
+        for body in ("prefixes #42", "Fixes #42abc", "~~Fixes #42~~",
+                     "[Fixes #42](url)", "Fixes #42.0", "Fixes #42_extra"):
+            self.assertEqual(self.issues(body), set(), body)
+
+    def test_merge_payload(self):
+        payload = linked_issue.merge_payload(132, "a"*40)
+        self.assertEqual(payload, {"commit_title": "Merge pull request #132",
+                          "commit_message": "Reviewed and tested.", "sha": "a"*40, "merge_method": "merge"})
+        with self.assertRaises(ValueError):
+            linked_issue.merge_payload(132, "a"*40, message="Fixes #99")
 
     def test_ignores_plain_mentions(self):
         self.assertEqual(self.issues("Part of #5, see #6"), set())
@@ -134,6 +139,20 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(self.text.count("state=pending"), 1)
         self.assertIn("if: failure() && env.HEAD_SHA != '' && env.LINKED_ISSUE_POSTED != '1'", self.text)
 
+
+    def test_setup_failure_posts_both_statuses_on_event_head(self):
+        steps = self.text.split("        run: |\n")
+        with tempfile.TemporaryDirectory() as folder:
+            env_file = os.path.join(folder, "env")
+            env = dict(REPO=REPO, PR_NUMBER="132", EVENT_HEAD_SHA="abcd", GITHUB_ENV=env_file)
+            for step, state in ((steps[1], "pending"), (steps[-1], "failure")):
+                script = textwrap.dedent(step.split("\n      - ")[0])
+                output = subprocess.check_output(
+                    ["bash", "-ec", 'gh() { echo "$@"; }\n' + script], env=env, text=True
+                )
+                self.assertIn(f"api -X POST repos/{REPO}/statuses/abcd -f state={state} -f context=linked-issue ", output)
+                with open(env_file) as saved:
+                    env.update(line.strip().split("=", 1) for line in saved)
 
 class FingerprintTest(unittest.TestCase):
     def test_changes_with_the_description_or_base(self):
