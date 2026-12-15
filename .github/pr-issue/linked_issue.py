@@ -87,7 +87,8 @@ VOID_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link",
 
 def _tag_depth_change(html: str) -> int:
     """+1 for an opening tag, -1 for a closing one, 0 for comments, void and self-closing tags."""
-    match = re.match(r"<(/?)([A-Za-z][\w-]*)[^>]*?(/?)>", html)
+    # Attribute values are skipped whole, so a quoted ">" or "/>" can't end the tag early.
+    match = re.match(r"""<(/?)([A-Za-z][\w-]*)(?:[^>"'/]|"[^"]*"|'[^']*'|/(?!>))*(/?)>""", html)
     if not match:
         return 0
     closing, name, self_closing = match.groups()

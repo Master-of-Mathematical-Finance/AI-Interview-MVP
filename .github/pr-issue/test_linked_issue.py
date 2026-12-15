@@ -114,7 +114,13 @@ class KeywordIssuesTest(unittest.TestCase):
         self.assertEqual(linked_issue.keyword_issues("Intro\r\n\r\nCloses #4\r\n"), {4})
 
     def test_a_sidebar_link_with_the_keyword_only_in_code_fails(self):
-        for body in ("> ```\n> Closes #42\n> ```", "`\nCloses #42\n`", "Closes ![diagram](diagram.png) #42"):
+        for body in (
+            "> ```\n> Closes #42\n> ```",
+            "`\nCloses #42\n`",
+            "Closes ![diagram](diagram.png) #42",
+            '<span title="a/>b">Closes #42</span>',
+            "<span title='x > y'>Closes #42</span>",
+        ):
             with self.subTest(body=body):
                 self.assertIn("no closing keyword", check([ref(42)], body=body)[0])
 
