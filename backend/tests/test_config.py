@@ -131,3 +131,15 @@ def test_a_blank_reasoning_effort_turns_reasoning_off() -> None:
         Settings(environment="test", realtime_reasoning_effort=" ").realtime_reasoning_effort
         is None
     )
+
+
+def test_allowed_email_domains_default_to_any_email(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("ALLOWED_EMAIL_DOMAINS", raising=False)
+
+    assert Settings(_env_file=None).allowed_email_domains == []
+
+
+def test_blank_allowed_email_domains_means_any_email(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ALLOWED_EMAIL_DOMAINS", "")
+
+    assert Settings(_env_file=None).allowed_email_domains == []

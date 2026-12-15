@@ -65,8 +65,12 @@ def _unauthorized(detail: str) -> HTTPException:
 
 
 def email_domain_allowed(email: str, allowed_domains: list[str]) -> bool:
-    _, at, domain = email.rpartition("@")
-    return bool(at) and domain.lower() in {d.lower() for d in allowed_domains}
+    """True when the address has a local part and a domain, and, if domains are configured,
+    the domain is one of them. An empty list accepts any domain."""
+    local, at, domain = email.rpartition("@")
+    if not (at and local and domain):
+        return False
+    return not allowed_domains or domain.lower() in {d.lower() for d in allowed_domains}
 
 
 def current_user(
@@ -98,7 +102,7 @@ def current_user(
     if claims.get("is_anonymous") is True:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Sign in with your University of Toronto email",
+            detail="Sign in with your email address",
         )
 
     email = claims.get("email")
@@ -107,7 +111,12 @@ def current_user(
     ):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Superday is only available to University of Toronto accounts",
+            detail=(
+                "Superday is only available to accounts on these email domains: "
+                + ", ".join(settings.allowed_email_domains)
+                if settings.allowed_email_domains
+                else "Sign in with an email address"
+            ),
         )
 
     return CurrentUser(id=user_id, email=email.lower())

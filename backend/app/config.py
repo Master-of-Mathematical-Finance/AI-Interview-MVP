@@ -37,8 +37,9 @@ class Settings(BaseSettings):
     # Postgres connection for the backend (privileged; bypasses RLS). Local CLI default shown.
     database_url: str = "postgresql+asyncpg://postgres:postgres@127.0.0.1:54322/postgres"
     supabase_jwt_audience: str = "authenticated"
-    # Comma-separated in the environment: ALLOWED_EMAIL_DOMAINS=mail.utoronto.ca,utoronto.ca
-    allowed_email_domains: Annotated[list[str], NoDecode] = ["mail.utoronto.ca", "utoronto.ca"]
+    # Comma-separated in the environment, e.g. ALLOWED_EMAIL_DOMAINS=mail.utoronto.ca,utoronto.ca.
+    # Empty (the default) accepts any signed-in email address.
+    allowed_email_domains: Annotated[list[str], NoDecode] = []
 
     # OpenAI: the API key stays on the server and is never sent to browsers.
     openai_api_key: SecretStr | None = None
