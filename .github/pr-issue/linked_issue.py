@@ -8,8 +8,9 @@ the Development sidebar, with no keyword in the description, doesn't count eithe
 closes issues for PRs into the default branch, so the PR must target it.
 
 The result is posted as the `linked-issue` commit status on the PR's head commit, which the
-merge procedure requires (see the superday-workflow skill). The status is set to pending before
-GitHub is asked, so a failed lookup never leaves an earlier success standing.
+merge procedure requires (see the superday-workflow skill). The workflow sets the status to
+pending before this script asks GitHub, so a failed lookup never leaves an earlier success
+standing; this script posts only the verdict.
 
 Environment: REPO (owner/name), PR_NUMBER, HEAD_SHA, DEFAULT_BRANCH, GITHUB_TOKEN.
 Exits 1 with an explanation when the rule fails.
@@ -25,7 +26,10 @@ import sys
 import urllib.request
 from collections.abc import Callable
 
-HOW_TO = "Add a line like `Closes #123` to the description (not in code or a comment), naming the one open issue this PR completes."
+HOW_TO = (
+    "Add a line that says only `Closes #123` to the description, as its own paragraph (a blank line "
+    "before and after; not in a list, quote, code or comment), naming the one open issue this PR completes."
+)
 STATUS_CONTEXT = "linked-issue"
 
 QUERY = """
@@ -43,70 +47,36 @@ query($owner: String!, $name: String!, $number: Int!) {
 }
 """
 
-KEYWORD = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+#(\d+)\b", re.IGNORECASE)
-
-
-def prose_runs(body: str) -> list[str]:
-    """The prose of the description, one string per paragraph or heading, without any code.
-
-    Parsed with markdown-it-py (CommonMark plus GitHub's tables and strikethrough), so code
-    blocks, fenced code (in quotes and lists too), indented code, inline code spans (also across
-    lines), images, HTML blocks and comments, and inline HTML never count as prose.
-    """
-    from markdown_it import MarkdownIt  # pinned in .github/pr-issue/requirements.txt
-
-    # Entities and backslash escapes stay as written (`&#35;42` and `\#42` aren't `#42`), so the
-    # keyword and number must appear literally in the description's source.
-    md = MarkdownIt("commonmark", {"html": True}).enable(["table", "strikethrough"]).disable(["entity", "escape"])
-    tokens = md.parse(body or "")
-    runs = []
-    for token in tokens:
-        if token.type != "inline":
-            continue
-        # Code, images and inline HTML end a run, so a keyword and a number can't be joined across them,
-        # and text inside an inline HTML element (`<code>Closes #1</code>`) isn't plain prose.
-        parts: list[str] = []
-        depth = 0
-        for child in token.children or []:
-            if child.type == "html_inline":
-                runs.append("".join(parts))
-                parts = []
-                depth = max(0, depth + _tag_depth_change(child.content))
-            elif child.type in ("code_inline", "image"):
-                runs.append("".join(parts))
-                parts = []
-            elif depth:
-                continue
-            elif child.type == "text":
-                parts.append(child.content)
-            elif child.type in ("softbreak", "hardbreak"):
-                parts.append(" ")
-        runs.append("".join(parts))
-    return runs
-
-
-VOID_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
-
-
-def _tag_depth_change(html: str) -> int:
-    """+1 for an opening tag, -1 for a closing one, 0 for comments, void and self-closing tags."""
-    # Attribute values are skipped whole, so a quoted ">" or "/>" can't end the tag early.
-    match = re.match(r"""<(/?)([A-Za-z][\w-]*)(?:[^>"'/]|"[^"]*"|'[^']*'|/(?!>))*(/?)>""", html)
-    if not match:
-        return 0
-    closing, name, self_closing = match.groups()
-    if closing:
-        return -1
-    return 0 if self_closing or name.lower() in VOID_TAGS else 1
+# The whole closing line: a keyword, an optional colon, and the issue number, nothing else.
+CLOSING_LINE = re.compile(r"(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?[ \t]+#(\d+)", re.IGNORECASE)
 
 
 def keyword_issues(body: str) -> set[int]:
-    """Issue numbers named after a closing keyword (`Closes #12`, `this fixes #12.`) in prose.
+    """Issue numbers named on a closing line of their own: a paragraph that is exactly `Closes #12`.
 
-    GitHub's own closing references stay the authority; this only checks the description states
-    the link too, outside code and comments.
+    Only a top-level, one-line paragraph whose source is exactly a closing keyword and an issue
+    number counts, so nothing Markdown renders (code, comments, HTML, links, images, entities,
+    escapes, quotes, lists) can make or hide one. GitHub's own closing references stay the
+    authority; this only checks the description states the link in plain sight.
     """
-    return {int(n) for run in prose_runs(body) for n in KEYWORD.findall(run)}
+    from markdown_it import MarkdownIt  # pinned in .github/pr-issue/requirements.txt
+
+    source = (body or "").replace("\r\n", "\n").split("\n")
+    md = MarkdownIt("commonmark", {"html": True}).enable(["table", "strikethrough"]).disable(["entity", "escape"])
+    tokens = md.parse("\n".join(source))
+    found = set()
+    for opening, inline in zip(tokens, tokens[1:]):
+        if opening.type != "paragraph_open" or opening.level != 0 or not opening.map:
+            continue
+        start, end = opening.map
+        children = inline.children or []
+        if end - start != 1 or len(children) != 1 or children[0].type != "text":
+            continue
+        line = source[start].strip()
+        match = CLOSING_LINE.fullmatch(line)
+        if match and children[0].content == line:
+            found.add(int(match.group(1)))
+    return found
 
 
 def fingerprint(base_ref: str, body: str) -> str:
@@ -190,7 +160,8 @@ def post_status(token: str, repo: str, sha: str, state: str, description: str) -
 def main() -> int:
     env = os.environ
     repo, token, number, sha = env["REPO"], env["GITHUB_TOKEN"], int(env["PR_NUMBER"]), env["HEAD_SHA"]
-    post_status(token, repo, sha, "pending", f"Checking the linked issue · PR #{number}")
+    # The workflow posts pending before this runs (one write per run, so status writes per commit
+    # stay well under GitHub's cap); this posts only the verdict.
     try:
         state, message = judge(token, repo, number, sha, env["DEFAULT_BRANCH"])
     except Exception as error:  # noqa: BLE001 - anything unexpected must fail the status

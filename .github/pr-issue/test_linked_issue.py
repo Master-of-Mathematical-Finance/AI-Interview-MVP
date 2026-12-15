@@ -49,83 +49,90 @@ class ProblemsTest(unittest.TestCase):
 
     def test_fails_when_the_keyword_names_another_issue(self):
         self.assertIn("names #41", check([ref(42)], body="Closes #41")[0])
-        self.assertIn("Name only #42", check([ref(42)], body="Closes #42\nFixes #43")[0])
+        self.assertIn("Name only #42", check([ref(42)], body="Closes #42\n\nFixes #43")[0])
 
 
 class KeywordIssuesTest(unittest.TestCase):
     def issues(self, *lines):
         return linked_issue.keyword_issues("\n".join(lines))
 
-    def test_reads_every_closing_keyword(self):
-        self.assertEqual(self.issues("Closes #1", "fixes #2", "Resolved: #3", "RESOLVES #4.", "Fix #5"), {1, 2, 3, 4, 5})
+    def test_reads_a_closing_line_of_its_own(self):
+        self.assertEqual(self.issues("Closes #1", "", "fixes #2", "", "Resolved: #3", "", "  RESOLVES #4  ", "", "Fix #5"), {1, 2, 3, 4, 5})
+        self.assertEqual(self.issues("Intro.", "", "Closes #42", "", "More."), {42})
 
-    def test_reads_a_reference_inside_a_sentence(self):
-        self.assertEqual(self.issues("This fixes #42."), {42})
-        self.assertEqual(self.issues("> Quoted: closes #7", "- listed, resolves #8"), {7, 8})
+    def test_ignores_a_keyword_inside_a_sentence_list_or_quote(self):
+        for lines in (
+            ("This fixes #42.",),
+            ("Closes #42.",),
+            ("Intro", "Closes #42"),  # one paragraph with the line above
+            ("> Closes #42",),
+            ("- Closes #42",),
+            ("1. Closes #42",),
+            ("# Closes #42",),
+            ("| Closes #42 |", "|---|"),
+        ):
+            with self.subTest(lines=lines):
+                self.assertEqual(self.issues(*lines), set())
 
     def test_ignores_plain_mentions(self):
         self.assertEqual(self.issues("Part of #5, see #6"), set())
 
-    def test_ignores_comments_html_and_inline_code(self):
-        body = ("<!-- Closes #1 -->", "<pre>", "Closes #2", "</pre>", "", "Use `Closes #3`")
-        self.assertEqual(self.issues(*body), set())
+    def test_ignores_code_comments_and_html(self):
+        for lines in (
+            ("<!-- Closes #1 -->",),
+            ("<pre>", "Closes #2", "</pre>"),
+            ("`Closes #3`",),
+            ("```", "Closes #4", "```"),
+            ("~~~", "Closes #4", "~~~"),
+            ("Intro", "", "    Closes #5"),
+            ("```", "Closes #6"),  # an unclosed fence hides the rest
+            ("<!--", "Closes #7"),
+            ("<code>Closes #8</code>",),
+            ("<kbd>Closes</kbd> #9",),
+        ):
+            with self.subTest(lines=lines):
+                self.assertEqual(self.issues(*lines), set())
 
-    def test_ignores_text_inside_inline_html(self):
-        self.assertEqual(self.issues("Example: <code>Closes #42</code>."), set())
-        self.assertEqual(self.issues("<kbd>fixes</kbd> #42"), set())
-        self.assertEqual(self.issues("Line<br>Closes #9"), {9})  # a void tag hides nothing
-        self.assertIn("no closing keyword", check([ref(42)], body="Example: <code>Closes #42</code>.")[0])
-
-    def test_code_between_keyword_and_number_breaks_the_reference(self):
-        self.assertEqual(self.issues("Closes `example` #42"), set())
-        self.assertEqual(self.issues("Closes <b></b> #42"), set())
-        self.assertIn("no closing keyword", check([ref(42)], body="Closes `example` #42")[0])
-
-    def test_ignores_a_code_span_across_lines(self):
-        self.assertEqual(self.issues("Example: `", "Closes #42", "` done"), set())
-
-    def test_ignores_fenced_code_by_githubs_rules(self):
-        lines = [
-            "```",
-            "Closes #1",
-            "```text",  # text after the fence: still inside the block
-            "Closes #2",
-            "``",
-            "Closes #3",
-            "~~~",
-            "Closes #4",
-            "````",  # same character, longer, nothing after it: closes
-            "",
-            "Closes #9",
-        ]
-        self.assertEqual(self.issues(*lines), {9})
-
-    def test_ignores_indented_code_and_fences_in_quotes_and_lists(self):
-        self.assertEqual(self.issues("Intro", "", "    Closes #1"), set())
-        self.assertEqual(self.issues("> ~~~", "> Closes #2", "> ~~~"), set())
-        self.assertEqual(self.issues("- ```", "  Closes #3", "  ```"), set())
-
-    def test_an_unclosed_fence_or_comment_hides_the_rest(self):
-        self.assertEqual(self.issues("```", "Closes #1"), set())
-        self.assertEqual(self.issues("<!--", "Closes #1"), set())
-
-    def test_handles_an_empty_description_and_windows_line_endings(self):
-        self.assertEqual(linked_issue.keyword_issues(None), set())
-        self.assertEqual(linked_issue.keyword_issues("Intro\r\n\r\nCloses #4\r\n"), {4})
-
-    def test_a_sidebar_link_with_the_keyword_only_in_code_fails(self):
+    def test_nothing_rendered_can_stand_in_for_the_line(self):
         for body in (
-            "> ```\n> Closes #42\n> ```",
+            "Closes `example` #42",
             "`\nCloses #42\n`",
             "Closes ![diagram](diagram.png) #42",
+            "Closes [#42](https://example.com)",
+            "[Closes](https://example.com) #42",
+            "**Closes** #42",
+            "Closes <b></b> #42",
             '<span title="a/>b">Closes #42</span>',
-            "<span title='x > y'>Closes #42</span>",
             "Closes &#35;42",
             "Closes &num;42",
             "Closes \\#42",
         ):
             with self.subTest(body=body):
+                self.assertEqual(linked_issue.keyword_issues(body), set())
+                # With #42 linked only in the sidebar, the check fails.
                 self.assertIn("no closing keyword", check([ref(42)], body=body)[0])
+
+    def test_handles_an_empty_description_and_windows_line_endings(self):
+        self.assertEqual(linked_issue.keyword_issues(None), set())
+        self.assertEqual(linked_issue.keyword_issues("Intro\r\n\r\nCloses #4\r\n"), {4})
+
+
+class WorkflowTest(unittest.TestCase):
+    """The workflow posts pending once before the checker runs, and failure if no verdict was posted."""
+
+    def setUp(self):
+        path = os.path.join(os.path.dirname(__file__), "..", "workflows", "pr-linked-issue.yml")
+        with open(path, encoding="utf-8") as workflow:
+            self.text = workflow.read()
+
+    def test_posts_pending_before_the_check_and_a_fallback_after(self):
+        pending = self.text.index("state=pending")
+        check = self.text.index("python .github/pr-issue/linked_issue.py")
+        fallback = self.text.index("LINKED_ISSUE_POSTED != '1'")
+        self.assertLess(pending, check)
+        self.assertLess(check, fallback)
+        self.assertEqual(self.text.count("state=pending"), 1)
+        self.assertIn("if: failure() && env.HEAD_SHA != '' && env.LINKED_ISSUE_POSTED != '1'", self.text)
 
 
 class FingerprintTest(unittest.TestCase):
@@ -193,10 +200,10 @@ class MainTest(unittest.TestCase):
             code = linked_issue.main()
         return code, [c.args for c in status.call_args_list]
 
-    def test_posts_pending_then_success_on_the_head_commit(self):
+    def test_posts_only_the_verdict_on_the_head_commit(self):
         code, calls = self.run_main([ref(131)], body="Closes #131")
         self.assertEqual(code, 0)
-        self.assertEqual(calls[0][:4], ("t", REPO, "abc", "pending"))
+        self.assertEqual(len(calls), 1)  # the workflow posted pending already
         inputs = linked_issue.fingerprint("main", "Closes #131")
         self.assertEqual(calls[-1], ("t", REPO, "abc", "success", f"Closes #131 · PR #131 · inputs {inputs}"))
 
@@ -220,15 +227,15 @@ class MainTest(unittest.TestCase):
         self.assertIn("wouldn't close any issue", calls[-1][4])
 
     def test_a_failed_lookup_replaces_an_earlier_success_with_failure(self):
-        # Pending goes up before the lookup, then failure: an old success never survives.
+        # The workflow's pending went up before the lookup; then failure: an old success never survives.
         code, calls = self.run_main(lookup_error=OSError("timed out"))
         self.assertEqual(code, 1)
-        self.assertEqual([c[3] for c in calls], ["pending", "failure"])
+        self.assertEqual([c[3] for c in calls], ["failure"])
 
     def test_an_unexpected_answer_after_the_lookup_still_posts_failure(self):
         code, calls = self.run_main(pr={"body": "Closes #131", "headRefOid": "abc"})  # fields missing
         self.assertEqual(code, 1)
-        self.assertEqual([c[3] for c in calls], ["pending", "failure"])
+        self.assertEqual([c[3] for c in calls], ["failure"])
 
     def test_marks_the_verdict_posted_for_the_workflow_fallback(self):
         self.run_main([ref(131)], body="Closes #131")
@@ -241,7 +248,7 @@ class MainTest(unittest.TestCase):
         pr = {"body": "Closes #131", "baseRefName": "main", "headRefOid": "abc",
               "closingIssuesReferences": {"nodes": [ref(131)]}}
         with mock.patch.dict(os.environ, env), mock.patch.object(linked_issue, "pull_request", return_value=pr), \
-                mock.patch.object(linked_issue, "post_status", side_effect=[None, OSError("down")]), \
+                mock.patch.object(linked_issue, "post_status", side_effect=OSError("down")), \
                 mock.patch("builtins.print"):
             with self.assertRaises(OSError):
                 linked_issue.main()
