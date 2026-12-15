@@ -76,7 +76,7 @@ class SmokeCheckTest(unittest.TestCase):
 
     def test_rejects_digits_that_appear_only_in_markup(self):
         html = '<p data-id="123456" style="width:123456px">Your code is below.</p>'
-        self.assertIn("no 6-digit code in the text of the email", self.problems({"Subject": "S", "HTML": html}, "S"))
+        self.assertIn("no 6-digit code in the HTML body", self.problems({"Subject": "S", "HTML": html}, "S"))
 
     def test_rejects_any_link(self):
         for html in (
@@ -85,7 +85,17 @@ class SmokeCheckTest(unittest.TestCase):
             "<p>123456</p><p>Or open https://example.org/c/abc</p>",
         ):
             with self.subTest(html=html):
-                self.assertIn("the email contains a link", self.problems({"Subject": "S", "HTML": html}, "S"))
+                self.assertIn("the HTML body contains a link", self.problems({"Subject": "S", "HTML": html}, "S"))
+
+    def test_checks_both_bodies_of_a_multipart_email(self):
+        ok = {"Subject": "S", "HTML": "<p>123456</p>", "Text": "Your code: 123456"}
+        self.assertEqual(self.problems(ok, "S"), [])
+        missing = {"Subject": "S", "HTML": "<p>123456</p>", "Text": "Your code is in the HTML version."}
+        self.assertIn("no 6-digit code in the plain-text body", self.problems(missing, "S"))
+        different = {"Subject": "S", "HTML": "<p>123456</p>", "Text": "Your code: 654321"}
+        self.assertTrue(any("different codes" in f for f in self.problems(different, "S")))
+        linked = {"Subject": "S", "HTML": "<p>123456</p>", "Text": "123456 or https://example.org/c"}
+        self.assertIn("the plain-text body contains a link", self.problems(linked, "S"))
 
     def test_rejects_two_different_codes(self):
         found = self.problems({"Subject": "S", "Text": "Code 123456, reference 987654"}, "S")

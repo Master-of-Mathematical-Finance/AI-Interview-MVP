@@ -65,34 +65,48 @@ class _Reader(HTMLParser):
             self.text.append(data)
 
 
-def read_email(message: dict) -> tuple[str, list[str]]:
-    """The visible text of the email (HTML part, else plain text) and the links in it."""
-    html = message.get("HTML") or ""
-    if not html:
-        return message.get("Text", ""), []
-    reader = _Reader()
-    reader.feed(html)
-    return " ".join(reader.text), reader.links
+def bodies(message: dict) -> list[tuple[str, str, list[str]]]:
+    """Each body the email has, as (name, visible text, links): the HTML part and the plain text."""
+    found = []
+    if message.get("HTML"):
+        reader = _Reader()
+        reader.feed(message["HTML"])
+        found.append(("HTML", " ".join(reader.text), reader.links))
+    if message.get("Text"):
+        found.append(("plain-text", message["Text"], []))
+    return found
+
+
+def _six_digits(text: str) -> list[str]:
+    return re.findall(r"(?<!\d)\d{6}(?!\d)", text)
 
 
 def codes(message: dict) -> list[str]:
-    text, _ = read_email(message)
-    return re.findall(r"(?<!\d)\d{6}(?!\d)", text)
+    """The 6-digit numbers a reader sees, from the first body (HTML if there is one)."""
+    found = bodies(message)
+    return _six_digits(found[0][1]) if found else []
 
 
 def problems(message: dict, subject: str) -> list[str]:
     found = []
-    text, links = read_email(message)
-    plain = message.get("Text", "")
     if message.get("Subject") != subject:
         found.append(f"subject is {message.get('Subject')!r}, expected {subject!r}")
-    shown = codes(message)
-    if not shown:
-        found.append("no 6-digit code in the text of the email")
-    elif len(set(shown)) > 1:
-        found.append(f"more than one 6-digit number in the email: {sorted(set(shown))}")
-    if links or re.search(r"https?://|www\.", f"{text}\n{plain}"):
-        found.append("the email contains a link")
+    parts = bodies(message)
+    if not parts:
+        return found + ["the email has no body"]
+    per_body = {}
+    for name, text, links in parts:
+        shown = set(_six_digits(text))
+        if not shown:
+            found.append(f"no 6-digit code in the {name} body")
+        elif len(shown) > 1:
+            found.append(f"more than one 6-digit number in the {name} body: {sorted(shown)}")
+        else:
+            per_body[name] = shown.pop()
+        if links or re.search(r"https?://|www\.", text):
+            found.append(f"the {name} body contains a link")
+    if len(set(per_body.values())) > 1:
+        found.append(f"the HTML and plain-text bodies show different codes: {per_body}")
     return found
 
 
