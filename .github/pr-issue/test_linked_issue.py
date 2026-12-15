@@ -120,6 +120,9 @@ class KeywordIssuesTest(unittest.TestCase):
             "Closes ![diagram](diagram.png) #42",
             '<span title="a/>b">Closes #42</span>',
             "<span title='x > y'>Closes #42</span>",
+            "Closes &#35;42",
+            "Closes &num;42",
+            "Closes \\#42",
         ):
             with self.subTest(body=body):
                 self.assertIn("no closing keyword", check([ref(42)], body=body)[0])

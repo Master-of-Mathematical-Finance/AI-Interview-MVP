@@ -55,7 +55,10 @@ def prose_runs(body: str) -> list[str]:
     """
     from markdown_it import MarkdownIt  # pinned in .github/pr-issue/requirements.txt
 
-    tokens = MarkdownIt("commonmark", {"html": True}).enable(["table", "strikethrough"]).parse(body or "")
+    # Entities and backslash escapes stay as written (`&#35;42` and `\#42` aren't `#42`), so the
+    # keyword and number must appear literally in the description's source.
+    md = MarkdownIt("commonmark", {"html": True}).enable(["table", "strikethrough"]).disable(["entity", "escape"])
+    tokens = md.parse(body or "")
     runs = []
     for token in tokens:
         if token.type != "inline":
