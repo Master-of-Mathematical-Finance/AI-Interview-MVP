@@ -208,7 +208,7 @@ class WorkflowTest(unittest.TestCase):
                 output = subprocess.check_output(
                     ["bash", "-ec", 'gh() { echo "$@"; }\n' + script], env=env, text=True
                 )
-                self.assertIn(f"api -X POST repos/{REPO}/statuses/abcd -f state={state} -f context=linked-issue ", output)
+                self.assertIn(f"api -X POST repos/{REPO}/statuses/abcd -f state={state} -f context=linked-issue-132 ", output)
                 with open(env_file) as saved:
                     env.update(line.strip().split("=", 1) for line in saved)
 
@@ -451,11 +451,20 @@ class MainTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("Retarget", calls[-1][4])
 
+    def test_shared_commit_independent_verdicts(self):
+        with mock.patch.object(linked_issue, "_api") as api:
+            for number, state in (("132", "success"), ("133", "failure")):
+                with mock.patch.dict(os.environ, PR_NUMBER=number):
+                    linked_issue.post_status("t", REPO, "abc", state, "test")
+            self.assertEqual({c.args[3]["context"]: c.args[3]["state"] for c in api.call_args_list},
+                             {"linked-issue-132": "success", "linked-issue-133": "failure"})
+
+    @mock.patch.dict(os.environ, PR_NUMBER="132")
     def test_status_description_fits_githubs_limit(self):
         with mock.patch.object(linked_issue, "_api") as api:
             linked_issue.post_status("t", REPO, "abc", "failure", "x" * 500)
         self.assertEqual(len(api.call_args.args[3]["description"]), 140)
-        self.assertEqual(api.call_args.args[3]["context"], "linked-issue")
+        self.assertEqual(api.call_args.args[3]["context"], "linked-issue-132")
 
 
 class AuditTest(unittest.TestCase):
@@ -530,6 +539,15 @@ class AuditTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 audit_merge.ensure_closed(REPO, 131, "2026-01-01T00:00:00Z")
             api.assert_called_once()
+
+    def test_concurrent_reopen_during_patch(self):
+        import audit_merge
+        event = {"event": "reopened", "created_at": "2026-01-01T00:00:03Z"}
+        with mock.patch("audit_merge.api", side_effect=[{"state":"open"}, {}, {"state":"closed"}]), mock.patch(
+            "audit_merge.pages", side_effect=[[], [event]]
+        ):
+            with self.assertRaisesRegex(RuntimeError, "concurrent reopen"):
+                audit_merge.ensure_closed(REPO, 131, "2026-01-01T00:00:00Z")
 
     def test_ensure_closed(self):
         from audit_merge import ensure_closed

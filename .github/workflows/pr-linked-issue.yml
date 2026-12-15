@@ -2,7 +2,7 @@ name: Linked issue
 
 # Every PR must, when merged, close exactly one open issue of this repository (`Closes #123` in
 # the description) and target the default branch. The checker asks GitHub which issues the PR
-# closes, so only references GitHub itself links count. It posts the `linked-issue` commit status
+# closes, so only references GitHub itself links count. It posts the `linked-issue-<n>` commit status
 # on the PR's head, which the merge procedure requires. Re-checked when the description or base
 # branch is edited (both fire `edited`) and on every push.
 #
@@ -63,7 +63,7 @@ jobs:
         run: |
           HEAD_SHA="${EVENT_HEAD_SHA:-$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq .head.sha)}"
           echo "HEAD_SHA=$HEAD_SHA" >> "$GITHUB_ENV"
-          gh api -X POST "repos/$REPO/statuses/$HEAD_SHA" -f state=pending -f context=linked-issue \
+          gh api -X POST "repos/$REPO/statuses/$HEAD_SHA" -f state=pending -f context="linked-issue-$PR_NUMBER" \
             -f description="Checking the linked issue · PR #$PR_NUMBER"
       - uses: actions/checkout@v4
         with:
@@ -84,5 +84,5 @@ jobs:
       - name: Fail the status if no verdict was posted
         if: failure() && env.HEAD_SHA != '' && env.LINKED_ISSUE_POSTED != '1'
         run: |
-          gh api -X POST "repos/$REPO/statuses/$HEAD_SHA" -f state=failure -f context=linked-issue \
+          gh api -X POST "repos/$REPO/statuses/$HEAD_SHA" -f state=failure -f context="linked-issue-$PR_NUMBER" \
             -f description="The linked-issue run failed; see its log and re-run it"

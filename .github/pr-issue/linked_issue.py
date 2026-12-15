@@ -7,7 +7,7 @@ must name that same issue with a closing keyword (`Closes #N`), so an issue link
 the Development sidebar, with no keyword in the description, doesn't count either. GitHub only
 closes issues for PRs into the default branch, so the PR must target it.
 
-The result is posted as the `linked-issue` commit status on the PR's head commit, which the
+The result is posted as the `linked-issue-<n>` commit status on the PR's head commit, which the
 merge procedure requires (see the superday-workflow skill). The workflow sets the status to
 pending before this script asks GitHub, so a failed lookup never leaves an earlier success
 standing; this script posts only the verdict.
@@ -242,7 +242,7 @@ def pull_request(token: str, repo: str, number: int) -> dict:
 
 
 def post_status(token: str, repo: str, sha: str, state: str, description: str) -> None:
-    payload = {"state": state, "context": STATUS_CONTEXT, "description": description[:140]}
+    payload = {"state": state, "context": f"{STATUS_CONTEXT}-{int(os.environ['PR_NUMBER'])}", "description": description[:140]}
     if os.environ.get("GITHUB_RUN_ID"):
         payload["target_url"] = f"https://github.com/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
     _api(token, "POST", f"https://api.github.com/repos/{repo}/statuses/{sha}", payload)

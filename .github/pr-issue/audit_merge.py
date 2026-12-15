@@ -24,6 +24,9 @@ def ensure_closed(repo, number, merged_at=None):
             raise RuntimeError("Issue reopened after merge. Leave it open for review.")
         api(path, "-X", "PATCH", "-f", "state=closed", "-f", "state_reason=completed")
         issue = api(path)
+        if merged_at and any(e["event"] == "reopened" and e["created_at"] >= merged_at
+                             for e in pages(f"{path}/events?per_page=100")):
+            raise RuntimeError("Detected concurrent reopen during closure. Review the issue timeline manually.")
     if issue["state"] != "closed":
         raise RuntimeError(f"Could not confirm closure of {repo}#{number}")
 
