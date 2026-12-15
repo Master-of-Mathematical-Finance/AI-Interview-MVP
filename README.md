@@ -69,7 +69,7 @@ npx supabase@3.6.0 db push --db-url "<session pooler connection string>" --inclu
 **b. Auth settings (dashboard).**
 The defaults work: sign-in is email + password, and Supabase's default confirmation email is enough. No email templates or hooks need changing.
 - **Auth → Sign In / Providers → Email:** **Confirm email** is on by default, so a new account must open the link in its confirmation email before it can sign in. For quick local testing you can turn it off, and sign-up then signs you in straight away; turn it back on before real students use the site, or anyone could register an address they don't own.
-- **Auth → URL Configuration:** set the site URL to `http://localhost:3000`, and add `http://localhost:3000/auth/callback` to the redirect URLs. Confirmation and password-reset links land there and sign the student in.
+- **Auth → URL Configuration:** set the site URL to `http://localhost:3000`, and add `http://localhost:3000/**` to the redirect URLs (the wildcard matters: the app sends `/auth/callback?next=…`, and an exact entry without the query string may not match, which drops the student on the home page). Confirmation and password-reset links land on `/auth/callback` and sign the student in.
 - **Email sending:** Supabase's built-in email only reaches members of your Supabase organisation, a few per hour. That's enough for testing with your own address. Set up custom SMTP (Auth → Emails → SMTP) before real students sign up.
 - **Optional, Auth → Hooks:** the before-user-created hook `public.hook_before_user_created` limits sign-up to UofT addresses. Leave it off to accept any email.
 - **Upgrading a project set up for the old sign-in codes:** turn the before-user-created hook off (Auth → Hooks) unless you want UofT-only sign-up, and reset the Confirm signup and Magic link email templates to Supabase's defaults (Auth → Emails), so emails carry a link instead of a code. Then create an account with a non-UofT address to check the email arrives with a link.
@@ -120,7 +120,7 @@ Every change goes through the [workflow skill](.claude/skills/superday-workflow/
 ## Setup outside the code
 
 - **GitHub repo secrets:** `AI_REVIEW_API_KEY` (the GPT PR review; the endpoint and model are set in `ai-review.yml`).
-- **Hosted Supabase project:** `supabase/config.jsonc` only configures local Supabase. Follow "With a hosted Supabase project" above; the default Auth settings work (email + password, default emails). Set the site URL and the `/auth/callback` redirect URL, and set up custom SMTP before real students sign up: Supabase's built-in email reaches only your organisation's members.
+- **Hosted Supabase project:** `supabase/config.jsonc` only configures local Supabase. Follow "With a hosted Supabase project" above; the default Auth settings work (email + password, default emails). Set the site URL and the `http://localhost:3000/**` redirect URL, and set up custom SMTP before real students sign up: Supabase's built-in email reaches only your organisation's members.
 - **Hosting:** not set up yet (see `docs/architecture.md`).
 
 ## Content
