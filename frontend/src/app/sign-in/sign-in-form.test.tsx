@@ -241,16 +241,25 @@ describe("SignInForm: create account", () => {
     expect(screens[0]).toBe(screens[1]);
   });
 
-  it("says an account exists when Supabase reports it (confirmation off)", async () => {
-    const auth = fakeAuth();
-    auth.signUp.mockResolvedValueOnce({
-      data: { session: null, user: null },
-      error: { message: "User already registered", code: "user_already_exists" },
-    });
-    render(<SignInForm mode="signup" auth={auth} />);
-    await fillSignUp();
-    await userEvent.click(screen.getByRole("button", { name: "Create account" }));
-    expect(screen.getByRole("alert")).toHaveTextContent(/already exists/);
+  it("answers Supabase's already-registered error like a new sign-up too", async () => {
+    const screens: string[] = [];
+    for (const answer of [
+      { data: { session: null, user: { identities: [{}] } }, error: null },
+      {
+        data: { session: null, user: null },
+        error: { message: "User already registered", code: "user_already_exists" },
+      },
+    ]) {
+      const auth = fakeAuth();
+      auth.signUp.mockResolvedValueOnce(answer);
+      const { container, unmount } = render(<SignInForm mode="signup" auth={auth} />);
+      await fillSignUp();
+      await userEvent.click(screen.getByRole("button", { name: "Create account" }));
+      screens.push(container.innerHTML);
+      unmount();
+    }
+    expect(screens[0]).toBe(screens[1]);
+    expect(screens[0]).not.toMatch(/already exists/);
   });
 
   it("shows an error and lets the student retry when sign-up throws", async () => {
@@ -377,6 +386,22 @@ describe("SignInForm: forgot password", () => {
     await userEvent.click(screen.getByRole("button", { name: "Send reset link" }));
     expect(screen.getByRole("alert")).toHaveTextContent(/Something went wrong/);
     expect(screen.getByRole("button", { name: "Send reset link" })).toBeEnabled();
+  });
+
+  it("returns to the sign-in form from the reset acknowledgement", async () => {
+    await openForgot();
+    await userEvent.type(screen.getByLabelText("Email"), "a@gmail.com");
+    await userEvent.click(screen.getByRole("button", { name: "Send reset link" }));
+    await userEvent.click(screen.getByRole("button", { name: "Go to sign in" }));
+    expect(screen.getByRole("heading", { level: 1, name: "Welcome back." })).toBeInTheDocument();
+  });
+
+  it("can't switch to password reset while a sign-in is pending", async () => {
+    const auth = fakeAuth();
+    auth.signInWithPassword.mockReturnValueOnce(new Promise(() => {}));
+    render(<SignInForm auth={auth} />);
+    await signIn("alice@gmail.com");
+    expect(screen.getByRole("button", { name: "Forgot your password?" })).toBeDisabled();
   });
 
   it("goes back to the sign-in form", async () => {

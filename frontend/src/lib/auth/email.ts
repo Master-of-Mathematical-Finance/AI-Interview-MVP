@@ -11,9 +11,10 @@ export function allowedEmailDomains(configured = process.env.NEXT_PUBLIC_ALLOWED
 
 /**
  * A local part, one "@", and a hostname: two or more dot-separated labels of letters, digits and
- * inner hyphens, ending in a top-level domain of letters.
+ * inner hyphens, ending in a top-level domain of letters (or punycode, xn--). The local part has
+ * no leading, trailing or doubled dots.
  */
-const WELL_FORMED = /^[^\s@]+@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/;
+const WELL_FORMED = /^[^\s@.]+(?:\.[^\s@.]+)*@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:[a-z]{2,}|xn--[a-z0-9-]+)$/;
 
 export function isAllowedEmail(email: string, domains = allowedEmailDomains()): boolean {
   const normalized = email.trim().toLowerCase();

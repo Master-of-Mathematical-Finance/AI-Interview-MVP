@@ -46,7 +46,6 @@ const COPY = {
   },
 } as const;
 
-const ACCOUNT_EXISTS = "An account with this email already exists. Sign in instead.";
 const UNEXPECTED = "Something went wrong on our side. Wait a minute and try again.";
 
 /** Errors carried back to /sign-in in `?error=`, e.g. by /auth/callback. */
@@ -91,10 +90,12 @@ function signInErrorMessage(error: NonNullable<AuthError>): string {
   return "We couldn't sign you in just now. Wait a minute and try again.";
 }
 
+/** Supabase's answer to signing up an email that has an account, when "Confirm email" is off. */
+function isExistingAccount(error: NonNullable<AuthError>): boolean {
+  return error.code === "user_already_exists" || /already registered/i.test(error.message);
+}
+
 function signUpErrorMessage(error: NonNullable<AuthError>): string {
-  if (error.code === "user_already_exists" || /already registered/i.test(error.message)) {
-    return ACCOUNT_EXISTS;
-  }
   if (error.code === "weak_password") {
     return "Choose a stronger password: longer, and not a common one.";
   }
@@ -203,11 +204,11 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
       options: { data: { display_name: displayName, cohort }, emailRedirectTo: emailLinkRedirect(destination) },
     });
     setPending(false);
-    if (signUpError) {
+    if (signUpError && !isExistingAccount(signUpError)) {
       setError(signUpErrorMessage(signUpError));
       return;
     }
-    if (data.session) {
+    if (!signUpError && data.session) {
       // "Confirm email" is off in Supabase: the account is ready.
       setPending(true);
       enterApp();
@@ -244,7 +245,13 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
           </p>
         )}
         <p className="auth__switch">
-          <Link href={switchHref("signin", next)}>Go to sign in</Link>
+          {mode === "signin" ? (
+            <button className="link-btn" type="button" onClick={() => setView("form")}>
+              Go to sign in
+            </button>
+          ) : (
+            <Link href={switchHref("signin", next)}>Go to sign in</Link>
+          )}
         </p>
       </div>
     );
@@ -372,7 +379,7 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
         </button>
         {mode === "signin" ? (
           <p className="auth__switch">
-            <button className="link-btn" type="button" onClick={showForgot}>
+            <button className="link-btn" type="button" onClick={showForgot} disabled={pending}>
               Forgot your password?
             </button>
           </p>

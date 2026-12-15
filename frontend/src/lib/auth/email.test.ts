@@ -3,12 +3,15 @@ import { describe, expect, it } from "vitest";
 import { allowedEmailDomains, emailRequirement, isAllowedEmail } from "./email";
 
 describe("isAllowedEmail with no domains configured", () => {
-  it.each(["alice@gmail.com", "bob@utoronto.ca", "  Carol@Example.ORG ", "d.e+tag@sub.example.co.uk"])(
-    "accepts %s",
-    (email) => {
-      expect(isAllowedEmail(email, [])).toBe(true);
-    },
-  );
+  it.each([
+    "alice@gmail.com",
+    "bob@utoronto.ca",
+    "  Carol@Example.ORG ",
+    "d.e+tag@sub.example.co.uk",
+    "user@example.xn--p1ai",
+  ])("accepts %s", (email) => {
+    expect(isAllowedEmail(email, [])).toBe(true);
+  });
 
   it.each([
     "alice@",
@@ -24,6 +27,9 @@ describe("isAllowedEmail with no domains configured", () => {
     "a@example-.com",
     "a@exam_ple.com",
     "a@example.c0m",
+    "a..b@example.com",
+    ".a@example.com",
+    "a.@example.com",
     "",
   ])("rejects malformed %s", (email) => {
     expect(isAllowedEmail(email, [])).toBe(false);
