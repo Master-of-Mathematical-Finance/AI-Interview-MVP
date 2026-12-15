@@ -186,11 +186,12 @@
     "enabled": true,
     // The base URL of your website. Used as an allow-list for redirects and for constructing URLs used
     // in emails.
-    "site_url": "http://127.0.0.1:3000",
+    "site_url": "http://localhost:3000",
     // The public URL that Auth serves on. Defaults to the API external URL with `/auth/v1` appended.
     // "external_url": "",
     // A list of *exact* URLs that auth providers are permitted to redirect to post authentication.
-    "additional_redirect_urls": ["https://127.0.0.1:3000"],
+    // The confirmation email's link returns to the sign-in page.
+    "additional_redirect_urls": ["http://localhost:3000/sign-in", "http://127.0.0.1:3000/sign-in"],
     // How long tokens are valid for, in seconds. Defaults to 3600 (1 hour), maximum 604,800 (1 week).
     "jwt_expiry": 3600,
     // JWT issuer URL. If not set, defaults to auth.external_url.
@@ -209,7 +210,7 @@
     // Allow/disallow testing manual linking of accounts
     "enable_manual_linking": false,
     // Passwords shorter than this value will be rejected as weak. Minimum 6, recommended 8 or more.
-    "minimum_password_length": 6,
+    "minimum_password_length": 8,
     // Passwords that do not meet the following requirements will be rejected as weak. Supported values
     // are: `letters_digits`, `lower_upper_letters_digits`, `lower_upper_letters_digits_symbols`
     "password_requirements": "",
@@ -258,8 +259,8 @@
       // addresses. If disabled, only the new email is required to confirm.
       "double_confirm_changes": true,
       // If enabled, users need to confirm their email address before signing in.
-      // Must stay on: otherwise anyone can sign up with a password as any UofT address and get a
-      // session without owning it. Code sign-in still works (verifying the code confirms the email).
+      // Keep on: otherwise anyone can sign up with a password as an address they don't own.
+      // Locally the confirmation link arrives in Mailpit (http://127.0.0.1:54324).
       "enable_confirmations": true,
       // If enabled, users will need to reauthenticate or have logged in recently to change their password.
       "secure_password_change": false,
@@ -284,17 +285,7 @@
       //   "sender_name": "Admin"
       // },
 
-      // Superday signs in with a 6-digit code, so both emails carry {{ .Token }}.
-      "template": {
-        "confirmation": {
-          "subject": "Your Superday sign-in code",
-          "content_path": "./supabase/templates/sign-in-code.html"
-        },
-        "magic_link": {
-          "subject": "Your Superday sign-in code",
-          "content_path": "./supabase/templates/sign-in-code.html"
-        }
-      },
+      // Superday signs in with email + password, so the default confirmation email (a link) is used.
 
       // Uncomment to customize notification email template
       // "notification": {
@@ -342,10 +333,11 @@
     // },
 
     // This hook runs before a new user is created and allows developers to reject the request based on the incoming user object.
-    // Only UofT email addresses may sign up (public.hook_before_user_created).
+    // Any email may sign up. Set "enabled" to true to allow only UofT addresses
+    // (public.hook_before_user_created).
     "hook": {
       "before_user_created": {
-        "enabled": true,
+        "enabled": false,
         "uri": "pg-functions://postgres/public/hook_before_user_created"
       }
     },
