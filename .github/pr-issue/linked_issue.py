@@ -155,7 +155,7 @@ def problems(
     # Explicit external targets can be hidden from this repository's workflow token.
     if any(target != repo.lower() for text in visible_text(body) for target, _ in closing_mentions(text, repo)):
         return ["Remove external closing references from the description. Use a plain mention instead."]
-    named = keyword_issues(body)
+    named = {n for text in visible_text(body) for target, n in closing_mentions(text, repo) if target == repo.lower()}
     if not named:
         return [f"#{ref['number']} is linked, but the description has no closing keyword for it. {HOW_TO}"]
     if ref["number"] not in named:
@@ -296,11 +296,21 @@ def mark_posted() -> None:
             env_file.write("LINKED_ISSUE_POSTED=1\n")
 
 
-def checked_payload(pr, number, sha, expected):
+def recorded_message(number, sha, issue):
+    return f"Reviewed and tested. Verified PR {number} at {sha} for issue {issue}."
+
+
+def checked_payload(pr, number, sha, expected, issue=None):
     actual = fingerprint(pr["base"]["ref"], pr.get("body") or "", pr.get("title") or "")
     if pr["head"]["sha"] != sha or actual != expected:
         raise ValueError("PR changed since the linked-issue check. Recheck before merging.")
-    return merge_payload(number, sha)
+    payload = merge_payload(number, sha)
+    if issue is not None:
+        targets = {pair for text in visible_text(pr["body"]) for pair in closing_mentions(text, pr["base"]["repo"]["full_name"])}
+        if (pr["base"]["repo"]["full_name"].lower(), issue) not in targets:
+            raise ValueError("Expected the verified closing reference")
+        payload["commit_message"] = recorded_message(number, sha, issue)
+    return payload
 
 
 def dispatch_run(runs, number, nonce):
@@ -325,7 +335,7 @@ if __name__ == "__main__":
         print(json.dumps(dispatch_run(json.load(sys.stdin)["workflow_runs"], int(number), nonce)))
         sys.exit(0)
     if sys.argv[1:2] == ["merge-payload"]:
-        _, _, number, sha, expected = sys.argv
-        print(json.dumps(checked_payload(json.load(sys.stdin), int(number), sha, expected)))
+        _, _, number, sha, expected, issue = sys.argv
+        print(json.dumps(checked_payload(json.load(sys.stdin), int(number), sha, expected, int(issue))))
         sys.exit(0)
     sys.exit(print_fingerprint() if sys.argv[1:] == ["fingerprint"] else main())

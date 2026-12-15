@@ -66,13 +66,17 @@ def main(args):
     if not pr["merged_at"] or not merge:
         raise SystemExit("Expected a merged pull request")
     if options:
-        from linked_issue import keyword_issues
+        from linked_issue import recorded_message
 
         if len(options) != 2 or options[0] != "--ensure-closed":
             raise SystemExit("Expected --ensure-closed ISSUE")
         issue = int(options[1])
-        if issue not in keyword_issues(pr["body"]):
-            raise SystemExit("The verified issue is missing from the merged PR description")
+        commit = api(f"repos/{repo}/git/commits/{merge}")
+        sha = pr["head"]["sha"]
+        expected = f"Merge pull request #{int(number)}\n\n" + recorded_message(int(number), sha, issue)
+        if (len(commit["parents"]) != 2 or commit["parents"][1]["sha"] != sha
+                or commit["message"].strip() != expected):
+            raise SystemExit("Merge record does not match the verified PR, head and issue")
         ensure_closed(repo, issue)
         return
     # Compare against the first parent to include exactly the commits introduced at merge.

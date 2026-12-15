@@ -27,6 +27,11 @@ class ProblemsTest(unittest.TestCase):
         self.assertEqual(check([ref(42)]), [])
         self.assertEqual(linked_issue.problems([ref(42, repo="owner/repo")], REPO, "main", "main", "Fixes #42"), [])
 
+    def test_qualified_local_references(self):
+        for body in ("Fixes Owner/Repo#42", "Resolves https://github.com/Owner/Repo/issues/42"):
+            self.assertEqual(check([ref(42)], body=body), [])
+        self.assertTrue(check([ref(42)], body="Fixes other/repo#42"))
+
     def test_ignores_external_examples(self):
         for sample in ("<!-- Fixes Other/Repo#99 -->", "`Fixes Other/Repo#99`", "```\nFixes Other/Repo#99\n```"):
             self.assertEqual(check([ref(42)], body="Closes #42\n\n" + sample), [])
@@ -38,7 +43,12 @@ class ProblemsTest(unittest.TestCase):
     def test_same_head_metadata_edit_prevents_payload(self):
         pr = {"head": {"sha": "a"*40}, "base": {"ref": "main"}, "title": "T", "body": "Closes #42"}
         fp = linked_issue.fingerprint("main", pr["body"], "T")
-        self.assertEqual(linked_issue.checked_payload(pr, 12, "a"*40, fp)["sha"], "a"*40)
+        pr["base"]["repo"] = {"full_name": REPO}
+        payload = linked_issue.checked_payload(pr, 12, "a"*40, fp, 42)
+        self.assertEqual(payload["sha"], "a"*40)
+        self.assertEqual(payload["commit_message"], linked_issue.recorded_message(12, "a"*40, 42))
+        with self.assertRaises(ValueError):
+            linked_issue.checked_payload(pr, 12, "a"*40, fp, 43)
         with self.assertRaises(ValueError):
             linked_issue.checked_payload({**pr, "body": "Closes #43"}, 12, "a"*40, fp)
 
@@ -450,15 +460,38 @@ class AuditTest(unittest.TestCase):
     def test_closure_cli(self):
         import audit_merge
 
-        pr = {"merged_at": "2026-01-01T00:00:00Z", "merge_commit_sha": "merge", "body": "Closes #131"}
-        with mock.patch("audit_merge.api", side_effect=[pr, {"state": "open"}, {}, {"state": "closed"}]) as api:
+        pr = {"merged_at": "2026-01-01T00:00:00Z", "merge_commit_sha": "merge", "body": "Edited after merge",
+              "head": {"sha": "a"*40}}
+        message = linked_issue.recorded_message(132, "a"*40, 131)
+        commit = {"message": "Merge pull request #132\n\n" + message, "parents": [{"sha":"base"}, {"sha":"a"*40}]}
+        with mock.patch("audit_merge.api", side_effect=[pr, commit, {"state": "open"}, {}, {"state": "closed"}]) as api:
             audit_merge.main([REPO, "132", "--ensure-closed", "131"])
-            self.assertEqual(api.call_args_list[2].args, ("repos/Owner/Repo/issues/131", "-X", "PATCH", "-f", "state=closed", "-f", "state_reason=completed"))
-            self.assertEqual(api.call_args_list[3].args, ("repos/Owner/Repo/issues/131",))
-        with mock.patch("audit_merge.api", return_value=pr) as api:
+            self.assertEqual(api.call_args_list[3].args, ("repos/Owner/Repo/issues/131", "-X", "PATCH", "-f", "state=closed", "-f", "state_reason=completed"))
+            self.assertEqual(api.call_args_list[4].args, ("repos/Owner/Repo/issues/131",))
+        with mock.patch("audit_merge.api", side_effect=[pr, commit]) as api:
             with self.assertRaises(SystemExit):
                 audit_merge.main([REPO, "132", "--ensure-closed", "999"])
-            api.assert_called_once()
+            self.assertEqual(api.call_count, 2)
+
+    def test_comparison_pages(self):
+        import audit_merge
+
+        pr = {"merged_at": "2026-01-01T00:00:00Z", "merge_commit_sha": "merge"}
+        commit = {"parents": [{"sha": "base"}]}
+        results = [{"total_commits": 2, "commits": [{"sha": "head"}]}, {"commits": [{"sha": "merge"}]}]
+        for complete in (True, False):
+            with mock.patch("audit_merge.api", side_effect=[pr, commit]), mock.patch(
+                "audit_merge.subprocess.check_output", return_value=json.dumps(results if complete else results[:1])
+            ) as command, mock.patch("audit_merge.poll", side_effect=lambda fetch: fetch()), mock.patch(
+                "audit_merge.candidates", return_value=[131]
+            ) as candidates:
+                if complete:
+                    audit_merge.main([REPO, "132"])
+                    candidates.assert_called_once_with(REPO, pr, {"head", "merge"})
+                    self.assertIn("--paginate", command.call_args.args[0])
+                else:
+                    with self.assertRaises(SystemExit):
+                        audit_merge.main([REPO, "132"])
 
     def test_ensure_closed(self):
         from audit_merge import ensure_closed
