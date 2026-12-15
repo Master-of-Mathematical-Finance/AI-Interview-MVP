@@ -65,8 +65,9 @@ def _unauthorized(detail: str) -> HTTPException:
     )
 
 
-# A local part, exactly one "@", and a dotted domain, with no whitespace anywhere.
-_WELL_FORMED_EMAIL = re.compile(r"[^\s@]+@[^\s@]+\.[^\s@]+")
+# A local part, exactly one "@", and a domain of two or more nonempty dot-separated labels,
+# with no whitespace anywhere.
+_WELL_FORMED_EMAIL = re.compile(r"[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+")
 
 
 def email_domain_allowed(email: str, allowed_domains: list[str]) -> bool:

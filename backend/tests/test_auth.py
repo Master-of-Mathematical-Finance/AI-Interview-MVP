@@ -175,12 +175,15 @@ def test_token_without_authenticated_role_is_401(auth_client: TestClient) -> Non
     assert auth_client.get("/api/v1/me", headers=bearer(token)).status_code == 401
 
 
-@pytest.fixture
-def open_client() -> TestClient:
-    """No ALLOWED_EMAIL_DOMAINS configured: any signed-in email address is accepted."""
-    settings = Settings(
-        _env_file=None, environment="test", supabase_url=SUPABASE_URL, allowed_email_domains=[]
-    )
+@pytest.fixture(params=["unset", "blank"])
+def open_client(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> TestClient:
+    """No ALLOWED_EMAIL_DOMAINS configured (unset or blank): any signed-in email is accepted."""
+    if request.param == "unset":
+        monkeypatch.delenv("ALLOWED_EMAIL_DOMAINS", raising=False)
+    else:
+        monkeypatch.setenv("ALLOWED_EMAIL_DOMAINS", "")
+    settings = Settings(_env_file=None, environment="test", supabase_url=SUPABASE_URL)
+    assert settings.allowed_email_domains == []
     app = create_app(settings)
     resolver: Callable[[str], Any] = lambda _token: signing_key.public_key()  # noqa: E731
     app.dependency_overrides[get_signing_key_resolver] = lambda: resolver
@@ -213,6 +216,9 @@ def test_any_email_is_accepted_when_no_domains_are_configured(
         "a@b@example.org",
         "al ice@example.org",
         "alice@localhost",
+        "alice@example..org",
+        "alice@.example.org",
+        "alice@example.org.",
     ],
 )
 def test_a_missing_or_malformed_email_is_403_without_domains(
