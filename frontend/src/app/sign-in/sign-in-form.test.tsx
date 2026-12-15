@@ -225,6 +225,38 @@ describe("SignInForm: sign in", () => {
     }
   });
 
+  it("asks for a fresh code when the minute ends while the sign-in request is in flight", async () => {
+    vi.useFakeTimers();
+    try {
+      const auth = fakeAuth();
+      const unconfirmed = { data: {}, error: { message: "Email not confirmed", code: "email_not_confirmed" } };
+      let answer: (value: typeof unconfirmed) => void = () => {};
+      auth.signInWithPassword
+        .mockResolvedValueOnce(unconfirmed)
+        .mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+      auth.resend.mockResolvedValue({ data: {}, error: null });
+      render(<SignInForm auth={auth} />);
+      const submit = async () => {
+        fireEvent.change(screen.getByLabelText("Email"), { target: { value: "alice@gmail.com" } });
+        fireEvent.change(screen.getByLabelText("Password"), { target: { value: "correct horse" } });
+        await act(async () => fireEvent.click(screen.getByRole("button", { name: "Sign in" })));
+      };
+      await submit();
+      expect(auth.resend).toHaveBeenCalledTimes(1);
+
+      // Sign in again a millisecond before the minute ends; Supabase answers just after it.
+      act(() => vi.advanceTimersByTime(60_000 - 1));
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Back to sign in" })));
+      await submit();
+      act(() => vi.advanceTimersByTime(2));
+      await act(async () => answer(unconfirmed));
+
+      expect(auth.resend).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps a rate-limit explanation when the student signs in again within the minute", async () => {
     const auth = fakeAuth();
     auth.signInWithPassword.mockResolvedValue({

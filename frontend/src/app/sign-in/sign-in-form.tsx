@@ -207,6 +207,8 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
    * what that request's answer showed, so reopening the code view inside the minute shows it again.
    */
   const [resting, setResting] = useState<ReadonlyMap<string, Outcome>>(new Map());
+  /** The same, current at any moment: a handler reads it after an await, when its snapshot may be stale. */
+  const restingNow = useRef(new Map<string, Outcome>());
   const restTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   useEffect(() => {
     const timers = restTimers.current;
@@ -289,7 +291,7 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
         // The password was right but the account was never confirmed: send a fresh code, unless
         // this address asked within the last minute (then the newest email still holds the code).
         setPassword("");
-        const earlier = resting.get(address);
+        const earlier = restingNow.current.get(address);
         if (earlier) {
           showCodeEntry(address, earlier.state);
           setError(earlier.error);
@@ -324,6 +326,9 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
       enterApp();
       return;
     }
+    // How long Supabase takes to answer is not hidden here: anyone can send this same request to
+    // the public Auth API with the anon key and time it, so padding the page's transition would
+    // protect nothing. That timing is Supabase's to even out (see #129).
     // With "Confirm email" on, Supabase answers an existing email the same way as a new one
     // (no session), and a failed email to a new address must look the same (see
     // revealsNoAccount), so this screen must not say which it was.
@@ -401,11 +406,13 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
   function rest(address: string, outcome: Outcome) {
     const timers = restTimers.current;
     clearTimeout(timers.get(address));
-    setResting((addresses) => new Map(addresses).set(address, outcome));
+    restingNow.current.set(address, outcome);
+    setResting(new Map(restingNow.current));
     timers.set(
       address,
       setTimeout(() => {
         timers.delete(address);
+        restingNow.current.delete(address);
         setResting((addresses) => {
           const left = new Map(addresses);
           left.delete(address);
