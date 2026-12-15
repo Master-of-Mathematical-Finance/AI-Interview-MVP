@@ -59,107 +59,79 @@ class SmokeCheckTest(unittest.TestCase):
     def setUp(self):
         import smoke_signup_email
 
-        self.problems = smoke_signup_email.problems
+        self.module = smoke_signup_email
+        self.template = (ROOT / "supabase" / "templates" / "confirmation.html").read_text()
 
-        self.codes = smoke_signup_email.codes
+    def check(self, html=None, text=None, subject="S", template=None):
+        message = {"Subject": subject, "HTML": html, "Text": text}
+        return self.module.problems(message, "S", template or self.template)
 
-    def test_accepts_a_code_email(self):
-        self.assertEqual(self.problems({"Subject": "S", "Text": "Your code: 123456"}, "S"), [])
-        html = '<p style="font-size: 28px">654321</p>'
-        self.assertEqual(self.problems({"Subject": "S", "HTML": html}, "S"), [])
-        self.assertEqual(self.codes({"HTML": html}), ["654321"])
+    def test_accepts_the_template_with_a_code_in_place(self):
+        html = self.template.replace("{{ .Token }}", "246810")
+        self.assertEqual(self.check(html), ([], "246810"))
+        self.assertEqual(self.check(html, text="Your code\n\n246810\n"), ([], "246810"))
+        # Line breaks and indentation may differ from the file.
+        self.assertEqual(self.check("\n  " + html.replace("\n\n", "\n")), ([], "246810"))
 
-    def test_accepts_the_real_template_with_a_code_in_place(self):
-        body = (ROOT / "supabase" / "templates" / "confirmation.html").read_text()
-        message = {"Subject": "S", "HTML": body.replace("{{ .Token }}", "246810")}
-        self.assertEqual(self.problems(message, "S"), [])
-
-    def test_rejects_digits_that_appear_only_in_markup(self):
-        html = '<p data-id="123456" style="width:123456px">Your code is below.</p>'
-        self.assertIn("no 6-digit code in the HTML body", self.problems({"Subject": "S", "HTML": html}, "S"))
-
-    def test_rejects_any_link(self):
+    def test_rejects_any_html_body_that_isnt_the_template(self):
+        code = self.template.replace("{{ .Token }}", "246810")
         for html in (
-            '<a href="http://127.0.0.1:54321/auth/v1/verify?token=abc">x</a> 123456',
-            '<a href="https://example.org/confirm/abc">Confirm</a> 123456',
-            "<p>123456</p><p>Or open https://example.org/c/abc</p>",
+            None,
+            "<p>246810</p>",
+            code.replace("font-size: 28px", "font-size: 0.0px"),
+            code.replace("246810", "<details><summary>Show code</summary>246810</details>"),
+            code + '<form><button formaction="https://example.org/c">Confirm</button></form>',
+            code.replace("<p>Enter", '<p hidden>123456</p><p>Enter'),
+            code.replace("246810", "2468101"),
         ):
             with self.subTest(html=html):
-                self.assertIn("the HTML body contains a link", self.problems({"Subject": "S", "HTML": html}, "S"))
+                found, got = self.check(html)
+                self.assertIsNone(got)
+                self.assertTrue(any("isn't the confirmation template" in f for f in found), found)
 
-    def test_checks_both_bodies_of_a_multipart_email(self):
-        ok = {"Subject": "S", "HTML": "<p>123456</p>", "Text": "Your code: 123456"}
-        self.assertEqual(self.problems(ok, "S"), [])
-        missing = {"Subject": "S", "HTML": "<p>123456</p>", "Text": "Your code is in the HTML version."}
-        self.assertIn("no 6-digit code in the plain-text body", self.problems(missing, "S"))
-        different = {"Subject": "S", "HTML": "<p>123456</p>", "Text": "Your code: 654321"}
-        self.assertTrue(any("different codes" in f for f in self.problems(different, "S")))
-        linked = {"Subject": "S", "HTML": "<p>123456</p>", "Text": "123456 or https://example.org/c"}
-        self.assertIn("the plain-text body contains a link", self.problems(linked, "S"))
-
-    def test_rejects_a_code_the_reader_cannot_see(self):
-        for html in (
-            '<p hidden>123456</p><p>See below.</p>',
-            '<div style="display:none"><span>123456</span></div><p>See below.</p>',
-            '<p style="font-size: 0">123456</p>',
-            "<head><title>123456</title></head><p>See below.</p>",
+    def test_checks_the_plain_text_body(self):
+        html = self.template.replace("{{ .Token }}", "246810")
+        for text, expected in (
+            ("Your code is in the HTML version.", "must show the code once"),
+            ("Code 246810, again 246810", "must show the code once"),
+            ("Code 135790", "shows 135790, the HTML body 246810"),
+            ("246810 or HTTPS://example.org/confirm", "contains a link"),
+            ("246810 or www.example.org", "contains a link"),
         ):
-            with self.subTest(html=html):
-                self.assertIn("no 6-digit code in the HTML body", self.problems({"Subject": "S", "HTML": html}, "S"))
+            with self.subTest(text=text):
+                found, _ = self.check(html, text=text)
+                self.assertTrue(any(expected in f for f in found), found)
 
-    def test_reads_text_across_inline_elements_as_the_reader_does(self):
-        # The reader sees seven digits here, so there is no 6-digit code.
-        html = "<p><span>123456</span>7</p>"
-        self.assertIn("no 6-digit code in the HTML body", self.problems({"Subject": "S", "HTML": html}, "S"))
-        # Blocks and line breaks do separate text.
-        self.assertEqual(self.codes({"HTML": "<p>Code</p><p>123456</p><div>7</div>"}), ["123456"])
-        self.assertEqual(self.codes({"HTML": "Code<br>123456<br>7"}), ["123456"])
+    def test_rejects_a_wrong_subject(self):
+        found, _ = self.check(self.template.replace("{{ .Token }}", "246810"), subject="Confirm Your Signup")
+        self.assertEqual(found, ["subject is 'Confirm Your Signup', expected 'S'"])
 
-    def test_counts_text_after_a_hidden_element(self):
-        html = '<p hidden>Preview text</p><br><p style="font-size:28px">123456</p>'
-        self.assertEqual(self.problems({"Subject": "S", "HTML": html}, "S"), [])
+    def test_the_real_template_meets_the_allowlist(self):
+        self.assertEqual(self.module.template_problems(self.template), [])
 
-    def test_rejects_stylesheets_and_classes(self):
-        html = "<style>.otp { display: none }</style><p class=\"otp\">123456</p>"
-        found = self.problems({"Subject": "S", "HTML": html}, "S")
-        self.assertIn("the HTML body uses a stylesheet or classes; use inline styles only", found)
-
-    def test_rejects_styles_that_could_hide_the_code(self):
-        for style in ("color: transparent", "opacity: 0.01", "position: absolute; left: -9999px", "clip: rect(0 0 0 0)"):
-            with self.subTest(style=style):
-                html = f'<p style="{style}">123456</p>'
-                found = self.problems({"Subject": "S", "HTML": html}, "S")
-                self.assertTrue(any("only font-family" in f for f in found), found)
-
-    def test_rejects_unsafe_styles_however_the_attribute_is_written(self):
-        for html in (
-            "<p style=color:transparent>123456</p>",
-            "<p STYLE='opacity:0.01'>123456</p>",
-            '<p style="font-size:28px" style="color:white">123456</p>',
+    def test_the_allowlist_refuses_what_could_hide_the_code_or_link_out(self):
+        token = "{{ .Token }}"
+        for template in (
+            f'<p style="font-size: 0.0px">{token}</p>',
+            f'<p style="font-size: 0">{token}</p>',
+            f"<p style=color:transparent>{token}</p>",
+            f'<p style="font-size: 28px" style="opacity: 0">{token}</p>',
+            f"<details><summary>Show</summary><p>{token}</p></details>",
+            f"<p hidden>{token}</p>",
+            f'<p class="otp">{token}</p>',
+            f"<style>p {{ display: none }}</style><p>{token}</p>",
+            f'<p>{token}</p><a href="https://example.org">x</a>',
+            f'<p>{token}</p><button formaction="/c">x</button>',
+            f"<p>{token}</p><p>www.example.org</p>",
+            f"<p>{token}</p><!-- 123456 -->",
+            f"<p>{token}</p><p>&#104;ttps&#58;</p>",
+            f"<p>{token} {{{{ .ConfirmationURL }}}}</p>",
+            "<p>No code</p>",
+            f"<p>{token}</p><p>{token}</p>",
+            f"<p>{token}</p><p>Reference 987654</p>",
         ):
-            with self.subTest(html=html):
-                found = self.problems({"Subject": "S", "HTML": html}, "S")
-                self.assertTrue(any("only font-family" in f for f in found), found)
-
-    def test_allows_the_templates_own_styles(self):
-        html = '<p style="font-size: 28px; font-weight: 600; letter-spacing: 6px; margin-top: 8px">123456</p>'
-        self.assertEqual(self.problems({"Subject": "S", "HTML": html}, "S"), [])
-
-    def test_rejects_a_bare_link_in_any_letter_case(self):
-        found = self.problems({"Subject": "S", "Text": "123456 or HTTPS://example.org/confirm"}, "S")
-        self.assertIn("the plain-text body contains a link", found)
-
-    def test_rejects_the_same_code_shown_twice(self):
-        found = self.problems({"Subject": "S", "Text": "Code 123456. Again: 123456"}, "S")
-        self.assertTrue(any("show the code once" in f for f in found))
-
-    def test_rejects_two_different_codes(self):
-        found = self.problems({"Subject": "S", "Text": "Code 123456, reference 987654"}, "S")
-        self.assertTrue(any("show the code once" in f for f in found))
-
-    def test_rejects_a_missing_code_and_wrong_subject(self):
-        found = self.problems({"Subject": "Confirm Your Signup", "Text": "Hello"}, "S")
-        self.assertEqual(len(found), 2)
+            with self.subTest(template=template):
+                self.assertNotEqual(self.module.template_problems(template), [])
 
 
 class VerifyTest(unittest.TestCase):

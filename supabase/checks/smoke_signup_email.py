@@ -1,8 +1,10 @@
 """End-to-end check of the Confirm signup email against a running local Supabase.
 
 Signs up a fresh address through the Auth API, waits for the email in the local mail catcher
-(Mailpit), and checks it has the configured subject, exactly one 6-digit code in the text a reader
-sees, and no link at all. Then it submits that code to Auth (`/auth/v1/verify`, type signup) and
+(Mailpit), and checks it has the configured subject and that its HTML body is exactly the
+confirmation template with a 6-digit code in place of {{ .Token }} (the template itself held to a
+strict allowlist: plain headings and paragraphs, a few font styles, no link), and that any
+plain-text body shows the same code once and no link. Then it submits that code to Auth (`/auth/v1/verify`, type signup) and
 checks Auth returns a session for the new address, so the code in the email is the real one.
 Needs `supabase start` first. Environment: API_URL and ANON_KEY (from `supabase status -o env`),
 MAILPIT_URL (default http://127.0.0.1:54324). Exits 1 with the reason on failure.
@@ -42,128 +44,109 @@ def wait_for_email(mailpit: str, address: str, timeout: float = 30) -> dict:
     raise SystemExit(f"No email reached {address} in Mailpit within {timeout:.0f}s.")
 
 
-VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
-NEVER_SHOWN = {"style", "script", "head", "title", "template"}
-INLINE = {"a", "abbr", "b", "bdi", "bdo", "cite", "code", "data", "dfn", "em", "font", "i", "kbd", "label", "mark",
-          "q", "s", "samp", "small", "span", "strong", "sub", "sup", "time", "u", "var"}
-HIDING_STYLE = re.compile(r"display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0(?![.\d])|opacity\s*:\s*0(?![.\d])", re.I)
+TEMPLATE = ROOT / "supabase" / "templates" / "confirmation.html"
+TOKEN = "{{ .Token }}"
+
+# What the template may use. The checker can't render CSS, so rather than guess what hides text,
+# the template is held to a small allowlist and the email must be exactly the template.
+TEMPLATE_TAGS = {"h2", "p"}
+TEMPLATE_STYLES = {
+    "font-size": re.compile(r"[1-9]\d*px"),
+    "font-weight": re.compile(r"[4-9]00"),
+    "letter-spacing": re.compile(r"\d+px"),
+}
+LINK = re.compile(r"https?:|www\.|mailto:|//", re.IGNORECASE)
 
 
-# Inline style properties that can't make text invisible (a zero font size is caught separately).
-SAFE_STYLES = {"font-family", "font-size", "font-weight", "letter-spacing", "line-height", "margin", "padding", "text-align"}
-
-
-class _StyleCollector(HTMLParser):
-    """Collects every style attribute value as an HTML parser reads it: quoted, unquoted or repeated."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.styles: list[str] = []
-
-    def handle_starttag(self, tag, attrs):
-        self.styles += [value or "" for name, value in attrs if name == "style"]
-
-
-def unsafe_style_properties(html: str) -> set[str]:
-    """Inline style properties in the email outside SAFE_STYLES (colour, opacity, position, …)."""
-    collector = _StyleCollector()
-    collector.feed(html)
-    collector.close()
-    props = set()
-    for style in collector.styles:
-        for declaration in style.split(";"):
-            name = declaration.split(":", 1)[0].strip().lower()
-            if name and not any(name == safe or name.startswith(f"{safe}-") for safe in SAFE_STYLES):
-                props.add(name)
-    return props
-
-
-class _Reader(HTMLParser):
-    """Collects the text a reader sees and every link target in an HTML email.
-
-    Text inside non-rendered elements, or inside an element (and its descendants) marked `hidden`
-    or styled out of sight, doesn't count as seen.
-    """
+class _TemplateReader(HTMLParser):
+    """Lists what the template uses that the allowlist doesn't allow."""
 
     def __init__(self) -> None:
-        super().__init__()
-        self.text: list[str] = []
-        self.links: list[str] = []
-        self._open: list[tuple[str, bool]] = []  # (tag, hides its content)
+        super().__init__(convert_charrefs=False)
+        self.found: list[str] = []
 
     def handle_starttag(self, tag, attrs):
-        self.links += [value for name, value in attrs if name in ("href", "src", "action") and value]
-        if tag not in INLINE:
-            self.text.append("\n")  # a block or a line break separates text; inline tags don't
-        if tag in VOID:
-            return
-        values = dict(attrs)
-        hides = tag in NEVER_SHOWN or "hidden" in values or bool(HIDING_STYLE.search(values.get("style") or ""))
-        self._open.append((tag, hides))
+        if tag not in TEMPLATE_TAGS:
+            self.found.append(f"the template uses <{tag}>; only {', '.join(sorted(TEMPLATE_TAGS))} are allowed")
+        for name, value in attrs:
+            if name != "style":
+                self.found.append(f"the template sets the {name!r} attribute; only style is allowed")
+                continue
+            for declaration in filter(str.strip, (value or "").split(";")):
+                prop, _, setting = (part.strip().lower() for part in declaration.partition(":"))
+                allowed = TEMPLATE_STYLES.get(prop)
+                if not allowed or not allowed.fullmatch(setting):
+                    self.found.append(f"the template styles {declaration.strip()!r}, which isn't allowed")
 
-    def handle_endtag(self, tag):
-        if tag not in INLINE:
-            self.text.append("\n")
-        for index in range(len(self._open) - 1, -1, -1):
-            if self._open[index][0] == tag:
-                del self._open[index:]
-                return
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
 
-    def handle_data(self, data):
-        if not any(hides for _, hides in self._open):
-            self.text.append(data)
+    def handle_comment(self, data):
+        self.found.append("the template has an HTML comment")
+
+    def handle_decl(self, decl):
+        self.found.append("the template has a declaration")
+
+    def handle_pi(self, data):
+        self.found.append("the template has a processing instruction")
+
+    def handle_entityref(self, name):
+        self.found.append(f"the template uses the entity &{name};")
+
+    def handle_charref(self, name):
+        self.found.append(f"the template uses the character reference &#{name};")
 
 
-def bodies(message: dict) -> list[tuple[str, str, list[str]]]:
-    """Each body the email has, as (name, visible text, links): the HTML part and the plain text."""
+def template_problems(template: str) -> list[str]:
+    """Why the template could hide its code or carry a link, by a strict allowlist."""
     found = []
-    if message.get("HTML"):
-        reader = _Reader()
-        reader.feed(message["HTML"])
-        found.append(("HTML", "".join(reader.text), reader.links))
-    if message.get("Text"):
-        found.append(("plain-text", message["Text"], []))
-    return found
+    if template.count(TOKEN) != 1:
+        found.append(f"the template must contain {TOKEN} exactly once")
+    if template.count("{{") != 1:
+        found.append(f"the template may use no template field but {TOKEN}")
+    if LINK.search(template):
+        found.append("the template contains a link")
+    if re.search(r"(?<!\d)\d{6}(?!\d)", template):
+        found.append("the template contains another 6-digit number")
+    reader = _TemplateReader()
+    reader.feed(template)
+    reader.close()
+    return found + reader.found
+
+
+def _squash(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def html_code(html: str, template: str) -> str | None:
+    """The code, if the HTML body is exactly the template with a 6-digit code for {{ .Token }}."""
+    before, _, after = _squash(template).partition(TOKEN)
+    match = re.fullmatch(re.escape(before) + r"(\d{6})" + re.escape(after), _squash(html))
+    return match.group(1) if match else None
 
 
 def _six_digits(text: str) -> list[str]:
     return re.findall(r"(?<!\d)\d{6}(?!\d)", text)
 
 
-def codes(message: dict) -> list[str]:
-    """The 6-digit numbers a reader sees, from the first body (HTML if there is one)."""
-    found = bodies(message)
-    return _six_digits(found[0][1]) if found else []
-
-
-def problems(message: dict, subject: str) -> list[str]:
-    found = []
+def problems(message: dict, subject: str, template: str) -> tuple[list[str], str | None]:
+    """What's wrong with the email, and its code when the HTML body is the template."""
+    found = template_problems(template)
     if message.get("Subject") != subject:
         found.append(f"subject is {message.get('Subject')!r}, expected {subject!r}")
-    parts = bodies(message)
-    if not parts:
-        return found + ["the email has no body"]
-    # The checker can't render CSS, so the template's styling is kept to what can't hide text:
-    # no stylesheets or classes, and inline styles only from SAFE_STYLES.
-    html = message.get("HTML") or ""
-    if re.search(r"<style\b|<link\b[^>]*stylesheet|\sclass\s*=", html, re.IGNORECASE):
-        found.append("the HTML body uses a stylesheet or classes; use inline styles only")
-    for prop in sorted(unsafe_style_properties(html)):
-        found.append(f"the HTML body styles {prop!r}; only {', '.join(sorted(SAFE_STYLES))} are allowed")
-    per_body = {}
-    for name, text, links in parts:
+    code = html_code(message.get("HTML") or "", template)
+    if code is None:
+        found.append("the HTML body isn't the confirmation template with a 6-digit code in place of the token")
+    text = message.get("Text")
+    if text:
         shown = _six_digits(text)
-        if not shown:
-            found.append(f"no 6-digit code in the {name} body")
-        elif len(shown) > 1:
-            found.append(f"the {name} body shows {len(shown)} six-digit numbers ({shown}); it must show the code once")
-        else:
-            per_body[name] = shown[0]
-        if links or re.search(r"https?://|www\.", text, re.IGNORECASE):
-            found.append(f"the {name} body contains a link")
-    if len(set(per_body.values())) > 1:
-        found.append(f"the HTML and plain-text bodies show different codes: {per_body}")
-    return found
+        if len(shown) != 1:
+            found.append(f"the plain-text body must show the code once; it shows {shown}")
+        elif code and shown[0] != code:
+            found.append(f"the plain-text body shows {shown[0]}, the HTML body {code}")
+        if LINK.search(text):
+            found.append("the plain-text body contains a link")
+    return found, code
 
 
 def verify(api: str, key: str, address: str, code: str) -> str | None:
@@ -198,15 +181,15 @@ def main() -> int:
         {"apikey": key, "Authorization": f"Bearer {key}"},
     )
     message = wait_for_email(mailpit, address)
-    found = problems(message, subject)
+    found, code = problems(message, subject, TEMPLATE.read_text())
     if found:
         print("Confirm signup email is wrong: " + "; ".join(found))
         return 1
-    failure = verify(api, key, address, codes(message)[0])
+    failure = verify(api, key, address, code)
     if failure:
         print(f"Confirm signup code doesn't work: {failure}")
         return 1
-    print(f"Confirm signup email to {address}: subject OK, no link, and its code confirmed the account.")
+    print(f"Confirm signup email to {address}: subject OK, the template as written, and its code confirmed the account.")
     return 0
 
 
