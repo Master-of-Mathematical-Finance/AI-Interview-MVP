@@ -168,12 +168,12 @@ def problems(
     return []
 
 
-def is_open_issue(token, repo, number):
+def is_open_issue(token, repo, number, current_repo):
     """GitHub's Issues endpoint also returns PRs. Ignore those and missing numbers."""
     try:
         issue = _api(token, "GET", f"https://api.github.com/repos/{repo}/issues/{number}", None)
     except urllib.error.HTTPError as error:
-        if error.code == 404:
+        if error.code == 404 and repo.lower() == current_repo.lower():
             return False
         raise
     return "pull_request" not in issue and issue["state"] == "open"
@@ -265,7 +265,7 @@ def judge(token: str, repo: str, number: int, sha: str, default_branch: str) -> 
         return "failure", f"This PR has {commits['totalCount']} commits; incomplete commit response. Retry the check."
     landing = [node["commit"]["message"] for node in commits["nodes"]]
     found = problems(references, repo, base, pr.get("liveDefault", default_branch), body, landing,
-                     lambda target, issue: is_open_issue(token, target, issue))
+                     lambda target, issue: is_open_issue(token, target, issue, repo))
     if found:
         for problem in found[1:]:
             print(problem)

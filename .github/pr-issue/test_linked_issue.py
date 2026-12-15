@@ -267,6 +267,12 @@ class MainTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("new-main", calls[-1][4])
 
+    def test_inaccessible_external_reference_fails_closed(self):
+        from urllib.error import HTTPError
+        with mock.patch.object(linked_issue, "_api", side_effect=HTTPError("url", 404, "missing", {}, None)):
+            code, _ = self.run_main([ref(131)], body="Closes #131", messages=("Fixes other/repo#132",))
+            self.assertEqual(code, 1)
+
     def test_commit_target_types(self):
         from urllib.error import HTTPError
         for result, expected in (({"pull_request": {}, "state":"open"}, 0), ({"state":"closed"}, 0),
