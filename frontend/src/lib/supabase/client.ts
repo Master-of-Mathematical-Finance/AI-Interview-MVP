@@ -8,18 +8,35 @@ let client: ReturnType<typeof createBrowserClient> | undefined;
 export function getSupabaseBrowserClient() {
   if (!client) {
     const { url, key } = supabaseEnv();
-    client = createBrowserClient(url, key, {
-      global: {
-        // auth.resend has no signal parameter. Bound just that request at the transport layer.
-        fetch(input, init) {
-          const target = new URL(input instanceof Request ? input.url : String(input), url);
-          if (target.pathname !== "/auth/v1/resend") return fetch(input, init);
-          const deadline = AbortSignal.timeout(15_000);
-          const signal = init?.signal ?? (input instanceof Request ? input.signal : null);
-          return fetch(input, { ...init, signal: signal ? AbortSignal.any([signal, deadline]) : deadline });
-        },
-      },
-    });
+    client = createBrowserClient(url, key, { global: { fetch: supabaseFetch } });
   }
   return client;
+}
+
+// auth.resend has no signal parameter. Use one deadline at the transport layer so the
+// request is aborted before the form receives an error, even if fetch ignores cancellation.
+export async function supabaseFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const target = new URL(input instanceof Request ? input.url : String(input), window.location.origin);
+  if (!target.pathname.endsWith("/auth/v1/resend")) return fetch(input, init);
+  const controller = new AbortController();
+  const caller = init?.signal ?? (input instanceof Request ? input.signal : null);
+  const signal = caller ? AbortSignal.any([caller, controller.signal]) : controller.signal;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        reject(new Error("Resend timed out"));
+      }, 15_000);
+    });
+    // Include reading the body. Fetch alone resolves as soon as response headers arrive.
+    const request = async () => {
+      const response = await fetch(input, { ...init, signal });
+      if (response.body) await response.clone().arrayBuffer();
+      return response;
+    };
+    return await Promise.race([request(), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
 }

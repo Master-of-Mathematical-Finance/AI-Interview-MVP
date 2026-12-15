@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { supabaseFetch } from "@/lib/supabase/client";
 import { SignInForm, switchHref } from "./sign-in-form";
 
 const replace = vi.fn();
@@ -108,18 +109,25 @@ describe("SignInForm: sign in", () => {
         data: {},
         error: { message: "Email not confirmed", code: "email_not_confirmed" },
       });
-      auth.resend.mockImplementation(() => new Promise(() => {}));
+      const transport = vi.fn().mockImplementation(() => new Promise(() => {}));
+      vi.stubGlobal("fetch", transport);
+      auth.resend.mockImplementation(() => supabaseFetch("https://example.org/auth/v1/resend"));
       render(<SignInForm auth={auth} />);
       await signIn("alice@gmail.com");
       await act(async () => vi.advanceTimersByTimeAsync(15_000));
       expect(screen.getByRole("alert")).toHaveTextContent(/newest code/);
+      expect(transport.mock.lastCall?.[1].signal.aborted).toBe(true);
+      expect(screen.getByRole("button", { name: "Confirm" })).toBeEnabled();
       await userEvent.type(screen.getByLabelText("Confirmation code"), "123456");
       await userEvent.click(screen.getByRole("button", { name: "send a new code" }));
       await act(async () => vi.advanceTimersByTimeAsync(15_000));
       expect(screen.getByRole("alert")).toHaveTextContent(/newest code/);
+      expect(transport.mock.lastCall?.[1].signal.aborted).toBe(true);
+      expect(screen.getByRole("button", { name: "Confirm" })).toBeEnabled();
       await userEvent.click(screen.getByRole("button", { name: "Confirm" }));
       expect(auth.verifyOtp).toHaveBeenCalledWith({ email: "alice@gmail.com", token: "123456", type: "signup" });
     } finally {
+      vi.unstubAllGlobals();
       vi.useRealTimers();
     }
   });
@@ -934,6 +942,23 @@ describe("SignInForm: confirmation code", () => {
     await userEvent.click(resend);
     expect(auth.resend).toHaveBeenCalledTimes(2);
     expect(screen.getByRole("status")).toHaveTextContent("We asked for a new code");
+  });
+
+  it("preserves rejected code validity across a failed resend", async () => {
+    const auth = fakeAuth();
+    auth.verifyOtp.mockResolvedValueOnce({
+      data: { session: null },
+      error: { code: "otp_expired", message: "Expired" },
+    });
+    auth.resend.mockRejectedValueOnce(new Error("offline"));
+    await reachCodeView(auth);
+    const input = screen.getByLabelText("Confirmation code");
+    await userEvent.type(input, "123456");
+    await userEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    await userEvent.click(screen.getByRole("button", { name: "send a new code" }));
+    expect(input).toHaveAttribute("aria-invalid", "true");
+    await userEvent.clear(input);
+    expect(input).not.toHaveAttribute("aria-invalid");
   });
 
   it("labels a pending resend and keeps delivery errors off the code field", async () => {

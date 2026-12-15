@@ -331,24 +331,17 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
     setError(null);
     setNotice(null);
     const retry = "Something went wrong. Try again, or use the newest code if another email arrives.";
-    let timer: ReturnType<typeof setTimeout> | undefined;
     let resendError: AuthError;
     try {
-      // Bound the UI wait too, in case the SDK never settles. A late result cannot update state.
-      const deadline = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("Resend timed out")), 15_000);
-      });
       const request = getAuth().resend({
         type: "signup",
         email: address,
         options: { emailRedirectTo: emailLinkRedirect(destination) },
       });
-      ({ error: resendError } = await Promise.race([request, deadline]));
+      ({ error: resendError } = await request);
     } catch {
       setError(retry);
       return false;
-    } finally {
-      clearTimeout(timer);
     }
     if (isNoAnswer(resendError)) {
       setError(retry);
@@ -404,7 +397,6 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
   async function resendCode() {
     setPending(true);
     setResending(true);
-    setInvalidCode(false);
     if (await sendNewCode(sentTo)) setCodeState("sent");
     setResending(false);
     setPending(false);
