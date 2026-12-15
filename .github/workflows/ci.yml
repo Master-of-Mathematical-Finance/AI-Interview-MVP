@@ -121,5 +121,18 @@ jobs:
       - uses: supabase/setup-cli@v1
         with:
           version: 3.6.0
-      - run: supabase db start
+      # The Confirm signup email must carry the 6-digit code, never a link.
+      - run: python3 -m unittest discover -s supabase/checks -p 'test_*.py' -v
+      # The full local stack (Auth and Mailpit too), so the email check below sends a real email.
+      - run: supabase start
       - run: supabase test db
+      - name: Sign up and check the Confirm signup email
+        run: |
+          set -euo pipefail
+          status="$(supabase status -o env)"
+          eval "$(grep -E '^(API_URL|ANON_KEY)=' <<<"$status")"
+          if [ -z "${API_URL:-}" ] || [ -z "${ANON_KEY:-}" ]; then
+            echo "supabase status gave no API_URL or ANON_KEY" >&2
+            exit 1
+          fi
+          API_URL="$API_URL" ANON_KEY="$ANON_KEY" python3 supabase/checks/smoke_signup_email.py
