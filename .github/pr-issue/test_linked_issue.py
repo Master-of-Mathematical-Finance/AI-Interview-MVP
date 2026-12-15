@@ -186,7 +186,7 @@ class FingerprintTest(unittest.TestCase):
 
 class GitHubTest(unittest.TestCase):
     def test_asks_github_for_the_live_pull_request(self):
-        pr = {"body": "Closes #5", "baseRefName": "main", "closingIssuesReferences": {"nodes": [ref(5)]}}
+        pr = {"commits": {"pageInfo": {"hasNextPage": False}, "nodes": []}, "body": "Closes #5", "baseRefName": "main", "closingIssuesReferences": {"nodes": [ref(5)]}}
         answer = {"data": {"repository": {"pullRequest": pr}}}
         with mock.patch.object(linked_issue, "_api", return_value=answer) as api:
             self.assertEqual(linked_issue.pull_request("t", REPO, 12), pr)
@@ -195,6 +195,22 @@ class GitHubTest(unittest.TestCase):
         self.assertEqual(payload["variables"], {"owner": "Owner", "name": "Repo", "number": 12})
         for field in ("closingIssuesReferences", "body", "baseRefName", "headRefOid", "title", "commits"):
             self.assertIn(field, payload["query"])
+
+    def test_paginates_commits_and_checks_later_messages(self):
+        def page(messages, more):
+            pr = {"title": "T", "body": "Closes #131", "baseRefName": "main", "headRefOid": "abc",
+                  "closingIssuesReferences": {"nodes": [ref(131)]},
+                  "commits": {"totalCount": 101, "pageInfo": {"hasNextPage": more, "endCursor": "cursor"},
+                              "nodes": [{"commit": {"message": m}} for m in messages]}}
+            return {"data": {"repository": {"pullRequest": pr}}}
+
+        for message, expected in (("Work", "success"), ("Closes #99", "failure")):
+            with mock.patch.object(linked_issue, "_api", side_effect=[page(["Work"]*100, True), page([message], False)]) as api:
+                state, detail = linked_issue.judge("token", REPO, 132, "abc", "main")
+                self.assertEqual(state, expected, detail)
+                self.assertEqual(api.call_args.args[-1]["variables"]["after"], "cursor")
+                if state == "failure":
+                    self.assertIn("#99", detail)
 
     def test_raises_on_a_graphql_error(self):
         with mock.patch.object(linked_issue, "_api", return_value={"errors": [{"message": "x"}]}):
@@ -253,13 +269,13 @@ class MainTest(unittest.TestCase):
         code, _ = self.run_main([ref(131)], body="Closes #131", messages=("Closes #131", "Part of #5, see #6"))
         self.assertEqual(code, 0)
 
-    def test_fails_when_there_are_more_commits_than_it_reads(self):
+    def test_fails_on_an_incomplete_response(self):
         pr = {"title": "T", "body": "Closes #131", "baseRefName": "main", "headRefOid": "abc",
               "closingIssuesReferences": {"nodes": [ref(131)]},
               "commits": {"totalCount": 101, "nodes": [{"commit": {"message": "Work"}}] * 100}}
         code, calls = self.run_main(pr=pr)
         self.assertEqual(code, 1)
-        self.assertIn("at most 100", calls[-1][4])
+        self.assertIn("incomplete", calls[-1][4])
 
     def test_a_push_during_the_check_fails_the_old_head(self):
         # The lookup saw a newer head: its references must not be credited to this commit.

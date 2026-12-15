@@ -33,7 +33,7 @@ HOW_TO = (
 STATUS_CONTEXT = "linked-issue"
 
 QUERY = """
-query($owner: String!, $name: String!, $number: Int!) {
+query($owner: String!, $name: String!, $number: Int!, $after: String) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       title
@@ -43,7 +43,8 @@ query($owner: String!, $name: String!, $number: Int!) {
       closingIssuesReferences(first: 10) {
         nodes { number state repository { nameWithOwner } }
       }
-      commits(first: 100) {
+      commits(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
         totalCount
         nodes { commit { message } }
       }
@@ -182,15 +183,30 @@ def _api(token: str, method: str, url: str, payload: dict) -> dict:
 def pull_request(token: str, repo: str, number: int) -> dict:
     """The live PR: its description, base branch, head commit and closing references."""
     owner, name = repo.split("/", 1)
-    answer = _api(
-        token,
-        "POST",
-        "https://api.github.com/graphql",
-        {"query": QUERY, "variables": {"owner": owner, "name": name, "number": number}},
-    )
-    if answer.get("errors"):
-        raise RuntimeError(f"GitHub GraphQL error: {answer['errors']}")
-    return answer["data"]["repository"]["pullRequest"]
+    variables = {"owner": owner, "name": name, "number": number}
+    nodes = []
+    seen = set()
+    snapshot = None
+    while True:
+        answer = _api(token, "POST", "https://api.github.com/graphql", {"query": QUERY, "variables": variables})
+        if answer.get("errors"):
+            raise RuntimeError(f"GitHub GraphQL error: {answer['errors']}")
+        pr = answer["data"]["repository"]["pullRequest"]
+        current = {k: v for k, v in pr.items() if k != "commits"}
+        if snapshot is not None and current != snapshot:
+            raise RuntimeError("PR changed while reading commits")
+        snapshot = current
+        commits = pr["commits"]
+        nodes.extend(commits["nodes"])
+        page = commits["pageInfo"]
+        if not page["hasNextPage"]:
+            commits["nodes"] = nodes
+            return pr
+        cursor = page["endCursor"]
+        if not cursor or cursor in seen:
+            raise RuntimeError("GitHub returned a missing or repeated commit cursor")
+        seen.add(cursor)
+        variables = {**variables, "after": cursor}
 
 
 def post_status(token: str, repo: str, sha: str, state: str, description: str) -> None:
@@ -229,8 +245,8 @@ def judge(token: str, repo: str, number: int, sha: str, default_branch: str) -> 
     references = pr["closingIssuesReferences"]["nodes"]
     body, base, title = pr["body"] or "", pr["baseRefName"], pr["title"] or ""
     commits = pr["commits"]
-    if commits["totalCount"] > len(commits["nodes"]):
-        return "failure", f"This PR has {commits['totalCount']} commits; the check reads at most 100. Split it."
+    if commits["totalCount"] != len(commits["nodes"]):
+        return "failure", f"This PR has {commits['totalCount']} commits; incomplete commit response. Retry the check."
     landing = [title] + [node["commit"]["message"] for node in commits["nodes"]]
     found = problems(references, repo, base, default_branch, body, landing)
     if found:
