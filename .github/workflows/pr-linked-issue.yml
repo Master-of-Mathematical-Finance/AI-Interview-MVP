@@ -1,0 +1,88 @@
+name: Linked issue
+
+# Every PR must, when merged, close exactly one open issue of this repository (`Closes #123` in
+# the description) and target the default branch. The checker asks GitHub which issues the PR
+# closes, so only references GitHub itself links count. It posts the `linked-issue-<n>` commit status
+# on the PR's head, which the merge procedure requires. Re-checked when the description or base
+# branch is edited (both fire `edited`) and on every push.
+#
+# GitHub runs this event in the default branch context even if a PR targets another branch.
+# https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request_target
+# pull_request_target runs this file and the checker from the default branch, never from the
+# PR, so a PR can't edit the check to pass itself. Nothing from the PR is checked out or run:
+# the description is read from the event as data. Changes to the checker are tested by the
+# `tooling` job in ci.yml and take effect once merged. (So the PR that adds this check isn't
+# checked by it: the file doesn't exist on the default branch yet.)
+#
+# A success can go stale without a PR event (the issue gets closed), so the merge procedure runs
+# the check again by hand right before merging: Actions → Linked issue → Run workflow, with the
+# PR number (or the workflow_dispatch API call in the superday-workflow skill).
+run-name: >-
+  Linked issue · PR #${{ github.event.pull_request.number || inputs.pr }}${{ inputs.nonce && format(' · {0}', inputs.nonce) || '' }}
+
+on:
+  pull_request_target:
+    types: [opened, edited, reopened, synchronize]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number to re-check
+        required: true
+        type: number
+      nonce:
+        description: Any unique text, shown in the run name so the caller can find this exact run
+        required: false
+        type: string
+
+# One run per PR at a time, in order, so an older run (which read an older description) can't
+# post its result after a newer one.
+concurrency:
+  group: linked-issue-${{ github.event.pull_request.number || inputs.pr }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+  statuses: write
+
+jobs:
+  linked-issue:
+    runs-on: ubuntu-latest
+    env:
+      REPO: ${{ github.repository }}
+      PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr }}
+      EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      GITHUB_TOKEN: ${{ github.token }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      # Pending goes up before anything else can fail, so an earlier success never survives a
+      # run that breaks before a verdict; the last step then turns the run's failure into a failed status.
+      - name: Mark the check pending
+        run: |
+          HEAD_SHA="${EVENT_HEAD_SHA:-$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq .head.sha)}"
+          echo "HEAD_SHA=$HEAD_SHA" >> "$GITHUB_ENV"
+          gh api -X POST "repos/$REPO/statuses/$HEAD_SHA" -f state=pending -f context="linked-issue-$PR_NUMBER" \
+            -f description="Checking the linked issue · PR #$PR_NUMBER"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install --require-hashes -r .github/pr-issue/requirements.txt
+      # GitHub links closing references a few seconds after the description is saved.
+      - name: Check merging closes exactly one open issue
+        id: check
+        run: |
+          sleep 10
+          python .github/pr-issue/linked_issue.py
+      # The checker posts its own verdict with the reason and then sets LINKED_ISSUE_POSTED; this
+      # covers a failure anywhere before that (setup, a crash, a failed status write).
+      - name: Fail the status if no verdict was posted
+        if: failure() && env.HEAD_SHA != '' && env.LINKED_ISSUE_POSTED != '1'
+        run: |
+          gh api -X POST "repos/$REPO/statuses/$HEAD_SHA" -f state=failure -f context="linked-issue-$PR_NUMBER" \
+            -f description="The linked-issue run failed; see its log and re-run it"
