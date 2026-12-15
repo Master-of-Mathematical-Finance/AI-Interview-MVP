@@ -7,13 +7,13 @@ Follow the `superday-workflow` skill (`.claude/skills/superday-workflow/SKILL.md
 (Owner's rule, 2026-12-15.)
 
 - Never open a PR without an issue. Open the issue first (user story plus testable acceptance criteria), or find the existing one.
-- The PR description links exactly the issue it completes with a closing keyword: `Closes #<issue>` (`Fixes` and `Resolves` also work). Keep it outside HTML comments. The `Linked issue` check fails a PR without one.
+- The PR description links exactly one issue, the one it completes, with a closing keyword: `Closes #<issue>` (`Fixes` and `Resolves` also work). Keep it outside HTML comments. The PR targets `main`: GitHub only closes linked issues for PRs into the default branch. The `Linked issue` check fails a PR that links no issue, several issues, a pull request or a missing issue, or that targets another branch.
 - Merging the PR into `main` closes that issue. After every merge, confirm the issue is closed (`gh api repos/master-of-mathematical-finance/ai-interview-mvp/issues/<issue> --jq .state`); if it is still open, close it through the API as completed.
 - Work that doesn't fit the issue gets its own issue and its own PR.
 
 ## Other hard rules (details in the skill)
 
 - Never commit on, or push to, `main`.
-- A PR touches either `frontend/**` or `backend/**`, never both; `supabase/**`, `.github/**`, `.claude/**` and `docs/**` are infra.
+- A PR touches either `frontend/**` or `backend/**`, never both; `supabase/**`, `.github/**`, `.claude/**`, `docs/**` and root files (`README.md`, `CLAUDE.md`) are infra.
 - No PR without tests; every PR passes CI and its GPT review before it is merged.
 - At most 3 open PRs; every merged branch is deleted.

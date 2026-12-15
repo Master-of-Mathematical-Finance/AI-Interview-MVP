@@ -1,13 +1,15 @@
 name: Linked issue
 
-# Every PR must link the issue it completes with a closing keyword (`Closes #123`), so that
-# merging it closes that issue. Re-checked whenever the description is edited.
+# Every PR must link exactly one issue of this repository with a closing keyword (`Closes #123`)
+# and target the default branch, so that merging it closes that issue. Re-checked when the
+# description or base branch is edited (both fire `edited`).
 on:
   pull_request:
     types: [opened, edited, reopened, synchronize]
 
 permissions:
   contents: read
+  issues: read
 
 jobs:
   linked-issue:
@@ -17,7 +19,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Check the description links an issue
+      - name: Check the description links one issue
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
+          REPO: ${{ github.repository }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: python .github/pr-issue/linked_issue.py
