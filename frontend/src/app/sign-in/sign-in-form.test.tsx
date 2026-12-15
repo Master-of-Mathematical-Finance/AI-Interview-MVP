@@ -629,6 +629,38 @@ describe("SignInForm: confirmation code", () => {
     waitOutRest();
   }
 
+  it("lets the original address create an account again after a minute", async () => {
+    const auth = fakeAuth();
+    await reachCodeView(auth);
+    await userEvent.click(screen.getByRole("button", { name: "Try creating your account again" }));
+    await userEvent.type(screen.getByLabelText("Password"), "long enough");
+    await userEvent.click(screen.getByRole("button", { name: "Create account" }));
+    expect(auth.signUp).toHaveBeenCalledTimes(2);
+    expect(auth.signUp.mock.calls[1][0].email).toBe("alice@gmail.com");
+  });
+
+  it("keeps the submitted code read-only until verification returns", async () => {
+    const auth = fakeAuth();
+    let expire!: () => void;
+    auth.verifyOtp.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          expire = () => resolve({ data: { session: null }, error: { code: "otp_expired", message: "Expired" } });
+        }),
+    );
+    await reachCodeView(auth);
+    const input = screen.getByLabelText("Confirmation code");
+    await userEvent.type(input, "123456");
+    await userEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    await userEvent.type(input, "7");
+    expect(input).toHaveValue("123456");
+    await act(async () => expire());
+    expect(input).toHaveAttribute("aria-invalid", "true");
+    await userEvent.clear(input);
+    expect(input).toHaveValue("");
+    expect(input).not.toHaveAttribute("aria-invalid");
+  });
+
   it("confirms the account with the code and goes on to next", async () => {
     const auth = fakeAuth();
     await reachCodeView(auth, "/questions");

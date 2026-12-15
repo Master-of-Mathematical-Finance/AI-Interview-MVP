@@ -487,6 +487,7 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
               pattern="[0-9]*"
               placeholder={"0".repeat(CODE_LENGTH)}
               value={code}
+              readOnly={pending && !resending}
               onChange={(event) => {
                 setCode(event.target.value.replace(/\s/g, ""));
                 if (invalidCode) {
