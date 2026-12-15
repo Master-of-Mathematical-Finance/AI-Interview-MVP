@@ -27,6 +27,10 @@ class ProblemsTest(unittest.TestCase):
         self.assertEqual(check([ref(42)]), [])
         self.assertEqual(linked_issue.problems([ref(42, repo="owner/repo")], REPO, "main", "main", "Fixes #42"), [])
 
+    def test_ignores_external_examples(self):
+        for sample in ("<!-- Fixes Other/Repo#99 -->", "`Fixes Other/Repo#99`", "```\nFixes Other/Repo#99\n```"):
+            self.assertEqual(check([ref(42)], body="Closes #42\n\n" + sample), [])
+
     def test_rejects_external_references_invisible_to_workflow(self):
         for extra in ("Fixes Other/Private#99", "Resolves https://github.com/Other/Private/issues/99"):
             self.assertIn("external", check([ref(42)], body="Closes #42\n\n" + extra)[0])
@@ -442,6 +446,19 @@ class AuditTest(unittest.TestCase):
                   for sha, actor in (("merge", None), ("head", {"login": "other"}))]
         with mock.patch("audit_merge.pages", side_effect=[[{"number": 1}, {"number": 2}], events[:1], events[1:]]):
             self.assertEqual(list(candidates(REPO, pr, {"merge", "head"})), [1, 2])
+
+    def test_closure_cli(self):
+        import audit_merge
+
+        pr = {"merged_at": "2026-01-01T00:00:00Z", "merge_commit_sha": "merge", "body": "Closes #131"}
+        with mock.patch("audit_merge.api", side_effect=[pr, {"state": "open"}, {}, {"state": "closed"}]) as api:
+            audit_merge.main([REPO, "132", "--ensure-closed", "131"])
+            self.assertEqual(api.call_args_list[2].args, ("repos/Owner/Repo/issues/131", "-X", "PATCH", "-f", "state=closed", "-f", "state_reason=completed"))
+            self.assertEqual(api.call_args_list[3].args, ("repos/Owner/Repo/issues/131",))
+        with mock.patch("audit_merge.api", return_value=pr) as api:
+            with self.assertRaises(SystemExit):
+                audit_merge.main([REPO, "132", "--ensure-closed", "999"])
+            api.assert_called_once()
 
     def test_ensure_closed(self):
         from audit_merge import ensure_closed

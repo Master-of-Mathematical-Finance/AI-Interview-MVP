@@ -1,4 +1,4 @@
-"""List possible issue closures for manual inspection. The audit CLI is read-only."""
+"""List possible issue closures for manual inspection. Only --ensure-closed can change state."""
 
 import json
 import subprocess
@@ -59,12 +59,22 @@ def candidates(repo, pr, commits=()):
                 yield issue["number"]
 
 
-if __name__ == "__main__":
-    _, repo, number = sys.argv
+def main(args):
+    repo, number, *options = args
     pr = api(f"repos/{repo}/pulls/{int(number)}")
     merge = pr["merge_commit_sha"]
     if not pr["merged_at"] or not merge:
         raise SystemExit("Expected a merged pull request")
+    if options:
+        from linked_issue import keyword_issues
+
+        if len(options) != 2 or options[0] != "--ensure-closed":
+            raise SystemExit("Expected --ensure-closed ISSUE")
+        issue = int(options[1])
+        if issue not in keyword_issues(pr["body"]):
+            raise SystemExit("The verified issue is missing from the merged PR description")
+        ensure_closed(repo, issue)
+        return
     # Compare against the first parent to include exactly the commits introduced at merge.
     parent = api(f"repos/{repo}/git/commits/{merge}")["parents"][0]["sha"]
     comparison = f"repos/{repo}/compare/{parent}...{merge}?per_page=100"
@@ -73,3 +83,7 @@ if __name__ == "__main__":
     if len(commits) != results[0]["total_commits"] or merge not in commits:
         raise SystemExit("Incomplete merge history. Inspect all commits before auditing.")
     print(sorted(poll(lambda: candidates(repo, pr, commits))))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

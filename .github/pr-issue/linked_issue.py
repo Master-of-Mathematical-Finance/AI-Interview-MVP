@@ -58,12 +58,11 @@ query($owner: String!, $name: String!, $number: Int!, $after: String) {
 CLOSING = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?[ \t]+#([0-9]+)\b(?!\.\d)", re.I)
 
 
-def keyword_issues(body: str) -> set[int]:
+def visible_text(body: str):
     """Read literal closing references in visible prose. GitHub must also link the issue."""
     from markdown_it import MarkdownIt
 
     md = MarkdownIt("commonmark", {"html": True}).enable(["table", "strikethrough"]).disable(["entity", "escape"])
-    found = set()
     for inline in md.parse(body or ""):
         children = inline.children or []
         if inline.type != "inline":
@@ -85,8 +84,11 @@ def keyword_issues(body: str) -> set[int]:
             elif token.type in {"link_open", "link_close", "s_open", "s_close"}:
                 excluded += token.nesting
             elif token.type == "text" and not excluded and not tags:
-                found.update(int(n) for n in CLOSING.findall(token.content))
-    return found
+                yield token.content
+
+
+def keyword_issues(body: str) -> set[int]:
+    return {int(n) for text in visible_text(body) for n in CLOSING.findall(text)}
 
 
 def merge_payload(number: int, sha: str, message: str = "Reviewed and tested.") -> dict:
@@ -151,7 +153,7 @@ def problems(
     if ref["state"] != "OPEN":
         return [f"#{ref['number']} is already closed. Link the open issue this PR completes."]
     # Explicit external targets can be hidden from this repository's workflow token.
-    if any(target != repo.lower() for target, _ in closing_mentions(body, repo)):
+    if any(target != repo.lower() for text in visible_text(body) for target, _ in closing_mentions(text, repo)):
         return ["Remove external closing references from the description. Use a plain mention instead."]
     named = keyword_issues(body)
     if not named:
