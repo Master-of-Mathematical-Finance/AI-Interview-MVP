@@ -17,6 +17,7 @@ Exits 1 with an explanation when the rule fails.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -24,7 +25,7 @@ import sys
 import urllib.request
 from collections.abc import Callable
 
-HOW_TO = "Add a line like `Closes #123` to the description, naming the one open issue this PR completes."
+HOW_TO = "Add a line of its own, `Closes #123`, at the start of a line in the description, naming the one open issue this PR completes."
 STATUS_CONTEXT = "linked-issue"
 
 QUERY = """
@@ -33,6 +34,7 @@ query($owner: String!, $name: String!, $number: Int!) {
     pullRequest(number: $number) {
       body
       baseRefName
+      headRefOid
       closingIssuesReferences(first: 10) {
         nodes { number state repository { nameWithOwner } }
       }
@@ -41,34 +43,49 @@ query($owner: String!, $name: String!, $number: Int!) {
 }
 """
 
-KEYWORD = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+#(\d+)\b", re.IGNORECASE)
-FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
-QUOTE = re.compile(r"^(?: {0,3}> ?)+")
+# A closing line on its own: `Closes #12`, at the start of the line, nothing else on it but an
+# optional colon after the keyword and a full stop at the end.
+KEYWORD_LINE = re.compile(r"^(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):? #(\d+)\.?[ \t]*$", re.IGNORECASE)
+# A fence opener anywhere a block can start: after spaces, blockquote markers or list markers.
+FENCE_OPEN = re.compile(r"^[ \t]*(?:(?:>|[-*+]|\d+[.)])[ \t]*)*(`{3,}|~{3,})")
+FENCE_CLOSE = re.compile(r"^[ \t]*(?:>[ \t]*)*(`{3,}|~{3,})[ \t]*$")
 
 
 def keyword_issues(body: str) -> set[int]:
-    """Issue numbers named after a closing keyword in the description's prose.
+    """Issue numbers named on a closing line of the description's prose.
 
-    Skips HTML comments, fenced and indented code blocks (also inside blockquotes), and inline
-    code, roughly as GitHub renders them. GitHub's own closing references stay the authority; this only checks the
-    description states the link too.
+    Deliberately strict rather than a full Markdown parser: only a line that *starts* at column 0
+    with the keyword and holds nothing but `Closes #N` counts. Indented lines, blockquotes and
+    list items never count, and neither do lines inside HTML comments, `<pre>` blocks or fenced
+    code (a fence closes only on a line of the same fence character, at least as long, with
+    nothing after it, as in GitHub Flavored Markdown). A description that hides its only keyword
+    in an odd spot fails, which is the safe direction: write the plain line. GitHub's own closing
+    references stay the authority; this only checks the description states the link too.
     """
-    text = re.sub(r"<!--.*?-->", "", body or "", flags=re.DOTALL)
-    prose, fence = [], None
-    for line in text.splitlines():
-        line = QUOTE.sub("", line)
-        match = FENCE.match(line)
+    text = (body or "").replace("\r\n", "\n")
+    text = re.sub(r"<!--.*?(?:-->|\Z)", "", text, flags=re.DOTALL)
+    text = re.sub(r"<pre\b.*?(?:</pre>|\Z)", "", text, flags=re.DOTALL | re.IGNORECASE)
+    found, fence = set(), None
+    for line in text.split("\n"):
         if fence:
-            if match and match.group(1)[0] == fence[0] and len(match.group(1)) >= len(fence):
+            close = FENCE_CLOSE.match(line)
+            if close and close.group(1)[0] == fence[0] and len(close.group(1)) >= len(fence):
                 fence = None
             continue
+        opener = FENCE_OPEN.match(line)
+        if opener:
+            fence = opener.group(1)
+            continue
+        match = KEYWORD_LINE.match(line)
         if match:
-            fence = match.group(1)
-            continue
-        if line.startswith(("    ", "\t")):
-            continue
-        prose.append(re.sub(r"(`+).*?\1", "", line))
-    return {int(n) for n in KEYWORD.findall("\n".join(prose))}
+            found.add(int(match.group(1)))
+    return found
+
+
+def fingerprint(base_ref: str, body: str) -> str:
+    """Short hash of the inputs a result was judged on, so a stale success can be spotted."""
+    text = f"{base_ref}\n{(body or '').replace(chr(13) + chr(10), chr(10))}"
+    return hashlib.sha256(text.encode()).hexdigest()[:12]
 
 
 # An issue GitHub will close on merge: {"number": 1, "state": "OPEN", "repository": {...}}.
@@ -121,7 +138,7 @@ def _api(token: str, method: str, url: str, payload: dict) -> dict:
 
 
 def pull_request(token: str, repo: str, number: int) -> dict:
-    """The live PR: its description, base branch and closing references."""
+    """The live PR: its description, base branch, head commit and closing references."""
     owner, name = repo.split("/", 1)
     answer = _api(
         token,
@@ -153,18 +170,35 @@ def main() -> int:
         print(f"Couldn't ask GitHub about PR #{number}: {error}")
         post_status(token, repo, sha, "failure", "Couldn't check the linked issue; re-run this job")
         return 1
+    head = pr["headRefOid"]
+    if head != sha:
+        # Someone pushed meanwhile: this run's commit is no longer the PR's head, and the push
+        # starts a run of its own for the new head.
+        message = f"Head moved to {head[:7]} during the check; that commit is checked separately"
+        print(message)
+        post_status(token, repo, sha, "failure", message)
+        return 1
     references = pr["closingIssuesReferences"]["nodes"]
-    found = problems(references, repo, pr["baseRefName"], env["DEFAULT_BRANCH"], pr["body"] or "")
+    body, base = pr["body"] or "", pr["baseRefName"]
+    found = problems(references, repo, base, env["DEFAULT_BRANCH"], body)
     if found:
         for problem in found:
             print(problem)
         post_status(token, repo, sha, "failure", found[0])
         return 1
-    message = f"Closes #{references[0]['number']} · PR #{number}"
+    # The fingerprint binds the success to the description and base it was judged on; the merge
+    # checklist recomputes it from the live PR (`fingerprint` mode) and must get the same value.
+    message = f"Closes #{references[0]['number']} · PR #{number} · inputs {fingerprint(base, body)}"
     print(message)
     post_status(token, repo, sha, "success", message)
     return 0
 
 
+def print_fingerprint() -> int:
+    """`python3 linked_issue.py fingerprint` with BASE_REF and PR_BODY set: the live inputs' hash."""
+    print(fingerprint(os.environ["BASE_REF"], os.environ.get("PR_BODY", "")))
+    return 0
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(print_fingerprint() if sys.argv[1:] == ["fingerprint"] else main())

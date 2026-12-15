@@ -15,6 +15,9 @@ name: Linked issue
 # A success can go stale without a PR event (the issue gets closed), so the merge procedure runs
 # the check again by hand right before merging: Actions → Linked issue → Run workflow, with the
 # PR number (or the workflow_dispatch API call in the superday-workflow skill).
+run-name: >-
+  Linked issue · PR #${{ github.event.pull_request.number || inputs.pr }}${{ inputs.nonce && format(' · {0}', inputs.nonce) || '' }}
+
 on:
   pull_request_target:
     types: [opened, edited, reopened, synchronize]
@@ -24,6 +27,10 @@ on:
         description: Pull request number to re-check
         required: true
         type: number
+      nonce:
+        description: Any unique text, shown in the run name so the caller can find this exact run
+        required: false
+        type: string
 
 # One run per PR at a time, in order, so an older run (which read an older description) can't
 # post its result after a newer one.

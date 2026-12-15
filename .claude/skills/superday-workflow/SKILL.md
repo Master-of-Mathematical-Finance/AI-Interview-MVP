@@ -19,12 +19,20 @@ Repo: `master-of-mathematical-finance/ai-interview-mvp`. In cloud sessions only 
   1. The `gpt-review` commit status on the head you are about to merge is **success**: `gh api $R/commits/<head sha>/status --jq '.statuses[] | select(.context=="gpt-review")'`. The review job sets it to pending on every push or edit (title, description, base) and to success or failure when it finishes, so an older review never counts.
   2. Its comment (by `github-actions[bot]`, first lines `<!-- ai-review -->` and `<!-- head: <full head sha> -->`) has every finding addressed.
   3. The comment has no truncation warning, or you reviewed the unreviewed part yourself.
-  4. The `linked-issue` status on that head is **success**, set **after** a fresh run you start right before merging, and its description names the PR's issue. A success can go stale without any PR event (someone closes the issue), so re-run it first and wait for the run to finish:
+  4. The `linked-issue` status on that head is **success**, from a run you start right before merging, and it was judged on the PR's current description and base. A success can go stale without any PR event (someone closes the issue), so re-run it and wait for **that exact run**:
      ```bash
-     gh api -X POST $R/actions/workflows/pr-linked-issue.yml/dispatches -f ref=main -f 'inputs[pr]=<n>'
-     gh api $R/commits/<head sha>/status --jq '.statuses[] | select(.context=="linked-issue") | [.state,.description,.updated_at]'
+     nonce=merge-$(date +%s)-$RANDOM
+     gh api -X POST $R/actions/workflows/pr-linked-issue.yml/dispatches -f ref=main -f "inputs[pr]=<n>" -f "inputs[nonce]=$nonce"
+     gh api "$R/actions/workflows/pr-linked-issue.yml/runs?event=workflow_dispatch&per_page=20" \
+       --jq ".workflow_runs[] | select(.display_title | contains(\"$nonce\")) | [.id,.status,.conclusion] | @tsv"
      ```
-     Then find that run and wait for it to finish: `gh api "$R/actions/workflows/pr-linked-issue.yml/runs?event=workflow_dispatch&per_page=5" --jq '.workflow_runs[] | [.id,.status,.conclusion,.created_at] | @tsv'` (the newest, created after your dispatch). Its conclusion must be `success`, and the status must read `success`, `Closes #<issue> · PR #<n>`, with `updated_at` after the run started. Runs for one PR are serialized, and each sets the status to pending before it asks GitHub, so neither an older run nor a failed one can leave a stale success behind.
+     Repeat the last command until that run is `completed`; its conclusion must be `success`. Then the status on the head you will merge must read `success` with description `Closes #<issue> · PR #<n> · inputs <fp>`, and `<fp>` must equal the fingerprint of the live PR:
+     ```bash
+     pr=$(gh api $R/pulls/<n>)
+     BASE_REF="$(jq -r .base.ref <<<"$pr")" PR_BODY="$(jq -r '.body // ""' <<<"$pr")" python3 .github/pr-issue/linked_issue.py fingerprint
+     gh api $R/commits/<head sha>/status --jq '.statuses[] | select(.context=="linked-issue") | [.state,.description] | @tsv'
+     ```
+     Merge pinned to that head (`-f sha=<head sha>`). Runs for one PR are serialized; each sets pending before it asks GitHub, fails if the head moved during the check, and binds its success to the description and base it read, so neither an older run, a failed one nor a later edit can pass for the current PR.
      **Bootstrap (only #132, the PR that adds this check):** the workflow isn't on `main` yet, so it can't run. Check by hand instead: the description's only closing line is `Closes #131`, `gh api $R/issues/131 --jq .state` prints `open`, the PR's base is `main`, and `gh api $R/issues/131/timeline --jq '[.[] | select(.event=="connected" or .event=="cross-referenced")]'` shows no other PR claiming it.
   5. The status description (`GPT review passed · PR #<n> · inputs <fp>`) names this PR and the PR's current inputs. Recompute the fingerprint from the live PR and compare:
      ```bash

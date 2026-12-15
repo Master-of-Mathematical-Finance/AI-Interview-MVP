@@ -50,43 +50,66 @@ class ProblemsTest(unittest.TestCase):
 
 
 class KeywordIssuesTest(unittest.TestCase):
-    def test_reads_every_closing_keyword(self):
-        body = "Closes #1. fixes #2, Resolved: #3 and RESOLVES #4"
-        self.assertEqual(linked_issue.keyword_issues(body), {1, 2, 3, 4})
+    def issues(self, *lines):
+        return linked_issue.keyword_issues("\n".join(lines))
 
-    def test_ignores_plain_mentions(self):
-        self.assertEqual(linked_issue.keyword_issues("Part of #5, see #6"), set())
+    def test_reads_a_closing_line_with_any_keyword(self):
+        self.assertEqual(self.issues("Closes #1", "fixes #2", "Resolved: #3", "RESOLVES #4.", "Fix #5 "), {1, 2, 3, 4, 5})
 
-    def test_ignores_comments_and_code(self):
-        body = "\n".join(
-            [
-                "<!-- Closes #1 -->",
-                "```",
-                "Closes #2",
-                "````",
-                "~~~~",
-                "Closes #3",
-                "~~~",
-                "Closes #4",
-                "~~~~~",
-                "    Closes #5",
-                "Use `Closes #6` like this.",
-                "Closes #7",
-            ]
+    def test_only_a_line_that_is_just_the_keyword_counts(self):
+        self.assertEqual(self.issues("Part of #5, see #6", "This closes #7 too", "Closes #8 and #9"), set())
+
+    def test_ignores_comments_pre_and_indented_or_quoted_lines(self):
+        self.assertEqual(
+            self.issues("<!-- Closes #1 -->", "<pre>", "Closes #2", "</pre>", "    Closes #3", "> Closes #4", "- Closes #5"),
+            set(),
         )
-        # A closing fence must be the same character and at least as long as the opening one.
-        self.assertEqual(linked_issue.keyword_issues(body), {7})
 
-    def test_ignores_code_inside_blockquotes(self):
-        body = "> ```\n> Closes #42\n> ```\n>     Fixes #43\n> > `Resolves #44`\n> Closes #7"
-        self.assertEqual(linked_issue.keyword_issues(body), {7})
+    def test_ignores_fenced_code_by_githubs_closing_rules(self):
+        lines = [
+            "```",
+            "Closes #1",
+            "```example",  # text after the fence: still inside the block
+            "Closes #2",
+            "``",  # too short to close
+            "Closes #3",
+            "~~~",  # other fence character
+            "Closes #4",
+            "````",  # same character, longer, nothing after it: closes
+            "Closes #9",
+        ]
+        self.assertEqual(self.issues(*lines), {9})
+
+    def test_ignores_fences_inside_blockquotes_and_lists(self):
+        self.assertEqual(self.issues("> ~~~", "Closes #1", "> ~~~", "- ```", "Closes #2", "  ```", "Closes #9"), {9})
+        self.assertEqual(self.issues("1. ```", "Closes #1", "   ```"), set())
+
+    def test_an_unclosed_fence_or_comment_hides_the_rest(self):
+        self.assertEqual(self.issues("```", "Closes #1"), set())
+        self.assertEqual(self.issues("<!--", "Closes #1"), set())
+
+    def test_handles_an_empty_description_and_windows_line_endings(self):
+        self.assertEqual(linked_issue.keyword_issues(None), set())
+        self.assertEqual(linked_issue.keyword_issues("Intro\r\nCloses #4\r\n"), {4})
 
     def test_a_sidebar_link_with_the_keyword_only_in_quoted_code_fails(self):
-        body = "> ```\n> Closes #42\n> ```"
-        self.assertIn("no closing keyword", check([ref(42)], body=body)[0])
+        self.assertIn("no closing keyword", check([ref(42)], body="> ```\n> Closes #42\n> ```")[0])
 
-    def test_handles_an_empty_description(self):
-        self.assertEqual(linked_issue.keyword_issues(None), set())
+
+class FingerprintTest(unittest.TestCase):
+    def test_changes_with_the_description_or_base(self):
+        one = linked_issue.fingerprint("main", "Closes #1")
+        self.assertEqual(one, linked_issue.fingerprint("main", "Closes #1"))
+        self.assertEqual(one, linked_issue.fingerprint("main", "Closes #1".replace("\n", "\r\n")))
+        self.assertNotEqual(one, linked_issue.fingerprint("main", "Closes #1\nmore"))
+        self.assertNotEqual(one, linked_issue.fingerprint("dev", "Closes #1"))
+        self.assertRegex(one, r"^[0-9a-f]{12}$")
+
+    def test_cli_prints_the_live_fingerprint(self):
+        env = {"BASE_REF": "main", "PR_BODY": "Closes #1"}
+        with mock.patch.dict(os.environ, env), mock.patch("builtins.print") as printed:
+            self.assertEqual(linked_issue.print_fingerprint(), 0)
+        printed.assert_called_once_with(linked_issue.fingerprint("main", "Closes #1"))
 
 
 class GitHubTest(unittest.TestCase):
@@ -98,7 +121,7 @@ class GitHubTest(unittest.TestCase):
         _, method, url, payload = api.call_args.args
         self.assertEqual((method, url), ("POST", "https://api.github.com/graphql"))
         self.assertEqual(payload["variables"], {"owner": "Owner", "name": "Repo", "number": 12})
-        for field in ("closingIssuesReferences", "body", "baseRefName"):
+        for field in ("closingIssuesReferences", "body", "baseRefName", "headRefOid"):
             self.assertIn(field, payload["query"])
 
     def test_raises_on_a_graphql_error(self):
@@ -110,8 +133,13 @@ class GitHubTest(unittest.TestCase):
 class MainTest(unittest.TestCase):
     ENV = {"REPO": REPO, "PR_NUMBER": "131", "HEAD_SHA": "abc", "DEFAULT_BRANCH": "main", "GITHUB_TOKEN": "t"}
 
-    def run_main(self, references=None, body="", base="main", lookup_error=None):
-        pr = {"body": body, "baseRefName": base, "closingIssuesReferences": {"nodes": references or []}}
+    def run_main(self, references=None, body="", base="main", lookup_error=None, head="abc"):
+        pr = {
+            "body": body,
+            "baseRefName": base,
+            "headRefOid": head,
+            "closingIssuesReferences": {"nodes": references or []},
+        }
         lookup = mock.Mock(return_value=pr, side_effect=lookup_error)
         with mock.patch.dict(os.environ, self.ENV), mock.patch.object(
             linked_issue, "pull_request", lookup
@@ -123,7 +151,21 @@ class MainTest(unittest.TestCase):
         code, calls = self.run_main([ref(131)], body="Closes #131")
         self.assertEqual(code, 0)
         self.assertEqual(calls[0][:4], ("t", REPO, "abc", "pending"))
-        self.assertEqual(calls[-1], ("t", REPO, "abc", "success", "Closes #131 · PR #131"))
+        inputs = linked_issue.fingerprint("main", "Closes #131")
+        self.assertEqual(calls[-1], ("t", REPO, "abc", "success", f"Closes #131 · PR #131 · inputs {inputs}"))
+
+    def test_a_push_during_the_check_fails_the_old_head(self):
+        # The lookup saw a newer head: its references must not be credited to this commit.
+        code, calls = self.run_main([ref(131)], body="Closes #131", head="def4567")
+        self.assertEqual(code, 1)
+        self.assertEqual(calls[-1][:4], ("t", REPO, "abc", "failure"))
+        self.assertIn("Head moved", calls[-1][4])
+
+    def test_a_same_head_edit_after_the_check_changes_the_fingerprint(self):
+        # The merge checklist compares the status's fingerprint with the live PR's.
+        _, calls = self.run_main([ref(131)], body="Closes #131")
+        self.assertIn(linked_issue.fingerprint("main", "Closes #131"), calls[-1][4])
+        self.assertNotIn(linked_issue.fingerprint("main", "Closes #131\nedited"), calls[-1][4])
 
     def test_posts_failure_with_the_reason(self):
         code, calls = self.run_main([])
