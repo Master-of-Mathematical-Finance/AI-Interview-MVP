@@ -148,15 +148,10 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
         redirectTo: emailLinkRedirect("/reset-password"),
       });
       setPending(false);
-      // An unknown email answers like a known one, so this can't reveal who has an account.
-      if (resetError && (resetError.code?.startsWith("over_") || /rate limit/i.test(resetError.message))) {
-        setError("Too many emails were sent just now. Wait a while and try again.");
-        return;
-      }
-      if (resetError) {
-        setError(UNEXPECTED);
-        return;
-      }
+      // Supabase can rate-limit a repeat email to a known address while answering an unknown one
+      // with success, so every answer gets the same acknowledgement: this must not reveal who has
+      // an account. Only a failed request (thrown) shows an error.
+      void resetError;
     } catch {
       setPending(false);
       setError(UNEXPECTED);
@@ -291,6 +286,7 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
             <button
               className="link-btn"
               type="button"
+              disabled={pending}
               onClick={() => {
                 setError(null);
                 setView("form");

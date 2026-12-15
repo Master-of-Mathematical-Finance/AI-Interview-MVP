@@ -72,6 +72,7 @@ The defaults work: sign-in is email + password, and Supabase's default confirmat
 - **Auth → URL Configuration:** set the site URL to `http://localhost:3000`, and add `http://localhost:3000/auth/callback` to the redirect URLs. Confirmation and password-reset links land there and sign the student in.
 - **Email sending:** Supabase's built-in email only reaches members of your Supabase organisation, a few per hour. That's enough for testing with your own address. Set up custom SMTP (Auth → Emails → SMTP) before real students sign up.
 - **Optional, Auth → Hooks:** the before-user-created hook `public.hook_before_user_created` limits sign-up to UofT addresses. Leave it off to accept any email.
+- **Upgrading a project set up for the old sign-in codes:** turn the before-user-created hook off (Auth → Hooks) unless you want UofT-only sign-up, and reset the Confirm signup and Magic link email templates to Supabase's defaults (Auth → Emails), so emails carry a link instead of a code. Then create an account with a non-UofT address to check the email arrives with a link.
 
 **c. `backend/.env`.** Copy `.env.example`, then set:
 

@@ -333,7 +333,35 @@ describe("SignInForm: forgot password", () => {
     expect(screen.getByText(/has a Superday account/)).toBeInTheDocument();
   });
 
-  it("validates the email and reports rate limits and failures", async () => {
+  it("acknowledges success and account-dependent errors identically", async () => {
+    const screens: string[] = [];
+    for (const error of [null, { message: "x", code: "over_email_send_rate_limit" }]) {
+      const auth = fakeAuth();
+      auth.resetPasswordForEmail.mockResolvedValueOnce({ error });
+      const { container, unmount } = render(<SignInForm auth={auth} />);
+      await userEvent.click(screen.getByRole("button", { name: "Forgot your password?" }));
+      await userEvent.type(screen.getByLabelText("Email"), "a@gmail.com");
+      await userEvent.click(screen.getByRole("button", { name: "Send reset link" }));
+      screens.push(container.innerHTML);
+      unmount();
+    }
+    expect(screens[0]).toBe(screens[1]);
+  });
+
+  it("keeps the student on the reset view while the request is pending", async () => {
+    let resolve: (value: { error: null }) => void = () => {};
+    const auth = fakeAuth();
+    auth.resetPasswordForEmail.mockReturnValueOnce(new Promise((r) => (resolve = r)));
+    await openForgot(auth);
+    await userEvent.type(screen.getByLabelText("Email"), "a@gmail.com");
+    await userEvent.click(screen.getByRole("button", { name: "Send reset link" }));
+
+    expect(screen.getByRole("button", { name: "Back to sign in" })).toBeDisabled();
+    resolve({ error: null });
+    expect(await screen.findByRole("heading", { level: 1, name: "Check your email." })).toBeInTheDocument();
+  });
+
+  it("validates the email and reports a failed request", async () => {
     const auth = await openForgot();
     await userEvent.type(screen.getByLabelText("Email"), "nope");
     await userEvent.click(screen.getByRole("button", { name: "Send reset link" }));
@@ -342,10 +370,6 @@ describe("SignInForm: forgot password", () => {
 
     await userEvent.clear(screen.getByLabelText("Email"));
     await userEvent.type(screen.getByLabelText("Email"), "a@gmail.com");
-    auth.resetPasswordForEmail.mockResolvedValueOnce({ error: { message: "x", code: "over_email_send_rate_limit" } });
-    await userEvent.click(screen.getByRole("button", { name: "Send reset link" }));
-    expect(screen.getByRole("alert")).toHaveTextContent(/Too many emails/);
-
     auth.resetPasswordForEmail.mockRejectedValueOnce(new Error("network"));
     await userEvent.click(screen.getByRole("button", { name: "Send reset link" }));
     expect(screen.getByRole("alert")).toHaveTextContent(/Something went wrong/);

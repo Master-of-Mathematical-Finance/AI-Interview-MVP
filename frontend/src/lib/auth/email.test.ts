@@ -20,6 +20,10 @@ describe("isAllowedEmail with no domains configured", () => {
     "a@example..com",
     "a@.example.com",
     "a@example.com.",
+    "a@-example.com",
+    "a@example-.com",
+    "a@exam_ple.com",
+    "a@example.c0m",
     "",
   ])("rejects malformed %s", (email) => {
     expect(isAllowedEmail(email, [])).toBe(false);
