@@ -36,11 +36,16 @@ QUERY = """
 query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
+      title
       body
       baseRefName
       headRefOid
       closingIssuesReferences(first: 10) {
         nodes { number state repository { nameWithOwner } }
+      }
+      commits(first: 100) {
+        totalCount
+        nodes { commit { message } }
       }
     }
   }
@@ -79,9 +84,27 @@ def keyword_issues(body: str) -> set[int]:
     return found
 
 
-def fingerprint(base_ref: str, body: str) -> str:
+# A closing reference anywhere in a commit message or the PR title (both land on the default
+# branch: the merge commit's message includes the title), as GitHub reads them.
+ANY_CLOSING = re.compile(
+    r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+"
+    r"(?:([\w.-]+/[\w.-]+)?#(\d+)|https?://github\.com/([\w.-]+/[\w.-]+)/issues/(\d+))",
+    re.IGNORECASE,
+)
+
+
+def closing_mentions(text: str, repo: str) -> set[tuple[str, int]]:
+    """(owner/name lowercased, number) for every closing reference in the text."""
+    found = set()
+    for short_repo, short_number, url_repo, url_number in ANY_CLOSING.findall(text or ""):
+        target = (short_repo or url_repo or repo).lower()
+        found.add((target, int(short_number or url_number)))
+    return found
+
+
+def fingerprint(base_ref: str, body: str, title: str = "") -> str:
     """Short hash of the inputs a result was judged on, so a stale success can be spotted."""
-    text = f"{base_ref}\n{(body or '').replace(chr(13) + chr(10), chr(10))}"
+    text = f"{base_ref}\n{title}\n{(body or '').replace(chr(13) + chr(10), chr(10))}"
     return hashlib.sha256(text.encode()).hexdigest()[:12]
 
 
@@ -91,7 +114,12 @@ Lookup = Callable[[str, int], "list[Reference]"]
 
 
 def problems(
-    references: list[Reference], repo: str, base_ref: str, default_branch: str, body: str
+    references: list[Reference],
+    repo: str,
+    base_ref: str,
+    default_branch: str,
+    body: str,
+    landing: list[str] | None = None,
 ) -> list[str]:
     """Why this PR fails the rule; empty when merging it closes exactly one open issue here."""
     if base_ref != default_branch:
@@ -115,6 +143,13 @@ def problems(
     if named != {ref["number"]}:
         listed = ", ".join(f"#{n}" for n in sorted(named))
         return [f"The description names {listed}, but GitHub links #{ref['number']}. Name only #{ref['number']}."]
+    # Commit messages and the title land on the default branch too, and GitHub closes any issue
+    # a closing keyword names there, whatever the description says.
+    expected = (repo.lower(), ref["number"])
+    others = sorted({m for text in landing or [] for m in closing_mentions(text, repo)} - {expected})
+    if others:
+        listed = ", ".join(f"{r}#{n}" if r != repo.lower() else f"#{n}" for r, n in others)
+        return [f"A commit message or the title would also close {listed}. Reword it (e.g. `Part of #N`)."]
     return []
 
 
@@ -182,15 +217,19 @@ def judge(token: str, repo: str, number: int, sha: str, default_branch: str) -> 
         # starts a run of its own for the new head.
         return "failure", f"Head moved to {head[:7]} during the check; that commit is checked separately"
     references = pr["closingIssuesReferences"]["nodes"]
-    body, base = pr["body"] or "", pr["baseRefName"]
-    found = problems(references, repo, base, default_branch, body)
+    body, base, title = pr["body"] or "", pr["baseRefName"], pr["title"] or ""
+    commits = pr["commits"]
+    if commits["totalCount"] > len(commits["nodes"]):
+        return "failure", f"This PR has {commits['totalCount']} commits; the check reads at most 100. Split it."
+    landing = [title] + [node["commit"]["message"] for node in commits["nodes"]]
+    found = problems(references, repo, base, default_branch, body, landing)
     if found:
         for problem in found[1:]:
             print(problem)
         return "failure", found[0]
     # The fingerprint binds the success to the description and base it was judged on; the merge
     # checklist recomputes it from the live PR (`fingerprint` mode) and must get the same value.
-    return "success", f"Closes #{references[0]['number']} · PR #{number} · inputs {fingerprint(base, body)}"
+    return "success", f"Closes #{references[0]['number']} · PR #{number} · inputs {fingerprint(base, body, title)}"
 
 
 def mark_posted() -> None:
@@ -208,7 +247,7 @@ def print_fingerprint() -> int:
     variable would drop its trailing newlines).
     """
     pr = json.load(sys.stdin)
-    print(fingerprint(pr["base"]["ref"], pr.get("body") or ""))
+    print(fingerprint(pr["base"]["ref"], pr.get("body") or "", pr.get("title") or ""))
     return 0
 
 

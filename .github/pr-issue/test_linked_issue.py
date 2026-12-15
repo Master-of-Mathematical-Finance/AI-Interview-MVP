@@ -146,6 +146,7 @@ class FingerprintTest(unittest.TestCase):
         )
         self.assertNotEqual(one, linked_issue.fingerprint("main", "Closes #1\nmore"))
         self.assertNotEqual(one, linked_issue.fingerprint("dev", "Closes #1"))
+        self.assertNotEqual(one, linked_issue.fingerprint("main", "Closes #1", "Fixes #9"))
         self.assertRegex(one, r"^[0-9a-f]{12}$")
 
     def test_cli_hashes_the_pr_json_from_stdin_byte_for_byte(self):
@@ -154,7 +155,7 @@ class FingerprintTest(unittest.TestCase):
         pr = json.dumps({"base": {"ref": "main"}, "body": body})
         with mock.patch("sys.stdin", io.StringIO(pr)), mock.patch("builtins.print") as printed:
             self.assertEqual(linked_issue.print_fingerprint(), 0)
-        printed.assert_called_once_with(linked_issue.fingerprint("main", body))
+        printed.assert_called_once_with(linked_issue.fingerprint("main", body, ""))
         self.assertNotEqual(linked_issue.fingerprint("main", body), linked_issue.fingerprint("main", "Closes #1"))
 
 
@@ -167,7 +168,7 @@ class GitHubTest(unittest.TestCase):
         _, method, url, payload = api.call_args.args
         self.assertEqual((method, url), ("POST", "https://api.github.com/graphql"))
         self.assertEqual(payload["variables"], {"owner": "Owner", "name": "Repo", "number": 12})
-        for field in ("closingIssuesReferences", "body", "baseRefName", "headRefOid"):
+        for field in ("closingIssuesReferences", "body", "baseRefName", "headRefOid", "title", "commits"):
             self.assertIn(field, payload["query"])
 
     def test_raises_on_a_graphql_error(self):
@@ -184,13 +185,17 @@ class MainTest(unittest.TestCase):
         os.close(handle)
         self.addCleanup(os.remove, self.env_file)
 
-    def run_main(self, references=None, body="", base="main", lookup_error=None, head="abc", pr=None):
+    def run_main(
+        self, references=None, body="", base="main", lookup_error=None, head="abc", pr=None, title="T", messages=("Work",)
+    ):
         if pr is None:
             pr = {
+                "title": title,
                 "body": body,
                 "baseRefName": base,
                 "headRefOid": head,
                 "closingIssuesReferences": {"nodes": references or []},
+                "commits": {"totalCount": len(messages), "nodes": [{"commit": {"message": m}} for m in messages]},
             }
         lookup = mock.Mock(return_value=pr, side_effect=lookup_error)
         env = {**self.ENV, "GITHUB_ENV": self.env_file}
@@ -204,8 +209,32 @@ class MainTest(unittest.TestCase):
         code, calls = self.run_main([ref(131)], body="Closes #131")
         self.assertEqual(code, 0)
         self.assertEqual(len(calls), 1)  # the workflow posted pending already
-        inputs = linked_issue.fingerprint("main", "Closes #131")
+        inputs = linked_issue.fingerprint("main", "Closes #131", "T")
         self.assertEqual(calls[-1], ("t", REPO, "abc", "success", f"Closes #131 · PR #131 · inputs {inputs}"))
+
+    def test_fails_when_a_commit_message_or_the_title_closes_another_issue(self):
+        for title, messages in (
+            ("T", ("Work", "Fixes #132")),
+            ("T", ("closes other/repo#5",)),
+            ("T", ("Resolves https://github.com/Owner/Repo/issues/7",)),
+            ("Fixes #9", ("Work",)),
+        ):
+            with self.subTest(title=title, messages=messages):
+                code, calls = self.run_main([ref(131)], body="Closes #131", title=title, messages=messages)
+                self.assertEqual(code, 1)
+                self.assertIn("would also close", calls[-1][4])
+
+    def test_commit_messages_may_name_the_linked_issue_or_mention_others(self):
+        code, _ = self.run_main([ref(131)], body="Closes #131", messages=("Closes #131", "Part of #5, see #6"))
+        self.assertEqual(code, 0)
+
+    def test_fails_when_there_are_more_commits_than_it_reads(self):
+        pr = {"title": "T", "body": "Closes #131", "baseRefName": "main", "headRefOid": "abc",
+              "closingIssuesReferences": {"nodes": [ref(131)]},
+              "commits": {"totalCount": 101, "nodes": [{"commit": {"message": "Work"}}] * 100}}
+        code, calls = self.run_main(pr=pr)
+        self.assertEqual(code, 1)
+        self.assertIn("at most 100", calls[-1][4])
 
     def test_a_push_during_the_check_fails_the_old_head(self):
         # The lookup saw a newer head: its references must not be credited to this commit.
@@ -217,8 +246,8 @@ class MainTest(unittest.TestCase):
     def test_a_same_head_edit_after_the_check_changes_the_fingerprint(self):
         # The merge checklist compares the status's fingerprint with the live PR's.
         _, calls = self.run_main([ref(131)], body="Closes #131")
-        self.assertIn(linked_issue.fingerprint("main", "Closes #131"), calls[-1][4])
-        self.assertNotIn(linked_issue.fingerprint("main", "Closes #131\nedited"), calls[-1][4])
+        self.assertIn(linked_issue.fingerprint("main", "Closes #131", "T"), calls[-1][4])
+        self.assertNotIn(linked_issue.fingerprint("main", "Closes #131\nedited", "T"), calls[-1][4])
 
     def test_posts_failure_with_the_reason(self):
         code, calls = self.run_main([])
@@ -245,8 +274,9 @@ class MainTest(unittest.TestCase):
     def test_a_failed_status_write_leaves_the_verdict_unmarked(self):
         # The workflow's fallback step then fails the status instead.
         env = {**self.ENV, "GITHUB_ENV": self.env_file}
-        pr = {"body": "Closes #131", "baseRefName": "main", "headRefOid": "abc",
-              "closingIssuesReferences": {"nodes": [ref(131)]}}
+        pr = {"title": "T", "body": "Closes #131", "baseRefName": "main", "headRefOid": "abc",
+              "closingIssuesReferences": {"nodes": [ref(131)]},
+              "commits": {"totalCount": 1, "nodes": [{"commit": {"message": "Work"}}]}}
         with mock.patch.dict(os.environ, env), mock.patch.object(linked_issue, "pull_request", return_value=pr), \
                 mock.patch.object(linked_issue, "post_status", side_effect=OSError("down")), \
                 mock.patch("builtins.print"):
