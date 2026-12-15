@@ -104,6 +104,8 @@ def template_problems(template: str) -> list[str]:
         found.append(f"the template must contain {TOKEN} exactly once")
     if template.count("{{") != 1:
         found.append(f"the template may use no template field but {TOKEN}")
+    if re.search(r"\d\s*" + re.escape(TOKEN) + r"|" + re.escape(TOKEN) + r"\s*\d", template):
+        found.append(f"a digit stands next to {TOKEN}, so the reader would see a longer number")
     if LINK.search(template):
         found.append("the template contains a link")
     if re.search(r"(?<!\d)\d{6}(?!\d)", template):
@@ -135,6 +137,8 @@ def problems(message: dict, subject: str, template: str) -> tuple[list[str], str
     if message.get("Subject") != subject:
         found.append(f"subject is {message.get('Subject')!r}, expected {subject!r}")
     code = html_code(message.get("HTML") or "", template)
+    if code and len(_six_digits(_squash(re.sub(r"<[^>]*>", " ", message["HTML"])))) != 1:
+        code = None  # the code must stand alone: no other 6-digit number, no digits run into it
     if code is None:
         found.append("the HTML body isn't the confirmation template with a 6-digit code in place of the token")
     text = message.get("Text")

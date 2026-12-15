@@ -89,6 +89,13 @@ class SmokeCheckTest(unittest.TestCase):
                 self.assertIsNone(got)
                 self.assertTrue(any("isn't the confirmation template" in f for f in found), found)
 
+    def test_rejects_digits_run_into_the_code(self):
+        template = "<p>Code: 1{{ .Token }}</p>"
+        found, code = self.check("<p>Code: 1246810</p>", template=template)
+        self.assertIsNone(code)
+        self.assertTrue(any("isn't the confirmation template" in f for f in found), found)
+        self.assertTrue(any("digit stands next to" in f for f in found), found)
+
     def test_checks_the_plain_text_body(self):
         html = self.template.replace("{{ .Token }}", "246810")
         for text, expected in (
@@ -129,6 +136,9 @@ class SmokeCheckTest(unittest.TestCase):
             "<p>No code</p>",
             f"<p>{token}</p><p>{token}</p>",
             f"<p>{token}</p><p>Reference 987654</p>",
+            f"<p>1{token}</p>",
+            f"<p>{token}9</p>",
+            f"<p>1 {token}</p>",
         ):
             with self.subTest(template=template):
                 self.assertNotEqual(self.module.template_problems(template), [])
