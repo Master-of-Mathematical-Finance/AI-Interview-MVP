@@ -49,6 +49,21 @@ INLINE = {"a", "abbr", "b", "bdi", "bdo", "cite", "code", "data", "dfn", "em", "
 HIDING_STYLE = re.compile(r"display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0(?![.\d])|opacity\s*:\s*0(?![.\d])", re.I)
 
 
+# Inline style properties that can't make text invisible (a zero font size is caught separately).
+SAFE_STYLES = {"font-family", "font-size", "font-weight", "letter-spacing", "line-height", "margin", "padding", "text-align"}
+
+
+def unsafe_style_properties(html: str) -> set[str]:
+    """Inline style properties in the email outside SAFE_STYLES (colour, opacity, position, …)."""
+    props = set()
+    for style in re.findall(r"\sstyle\s*=\s*(?:\"([^\"]*)\"|'([^']*)')", html, re.IGNORECASE):
+        for declaration in (style[0] or style[1]).split(";"):
+            name = declaration.split(":", 1)[0].strip().lower()
+            if name and not any(name == safe or name.startswith(f"{safe}-") for safe in SAFE_STYLES):
+                props.add(name)
+    return props
+
+
 class _Reader(HTMLParser):
     """Collects the text a reader sees and every link target in an HTML email.
 
@@ -114,9 +129,13 @@ def problems(message: dict, subject: str) -> list[str]:
     parts = bodies(message)
     if not parts:
         return found + ["the email has no body"]
-    # Only inline styles are checked for hiding, so the template may not use stylesheets or classes.
-    if re.search(r"<style\b|<link\b[^>]*stylesheet|\sclass\s*=", message.get("HTML") or "", re.IGNORECASE):
+    # The checker can't render CSS, so the template's styling is kept to what can't hide text:
+    # no stylesheets or classes, and inline styles only from SAFE_STYLES.
+    html = message.get("HTML") or ""
+    if re.search(r"<style\b|<link\b[^>]*stylesheet|\sclass\s*=", html, re.IGNORECASE):
         found.append("the HTML body uses a stylesheet or classes; use inline styles only")
+    for prop in sorted(unsafe_style_properties(html)):
+        found.append(f"the HTML body styles {prop!r}; only {', '.join(sorted(SAFE_STYLES))} are allowed")
     per_body = {}
     for name, text, links in parts:
         shown = _six_digits(text)

@@ -124,6 +124,17 @@ class SmokeCheckTest(unittest.TestCase):
         found = self.problems({"Subject": "S", "HTML": html}, "S")
         self.assertIn("the HTML body uses a stylesheet or classes; use inline styles only", found)
 
+    def test_rejects_styles_that_could_hide_the_code(self):
+        for style in ("color: transparent", "opacity: 0.01", "position: absolute; left: -9999px", "clip: rect(0 0 0 0)"):
+            with self.subTest(style=style):
+                html = f'<p style="{style}">123456</p>'
+                found = self.problems({"Subject": "S", "HTML": html}, "S")
+                self.assertTrue(any("only font-family" in f for f in found), found)
+
+    def test_allows_the_templates_own_styles(self):
+        html = '<p style="font-size: 28px; font-weight: 600; letter-spacing: 6px; margin-top: 8px">123456</p>'
+        self.assertEqual(self.problems({"Subject": "S", "HTML": html}, "S"), [])
+
     def test_rejects_a_bare_link_in_any_letter_case(self):
         found = self.problems({"Subject": "S", "Text": "123456 or HTTPS://example.org/confirm"}, "S")
         self.assertIn("the plain-text body contains a link", found)
