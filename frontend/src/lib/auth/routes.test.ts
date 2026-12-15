@@ -71,6 +71,12 @@ describe("emailLinkLanding", () => {
     ).toBe("/sign-in?error=link");
   });
 
+  it("sends a bare Supabase link error code to sign-in", () => {
+    for (const code of ["otp_expired", "flow_state_expired", "flow_state_not_found", "bad_code_verifier"]) {
+      expect(emailLinkLanding(at(`/?error_code=${code}`))).toBe("/sign-in?error=link");
+    }
+  });
+
   it("prefers the error when a landing has both a code and an error_code", () => {
     expect(
       emailLinkLanding(

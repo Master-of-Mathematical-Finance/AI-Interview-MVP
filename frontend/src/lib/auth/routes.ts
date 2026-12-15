@@ -26,6 +26,15 @@ const AUTH_CALLBACK = "/auth/callback";
 /** Supabase's PKCE auth codes are UUIDs. */
 const AUTH_CODE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** Supabase Auth error codes an email link can come back with, even without a description. */
+const LINK_ERROR_CODES = new Set([
+  "otp_expired",
+  "otp_disabled",
+  "flow_state_expired",
+  "flow_state_not_found",
+  "bad_code_verifier",
+]);
+
 /**
  * Where to send an email link that landed somewhere other than /auth/callback, or null to carry on.
  * Supabase falls back to the site URL (usually "/") when the redirect it was given isn't allow-listed,
@@ -39,7 +48,10 @@ export function emailLinkLanding(url: URL): string | null {
   // Only Supabase's own shapes count, so other pages keep their query strings. An error wins over
   // a code: Supabase reports a used or expired link with error, error_code and error_description.
   const params = url.searchParams;
-  if (params.has("error_code") && params.has("error_description")) return "/sign-in?error=link";
+  const errorCode = params.get("error_code");
+  if (errorCode && (LINK_ERROR_CODES.has(errorCode) || params.has("error_description"))) {
+    return "/sign-in?error=link";
+  }
   const code = params.get("code");
   if (code && AUTH_CODE.test(code)) {
     const params = new URLSearchParams({ code, next: safeNextPath(url.pathname) });

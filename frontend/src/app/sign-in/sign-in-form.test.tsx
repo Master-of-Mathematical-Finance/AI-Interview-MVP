@@ -1,8 +1,8 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { SignInForm, switchHref } from "./sign-in-form";
+import { RESEND_COOLDOWN_MS, SignInForm, switchHref } from "./sign-in-form";
 
 const replace = vi.fn();
 const refresh = vi.fn();
@@ -138,8 +138,10 @@ describe("SignInForm: sign in", () => {
     expect(screen.queryByText(/We sent a 6-digit code/)).not.toBeInTheDocument();
     expect(screen.getByRole("alert")).toHaveTextContent(/send the email/);
 
+    // A failed send could be retried at once; a sent code rests the button.
     await userEvent.click(screen.getByRole("button", { name: "send a new code" }));
     expect(screen.getByText(/We sent a 6-digit code to/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "send a new code" })).toBeDisabled();
   });
 
   it("reports each resend failure exactly after a password sign-in", async () => {
@@ -469,11 +471,39 @@ describe("SignInForm: confirmation code", () => {
     await reachCodeView(auth);
 
     await userEvent.type(screen.getByLabelText("Confirmation code"), "12a45");
-    expect(screen.getByLabelText("Confirmation code")).toHaveValue("1245");
+    expect(screen.getByLabelText("Confirmation code")).toHaveValue("12a45");
     await userEvent.click(screen.getByRole("button", { name: "Confirm" }));
 
     expect(screen.getByRole("alert")).toHaveTextContent("Enter the 6-digit code from the email.");
     expect(auth.verifyOtp).not.toHaveBeenCalled();
+  });
+
+  it("refuses six digits mixed with letters instead of dropping the letters", async () => {
+    const auth = fakeAuth();
+    await reachCodeView(auth);
+
+    await userEvent.click(screen.getByLabelText("Confirmation code"));
+    await userEvent.paste("123abc456");
+    expect(screen.getByLabelText("Confirmation code")).toHaveValue("123abc456");
+    await userEvent.click(screen.getByRole("button", { name: "Confirm" }));
+
+    expect(screen.getByRole("alert")).toHaveTextContent("Enter the 6-digit code from the email.");
+    expect(auth.verifyOtp).not.toHaveBeenCalled();
+  });
+
+  it("stays on the code view when Supabase returns neither an error nor a session", async () => {
+    const auth = fakeAuth();
+    auth.verifyOtp.mockResolvedValueOnce({ data: { session: null }, error: null });
+    await reachCodeView(auth, "/questions");
+
+    await userEvent.type(screen.getByLabelText("Confirmation code"), "111111");
+    await userEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    expect(screen.getByRole("alert")).toHaveTextContent(/Something went wrong/);
+    expect(replace).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    expect(auth.verifyOtp).toHaveBeenCalledTimes(2);
+    expect(replace).toHaveBeenCalledWith("/questions");
   });
 
   it("explains a wrong or expired code and lets the student try again", async () => {
@@ -521,7 +551,38 @@ describe("SignInForm: confirmation code", () => {
     await userEvent.click(screen.getByRole("button", { name: "send a new code" }));
 
     expect(auth.resend).toHaveBeenCalledWith({ type: "signup", email: "alice@gmail.com" });
-    expect(screen.getByRole("status")).toHaveTextContent("we sent it a new code");
+    expect(screen.getByRole("status")).toHaveTextContent("We asked for a new code");
+    // No delivery claim: Supabase may have throttled or skipped the send.
+    expect(screen.getByRole("status")).not.toHaveTextContent(/we sent/i);
+  });
+
+  it("rests the resend button for a minute after every request, whatever the answer", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      for (const answer of [
+        { data: {}, error: null },
+        { data: {}, error: { message: "rate limit", code: "over_email_send_rate_limit" } },
+      ]) {
+        const auth = fakeAuth();
+        auth.resend.mockResolvedValue(answer);
+        const { unmount } = render(<SignInForm mode="signup" auth={auth} />);
+        auth.signUp.mockResolvedValueOnce({ data: { session: null, user: { identities: [{}] } }, error: null });
+        await fillSignUp();
+        await userEvent.click(screen.getByRole("button", { name: "Create account" }));
+
+        const resend = screen.getByRole("button", { name: "send a new code" });
+        await userEvent.click(resend);
+        expect(resend).toBeDisabled();
+        await userEvent.click(resend);
+        expect(auth.resend).toHaveBeenCalledTimes(1);
+
+        act(() => vi.advanceTimersByTime(RESEND_COOLDOWN_MS));
+        expect(resend).toBeEnabled();
+        unmount();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("answers every resend the same way after sign-up, so it can't reveal an account", async () => {
@@ -544,7 +605,7 @@ describe("SignInForm: confirmation code", () => {
       unmount();
     }
     expect(new Set(screens).size).toBe(1);
-    expect(screens[0]).toContain("we sent it a new code");
+    expect(screens[0]).toContain("We asked for a new code");
   });
 
   it("explains a resend request that never got an answer", async () => {

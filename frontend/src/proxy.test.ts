@@ -73,6 +73,16 @@ describe("proxy", () => {
     expect(response.headers.get("location")).toBe("http://localhost:3000/sign-in?error=link");
   });
 
+  it("sends a bare otp_expired landing to sign-in and leaves an app error code alone", async () => {
+    signedIn = false;
+    const expired = await proxy(new NextRequest("http://localhost:3000/?error_code=otp_expired"));
+    expect(expired.headers.get("location")).toBe("http://localhost:3000/sign-in?error=link");
+
+    signedIn = true;
+    const app = await proxy(new NextRequest("http://localhost:3000/interview?error_code=mic"));
+    expect(app.headers.get("location")).toBeNull();
+  });
+
   it("lets /auth/callback handle its own code", async () => {
     signedIn = false;
     const response = await proxy(

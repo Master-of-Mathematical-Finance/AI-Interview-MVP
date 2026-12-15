@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 
 import { Select } from "@/components/ui/select";
 import { emailRequirement, isAllowedEmail } from "@/lib/auth/email";
@@ -53,10 +53,21 @@ const COPY = {
 } as const;
 
 const UNEXPECTED = "Something went wrong on our side. Wait a minute and try again.";
-/** The only answer to "send a new code" after sign-up: it must not depend on the account. */
+/**
+ * The only answer to "send a new code" after sign-up. It must not depend on the account, and it
+ * claims no delivery: Supabase may have throttled or skipped the send for this address.
+ */
 const NEUTRAL_RESEND =
-  "If this address is waiting for confirmation, we sent it a new code, which replaces any earlier one. " +
-  "If nothing arrives in a few minutes, check spam, then try again.";
+  "We asked for a new code for this address. If the account is still waiting for confirmation, it " +
+  "arrives within a few minutes and replaces the earlier one; until then, keep using the code you have. " +
+  "You can ask again in a minute.";
+
+/**
+ * After any request for a new code, the button rests this long, whatever the account or the answer.
+ * It matches Supabase's minimum gap between emails to one address, so a student following the page
+ * isn't throttled, and the wait never depends on which addresses have accounts.
+ */
+export const RESEND_COOLDOWN_MS = 60_000;
 
 /** The Confirm signup email carries this many digits (Supabase's email OTP length). */
 export const CODE_LENGTH = 6;
@@ -159,6 +170,15 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
   const [notice, setNotice] = useState<string | null>(null);
   /** Whether a code was just sent; the code view says so only when it was. */
   const [codeSent, setCodeSent] = useState(false);
+  /** True while "send a new code" rests after a request (see RESEND_COOLDOWN_MS). */
+  const [resendResting, setResendResting] = useState(false);
+  const restTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (restTimer.current) clearTimeout(restTimer.current);
+    },
+    [],
+  );
   const [view, setView] = useState<"form" | "forgot" | "verify" | "sent-reset">("form");
   const [sentTo, setSentTo] = useState("");
   const copy = COPY[mode];
@@ -283,8 +303,8 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
    *
    * After sign-up nothing may depend on the account: Supabase sends (and can fail, or throttle
    * per address) only for an address with an account waiting, so every answer from Supabase gets
-   * the same neutral acknowledgement there. Only a request that never got an answer (thrown) shows
-   * an error. After a password sign-in the student has already proved the account exists, so the
+   * the same neutral acknowledgement there, which claims no delivery. Only a request that never got
+   * an answer (thrown) shows an error. After sign-up any answered request rests the button for RESEND_COOLDOWN_MS. After a password sign-in the student has already proved the account exists, so the
    * answer is reported exactly: it says a code was sent only when Supabase returned no error.
    */
   async function sendNewCode(address: string, { quiet = false, exact = mode === "signin" } = {}): Promise<boolean> {
@@ -298,9 +318,13 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
       return false;
     }
     if (!exact) {
+      rest();
       if (!quiet) setNotice(NEUTRAL_RESEND);
       return true;
     }
+    // After a password sign-in the account is proven, so only a send or a rate limit rests the
+    // button; a failed send can be retried at once.
+    if (!resendError || isRateLimited(resendError)) rest();
     if (resendError) {
       setError(
         isRateLimited(resendError)
@@ -309,8 +333,14 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
       );
       return false;
     }
-    if (!quiet) setNotice("We sent a new code. It replaces any earlier one.");
+    if (!quiet) setNotice("We sent a new code. It replaces any earlier one. You can ask again in a minute.");
     return true;
+  }
+
+  function rest() {
+    if (restTimer.current) clearTimeout(restTimer.current);
+    setResendResting(true);
+    restTimer.current = setTimeout(() => setResendResting(false), RESEND_COOLDOWN_MS);
   }
 
   async function resendCode() {
@@ -387,7 +417,7 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
               pattern="[0-9]*"
               placeholder={"0".repeat(CODE_LENGTH)}
               value={code}
-              onChange={(event) => setCode(event.target.value.replace(/\D/g, ""))}
+              onChange={(event) => setCode(event.target.value.replace(/\s/g, ""))}
               aria-invalid={error ? true : undefined}
               required
             />
@@ -407,7 +437,7 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
           </button>
           <p className="auth__switch">
             No email after a minute? Check spam, or{" "}
-            <button className="link-btn" type="button" onClick={resendCode} disabled={pending}>
+            <button className="link-btn" type="button" onClick={resendCode} disabled={pending || resendResting}>
               send a new code
             </button>
             .
