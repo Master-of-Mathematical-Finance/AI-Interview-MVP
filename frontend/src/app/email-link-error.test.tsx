@@ -21,3 +21,11 @@ it("leaves unrelated fragments alone", () => {
   render(<EmailLinkError />);
   expect(replace).not.toHaveBeenCalled();
 });
+
+it("recovers an error fragment added after mount", () => {
+  render(<EmailLinkError />);
+  expect(replace).not.toHaveBeenCalled();
+  history.replaceState(null, "", "/#error_code=flow_state_expired");
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
+  expect(replace).toHaveBeenCalledWith("/sign-in?error=link");
+});

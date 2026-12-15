@@ -144,6 +144,7 @@ describe("SignInForm: sign in", () => {
 
     // A failed send could be retried at once; a sent code rests the button.
     await userEvent.click(screen.getByRole("button", { name: "send a new code" }));
+    expect(screen.getByRole("status")).toHaveTextContent("If a new email arrives, use its code.");
     expect(screen.getByText(/We asked for a 6-digit code to be emailed to/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "send a new code" })).toBeDisabled();
   });
@@ -555,41 +556,23 @@ describe("SignInForm: create account", () => {
     expect(screen.getByRole("button", { name: "Create account" })).toBeEnabled();
   });
 
-  it("explains an address Supabase can't email (example and test domains)", async () => {
-    const auth = fakeAuth();
-    auth.signUp.mockResolvedValueOnce({
-      data: { session: null, user: null },
-      error: { message: "Example and test domains are currently not supported", code: "email_address_invalid" },
-    });
-    render(<SignInForm mode="signup" auth={auth} />);
-
-    await fillSignUp();
-    await userEvent.click(screen.getByRole("button", { name: "Create account" }));
-
-    expect(screen.getByRole("alert")).toHaveTextContent("That email address can't receive email.");
-  });
-
-  it("explains rate limits and weak passwords", async () => {
-    const auth = fakeAuth();
-    auth.signUp.mockResolvedValueOnce({
-      data: { session: null, user: null },
-      error: { message: "For security purposes…", code: "over_request_rate_limit" },
-    });
-    const { unmount } = render(<SignInForm mode="signup" auth={auth} />);
-    await fillSignUp();
-    await userEvent.click(screen.getByRole("button", { name: "Create account" }));
-    expect(screen.getByRole("alert")).toHaveTextContent(/Too many attempts from this browser/);
-    unmount();
-
-    auth.signUp.mockResolvedValueOnce({
-      data: { session: null, user: null },
-      error: { message: "Password is known to be weak", code: "weak_password" },
-    });
-    render(<SignInForm mode="signup" auth={auth} />);
-    await fillSignUp();
-    await userEvent.click(screen.getByRole("button", { name: "Create account" }));
-    expect(screen.getByRole("alert")).toHaveTextContent(/stronger password/);
-  });
+  it.each(["email_address_invalid", "over_request_rate_limit", "weak_password", "signup_disabled"])(
+    "shows identical guidance and cooldown after %s and a successful sign-up",
+    async (code) => {
+      const screens = [];
+      for (const error of [null, { code, message: "Rejected" }]) {
+        const auth = fakeAuth();
+        auth.signUp.mockResolvedValueOnce({ data: { session: null, user: null }, error });
+        const { container, unmount } = render(<SignInForm mode="signup" auth={auth} />);
+        await fillSignUp();
+        await userEvent.click(screen.getByRole("button", { name: "Create account" }));
+        expect(screen.getByRole("button", { name: "send a new code" })).toBeDisabled();
+        screens.push(container.innerHTML);
+        unmount();
+      }
+      expect(screens[0]).toEqual(screens[1]);
+    },
+  );
 
   it("asks for a name before creating an account", async () => {
     const auth = fakeAuth();

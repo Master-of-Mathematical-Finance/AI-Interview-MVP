@@ -130,42 +130,6 @@ function signInErrorMessage(error: NonNullable<AuthError>): string {
   return "We couldn't sign you in just now. Wait a minute and try again.";
 }
 
-/** Supabase's answer to signing up an email that has an account, when "Confirm email" is off. */
-function isExistingAccount(error: NonNullable<AuthError>): boolean {
-  return error.code === "user_already_exists" || /already registered/i.test(error.message);
-}
-
-/**
- * Sign-up answers that don't depend on whether the address has an account: the password, the
- * address's domain, this browser's request rate, or no answer at all. Every other error (a send
- * that failed or was refused, a per-address or project email limit) can only happen when Supabase
- * tried to email a new address, while an address with an account gets a quiet success, so those
- * errors must look exactly like a success.
- */
-function revealsNoAccount(error: NonNullable<AuthError>): boolean {
-  return (
-    isNoAnswer(error) ||
-    error.code === "weak_password" ||
-    error.code === "email_address_invalid" ||
-    error.code === "over_request_rate_limit" ||
-    error.code === "signup_disabled"
-  );
-}
-
-function signUpErrorMessage(error: NonNullable<AuthError>): string {
-  if (error.code === "weak_password") {
-    return "Choose a stronger password: longer, and not a common one.";
-  }
-  // Supabase refuses example and test domains (example.com, *.test), which can't receive email.
-  if (error.code === "email_address_invalid") {
-    return "That email address can't receive email. Use an address you can open.";
-  }
-  if (isRateLimited(error)) {
-    return "Too many attempts from this browser just now. Wait a few minutes and try again.";
-  }
-  return "We couldn't create your account just now. Wait a minute and try again.";
-}
-
 /** Supabase couldn't send the email (SMTP failure, or built-in email refusing a non-team address). */
 function deliveryErrorMessage(error: NonNullable<AuthError>): string | null {
   if (error.code === "email_address_not_authorized") {
@@ -317,8 +281,8 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
       options: { data: { display_name: displayName, cohort }, emailRedirectTo: emailLinkRedirect(destination) },
     });
     setPending(false);
-    if (signUpError && !isExistingAccount(signUpError) && revealsNoAccount(signUpError)) {
-      setError(signUpErrorMessage(signUpError));
+    if (isNoAnswer(signUpError)) {
+      setError("We couldn't create your account just now. Wait a minute and try again.");
       return;
     }
     if (!signUpError && data.session) {
@@ -331,8 +295,7 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
     // the public Auth API with the anon key and time it, so padding the page's transition would
     // protect nothing. That timing is Supabase's to even out (see #129).
     // With "Confirm email" on, Supabase answers an existing email the same way as a new one
-    // (no session), and a failed email to a new address must look the same (see
-    // revealsNoAccount), so this screen must not say which it was.
+    // (no session), so every answered request without a session gets the same guidance.
     setPassword("");
     showCodeEntry(address, "sent");
     // Sign-up has just asked for an email (or Supabase quietly did nothing): the same one-minute
@@ -399,7 +362,8 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
     rest(address, { state: "sent", error: null });
     // Supabase accepting the request doesn't prove an email went out (the account may have been
     // confirmed meanwhile), so the copy says what was asked, not what was sent.
-    if (!quiet) setNotice("We asked for a new code. It replaces any earlier one. You can ask again in a minute.");
+    if (!quiet)
+      setNotice("We asked for a new code. If a new email arrives, use its code. You can ask again in a minute.");
     return true;
   }
 
@@ -475,7 +439,9 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
         {mode === "signup" ? (
           <p className="lede auth__lede">
             If <strong>{sentTo}</strong> can get a {CODE_LENGTH}-digit code, it&rsquo;s in an email from Superday. Enter
-            it to finish creating your account. If you already have an account, sign in instead, or reset your password.
+            it to finish creating your account. If no code arrives after a few minutes, try creating your account again
+            with an address you can open and a strong password. If you already have an account, sign in instead, or
+            reset your password.
           </p>
         ) : codeState === "sent" ? (
           <p className="lede auth__lede">
