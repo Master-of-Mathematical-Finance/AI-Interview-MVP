@@ -31,6 +31,11 @@ class ProblemsTest(unittest.TestCase):
         for body in (r"\`literal `Closes #42`", "<code>\n\nCloses #42\n\n</code>"):
             self.assertTrue(check([ref(42)], body=body), body)
 
+    def test_html_attributes_do_not_change_scope(self):
+        for html in ('<div title="<code>">Note</div>', '<div title="</code>">Note</div>', '<!-- <code> -->'):
+            self.assertEqual(check([ref(42)], body=html + "\n\nCloses #42"), [])
+        self.assertTrue(check([ref(42)], body='<code>\n\n<div title="</code>">Note</div>\n\nCloses #42\n\n</code>'))
+
     def test_qualified_local_references(self):
         for body in ("Fixes Owner/Repo#42", "Resolves https://github.com/Owner/Repo/issues/42"):
             self.assertEqual(check([ref(42)], body=body), [])

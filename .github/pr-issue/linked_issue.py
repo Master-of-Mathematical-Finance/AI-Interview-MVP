@@ -19,6 +19,7 @@ Exits 1 with an explanation when the rule fails.
 from __future__ import annotations
 
 import hashlib
+from html.parser import HTMLParser
 import json
 import os
 import re
@@ -58,40 +59,42 @@ query($owner: String!, $name: String!, $number: Int!, $after: String) {
 CLOSING = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?[ \t]+#([0-9]+)\b(?!\.\d)", re.I)
 
 
+class HTMLScope(HTMLParser):
+    """Track HTML around Markdown blocks without scanning attributes or comments as tags."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=False)
+        self.tags = []
+
+    def handle_starttag(self, name, attrs):
+        if name not in {"area", "base", "br", "col", "embed", "hr", "img", "input",
+                        "link", "meta", "param", "source", "track", "wbr"}:
+            self.tags.append(name)
+
+    def handle_endtag(self, name):
+        if name in self.tags:
+            del self.tags[len(self.tags) - 1 - self.tags[::-1].index(name):]
+
+
 def visible_text(body: str):
     """Read literal closing references in visible prose. GitHub must also link the issue."""
     from markdown_it import MarkdownIt
 
     md = MarkdownIt("commonmark", {"html": True}).enable(["table", "strikethrough"]).disable(["entity", "text_join"])
-    tags = []
+    scope = HTMLScope()
     for inline in md.parse(body or ""):
         if inline.type == "html_block":
-            for tag in re.finditer(r"</?(?:code|pre|kbd|samp)\b[^>]*>", re.sub(r"<!--.*?-->", "", inline.content, flags=re.S), re.I):
-                name = re.match(r"</?(\w+)", tag[0])[1].lower()
-                if tag[0].startswith("</"):
-                    if tags and tags[-1] == name:
-                        tags.pop()
-                else:
-                    tags.append(name)
+            scope.feed(inline.content)
         children = inline.children or []
         if inline.type != "inline":
             continue
         excluded = 0
         for token in children:
             if token.type == "html_inline":
-                # Comments are self-contained. Ignore wrapped text until the matching end tag.
-                tag = re.match(r"<(/?)([a-zA-Z][\w:-]*)", token.content)
-                if tag:
-                    name = tag[2].lower()
-                    if tag[1]:
-                        if tags and tags[-1] == name:
-                            tags.pop()
-                    elif name not in {"area", "base", "br", "col", "embed", "hr", "img", "input",
-                                     "link", "meta", "param", "source", "track", "wbr"}:
-                        tags.append(name)
+                scope.feed(token.content)
             elif token.type in {"link_open", "link_close", "s_open", "s_close"}:
                 excluded += token.nesting
-            elif token.type == "text" and not excluded and not tags:
+            elif token.type == "text" and not excluded and not scope.tags:
                 yield token.content
 
 
