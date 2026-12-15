@@ -135,6 +135,23 @@ function isExistingAccount(error: NonNullable<AuthError>): boolean {
   return error.code === "user_already_exists" || /already registered/i.test(error.message);
 }
 
+/**
+ * Sign-up answers that don't depend on whether the address has an account: the password, the
+ * address's domain, this browser's request rate, or no answer at all. Every other error (a send
+ * that failed or was refused, a per-address or project email limit) can only happen when Supabase
+ * tried to email a new address, while an address with an account gets a quiet success, so those
+ * errors must look exactly like a success.
+ */
+function revealsNoAccount(error: NonNullable<AuthError>): boolean {
+  return (
+    isNoAnswer(error) ||
+    error.code === "weak_password" ||
+    error.code === "email_address_invalid" ||
+    error.code === "over_request_rate_limit" ||
+    error.code === "signup_disabled"
+  );
+}
+
 function signUpErrorMessage(error: NonNullable<AuthError>): string {
   if (error.code === "weak_password") {
     return "Choose a stronger password: longer, and not a common one.";
@@ -144,7 +161,7 @@ function signUpErrorMessage(error: NonNullable<AuthError>): string {
     return "That email address can't receive email. Use an address you can open.";
   }
   if (isRateLimited(error)) {
-    return "Too many sign-up emails were sent just now. Wait a while and try again.";
+    return "Too many attempts from this browser just now. Wait a few minutes and try again.";
   }
   return "We couldn't create your account just now. Wait a minute and try again.";
 }
@@ -285,7 +302,7 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
       options: { data: { display_name: displayName, cohort }, emailRedirectTo: emailLinkRedirect(destination) },
     });
     setPending(false);
-    if (signUpError && !isExistingAccount(signUpError)) {
+    if (signUpError && !isExistingAccount(signUpError) && revealsNoAccount(signUpError)) {
       setError(signUpErrorMessage(signUpError));
       return;
     }
@@ -296,7 +313,8 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
       return;
     }
     // With "Confirm email" on, Supabase answers an existing email the same way as a new one
-    // (no session), so this screen must not say which it was.
+    // (no session), and a failed email to a new address must look the same (see
+    // revealsNoAccount), so this screen must not say which it was.
     setPassword("");
     showCodeEntry(address, true);
   }

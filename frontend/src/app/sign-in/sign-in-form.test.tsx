@@ -375,6 +375,55 @@ describe("SignInForm: create account", () => {
     expect(screens[0]).not.toMatch(/already exists/);
   });
 
+  it("answers a failed or refused email to a new address like an existing account's sign-up", async () => {
+    const screens: string[] = [];
+    for (const answer of [
+      // An address with an account: Supabase sends nothing and answers like a success.
+      {
+        data: { session: null, user: null },
+        error: { message: "User already registered", code: "user_already_exists" },
+      },
+      { data: { session: null, user: { identities: [] } }, error: null },
+      // A new address whose email failed, was refused or was throttled.
+      {
+        data: { session: null, user: null },
+        error: { message: "Email address not authorized", code: "email_address_not_authorized" },
+      },
+      {
+        data: { session: null, user: null },
+        error: { message: "Error sending confirmation email", code: "unexpected_failure" },
+      },
+      {
+        data: { session: null, user: null },
+        error: { message: "email rate limit exceeded", code: "over_email_send_rate_limit" },
+      },
+    ]) {
+      const auth = fakeAuth();
+      auth.signUp.mockResolvedValueOnce(answer);
+      const { container, unmount } = render(<SignInForm mode="signup" auth={auth} />);
+      await fillSignUp();
+      await userEvent.click(screen.getByRole("button", { name: "Create account" }));
+      screens.push(container.innerHTML);
+      unmount();
+    }
+    expect(new Set(screens).size).toBe(1);
+    expect(screens[0]).toContain("6-digit code");
+    expect(screens[0]).not.toMatch(/role="alert"/);
+  });
+
+  it("shows an error, not the code view, when sign-up gets no answer", async () => {
+    const auth = fakeAuth();
+    auth.signUp.mockResolvedValueOnce({
+      data: { session: null, user: null },
+      error: { name: "AuthRetryableFetchError", message: "Failed to fetch", code: undefined },
+    });
+    render(<SignInForm mode="signup" auth={auth} />);
+    await fillSignUp();
+    await userEvent.click(screen.getByRole("button", { name: "Create account" }));
+    expect(screen.getByRole("alert")).toHaveTextContent(/couldn't create your account/);
+    expect(screen.queryByLabelText(/code/i)).not.toBeInTheDocument();
+  });
+
   it("shows an error and lets the student retry when sign-up throws", async () => {
     const auth = fakeAuth();
     auth.signUp.mockRejectedValueOnce(new Error("network down"));
@@ -405,12 +454,12 @@ describe("SignInForm: create account", () => {
     const auth = fakeAuth();
     auth.signUp.mockResolvedValueOnce({
       data: { session: null, user: null },
-      error: { message: "email rate limit exceeded", code: "over_email_send_rate_limit" },
+      error: { message: "For security purposes…", code: "over_request_rate_limit" },
     });
     const { unmount } = render(<SignInForm mode="signup" auth={auth} />);
     await fillSignUp();
     await userEvent.click(screen.getByRole("button", { name: "Create account" }));
-    expect(screen.getByRole("alert")).toHaveTextContent(/Too many sign-up emails/);
+    expect(screen.getByRole("alert")).toHaveTextContent(/Too many attempts from this browser/);
     unmount();
 
     auth.signUp.mockResolvedValueOnce({
