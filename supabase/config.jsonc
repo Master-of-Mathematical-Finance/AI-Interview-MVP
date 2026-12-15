@@ -190,8 +190,8 @@
     // The public URL that Auth serves on. Defaults to the API external URL with `/auth/v1` appended.
     // "external_url": "",
     // A list of *exact* URLs that auth providers are permitted to redirect to post authentication.
-    // The confirmation email's link returns to the sign-in page.
-    "additional_redirect_urls": ["http://localhost:3000/sign-in", "http://127.0.0.1:3000/sign-in"],
+    // Confirmation and password-reset links land on /auth/callback, which signs the student in.
+    "additional_redirect_urls": ["http://localhost:3000/auth/callback", "http://127.0.0.1:3000/auth/callback"],
     // How long tokens are valid for, in seconds. Defaults to 3600 (1 hour), maximum 604,800 (1 week).
     "jwt_expiry": 3600,
     // JWT issuer URL. If not set, defaults to auth.external_url.
