@@ -95,8 +95,7 @@ def merge_payload(number: int, sha: str, message: str = "Reviewed and tested.") 
             "merge_method": "merge", "sha": sha}
 
 
-# A closing reference anywhere in a commit message or the PR title (both land on the default
-# branch: the merge commit's message includes the title), as GitHub reads them.
+# The fixed merge payload excludes the PR title. Check every included commit message.
 ANY_CLOSING = re.compile(
     r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+"
     r"(?:([\w.-]+/[\w.-]+)?#(\d+)|https?://github\.com/([\w.-]+/[\w.-]+)/issues/(\d+))",
@@ -151,16 +150,16 @@ def problems(
     named = keyword_issues(body)
     if not named:
         return [f"#{ref['number']} is linked, but the description has no closing keyword for it. {HOW_TO}"]
-    if named != {ref["number"]}:
+    if ref["number"] not in named:
         listed = ", ".join(f"#{n}" for n in sorted(named))
         return [f"The description names {listed}, but GitHub links #{ref['number']}. Name only #{ref['number']}."]
-    # Commit messages and the title land on the default branch too, and GitHub closes any issue
+    # Commit messages land on the default branch too, and GitHub closes any issue
     # a closing keyword names there, whatever the description says.
     expected = (repo.lower(), ref["number"])
     others = sorted({m for text in landing or [] for m in closing_mentions(text, repo)} - {expected})
     if others:
         listed = ", ".join(f"{r}#{n}" if r != repo.lower() else f"#{n}" for r, n in others)
-        return [f"A commit message or the title would also close {listed}. Reword it (e.g. `Part of #N`)."]
+        return [f"A commit message would also close {listed}. Reword it (e.g. `Part of #N`)."]
     return []
 
 
@@ -247,7 +246,7 @@ def judge(token: str, repo: str, number: int, sha: str, default_branch: str) -> 
     commits = pr["commits"]
     if commits["totalCount"] != len(commits["nodes"]):
         return "failure", f"This PR has {commits['totalCount']} commits; incomplete commit response. Retry the check."
-    landing = [title] + [node["commit"]["message"] for node in commits["nodes"]]
+    landing = [node["commit"]["message"] for node in commits["nodes"]]
     found = problems(references, repo, base, default_branch, body, landing)
     if found:
         for problem in found[1:]:

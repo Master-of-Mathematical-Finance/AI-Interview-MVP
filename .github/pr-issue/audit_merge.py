@@ -4,7 +4,7 @@ import json
 import subprocess
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from urllib.parse import urlencode
 
 
@@ -28,7 +28,8 @@ def poll(fetch, wait=time.sleep, intervals=8):
 
 def candidates(repo, pr, commits=()):
     merged = datetime.fromisoformat(pr["merged_at"].replace("Z", "+00:00"))
-    query = urlencode({"since": pr["merged_at"], "state": "all", "per_page": 100})
+    since = (merged - timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    query = urlencode({"since": since, "state": "all", "per_page": 100})
     for issue in pages(f"repos/{repo}/issues?{query}"):
         if "pull_request" in issue:
             continue

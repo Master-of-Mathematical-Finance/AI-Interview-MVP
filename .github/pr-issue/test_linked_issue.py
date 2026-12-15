@@ -51,7 +51,8 @@ class ProblemsTest(unittest.TestCase):
 
     def test_fails_when_the_keyword_names_another_issue(self):
         self.assertIn("names #41", check([ref(42)], body="Closes #41")[0])
-        self.assertIn("Name only #42", check([ref(42)], body="Closes #42\n\nFixes #43")[0])
+        # GitHub reports no second issue when 43 is a PR or unused.
+        self.assertEqual(check([ref(42)], body="Closes #42\n\nFixes #43"), [])
 
 
 class KeywordIssuesTest(unittest.TestCase):
@@ -253,12 +254,16 @@ class MainTest(unittest.TestCase):
         inputs = linked_issue.fingerprint("main", "Closes #131", "T")
         self.assertEqual(calls[-1], ("t", REPO, "abc", "success", f"Closes #131 · PR #131 · inputs {inputs}"))
 
-    def test_fails_when_a_commit_message_or_the_title_closes_another_issue(self):
+    def test_fixed_payload_excludes_pr_title(self):
+        code, _ = self.run_main([ref(131)], body="Closes #131", title="Fixes #9", messages=("Work",))
+        self.assertEqual(code, 0)
+        self.assertNotIn("Fixes #9", json.dumps(linked_issue.merge_payload(131, "a"*40)))
+
+    def test_fails_when_a_commit_message_closes_another_issue(self):
         for title, messages in (
             ("T", ("Work", "Fixes #132")),
             ("T", ("closes other/repo#5",)),
             ("T", ("Resolves https://github.com/Owner/Repo/issues/7",)),
-            ("Fixes #9", ("Work",)),
         ):
             with self.subTest(title=title, messages=messages):
                 code, calls = self.run_main([ref(131)], body="Closes #131", title=title, messages=messages)
@@ -376,6 +381,15 @@ class AuditTest(unittest.TestCase):
                   for sha, actor in (("merge", None), ("head", {"login": "other"}))]
         with mock.patch("audit_merge.pages", side_effect=[[{"number": 1}, {"number": 2}], events[:1], events[1:]]):
             self.assertEqual(list(candidates(REPO, pr, {"merge", "head"})), [1, 2])
+
+    def test_same_second_closure(self):
+        from audit_merge import candidates
+
+        pr = {"merged_at": "2026-01-01T00:01:00Z", "merged_by": {"login": "owner"}}
+        event = {"event": "closed", "created_at": pr["merged_at"], "actor": pr["merged_by"]}
+        with mock.patch("audit_merge.pages", side_effect=[[{"number": 1}], [event]]) as fetch:
+            self.assertEqual(list(candidates(REPO, pr)), [1])
+            self.assertIn("00%3A00%3A59Z", fetch.call_args_list[0].args[0])
 
     def test_includes_late_and_reopened_candidates(self):
         from audit_merge import poll
