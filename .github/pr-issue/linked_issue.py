@@ -24,6 +24,7 @@ import os
 import re
 import sys
 import urllib.request
+import urllib.error
 from collections.abc import Callable
 
 HOW_TO = (
@@ -35,6 +36,7 @@ STATUS_CONTEXT = "linked-issue"
 QUERY = """
 query($owner: String!, $name: String!, $number: Int!, $after: String) {
   repository(owner: $owner, name: $name) {
+    defaultBranchRef { name }
     pullRequest(number: $number) {
       title
       body
@@ -130,6 +132,7 @@ def problems(
     default_branch: str,
     body: str,
     landing: list[str] | None = None,
+    lookup=None,
 ) -> list[str]:
     """Why this PR fails the rule; empty when merging it closes exactly one open issue here."""
     if base_ref != default_branch:
@@ -157,16 +160,29 @@ def problems(
     # a closing keyword names there, whatever the description says.
     expected = (repo.lower(), ref["number"])
     others = sorted({m for text in landing or [] for m in closing_mentions(text, repo)} - {expected})
+    if lookup:
+        others = [(r, n) for r, n in others if lookup(r, n)]
     if others:
         listed = ", ".join(f"{r}#{n}" if r != repo.lower() else f"#{n}" for r, n in others)
         return [f"A commit message would also close {listed}. Reword it (e.g. `Part of #N`)."]
     return []
 
 
-def _api(token: str, method: str, url: str, payload: dict) -> dict:
+def is_open_issue(token, repo, number):
+    """GitHub's Issues endpoint also returns PRs. Ignore those and missing numbers."""
+    try:
+        issue = _api(token, "GET", f"https://api.github.com/repos/{repo}/issues/{number}", None)
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return False
+        raise
+    return "pull_request" not in issue and issue["state"] == "open"
+
+
+def _api(token: str, method: str, url: str, payload: dict | None) -> dict:
     request = urllib.request.Request(
         url,
-        data=json.dumps(payload).encode(),
+        data=json.dumps(payload).encode() if payload is not None else None,
         method=method,
         headers={
             "Accept": "application/vnd.github+json",
@@ -191,6 +207,7 @@ def pull_request(token: str, repo: str, number: int) -> dict:
         if answer.get("errors"):
             raise RuntimeError(f"GitHub GraphQL error: {answer['errors']}")
         pr = answer["data"]["repository"]["pullRequest"]
+        pr["liveDefault"] = answer["data"]["repository"]["defaultBranchRef"]["name"]
         current = {k: v for k, v in pr.items() if k != "commits"}
         if snapshot is not None and current != snapshot:
             raise RuntimeError("PR changed while reading commits")
@@ -247,7 +264,8 @@ def judge(token: str, repo: str, number: int, sha: str, default_branch: str) -> 
     if commits["totalCount"] != len(commits["nodes"]):
         return "failure", f"This PR has {commits['totalCount']} commits; incomplete commit response. Retry the check."
     landing = [node["commit"]["message"] for node in commits["nodes"]]
-    found = problems(references, repo, base, default_branch, body, landing)
+    found = problems(references, repo, base, pr.get("liveDefault", default_branch), body, landing,
+                     lambda target, issue: is_open_issue(token, target, issue))
     if found:
         for problem in found[1:]:
             print(problem)

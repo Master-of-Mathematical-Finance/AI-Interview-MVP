@@ -188,7 +188,7 @@ class FingerprintTest(unittest.TestCase):
 class GitHubTest(unittest.TestCase):
     def test_asks_github_for_the_live_pull_request(self):
         pr = {"commits": {"pageInfo": {"hasNextPage": False}, "nodes": []}, "body": "Closes #5", "baseRefName": "main", "closingIssuesReferences": {"nodes": [ref(5)]}}
-        answer = {"data": {"repository": {"pullRequest": pr}}}
+        answer = {"data": {"repository": {"defaultBranchRef": {"name": "main"}, "pullRequest": pr}}}
         with mock.patch.object(linked_issue, "_api", return_value=answer) as api:
             self.assertEqual(linked_issue.pull_request("t", REPO, 12), pr)
         _, method, url, payload = api.call_args.args
@@ -203,10 +203,10 @@ class GitHubTest(unittest.TestCase):
                   "closingIssuesReferences": {"nodes": [ref(131)]},
                   "commits": {"totalCount": 101, "pageInfo": {"hasNextPage": more, "endCursor": "cursor"},
                               "nodes": [{"commit": {"message": m}} for m in messages]}}
-            return {"data": {"repository": {"pullRequest": pr}}}
+            return {"data": {"repository": {"defaultBranchRef": {"name": "main"}, "pullRequest": pr}}}
 
         for message, expected in (("Work", "success"), ("Closes #99", "failure")):
-            with mock.patch.object(linked_issue, "_api", side_effect=[page(["Work"]*100, True), page([message], False)]) as api:
+            with mock.patch.object(linked_issue, "is_open_issue", return_value=True), mock.patch.object(linked_issue, "_api", side_effect=[page(["Work"]*100, True), page([message], False)]) as api:
                 state, detail = linked_issue.judge("token", REPO, 132, "abc", "main")
                 self.assertEqual(state, expected, detail)
                 self.assertEqual(api.call_args.args[-1]["variables"]["after"], "cursor")
@@ -259,7 +259,24 @@ class MainTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertNotIn("Fixes #9", json.dumps(linked_issue.merge_payload(131, "a"*40)))
 
-    def test_fails_when_a_commit_message_closes_another_issue(self):
+    def test_live_default_wins_over_event(self):
+        pr = {"title": "T", "body": "Closes #131", "baseRefName": "main", "headRefOid": "abc",
+              "liveDefault": "new-main", "closingIssuesReferences": {"nodes": [ref(131)]},
+              "commits": {"totalCount": 0, "nodes": []}}
+        code, calls = self.run_main(pr=pr)
+        self.assertEqual(code, 1)
+        self.assertIn("new-main", calls[-1][4])
+
+    def test_commit_target_types(self):
+        from urllib.error import HTTPError
+        for result, expected in (({"pull_request": {}, "state":"open"}, 0), ({"state":"closed"}, 0),
+                                 (HTTPError("url", 404, "missing", {}, None), 0), ({"state":"open"}, 1)):
+            with mock.patch.object(linked_issue, "_api", side_effect=[result]):
+                code, _ = self.run_main([ref(131)], body="Closes #131", messages=("Fixes #132",))
+                self.assertEqual(code, expected, result)
+
+    @mock.patch("linked_issue.is_open_issue", return_value=True)
+    def test_fails_when_a_commit_message_closes_another_issue(self, lookup):
         for title, messages in (
             ("T", ("Work", "Fixes #132")),
             ("T", ("closes other/repo#5",)),
