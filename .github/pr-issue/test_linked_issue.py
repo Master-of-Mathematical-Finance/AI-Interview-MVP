@@ -273,6 +273,22 @@ class MainTest(unittest.TestCase):
             code, _ = self.run_main([ref(131)], body="Closes #131", messages=("Fixes other/repo#132",))
             self.assertEqual(code, 1)
 
+    def test_ignores_incomplete_numbers(self):
+        for message in ("Fixes #132abc", "Fixes Owner/Repo#132abc", "Fixes https://github.com/Owner/Repo/issues/132abc"):
+            with mock.patch.object(linked_issue, "is_open_issue", return_value=True) as lookup:
+                code, _ = self.run_main([ref(131)], body="Closes #131", messages=(message,))
+                self.assertEqual(code, 0)
+                lookup.assert_not_called()
+
+    def test_refreshes_after_commit_lookup(self):
+        pr = {"title": "T", "body": "Closes #131", "baseRefName": "main", "headRefOid": "abc",
+              "closingIssuesReferences": {"nodes": [ref(131)]},
+              "commits": {"totalCount": 1, "nodes": [{"commit": {"message": "Fixes #132"}}]}}
+        changed = {**pr, "closingIssuesReferences": {"nodes": [ref(131), ref(133)]}}
+        with mock.patch.object(linked_issue, "pull_request", side_effect=[pr, changed]), \
+             mock.patch.object(linked_issue, "is_open_issue", return_value=False):
+            self.assertEqual(linked_issue.judge("t", REPO, 131, "abc", "main")[0], "failure")
+
     def test_commit_target_types(self):
         from urllib.error import HTTPError
         for result, expected in (({"pull_request": {}, "state":"open"}, 0), ({"state":"closed"}, 0),
@@ -404,6 +420,20 @@ class AuditTest(unittest.TestCase):
                   for sha, actor in (("merge", None), ("head", {"login": "other"}))]
         with mock.patch("audit_merge.pages", side_effect=[[{"number": 1}, {"number": 2}], events[:1], events[1:]]):
             self.assertEqual(list(candidates(REPO, pr, {"merge", "head"})), [1, 2])
+
+    def test_ensure_closed(self):
+        from audit_merge import ensure_closed
+
+        closed = {"state": "closed"}
+        with mock.patch("audit_merge.api", return_value=closed) as api:
+            ensure_closed(REPO, 131)
+            api.assert_called_once_with("repos/Owner/Repo/issues/131")
+        with mock.patch("audit_merge.api", side_effect=[{"state": "open"}, closed, closed]) as api:
+            ensure_closed(REPO, 131)
+            self.assertIn("state_reason=completed", api.call_args_list[1].args)
+        with mock.patch("audit_merge.api", side_effect=[{"state": "open"}, RuntimeError("failed")]):
+            with self.assertRaises(RuntimeError):
+                ensure_closed(REPO, 131)
 
     def test_same_second_closure(self):
         from audit_merge import candidates

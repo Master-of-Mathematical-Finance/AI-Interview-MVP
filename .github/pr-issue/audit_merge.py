@@ -1,4 +1,4 @@
-"""List possible issue closures for manual inspection. Never change issue state."""
+"""List possible issue closures for manual inspection. The audit CLI is read-only."""
 
 import json
 import subprocess
@@ -8,8 +8,21 @@ from datetime import datetime, timedelta
 from urllib.parse import urlencode
 
 
-def api(path):
-    return json.loads(subprocess.check_output(["gh", "api", path]))
+def api(path, *options):
+    return json.loads(subprocess.check_output(["gh", "api", path, *options]))
+
+
+def ensure_closed(repo, number):
+    """Only for the verified linked issue after a confirmed merge."""
+    path = f"repos/{repo}/issues/{int(number)}"
+    issue = api(path)
+    if "pull_request" in issue:
+        raise ValueError("Expected an issue, got a pull request")
+    if issue["state"] == "open":
+        api(path, "-X", "PATCH", "-f", "state=closed", "-f", "state_reason=completed")
+        issue = api(path)
+    if issue["state"] != "closed":
+        raise RuntimeError(f"Could not confirm closure of {repo}#{number}")
 
 
 def pages(path):

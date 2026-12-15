@@ -111,7 +111,7 @@ The body follows `.github/pull_request_template.md`: `Closes #<issue>`, what cha
 
 ## 7. After merge
 
-Check the linked issue closed (see Hard rules), and that the merge closed **no other issue** (a sidebar link added in the last seconds would): list the issues closed since the merge and read who closed each.
+After confirming the PR merged, use `audit_merge.ensure_closed(repo, number)` from `.github/pr-issue` with the verified owner/name and issue number from the final check. It confirms closure and closes a still-open issue as completed. Investigate any error. Check the linked issue closed (see Hard rules), and that the merge closed **no other issue** (a sidebar link added in the last seconds would): list the issues closed since the merge and read who closed each.
 ```bash
 python3 .github/pr-issue/audit_merge.py Master-of-Mathematical-Finance/AI-Interview-MVP "$n"
 ```

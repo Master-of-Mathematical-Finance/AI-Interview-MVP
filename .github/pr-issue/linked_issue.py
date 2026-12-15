@@ -100,7 +100,7 @@ def merge_payload(number: int, sha: str, message: str = "Reviewed and tested.") 
 # The fixed merge payload excludes the PR title. Check every included commit message.
 ANY_CLOSING = re.compile(
     r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+"
-    r"(?:([\w.-]+/[\w.-]+)?#(\d+)|https?://github\.com/([\w.-]+/[\w.-]+)/issues/(\d+))",
+    r"(?:([\w.-]+/[\w.-]+)?#(\d+)|https?://github\.com/([\w.-]+/[\w.-]+)/issues/(\d+))\b(?!\.\d)",
     re.IGNORECASE,
 )
 
@@ -264,12 +264,20 @@ def judge(token: str, repo: str, number: int, sha: str, default_branch: str) -> 
     if commits["totalCount"] != len(commits["nodes"]):
         return "failure", f"This PR has {commits['totalCount']} commits; incomplete commit response. Retry the check."
     landing = [node["commit"]["message"] for node in commits["nodes"]]
-    found = problems(references, repo, base, pr.get("liveDefault", default_branch), body, landing,
-                     lambda target, issue: is_open_issue(token, target, issue, repo))
+    checked_target = False
+
+    def lookup(target, issue):
+        nonlocal checked_target
+        checked_target = True
+        return is_open_issue(token, target, issue, repo)
+
+    found = problems(references, repo, base, pr.get("liveDefault", default_branch), body, landing, lookup)
     if found:
         for problem in found[1:]:
             print(problem)
         return "failure", found[0]
+    if checked_target and pull_request(token, repo, number) != pr:
+        return "failure", "PR or closing references changed during issue lookups. Retry the check."
     # The fingerprint binds the success to the description and base it was judged on; the merge
     # checklist recomputes it from the live PR (`fingerprint` mode) and must get the same value.
     return "success", f"Closes #{references[0]['number']} · PR #{number} · inputs {fingerprint(base, body, title)}"
