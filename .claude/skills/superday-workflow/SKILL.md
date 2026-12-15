@@ -24,7 +24,8 @@ Repo: `master-of-mathematical-finance/ai-interview-mvp`. In cloud sessions only 
      gh api -X POST $R/actions/workflows/pr-linked-issue.yml/dispatches -f ref=main -f 'inputs[pr]=<n>'
      gh api $R/commits/<head sha>/status --jq '.statuses[] | select(.context=="linked-issue") | [.state,.description,.updated_at]'
      ```
-     It must read `success`, `Closes #<issue> · PR #<n>`, with `updated_at` later than when you started the run. Each run sets the status to pending before it asks GitHub, so a failed run can't leave an old success behind.
+     Then find that run and wait for it to finish: `gh api "$R/actions/workflows/pr-linked-issue.yml/runs?event=workflow_dispatch&per_page=5" --jq '.workflow_runs[] | [.id,.status,.conclusion,.created_at] | @tsv'` (the newest, created after your dispatch). Its conclusion must be `success`, and the status must read `success`, `Closes #<issue> · PR #<n>`, with `updated_at` after the run started. Runs for one PR are serialized, and each sets the status to pending before it asks GitHub, so neither an older run nor a failed one can leave a stale success behind.
+     **Bootstrap (only #132, the PR that adds this check):** the workflow isn't on `main` yet, so it can't run. Check by hand instead: the description's only closing line is `Closes #131`, `gh api $R/issues/131 --jq .state` prints `open`, the PR's base is `main`, and `gh api $R/issues/131/timeline --jq '[.[] | select(.event=="connected" or .event=="cross-referenced")]'` shows no other PR claiming it.
   5. The status description (`GPT review passed · PR #<n> · inputs <fp>`) names this PR and the PR's current inputs. Recompute the fingerprint from the live PR and compare:
      ```bash
      pr=$(gh api $R/pulls/<n>)

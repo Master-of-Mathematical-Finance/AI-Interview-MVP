@@ -43,18 +43,20 @@ query($owner: String!, $name: String!, $number: Int!) {
 
 KEYWORD = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+#(\d+)\b", re.IGNORECASE)
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+QUOTE = re.compile(r"^(?: {0,3}> ?)+")
 
 
 def keyword_issues(body: str) -> set[int]:
     """Issue numbers named after a closing keyword in the description's prose.
 
-    Skips HTML comments, fenced and indented code blocks, and inline code, roughly as GitHub
-    renders them. GitHub's own closing references stay the authority; this only checks the
+    Skips HTML comments, fenced and indented code blocks (also inside blockquotes), and inline
+    code, roughly as GitHub renders them. GitHub's own closing references stay the authority; this only checks the
     description states the link too.
     """
     text = re.sub(r"<!--.*?-->", "", body or "", flags=re.DOTALL)
     prose, fence = [], None
     for line in text.splitlines():
+        line = QUOTE.sub("", line)
         match = FENCE.match(line)
         if fence:
             if match and match.group(1)[0] == fence[0] and len(match.group(1)) >= len(fence):

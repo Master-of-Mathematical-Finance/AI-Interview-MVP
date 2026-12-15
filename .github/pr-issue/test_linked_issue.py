@@ -77,6 +77,14 @@ class KeywordIssuesTest(unittest.TestCase):
         # A closing fence must be the same character and at least as long as the opening one.
         self.assertEqual(linked_issue.keyword_issues(body), {7})
 
+    def test_ignores_code_inside_blockquotes(self):
+        body = "> ```\n> Closes #42\n> ```\n>     Fixes #43\n> > `Resolves #44`\n> Closes #7"
+        self.assertEqual(linked_issue.keyword_issues(body), {7})
+
+    def test_a_sidebar_link_with_the_keyword_only_in_quoted_code_fails(self):
+        body = "> ```\n> Closes #42\n> ```"
+        self.assertIn("no closing keyword", check([ref(42)], body=body)[0])
+
     def test_handles_an_empty_description(self):
         self.assertEqual(linked_issue.keyword_issues(None), set())
 
@@ -134,6 +142,12 @@ class MainTest(unittest.TestCase):
         code, calls = self.run_main([ref(131, state="CLOSED")], body="Closes #131")
         self.assertEqual(code, 1)
         self.assertIn("already closed", calls[-1][4])
+
+    def test_judges_the_live_description(self):
+        # An edit that leaves the head unchanged is judged on the description the run reads live.
+        code, calls = self.run_main([ref(131)], body="No keyword any more")
+        self.assertEqual(code, 1)
+        self.assertIn("no closing keyword", calls[-1][4])
 
     def test_uses_the_live_base_branch(self):
         code, calls = self.run_main([ref(131)], body="Closes #131", base="dev")

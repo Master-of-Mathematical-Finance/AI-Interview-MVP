@@ -25,6 +25,12 @@ on:
         required: true
         type: number
 
+# One run per PR at a time, in order, so an older run (which read an older description) can't
+# post its result after a newer one.
+concurrency:
+  group: linked-issue-${{ github.event.pull_request.number || inputs.pr }}
+  cancel-in-progress: false
+
 permissions:
   contents: read
   issues: read
