@@ -1,8 +1,10 @@
 name: Linked issue
 
-# Every PR must link exactly one issue of this repository with a closing keyword (`Closes #123`)
-# and target the default branch, so that merging it closes that issue. Re-checked when the
-# description or base branch is edited (both fire `edited`).
+# Every PR must, when merged, close exactly one open issue of this repository (`Closes #123` in
+# the description) and target the default branch. The checker asks GitHub which issues the PR
+# closes, so only references GitHub itself links count. It posts the `linked-issue` commit status
+# on the PR's head, which the merge procedure requires. Re-checked when the description or base
+# branch is edited (both fire `edited`) and on every push.
 #
 # pull_request_target runs this file and the checker from the default branch, never from the
 # PR, so a PR can't edit the check to pass itself. Nothing from the PR is checked out or run:
@@ -16,6 +18,8 @@ on:
 permissions:
   contents: read
   issues: read
+  pull-requests: read
+  statuses: write
 
 jobs:
   linked-issue:
@@ -28,11 +32,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Check the description links one issue
+      - name: Check merging closes exactly one open issue
         env:
-          PR_BODY: ${{ github.event.pull_request.body }}
           REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           GITHUB_TOKEN: ${{ github.token }}
-        run: python .github/pr-issue/linked_issue.py
+        # GitHub links closing references a few seconds after the description is saved.
+        run: |
+          sleep 10
+          python .github/pr-issue/linked_issue.py

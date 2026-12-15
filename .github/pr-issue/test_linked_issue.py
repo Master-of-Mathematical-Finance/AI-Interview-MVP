@@ -7,118 +7,79 @@ import linked_issue
 REPO = "Owner/Repo"
 
 
-def issues(*numbers):
-    """A fake lookup: the given numbers are issues, 99 is a pull request, others don't exist."""
-
-    def lookup(repo, number):
-        if number == 99:
-            return {"number": 99, "pull_request": {"url": "…"}}
-        return {"number": number} if number in numbers else None
-
-    return lookup
+def ref(number, state="OPEN", repo=REPO):
+    return {"number": number, "state": state, "repository": {"nameWithOwner": repo}}
 
 
-def check(body, base="main", lookup=None):
-    return linked_issue.problems(body, REPO, base, "main", lookup or issues(1, 2, 3, 4, 7, 42))
-
-
-class LinkedIssuesTest(unittest.TestCase):
-    def test_finds_each_closing_keyword(self):
-        for keyword in ["Closes", "close", "closed", "Fixes", "fix", "fixed", "Resolves", "resolve", "RESOLVED"]:
-            with self.subTest(keyword=keyword):
-                self.assertEqual(linked_issue.linked_issues(f"{keyword} #42", REPO), [("owner/repo", 42)])
-
-    def test_accepts_a_colon_and_a_full_reference(self):
-        self.assertEqual(linked_issue.linked_issues("Closes: #7", REPO), [("owner/repo", 7)])
-        self.assertEqual(linked_issue.linked_issues("Fixes owner/repo#7", REPO), [("owner/repo", 7)])
-
-    def test_keeps_the_repository_in_each_reference(self):
-        self.assertEqual(
-            linked_issue.linked_issues("Closes a/x#7, closes b/y#7", REPO), [("a/x", 7), ("b/y", 7)]
-        )
-
-    def test_counts_repeats_of_one_issue_once(self):
-        self.assertEqual(linked_issue.linked_issues("Closes #3\nFixes #3\nResolves owner/repo#3", REPO), [("owner/repo", 3)])
-
-    def test_never_joins_text_across_an_html_comment(self):
-        self.assertEqual(linked_issue.linked_issues("Clo<!-- note -->ses #12", REPO), [])
-
-    def test_ignores_keywords_in_inline_code(self):
-        self.assertEqual(linked_issue.linked_issues("`Closes #12`", REPO), [])
-        self.assertEqual(linked_issue.linked_issues("``Closes #12``", REPO), [])
-
-    def test_ignores_keywords_in_fenced_code(self):
-        for fence in ["```", "~~~", "```text"]:
-            with self.subTest(fence=fence):
-                body = f"{fence}\nCloses #12\n{fence[:3]}\nNo issue here"
-                self.assertEqual(linked_issue.linked_issues(body, REPO), [])
-        self.assertEqual(linked_issue.linked_issues("```\nCloses #12", REPO), [])
-
-    def test_finds_a_directive_next_to_code(self):
-        body = "Closes #12\n\n```\nnpm test\n```\nSee `Fixes #13` for syntax."
-        self.assertEqual(linked_issue.linked_issues(body, REPO), [("owner/repo", 12)])
-
-    def test_ignores_keywords_inside_html_comments(self):
-        self.assertEqual(linked_issue.linked_issues("<!-- Closes #12 -->\nNo issue", REPO), [])
-
-    def test_refuses_mentions_without_a_keyword_and_glued_keywords(self):
-        self.assertEqual(linked_issue.linked_issues("Related to #12, see #13. Encloses #14", REPO), [])
-
-    def test_handles_a_missing_body_and_issue_zero(self):
-        self.assertEqual(linked_issue.linked_issues(None, REPO), [])
-        self.assertEqual(linked_issue.linked_issues("Closes #0", REPO), [])
+def check(references, base="main"):
+    return linked_issue.problems(references, REPO, base, "main")
 
 
 class ProblemsTest(unittest.TestCase):
-    def test_passes_exactly_one_existing_issue(self):
-        self.assertEqual(check("Closes #42"), [])
-        self.assertEqual(check("Closes #3, and fixes #3 again"), [])
+    def test_passes_exactly_one_open_issue_of_this_repo(self):
+        self.assertEqual(check([ref(42)]), [])
+        self.assertEqual(linked_issue.problems([ref(42, repo="owner/repo")], REPO, "main", "main"), [])
 
-    def test_fails_without_an_issue_or_with_the_empty_template_line(self):
-        for body in ["", None, "Closes #\n\n**Side:** infra", "Related to #42"]:
-            with self.subTest(body=body):
-                self.assertIn("doesn't link an issue", check(body)[0])
+    def test_fails_when_merging_closes_no_issue(self):
+        # Covers every description GitHub doesn't link: no keyword, keyword in a comment or any
+        # kind of code block, the empty template line, or a reference to a pull request.
+        self.assertIn("wouldn't close any issue", check([])[0])
 
-    def test_fails_with_two_different_issues(self):
-        self.assertIn("links 2 issues", check("Closes #3\nFixes #4")[0])
+    def test_fails_with_two_issues(self):
+        self.assertIn("would close 2 issues", check([ref(3), ref(4)])[0])
 
-    def test_fails_for_a_missing_issue(self):
-        self.assertIn("doesn't exist", check("Closes #500")[0])
-
-    def test_fails_for_a_pull_request(self):
-        self.assertIn("is a pull request", check("Closes #99")[0])
+    def test_fails_for_a_closed_issue(self):
+        self.assertIn("already closed", check([ref(7, state="CLOSED")])[0])
 
     def test_fails_for_another_repository(self):
-        self.assertIn("another repository", check("Closes other/repo#7")[0])
+        self.assertIn("another repository", check([ref(7, repo="other/repo")])[0])
 
     def test_fails_when_the_pr_does_not_target_the_default_branch(self):
-        self.assertIn("Retarget it to `main`", check("Closes #42", base="feature")[0])
+        self.assertIn("Retarget it to `main`", check([ref(42)], base="feature")[0])
+
+
+class GitHubTest(unittest.TestCase):
+    def test_asks_github_for_the_closing_references(self):
+        answer = {"data": {"repository": {"pullRequest": {"closingIssuesReferences": {"nodes": [ref(5)]}}}}}
+        with mock.patch.object(linked_issue, "_api", return_value=answer) as api:
+            self.assertEqual(linked_issue.closing_references("t", REPO, 12), [ref(5)])
+        _, method, url, payload = api.call_args.args
+        self.assertEqual((method, url), ("POST", "https://api.github.com/graphql"))
+        self.assertEqual(payload["variables"], {"owner": "Owner", "name": "Repo", "number": 12})
+        self.assertIn("closingIssuesReferences", payload["query"])
+
+    def test_raises_on_a_graphql_error(self):
+        with mock.patch.object(linked_issue, "_api", return_value={"errors": [{"message": "x"}]}):
+            with self.assertRaises(RuntimeError):
+                linked_issue.closing_references("t", REPO, 12)
 
 
 class MainTest(unittest.TestCase):
-    def env(self, body, base="main"):
-        return {"PR_BODY": body, "REPO": REPO, "BASE_REF": base, "DEFAULT_BRANCH": "main", "GITHUB_TOKEN": "t"}
+    ENV = {"REPO": REPO, "PR_NUMBER": "131", "HEAD_SHA": "abc", "BASE_REF": "main", "DEFAULT_BRANCH": "main", "GITHUB_TOKEN": "t"}
 
-    def test_passes_with_a_linked_issue(self):
-        with mock.patch.dict(os.environ, self.env("Closes #131")), mock.patch.object(
-            linked_issue, "github_lookup", return_value=issues(131)
-        ), mock.patch("builtins.print") as printed:
-            self.assertEqual(linked_issue.main(), 0)
-        printed.assert_called_with("Linked issue: #131")
+    def run_main(self, references):
+        with mock.patch.dict(os.environ, self.ENV), mock.patch.object(
+            linked_issue, "closing_references", return_value=references
+        ), mock.patch.object(linked_issue, "post_status") as status, mock.patch("builtins.print"):
+            code = linked_issue.main()
+        return code, status.call_args.args
 
-    def test_fails_without_one(self):
-        with mock.patch.dict(os.environ, self.env("Closes #")), mock.patch.object(
-            linked_issue, "github_lookup", return_value=issues()
-        ), mock.patch("builtins.print") as printed:
-            self.assertEqual(linked_issue.main(), 1)
-        self.assertIn("Closes #123", printed.call_args.args[0])
+    def test_posts_success_on_the_head_commit(self):
+        code, args = self.run_main([ref(131)])
+        self.assertEqual(code, 0)
+        self.assertEqual(args, ("t", REPO, "abc", True, "Closes #131 · PR #131"))
 
-    def test_lookup_treats_404_as_missing(self):
-        import urllib.error
+    def test_posts_failure_with_the_reason(self):
+        code, args = self.run_main([])
+        self.assertEqual(code, 1)
+        self.assertEqual(args[:4], ("t", REPO, "abc", False))
+        self.assertIn("wouldn't close any issue", args[4])
 
-        error = urllib.error.HTTPError("u", 404, "Not Found", {}, None)
-        with mock.patch("urllib.request.urlopen", side_effect=error):
-            self.assertIsNone(linked_issue.github_lookup("t")(REPO, 5))
+    def test_status_description_fits_githubs_limit(self):
+        with mock.patch.object(linked_issue, "_api") as api:
+            linked_issue.post_status("t", REPO, "abc", False, "x" * 500)
+        self.assertEqual(len(api.call_args.args[3]["description"]), 140)
+        self.assertEqual(api.call_args.args[3]["context"], "linked-issue")
 
 
 if __name__ == "__main__":
