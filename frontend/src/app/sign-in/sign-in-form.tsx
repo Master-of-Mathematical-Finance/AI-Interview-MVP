@@ -10,7 +10,7 @@ import { MIN_PASSWORD_LENGTH } from "@/lib/auth/password";
 import { safeNextPath } from "@/lib/auth/routes";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 
-type AuthError = { message: string; code?: string } | null;
+type AuthError = { message: string; code?: string; name?: string } | null;
 
 /** The slice of Supabase Auth this form uses: email + password, any email address. */
 export interface PasswordAuth {
@@ -314,6 +314,12 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
     try {
       ({ error: resendError } = await getAuth().resend({ type: "signup", email: address }));
     } catch {
+      setError(UNEXPECTED);
+      return false;
+    }
+    // supabase-js returns a network failure (or a gateway error) as AuthRetryableFetchError
+    // instead of throwing: the request got no answer from Auth, so it can be retried at once.
+    if (resendError?.name === "AuthRetryableFetchError") {
       setError(UNEXPECTED);
       return false;
     }

@@ -54,13 +54,21 @@ describe("safeNextPath", async () => {
 describe("emailLinkLanding", () => {
   const at = (path: string) => new URL(path, "http://localhost:3000");
 
-  it("forwards a stray one-time code to /auth/callback, keeping the page as next", () => {
+  it("forwards a stray one-time code on the site URL to /auth/callback", () => {
     expect(emailLinkLanding(at("/?code=9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f"))).toBe(
       "/auth/callback?code=9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f&next=%2F",
     );
-    expect(emailLinkLanding(at("/interview?code=9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f"))).toBe(
-      "/auth/callback?code=9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f&next=%2Finterview",
-    );
+  });
+
+  it("leaves application parameters on other pages alone, even when they look like Supabase's", () => {
+    // Supabase only falls back to the site URL, so nothing elsewhere is an email link.
+    expect(emailLinkLanding(at("/interview?code=9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f"))).toBeNull();
+    expect(emailLinkLanding(at("/interview?error_code=otp_expired"))).toBeNull();
+    expect(emailLinkLanding(at("/questions?error_code=quota&error_description=Too+many"))).toBeNull();
+  });
+
+  it("leaves an unknown error code with a description alone on the site URL", () => {
+    expect(emailLinkLanding(at("/?error_code=quota&error_description=Too+many"))).toBeNull();
   });
 
   it("sends an expired or used link's error to sign-in", () => {

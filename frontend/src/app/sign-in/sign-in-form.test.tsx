@@ -608,6 +608,27 @@ describe("SignInForm: confirmation code", () => {
     expect(screens[0]).toContain("We asked for a new code");
   });
 
+  it("treats a returned network error as no answer: an error, and resend stays available", async () => {
+    const auth = fakeAuth();
+    auth.resend
+      .mockResolvedValueOnce({
+        data: {},
+        error: { name: "AuthRetryableFetchError", message: "Failed to fetch", code: undefined },
+      })
+      .mockResolvedValueOnce({ data: {}, error: null });
+    await reachCodeView(auth);
+
+    await userEvent.click(screen.getByRole("button", { name: "send a new code" }));
+    expect(screen.getByRole("alert")).toHaveTextContent(/Something went wrong/);
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+
+    const resend = screen.getByRole("button", { name: "send a new code" });
+    expect(resend).toBeEnabled();
+    await userEvent.click(resend);
+    expect(auth.resend).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("status")).toHaveTextContent("We asked for a new code");
+  });
+
   it("explains a resend request that never got an answer", async () => {
     const auth = fakeAuth();
     auth.resend.mockRejectedValueOnce(new Error("offline"));
