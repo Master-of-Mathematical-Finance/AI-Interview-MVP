@@ -131,6 +131,16 @@ class SmokeCheckTest(unittest.TestCase):
                 found = self.problems({"Subject": "S", "HTML": html}, "S")
                 self.assertTrue(any("only font-family" in f for f in found), found)
 
+    def test_rejects_unsafe_styles_however_the_attribute_is_written(self):
+        for html in (
+            "<p style=color:transparent>123456</p>",
+            "<p STYLE='opacity:0.01'>123456</p>",
+            '<p style="font-size:28px" style="color:white">123456</p>',
+        ):
+            with self.subTest(html=html):
+                found = self.problems({"Subject": "S", "HTML": html}, "S")
+                self.assertTrue(any("only font-family" in f for f in found), found)
+
     def test_allows_the_templates_own_styles(self):
         html = '<p style="font-size: 28px; font-weight: 600; letter-spacing: 6px; margin-top: 8px">123456</p>'
         self.assertEqual(self.problems({"Subject": "S", "HTML": html}, "S"), [])

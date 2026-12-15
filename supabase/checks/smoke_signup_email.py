@@ -53,11 +53,25 @@ HIDING_STYLE = re.compile(r"display\s*:\s*none|visibility\s*:\s*hidden|font-size
 SAFE_STYLES = {"font-family", "font-size", "font-weight", "letter-spacing", "line-height", "margin", "padding", "text-align"}
 
 
+class _StyleCollector(HTMLParser):
+    """Collects every style attribute value as an HTML parser reads it: quoted, unquoted or repeated."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.styles: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        self.styles += [value or "" for name, value in attrs if name == "style"]
+
+
 def unsafe_style_properties(html: str) -> set[str]:
     """Inline style properties in the email outside SAFE_STYLES (colour, opacity, position, …)."""
+    collector = _StyleCollector()
+    collector.feed(html)
+    collector.close()
     props = set()
-    for style in re.findall(r"\sstyle\s*=\s*(?:\"([^\"]*)\"|'([^']*)')", html, re.IGNORECASE):
-        for declaration in (style[0] or style[1]).split(";"):
+    for style in collector.styles:
+        for declaration in style.split(";"):
             name = declaration.split(":", 1)[0].strip().lower()
             if name and not any(name == safe or name.startswith(f"{safe}-") for safe in SAFE_STYLES):
                 props.add(name)
