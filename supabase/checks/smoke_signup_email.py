@@ -159,7 +159,10 @@ def problems(message: dict, subject: str, template: str) -> tuple[list[str], str
     found = template_problems(template)
     if message.get("Subject") != subject:
         found.append(f"subject is {message.get('Subject')!r}, expected {subject!r}")
-    code = html_code(message.get("HTML") or "", template)
+    html = message.get("HTML") or ""
+    if UNEXPECTED_CHAR.search(html):
+        found.append("the delivered HTML contains unexpected or invisible characters")
+    code = html_code(html, template)
     if code and len(_six_digits(_squash(re.sub(r"<[^>]*>", " ", message["HTML"])))) != 1:
         code = None  # the code must stand alone: no other 6-digit number, no digits run into it
     if code is None:

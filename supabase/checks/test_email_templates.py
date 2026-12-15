@@ -73,6 +73,11 @@ class SmokeCheckTest(unittest.TestCase):
         # Line breaks and indentation may differ from the file.
         self.assertEqual(self.check("\n  " + html.replace("\n\n", "\n")), ([], "246810"))
 
+    def test_rejects_controls_before_html_whitespace_normalization(self):
+        html = self.template.replace("{{ .Token }}", "246810")
+        for control in ("\x1c", "\x0b", "\u00a0"):
+            self.assertTrue(self.check(html.replace(" ", " " + control, 1))[0])
+
     def test_rejects_invisible_characters_in_either_body(self):
         html = self.template.replace("{{ .Token }}", "246810")
         for invisible in ("\u200b", "\u200d", "\ufeff", "\u00ad", "\ufe0f", "\x00"):
