@@ -196,17 +196,18 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
   const [code, setCode] = useState("");
   /** A quiet confirmation, e.g. "We sent a new code", shown on the code view. */
   const [notice, setNotice] = useState<string | null>(null);
-  /** Whether a code was just sent; the code view says so only when it was. */
-  const [codeSent, setCodeSent] = useState(false);
-  /** The address whose "send a new code" is resting after a request (see RESEND_COOLDOWN_MS). */
-  const [restingFor, setRestingFor] = useState<string | null>(null);
-  const restTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(
-    () => () => {
-      if (restTimer.current) clearTimeout(restTimer.current);
-    },
-    [],
-  );
+  /**
+   * After a password sign-in: whether a code was just sent ("sent"), the send failed ("not-sent"),
+   * or this address asked within the last minute, so no new one was requested ("recent").
+   */
+  const [codeState, setCodeState] = useState<"sent" | "not-sent" | "recent">("not-sent");
+  /** Addresses whose "send a new code" is resting after a request (see RESEND_COOLDOWN_MS). */
+  const [resting, setResting] = useState<ReadonlySet<string>>(new Set());
+  const restTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  useEffect(() => {
+    const timers = restTimers.current;
+    return () => timers.forEach((timer) => clearTimeout(timer));
+  }, []);
   const [view, setView] = useState<"form" | "forgot" | "verify" | "sent-reset">("form");
   const [sentTo, setSentTo] = useState("");
   const copy = COPY[mode];
@@ -281,10 +282,15 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
     if (mode === "signin") {
       const { error: signInError } = await getAuth().signInWithPassword({ email: address, password });
       if (signInError && isUnconfirmed(signInError)) {
-        // The password was right but the account was never confirmed: send a fresh code.
+        // The password was right but the account was never confirmed: send a fresh code, unless
+        // this address asked within the last minute (then the newest email still holds the code).
         setPassword("");
+        if (resting.has(address)) {
+          showCodeEntry(address, "recent");
+          return;
+        }
         const sent = await sendNewCode(address, { quiet: true });
-        showCodeEntry(address, sent);
+        showCodeEntry(address, sent ? "sent" : "not-sent");
         return;
       }
       if (signInError) {
@@ -316,12 +322,12 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
     // (no session), and a failed email to a new address must look the same (see
     // revealsNoAccount), so this screen must not say which it was.
     setPassword("");
-    showCodeEntry(address, true);
+    showCodeEntry(address, "sent");
   }
 
-  function showCodeEntry(address: string, sent: boolean) {
+  function showCodeEntry(address: string, state: typeof codeState) {
     setPending(false);
-    setCodeSent(sent);
+    setCodeState(state);
     setCode("");
     setSentTo(address);
     setView("verify");
@@ -378,14 +384,25 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
 
   /** Rests the button for this address only, so another address's code view isn't blocked. */
   function rest(address: string) {
-    if (restTimer.current) clearTimeout(restTimer.current);
-    setRestingFor(address);
-    restTimer.current = setTimeout(() => setRestingFor(null), RESEND_COOLDOWN_MS);
+    const timers = restTimers.current;
+    clearTimeout(timers.get(address));
+    setResting((addresses) => new Set(addresses).add(address));
+    timers.set(
+      address,
+      setTimeout(() => {
+        timers.delete(address);
+        setResting((addresses) => {
+          const left = new Set(addresses);
+          left.delete(address);
+          return left;
+        });
+      }, RESEND_COOLDOWN_MS),
+    );
   }
 
   async function resendCode() {
     setPending(true);
-    if (await sendNewCode(sentTo)) setCodeSent(true);
+    if (await sendNewCode(sentTo)) setCodeState("sent");
     setPending(false);
   }
 
@@ -434,10 +451,15 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
         </h1>
         {mode === "signup" ? (
           <p className="lede auth__lede">
-            If <strong>{sentTo}</strong> is new to Superday, we sent it a {CODE_LENGTH}-digit code. Enter it to finish
-            creating your account. If you already have an account, sign in instead, or reset your password.
+            If <strong>{sentTo}</strong> can get a {CODE_LENGTH}-digit code, it&rsquo;s in an email from Superday. Enter
+            it to finish creating your account. If you already have an account, sign in instead, or reset your password.
           </p>
-        ) : codeSent ? (
+        ) : codeState === "recent" ? (
+          <p className="lede auth__lede">
+            Your account isn&rsquo;t confirmed yet. Enter the {CODE_LENGTH}-digit code from the newest Superday email to{" "}
+            <strong>{sentTo}</strong>. You can ask for a new code after a minute.
+          </p>
+        ) : codeState === "sent" ? (
           <p className="lede auth__lede">
             Your account isn&rsquo;t confirmed yet. We sent a {CODE_LENGTH}-digit code to <strong>{sentTo}</strong>.
             Enter it to finish signing in.
@@ -483,7 +505,7 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
           </button>
           <p className="auth__switch">
             No email after a minute? Check spam, or{" "}
-            <button className="link-btn" type="button" onClick={resendCode} disabled={pending || restingFor === sentTo}>
+            <button className="link-btn" type="button" onClick={resendCode} disabled={pending || resting.has(sentTo)}>
               send a new code
             </button>
             .

@@ -185,6 +185,45 @@ describe("SignInForm: sign in", () => {
     expect(screen.getByRole("button", { name: "send a new code" })).toBeDisabled();
   });
 
+  it("doesn't send A another code when A signs in again within a minute, even after B", async () => {
+    const auth = fakeAuth();
+    const unconfirmed = { data: {}, error: { message: "Email not confirmed", code: "email_not_confirmed" } };
+    auth.signInWithPassword.mockResolvedValue(unconfirmed);
+    auth.resend.mockResolvedValue({ data: {}, error: null });
+    // Time moves only when the test moves it, so every rest timer is on the fake clock.
+    vi.useFakeTimers();
+    try {
+      render(<SignInForm auth={auth} />);
+      const signInAs = async (address: string) => {
+        if (screen.queryByRole("button", { name: "Back to sign in" })) {
+          await act(async () => fireEvent.click(screen.getByRole("button", { name: "Back to sign in" })));
+        }
+        fireEvent.change(screen.getByLabelText("Email"), { target: { value: address } });
+        fireEvent.change(screen.getByLabelText("Password"), { target: { value: "correct horse" } });
+        await act(async () => fireEvent.click(screen.getByRole("button", { name: "Sign in" })));
+      };
+
+      await signInAs("alice@gmail.com");
+      act(() => vi.advanceTimersByTime(10_000));
+      await signInAs("bob@gmail.com");
+      act(() => vi.advanceTimersByTime(10_000));
+      await signInAs("alice@gmail.com");
+      expect(auth.resend.mock.calls.map(([request]) => request.email)).toEqual(["alice@gmail.com", "bob@gmail.com"]);
+      expect(screen.getByText(/newest Superday email/)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "send a new code" })).toBeDisabled();
+
+      // A minute after A's request (B's rest has 10 s left), signing in as A asks for a new code.
+      act(() => vi.advanceTimersByTime(40_000));
+      await signInAs("alice@gmail.com");
+      expect(auth.resend).toHaveBeenCalledTimes(3);
+      expect(screen.getByText(/We sent a 6-digit code to/)).toBeInTheDocument();
+      await signInAs("bob@gmail.com");
+      expect(auth.resend).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("rests the resend button only for the address it was used for", async () => {
     const auth = fakeAuth();
     const unconfirmed = { data: {}, error: { message: "Email not confirmed", code: "email_not_confirmed" } };
@@ -409,6 +448,8 @@ describe("SignInForm: create account", () => {
     expect(new Set(screens).size).toBe(1);
     expect(screens[0]).toContain("6-digit code");
     expect(screens[0]).not.toMatch(/role="alert"/);
+    // The shared copy claims no delivery: the email may have failed, been refused or throttled.
+    expect(screens[0]).not.toMatch(/we sent|we've sent|we emailed/i);
   });
 
   it("shows an error, not the code view, when sign-up gets no answer", async () => {
