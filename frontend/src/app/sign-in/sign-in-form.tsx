@@ -29,7 +29,11 @@ export interface PasswordAuth {
     data: { session: unknown };
     error: AuthError;
   }>;
-  resend(args: { type: "signup"; email: string }): Promise<{ error: AuthError }>;
+  resend(args: {
+    type: "signup";
+    email: string;
+    options?: { emailRedirectTo?: string };
+  }): Promise<{ error: AuthError }>;
 }
 
 export type AuthMode = "signin" | "signup";
@@ -105,6 +109,14 @@ export function emailLinkRedirect(next: string): string {
 
 function isUnconfirmed(error: NonNullable<AuthError>): boolean {
   return error.code === "email_not_confirmed" || /email not confirmed/i.test(error.message);
+}
+
+/**
+ * supabase-js returns a network failure (or a gateway error) as AuthRetryableFetchError instead
+ * of throwing: Auth never answered, so the request can simply be retried.
+ */
+function isNoAnswer(error: AuthError): boolean {
+  return error?.name === "AuthRetryableFetchError";
 }
 
 function isRateLimited(error: NonNullable<AuthError>): boolean {
@@ -311,14 +323,18 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
     setNotice(null);
     let resendError: AuthError;
     try {
-      ({ error: resendError } = await getAuth().resend({ type: "signup", email: address }));
+      // Same redirect as sign-up, so a project still on the default link template sends the
+      // replacement link to /auth/callback and the student's destination survives.
+      ({ error: resendError } = await getAuth().resend({
+        type: "signup",
+        email: address,
+        options: { emailRedirectTo: emailLinkRedirect(destination) },
+      }));
     } catch {
       setError(UNEXPECTED);
       return false;
     }
-    // supabase-js returns a network failure (or a gateway error) as AuthRetryableFetchError
-    // instead of throwing: the request got no answer from Auth, so it can be retried at once.
-    if (resendError?.name === "AuthRetryableFetchError") {
+    if (isNoAnswer(resendError)) {
       setError(UNEXPECTED);
       return false;
     }
@@ -366,6 +382,12 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
     setPending(true);
     try {
       const { data, error: verifyError } = await getAuth().verifyOtp({ email: sentTo, token, type: "signup" });
+      if (isNoAnswer(verifyError)) {
+        // The code wasn't checked, so it isn't wrong: let the student send it again.
+        setPending(false);
+        setError(UNEXPECTED);
+        return;
+      }
       if (verifyError || !data.session) {
         setPending(false);
         setError(verifyError ? verifyErrorMessage(verifyError) : UNEXPECTED);

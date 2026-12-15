@@ -110,7 +110,11 @@ describe("SignInForm: sign in", () => {
 
     await signIn("alice@gmail.com");
 
-    expect(auth.resend).toHaveBeenCalledWith({ type: "signup", email: "alice@gmail.com" });
+    expect(auth.resend).toHaveBeenCalledWith({
+      type: "signup",
+      email: "alice@gmail.com",
+      options: { emailRedirectTo: "http://localhost:3000/auth/callback?next=%2Finterview" },
+    });
     expect(screen.getByText(/isn’t confirmed yet/)).toBeInTheDocument();
     await userEvent.type(screen.getByLabelText("Confirmation code"), "123456");
     await userEvent.click(screen.getByRole("button", { name: "Confirm" }));
@@ -525,6 +529,24 @@ describe("SignInForm: confirmation code", () => {
     expect(replace).toHaveBeenCalledWith("/questions");
   });
 
+  it("lets the student resend the same code when verification got no answer", async () => {
+    const auth = fakeAuth();
+    auth.verifyOtp.mockResolvedValueOnce({
+      data: { session: null },
+      error: { name: "AuthRetryableFetchError", message: "Failed to fetch" },
+    });
+    await reachCodeView(auth, "/questions");
+
+    await userEvent.type(screen.getByLabelText("Confirmation code"), "123456");
+    await userEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    expect(screen.getByRole("alert")).toHaveTextContent(/Something went wrong/);
+    expect(screen.getByRole("alert")).not.toHaveTextContent(/wrong or has expired/);
+
+    await userEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    expect(auth.verifyOtp).toHaveBeenLastCalledWith({ email: "alice@gmail.com", token: "123456", type: "signup" });
+    expect(replace).toHaveBeenCalledWith("/questions");
+  });
+
   it("explains too many attempts and a failed request", async () => {
     const auth = fakeAuth();
     auth.verifyOtp
@@ -550,7 +572,11 @@ describe("SignInForm: confirmation code", () => {
 
     await userEvent.click(screen.getByRole("button", { name: "send a new code" }));
 
-    expect(auth.resend).toHaveBeenCalledWith({ type: "signup", email: "alice@gmail.com" });
+    expect(auth.resend).toHaveBeenCalledWith({
+      type: "signup",
+      email: "alice@gmail.com",
+      options: { emailRedirectTo: "http://localhost:3000/auth/callback?next=%2F" },
+    });
     expect(screen.getByRole("status")).toHaveTextContent("We asked for a new code");
     // No delivery claim or promise: Supabase may have throttled or skipped the send.
     expect(screen.getByRole("status")).toHaveTextContent("If one arrives, it replaces the earlier code");
