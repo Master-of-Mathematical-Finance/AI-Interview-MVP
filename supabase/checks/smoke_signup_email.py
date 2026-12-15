@@ -56,7 +56,9 @@ def main() -> int:
     mailpit = os.environ.get("MAILPIT_URL", "http://127.0.0.1:54324").rstrip("/")
     subject = load_jsonc(ROOT / "supabase" / "config.jsonc")["auth"]["email"]["template"]["confirmation"]["subject"]
 
-    address = f"smoke-{uuid.uuid4().hex[:12]}@example.com"
+    # Not example.com or a .test domain: Supabase Auth refuses those (email_address_invalid).
+    # Local Supabase delivers everything to Mailpit, so nothing leaves the CI machine.
+    address = f"smoke-{uuid.uuid4().hex[:12]}@superday-ci.dev"
     request(
         f"{api}/auth/v1/signup",
         {"email": address, "password": f"pw-{uuid.uuid4().hex}"},
