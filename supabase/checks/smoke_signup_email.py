@@ -51,10 +51,11 @@ TOKEN = "{{ .Token }}"
 # the template is held to a small allowlist and the email must be exactly the template.
 TEMPLATE_TAGS = {"h2", "p"}
 TEMPLATE_STYLES = {
-    "font-size": re.compile(r"[1-9]\d*px"),
+    "font-size": re.compile(r"28px"),
     "font-weight": re.compile(r"[4-9]00"),
-    "letter-spacing": re.compile(r"\d+px"),
+    "letter-spacing": re.compile(r"6px"),
 }
+BIDI_CONTROL = re.compile(r"[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 LINK = re.compile(r"https?:|www\.|mailto:|//", re.IGNORECASE)
 
 
@@ -116,6 +117,8 @@ class _TemplateReader(HTMLParser):
 def template_problems(template: str) -> list[str]:
     """Why the template could hide its code or carry a link, by a strict allowlist."""
     found = []
+    if BIDI_CONTROL.search(template):
+        found.append("the template contains bidirectional text controls")
     if template.count(TOKEN) != 1:
         found.append(f"the template must contain {TOKEN} exactly once")
     if template.count("{{") != 1:
@@ -159,6 +162,8 @@ def problems(message: dict, subject: str, template: str) -> tuple[list[str], str
         found.append("the HTML body isn't the confirmation template with a 6-digit code in place of the token")
     text = message.get("Text")
     if text:
+        if BIDI_CONTROL.search(text):
+            found.append("the plain-text body contains bidirectional text controls")
         shown = _six_digits(text)
         if len(shown) != 1:
             found.append(f"the plain-text body must show the code once; it shows {shown}")

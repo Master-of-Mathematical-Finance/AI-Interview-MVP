@@ -73,6 +73,17 @@ class SmokeCheckTest(unittest.TestCase):
         # Line breaks and indentation may differ from the file.
         self.assertEqual(self.check("\n  " + html.replace("\n\n", "\n")), ([], "246810"))
 
+    def test_rejects_unreadable_code_even_if_email_matches_template(self):
+        for template in (
+            self.template.replace("28px", "1px"),
+            self.template.replace("6px", "500px"),
+            self.template.replace("{{ .Token }}", "\u202e{{ .Token }}\u202c"),
+        ):
+            with self.subTest(template=template):
+                self.assertTrue(self.module.template_problems(template))
+        html = self.template.replace("{{ .Token }}", "246810")
+        self.assertTrue(self.check(html, text="\u202e246810\u202c")[0])
+
     def test_rejects_any_html_body_that_isnt_the_template(self):
         code = self.template.replace("{{ .Token }}", "246810")
         for html in (
