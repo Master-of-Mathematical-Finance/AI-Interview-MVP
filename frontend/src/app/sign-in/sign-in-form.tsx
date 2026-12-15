@@ -6,6 +6,7 @@ import { type FormEvent, useState } from "react";
 
 import { Select } from "@/components/ui/select";
 import { emailRequirement, isAllowedEmail } from "@/lib/auth/email";
+import { MIN_PASSWORD_LENGTH } from "@/lib/auth/password";
 import { safeNextPath } from "@/lib/auth/routes";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 
@@ -22,14 +23,13 @@ export interface PasswordAuth {
     error: AuthError;
   }>;
   signInWithPassword(args: { email: string; password: string }): Promise<{ error: AuthError }>;
+  resetPasswordForEmail(email: string, options: { redirectTo: string }): Promise<{ error: AuthError }>;
 }
 
 export type AuthMode = "signin" | "signup";
 
 export const COHORTS = ["MMF ’27", "MMF ’26", "MMF ’28", "Other"] as const;
 const COHORT_OPTIONS = COHORTS.map((c) => ({ value: c, label: c }));
-
-export const MIN_PASSWORD_LENGTH = 8;
 
 const COPY = {
   signin: {
@@ -47,20 +47,23 @@ const COPY = {
 } as const;
 
 const ACCOUNT_EXISTS = "An account with this email already exists. Sign in instead.";
+const UNEXPECTED = "Something went wrong on our side. Wait a minute and try again.";
+
+/** Errors carried back to /sign-in in `?error=`, e.g. by /auth/callback. */
+const PAGE_ERRORS: Record<string, string> = {
+  link:
+    "That email link has expired or was already used, or was opened in a different browser. " +
+    "If you were confirming your account, try signing in; otherwise request a new link.",
+};
 
 interface SignInFormProps {
   mode?: AuthMode;
-  /** The `next` query parameter, carried over to the other mode's link. */
+  /** The `next` query parameter: where to go after signing in, and kept when switching modes. */
   next?: string;
-  /** True when the student arrives from the link in the confirmation email. */
-  confirmed?: boolean;
+  /** The `error` query parameter, set when an email link could not be used. */
+  pageError?: string;
   /** Injected in tests; defaults to the browser Supabase client. */
   auth?: PasswordAuth;
-}
-
-/** Where to go after sign-in: the `next` query parameter, if it is a same-site path. */
-function destination(): string {
-  return safeNextPath(new URLSearchParams(window.location.search).get("next"));
 }
 
 /** Keeps `?next=` when switching between sign in and create account. */
@@ -72,11 +75,10 @@ export function switchHref(mode: AuthMode, next?: string): string {
   return query ? `/sign-in?${query}` : "/sign-in";
 }
 
-/** Where the confirmation email's link lands: the sign-in page, keeping `next`. */
-function confirmationRedirect(next?: string): string {
-  const params = new URLSearchParams({ confirmed: "1" });
-  if (next) params.set("next", next);
-  return `${window.location.origin}/sign-in?${params.toString()}`;
+/** Where an email link lands: /auth/callback signs the student in, then goes on to `next`. */
+export function emailLinkRedirect(next: string): string {
+  const params = new URLSearchParams({ next: safeNextPath(next) });
+  return `${window.location.origin}/auth/callback?${params.toString()}`;
 }
 
 function signInErrorMessage(error: NonNullable<AuthError>): string {
@@ -102,26 +104,69 @@ function signUpErrorMessage(error: NonNullable<AuthError>): string {
   return "We couldn't create your account just now. Wait a minute and try again.";
 }
 
-export function SignInForm({ mode = "signin", next, confirmed = false, auth }: SignInFormProps) {
+export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFormProps) {
   const router = useRouter();
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [cohort, setCohort] = useState<string>(COHORTS[0]);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>((pageError && PAGE_ERRORS[pageError]) || null);
   const [pending, setPending] = useState(false);
-  /** Set once sign-up succeeds but Supabase wants the email confirmed first. */
-  const [awaitingConfirmation, setAwaitingConfirmation] = useState<string | null>(null);
+  /** "forgot" asks for the email to reset; the "sent-*" views follow an email being sent. */
+  const [view, setView] = useState<"form" | "forgot" | "sent-confirm" | "sent-reset">("form");
+  const [sentTo, setSentTo] = useState("");
   const copy = COPY[mode];
+  const destination = safeNextPath(next);
 
   const getAuth = () => auth ?? (getSupabaseBrowserClient().auth as unknown as PasswordAuth);
 
   function enterApp() {
-    router.replace(destination());
+    router.replace(destination);
     router.refresh();
   }
 
   async function submit(event: FormEvent) {
+    try {
+      await submitCredentials(event);
+    } catch {
+      setPending(false);
+      setError(UNEXPECTED);
+    }
+  }
+
+  async function sendReset(event: FormEvent) {
+    event.preventDefault();
+    const address = email.trim().toLowerCase();
+    if (!isAllowedEmail(address)) {
+      setError(emailRequirement());
+      return;
+    }
+    setError(null);
+    setPending(true);
+    try {
+      const { error: resetError } = await getAuth().resetPasswordForEmail(address, {
+        redirectTo: emailLinkRedirect("/reset-password"),
+      });
+      setPending(false);
+      // An unknown email answers like a known one, so this can't reveal who has an account.
+      if (resetError && (resetError.code?.startsWith("over_") || /rate limit/i.test(resetError.message))) {
+        setError("Too many emails were sent just now. Wait a while and try again.");
+        return;
+      }
+      if (resetError) {
+        setError(UNEXPECTED);
+        return;
+      }
+    } catch {
+      setPending(false);
+      setError(UNEXPECTED);
+      return;
+    }
+    setSentTo(address);
+    setView("sent-reset");
+  }
+
+  async function submitCredentials(event: FormEvent) {
     event.preventDefault();
     const address = email.trim().toLowerCase();
     const displayName = name.trim();
@@ -158,7 +203,7 @@ export function SignInForm({ mode = "signin", next, confirmed = false, auth }: S
     const { data, error: signUpError } = await getAuth().signUp({
       email: address,
       password,
-      options: { data: { display_name: displayName, cohort }, emailRedirectTo: confirmationRedirect(next) },
+      options: { data: { display_name: displayName, cohort }, emailRedirectTo: emailLinkRedirect(destination) },
     });
     setPending(false);
     if (signUpError) {
@@ -171,28 +216,90 @@ export function SignInForm({ mode = "signin", next, confirmed = false, auth }: S
       enterApp();
       return;
     }
-    // With "Confirm email" on, Supabase hides existing accounts behind a user with no identities.
-    if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
-      setError(ACCOUNT_EXISTS);
-      return;
-    }
+    // With "Confirm email" on, Supabase answers an existing email the same way as a new one
+    // (no session), so this screen must not say which it was.
     setPassword("");
-    setAwaitingConfirmation(address);
+    setSentTo(address);
+    setView("sent-confirm");
   }
 
-  if (awaitingConfirmation) {
+  function showForgot() {
+    setError(null);
+    setPassword("");
+    setView("forgot");
+  }
+
+  if (view === "sent-confirm" || view === "sent-reset") {
     return (
       <div className="auth__form-wrap">
         <h1 className="display auth__title" id="auth-title">
           Check your email.
         </h1>
-        <p className="lede auth__lede">
-          We sent a confirmation link to <strong>{awaitingConfirmation}</strong>. Open it, then come back and sign in
-          with your password.
-        </p>
+        {view === "sent-confirm" ? (
+          <p className="lede auth__lede">
+            If <strong>{sentTo}</strong> is new to Superday, we sent it a link to confirm your account. Opening it signs
+            you in. If you already have an account, sign in instead, or reset your password.
+          </p>
+        ) : (
+          <p className="lede auth__lede">
+            If <strong>{sentTo}</strong> has a Superday account, we sent it a link to choose a new password. It works
+            once, in this browser.
+          </p>
+        )}
         <p className="auth__switch">
           <Link href={switchHref("signin", next)}>Go to sign in</Link>
         </p>
+      </div>
+    );
+  }
+
+  if (view === "forgot") {
+    return (
+      <div className="auth__form-wrap">
+        <h1 className="display auth__title" id="auth-title">
+          Reset your password.
+        </h1>
+        <p className="lede auth__lede">
+          Enter your email and we will send you a link to choose a new password. Use this too if you signed up with a
+          sign-in code and never set a password.
+        </p>
+        <form className="auth__form" onSubmit={sendReset} noValidate aria-labelledby="auth-title">
+          <label className="field">
+            <span className="field__label">Email</span>
+            <input
+              className="input"
+              type="email"
+              name="email"
+              autoComplete="email"
+              inputMode="email"
+              placeholder="you@example.com"
+              value={email}
+              onChange={(event) => setEmail(event.target.value)}
+              aria-invalid={error ? true : undefined}
+              required
+            />
+          </label>
+          {error ? (
+            <p role="alert" className="auth__error">
+              {error}
+            </p>
+          ) : null}
+          <button className="btn btn--primary btn--lg auth__submit" type="submit" disabled={pending}>
+            {pending ? "Sending…" : "Send reset link"}
+          </button>
+          <p className="auth__switch">
+            <button
+              className="link-btn"
+              type="button"
+              onClick={() => {
+                setError(null);
+                setView("form");
+              }}
+            >
+              Back to sign in
+            </button>
+          </p>
+        </form>
       </div>
     );
   }
@@ -202,9 +309,7 @@ export function SignInForm({ mode = "signin", next, confirmed = false, auth }: S
       <h1 className="display auth__title" id="auth-title">
         {copy.title}
       </h1>
-      <p className="lede auth__lede">
-        {mode === "signin" && confirmed ? "Your email is confirmed. Sign in to continue." : copy.lede}
-      </p>
+      <p className="lede auth__lede">{copy.lede}</p>
 
       <form className="auth__form" onSubmit={submit} noValidate aria-labelledby="auth-title">
         {mode === "signup" ? (
@@ -267,6 +372,13 @@ export function SignInForm({ mode = "signin", next, confirmed = false, auth }: S
         <button className="btn btn--primary btn--lg auth__submit" type="submit" disabled={pending}>
           {pending ? copy.pending : copy.submit}
         </button>
+        {mode === "signin" ? (
+          <p className="auth__switch">
+            <button className="link-btn" type="button" onClick={showForgot}>
+              Forgot your password?
+            </button>
+          </p>
+        ) : null}
         <p className="auth__switch">
           {mode === "signin" ? (
             <>

@@ -17,6 +17,7 @@ function fakeAuth() {
       data: { session: { access_token: "t" }, user: { identities: [{}] } },
       error: null,
     }),
+    resetPasswordForEmail: vi.fn().mockResolvedValue({ data: {}, error: null }),
   };
 }
 
@@ -120,17 +121,31 @@ describe("SignInForm: sign in", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(/couldn't sign you in/);
   });
 
-  it("returns to the page the student came from, but never to another site", async () => {
-    window.history.replaceState(null, "", "/sign-in?next=%2Fsessions%2Fabc");
-    const { unmount } = render(<SignInForm auth={fakeAuth()} />);
+  it("returns to the page the student came from (the page's next prop), but never to another site", async () => {
+    const { unmount } = render(<SignInForm next="/sessions/abc" auth={fakeAuth()} />);
     await signIn("alice@gmail.com");
     expect(replace).toHaveBeenLastCalledWith("/sessions/abc");
     unmount();
 
-    window.history.replaceState(null, "", "/sign-in?next=https%3A%2F%2Fevil.example");
-    render(<SignInForm auth={fakeAuth()} />);
+    for (const next of ["https://evil.example", "//evil.example", "/\\evil.example"]) {
+      const { unmount: done } = render(<SignInForm next={next} auth={fakeAuth()} />);
+      await signIn("alice@gmail.com");
+      expect(replace).toHaveBeenLastCalledWith("/");
+      done();
+    }
+  });
+
+  it("shows an error and lets the student retry when the auth call throws", async () => {
+    const auth = fakeAuth();
+    auth.signInWithPassword.mockRejectedValueOnce(new Error("network down"));
+    render(<SignInForm auth={auth} />);
+
     await signIn("alice@gmail.com");
-    expect(replace).toHaveBeenLastCalledWith("/");
+
+    expect(screen.getByRole("alert")).toHaveTextContent(/Something went wrong/);
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeEnabled();
+    await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(replace).toHaveBeenCalledWith("/");
   });
 
   it("welcomes back in sign-in mode, with no UofT wording, and links to create an account", () => {
@@ -143,10 +158,16 @@ describe("SignInForm: sign in", () => {
     expect(screen.getByLabelText("Password")).toHaveAttribute("autocomplete", "current-password");
   });
 
-  it("says the email is confirmed when arriving from the confirmation link", () => {
-    render(<SignInForm auth={fakeAuth()} confirmed />);
+  it("explains a bad email link when /auth/callback sends the student back", () => {
+    render(<SignInForm auth={fakeAuth()} pageError="link" />);
 
-    expect(screen.getByText("Your email is confirmed. Sign in to continue.")).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent(/link has expired or was already used/);
+  });
+
+  it("ignores unknown error codes in the URL", () => {
+    render(<SignInForm auth={fakeAuth()} pageError="<script>" />);
+
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });
 
@@ -173,10 +194,10 @@ describe("SignInForm: create account", () => {
       password: "long enough",
       options: {
         data: { display_name: "Alice Chen", cohort: "MMF ’26" },
-        emailRedirectTo: `${window.location.origin}/sign-in?confirmed=1&next=%2Fquestions`,
+        emailRedirectTo: `${window.location.origin}/auth/callback?next=%2Fquestions`,
       },
     });
-    expect(replace).toHaveBeenCalledWith("/");
+    expect(replace).toHaveBeenCalledWith("/questions");
     expect(screen.getByLabelText("Password")).toHaveAttribute("autocomplete", "new-password");
   });
 
@@ -194,17 +215,23 @@ describe("SignInForm: create account", () => {
     expect(replace).not.toHaveBeenCalled();
   });
 
-  it("tells the student an account already exists", async () => {
-    const auth = fakeAuth();
-    // With "Confirm email" on, Supabase answers an existing email with a user that has no identities.
-    auth.signUp.mockResolvedValueOnce({ data: { session: null, user: { identities: [] } }, error: null });
-    const { unmount } = render(<SignInForm mode="signup" auth={auth} />);
-    await fillSignUp();
-    await userEvent.click(screen.getByRole("button", { name: "Create account" }));
-    expect(screen.getByRole("alert")).toHaveTextContent(/already exists/);
-    unmount();
+  it("answers an existing email exactly like a new one when confirmation is on", async () => {
+    const screens: string[] = [];
+    // New email: a user with an identity. Existing email: Supabase's obfuscated user, no identities.
+    for (const identities of [[{}], []]) {
+      const auth = fakeAuth();
+      auth.signUp.mockResolvedValueOnce({ data: { session: null, user: { identities } }, error: null });
+      const { container, unmount } = render(<SignInForm mode="signup" auth={auth} />);
+      await fillSignUp();
+      await userEvent.click(screen.getByRole("button", { name: "Create account" }));
+      screens.push(container.innerHTML);
+      unmount();
+    }
+    expect(screens[0]).toBe(screens[1]);
+  });
 
-    // With it off, Supabase returns an error instead.
+  it("says an account exists when Supabase reports it (confirmation off)", async () => {
+    const auth = fakeAuth();
     auth.signUp.mockResolvedValueOnce({
       data: { session: null, user: null },
       error: { message: "User already registered", code: "user_already_exists" },
@@ -213,6 +240,18 @@ describe("SignInForm: create account", () => {
     await fillSignUp();
     await userEvent.click(screen.getByRole("button", { name: "Create account" }));
     expect(screen.getByRole("alert")).toHaveTextContent(/already exists/);
+  });
+
+  it("shows an error and lets the student retry when sign-up throws", async () => {
+    const auth = fakeAuth();
+    auth.signUp.mockRejectedValueOnce(new Error("network down"));
+    render(<SignInForm mode="signup" auth={auth} />);
+
+    await fillSignUp();
+    await userEvent.click(screen.getByRole("button", { name: "Create account" }));
+
+    expect(screen.getByRole("alert")).toHaveTextContent(/Something went wrong/);
+    expect(screen.getByRole("button", { name: "Create account" })).toBeEnabled();
   });
 
   it("explains rate limits and weak passwords", async () => {
@@ -257,6 +296,58 @@ describe("SignInForm: create account", () => {
 
     expect(screen.getByRole("alert")).toHaveTextContent("Use a password of at least 8 characters.");
     expect(auth.signUp).not.toHaveBeenCalled();
+  });
+});
+
+describe("SignInForm: forgot password", () => {
+  beforeEach(() => {
+    replace.mockReset();
+    window.history.replaceState(null, "", "/sign-in");
+  });
+
+  async function openForgot(auth = fakeAuth()) {
+    render(<SignInForm auth={auth} />);
+    await userEvent.click(screen.getByRole("button", { name: "Forgot your password?" }));
+    return auth;
+  }
+
+  it("sends a reset link that lands on the new-password page", async () => {
+    const auth = await openForgot();
+
+    expect(screen.getByRole("heading", { level: 1, name: "Reset your password." })).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText("Email"), " Alice@Gmail.com");
+    await userEvent.click(screen.getByRole("button", { name: "Send reset link" }));
+
+    expect(auth.resetPasswordForEmail).toHaveBeenCalledWith("alice@gmail.com", {
+      redirectTo: `${window.location.origin}/auth/callback?next=%2Freset-password`,
+    });
+    expect(screen.getByRole("heading", { level: 1, name: "Check your email." })).toBeInTheDocument();
+    expect(screen.getByText(/has a Superday account/)).toBeInTheDocument();
+  });
+
+  it("validates the email and reports rate limits and failures", async () => {
+    const auth = await openForgot();
+    await userEvent.type(screen.getByLabelText("Email"), "nope");
+    await userEvent.click(screen.getByRole("button", { name: "Send reset link" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("Enter a valid email address.");
+    expect(auth.resetPasswordForEmail).not.toHaveBeenCalled();
+
+    await userEvent.clear(screen.getByLabelText("Email"));
+    await userEvent.type(screen.getByLabelText("Email"), "a@gmail.com");
+    auth.resetPasswordForEmail.mockResolvedValueOnce({ error: { message: "x", code: "over_email_send_rate_limit" } });
+    await userEvent.click(screen.getByRole("button", { name: "Send reset link" }));
+    expect(screen.getByRole("alert")).toHaveTextContent(/Too many emails/);
+
+    auth.resetPasswordForEmail.mockRejectedValueOnce(new Error("network"));
+    await userEvent.click(screen.getByRole("button", { name: "Send reset link" }));
+    expect(screen.getByRole("alert")).toHaveTextContent(/Something went wrong/);
+    expect(screen.getByRole("button", { name: "Send reset link" })).toBeEnabled();
+  });
+
+  it("goes back to the sign-in form", async () => {
+    await openForgot();
+    await userEvent.click(screen.getByRole("button", { name: "Back to sign in" }));
+    expect(screen.getByRole("heading", { level: 1, name: "Welcome back." })).toBeInTheDocument();
   });
 });
 

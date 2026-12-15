@@ -50,7 +50,7 @@ npm install
 npm run dev                 # http://localhost:3000
 ```
 
-**4. Sign in.** Open http://localhost:3000, choose **Create an account**, and enter your name, any email address and a password of at least 8 characters. If Supabase's **Confirm email** setting is on, open the confirmation link in the email (Mailpit locally), then sign in with the same email and password. If it is off, you are signed in straight away. To limit sign-up to some domains, set `ALLOWED_EMAIL_DOMAINS` (backend) and `NEXT_PUBLIC_ALLOWED_EMAIL_DOMAINS` (frontend), e.g. `mail.utoronto.ca,utoronto.ca`.
+**4. Sign in.** Open http://localhost:3000, choose **Create an account**, and enter your name, any email address and a password of at least 8 characters. If Supabase's **Confirm email** setting is on, open the confirmation link in the email (Mailpit locally) in the same browser, and it signs you in. If it is off, you are signed in straight away. **Forgot your password?** on the sign-in page emails a link to choose a new one (also for accounts made with the old sign-in codes, which have no password). To limit sign-up to some domains, set `ALLOWED_EMAIL_DOMAINS` (backend) and `NEXT_PUBLIC_ALLOWED_EMAIL_DOMAINS` (frontend), e.g. `mail.utoronto.ca,utoronto.ca`.
 
 ### Without an OpenAI key
 
@@ -69,7 +69,7 @@ npx supabase@3.6.0 db push --db-url "<session pooler connection string>" --inclu
 **b. Auth settings (dashboard).**
 The defaults work: sign-in is email + password, and Supabase's default confirmation email is enough. No email templates or hooks need changing.
 - **Auth → Sign In / Providers → Email:** **Confirm email** is on by default, so a new account must open the link in its confirmation email before it can sign in. For quick local testing you can turn it off, and sign-up then signs you in straight away; turn it back on before real students use the site, or anyone could register an address they don't own.
-- **Auth → URL Configuration:** set the site URL to `http://localhost:3000`, and add `http://localhost:3000/sign-in` to the redirect URLs, so the confirmation link lands back on the sign-in page.
+- **Auth → URL Configuration:** set the site URL to `http://localhost:3000`, and add `http://localhost:3000/auth/callback` to the redirect URLs. Confirmation and password-reset links land there and sign the student in.
 - **Email sending:** Supabase's built-in email only reaches members of your Supabase organisation, a few per hour. That's enough for testing with your own address. Set up custom SMTP (Auth → Emails → SMTP) before real students sign up.
 - **Optional, Auth → Hooks:** the before-user-created hook `public.hook_before_user_created` limits sign-up to UofT addresses. Leave it off to accept any email.
 
@@ -119,7 +119,7 @@ Every change goes through the [workflow skill](.claude/skills/superday-workflow/
 ## Setup outside the code
 
 - **GitHub repo secrets:** `AI_REVIEW_API_KEY` (the GPT PR review; the endpoint and model are set in `ai-review.yml`).
-- **Hosted Supabase project:** `supabase/config.jsonc` only configures local Supabase. Follow "With a hosted Supabase project" above; the default Auth settings work (email + password, default emails). Set the site URL and redirect URL, and set up custom SMTP before real students sign up.
+- **Hosted Supabase project:** `supabase/config.jsonc` only configures local Supabase. Follow "With a hosted Supabase project" above; the default Auth settings work (email + password, default emails). Set the site URL and the `/auth/callback` redirect URL, and set up custom SMTP before real students sign up: Supabase's built-in email reaches only your organisation's members.
 - **Hosting:** not set up yet (see `docs/architecture.md`).
 
 ## Content
