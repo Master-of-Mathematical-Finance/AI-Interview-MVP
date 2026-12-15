@@ -1,6 +1,6 @@
 # Superday
 
-Interview practice for students in the University of Toronto Master of Mathematical Finance (MMF) program. Students sign in with a UofT email, pick a role track, browse its questions, run a spoken mock interview with an AI interviewer, and get per-question scores and next steps. Their progress is tracked by topic over time.
+Interview practice for students in the University of Toronto Master of Mathematical Finance (MMF) program. Students sign in with an email and password, pick a role track, browse its questions, run a spoken mock interview with an AI interviewer, and get per-question scores and next steps. Their progress is tracked by topic over time.
 
 See [`PRODUCT.md`](PRODUCT.md) for who it's for, [`docs/architecture.md`](docs/architecture.md) for how it's built, and [`DESIGN.md`](DESIGN.md) for the visual system.
 
@@ -30,7 +30,7 @@ See [`PRODUCT.md`](PRODUCT.md) for who it's for, [`docs/architecture.md`](docs/a
 npx supabase@3.6.0 start
 ```
 
-This applies the migrations, which load the question bank: the MMF '27 interview questions (297 from 21 firms, plus 172 mock-interview questions) and 25 brain teasers, in 8 topic tracks. It prints the API URL, the database URL and a **publishable key**; `npx supabase@3.6.0 status` shows them again. Sign-in emails go to Mailpit at http://127.0.0.1:54324.
+This applies the migrations, which load the question bank: the MMF '27 interview questions (297 from 21 firms, plus 172 mock-interview questions) and 25 brain teasers, in 8 topic tracks. It prints the API URL, the database URL and a **publishable key**; `npx supabase@3.6.0 status` shows them again. Auth emails go to Mailpit at http://127.0.0.1:54324.
 
 **2. Backend.**
 
@@ -50,7 +50,7 @@ npm install
 npm run dev                 # http://localhost:3000
 ```
 
-**4. Sign in.** Open http://localhost:3000, enter any address ending in `@mail.utoronto.ca` or `@utoronto.ca`, and read the 6-digit code from Mailpit. Other domains are refused.
+**4. Sign in.** Open http://localhost:3000, choose **Create an account**, and enter your name, any email address and a password of at least 8 characters. If Supabase's **Confirm email** setting is on, open the confirmation link in the email (Mailpit locally), then sign in with the same email and password. If it is off, you are signed in straight away. To limit sign-up to some domains, set `ALLOWED_EMAIL_DOMAINS` (backend) and `NEXT_PUBLIC_ALLOWED_EMAIL_DOMAINS` (frontend), e.g. `mail.utoronto.ca,utoronto.ca`.
 
 ### Without an OpenAI key
 
@@ -67,11 +67,11 @@ npx supabase@3.6.0 db push --db-url "<session pooler connection string>" --inclu
 ```
 
 **b. Auth settings (dashboard).**
-- **Auth → Emails:** use `supabase/templates/sign-in-code.html` for the confirmation and magic-link emails, and set the OTP expiry to 600 s, so emails carry the 6-digit code.
-- **Auth → Hooks:** turn on the before-user-created hook with `public.hook_before_user_created`, so only UofT addresses can sign up.
-- **Auth → Sign In / Providers → Email:** keep **Confirm email** on (the hosted default). With it off, anyone can sign up with a password as any UofT address and get a session without owning the inbox. Set the email OTP length to 6, to match the sign-in form.
-- **Auth → URL Configuration:** set the site URL to `http://localhost:3000`.
-- **Email sending:** Supabase's built-in email only reaches members of your Supabase organisation, a few per hour. That's enough for testing with your own address. Set up custom SMTP (Auth → Emails → SMTP) before real students sign in.
+The defaults work: sign-in is email + password, and Supabase's default confirmation email is enough. No email templates or hooks need changing.
+- **Auth → Sign In / Providers → Email:** **Confirm email** is on by default, so a new account must open the link in its confirmation email before it can sign in. For quick local testing you can turn it off, and sign-up then signs you in straight away; turn it back on before real students use the site, or anyone could register an address they don't own.
+- **Auth → URL Configuration:** set the site URL to `http://localhost:3000`, and add `http://localhost:3000/sign-in` to the redirect URLs, so the confirmation link lands back on the sign-in page.
+- **Email sending:** Supabase's built-in email only reaches members of your Supabase organisation, a few per hour. That's enough for testing with your own address. Set up custom SMTP (Auth → Emails → SMTP) before real students sign up.
+- **Optional, Auth → Hooks:** the before-user-created hook `public.hook_before_user_created` limits sign-up to UofT addresses. Leave it off to accept any email.
 
 **c. `backend/.env`.** Copy `.env.example`, then set:
 
@@ -82,7 +82,7 @@ npx supabase@3.6.0 db push --db-url "<session pooler connection string>" --inclu
 
 **d. `frontend/.env.local`.** Copy `.env.example`, then set `NEXT_PUBLIC_SUPABASE_URL` to `https://<project-ref>.supabase.co` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` to the project's publishable key (`sb_publishable_…`).
 
-Then run steps 2–4 as above; sign-in codes arrive in your real inbox.
+Then run steps 2–4 as above; confirmation emails arrive in your real inbox.
 
 Before real students use it: set up custom SMTP, turn on CAPTCHA (Auth → Attack Protection) so the sign-in form can't be used to spam inboxes, and check **Advisors** in the dashboard after every migration. The browser uses Supabase only for sign-in, so signed-in users get read-only access to their own rows through the Data API and anonymous visitors get none (see `docs/architecture.md`). Superday doesn't use the project's **secret key** (`sb_secret_…`): the backend talks to Postgres directly. Never put the secret key or the database password in the frontend, in a `NEXT_PUBLIC_*` variable, or in git.
 
@@ -93,12 +93,12 @@ Before real students use it: set up custom SMTP, turn on CAPTCHA (Auth → Attac
 | backend | `SUPABASE_URL` | Supabase project; access tokens are checked against its JWKS |
 | backend | `DATABASE_URL` | Postgres connection (privileged role) |
 | backend | `FRONTEND_ORIGIN` | Allowed CORS origin |
-| backend | `ALLOWED_EMAIL_DOMAINS` | Email domains the API accepts |
+| backend | `ALLOWED_EMAIL_DOMAINS` | Optional email-domain allow-list for the API (blank: any email) |
 | backend | `OPENAI_API_KEY` | Server-only. Voice interviews and scoring |
 | backend | `REALTIME_MODEL`, `REALTIME_VOICE`, `SCORING_MODEL` | OpenAI models and voice |
 | frontend | `NEXT_PUBLIC_API_URL` | Backend URL |
 | frontend | `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Supabase project and its public key |
-| frontend | `NEXT_PUBLIC_ALLOWED_EMAIL_DOMAINS` | Domains the sign-in form accepts |
+| frontend | `NEXT_PUBLIC_ALLOWED_EMAIL_DOMAINS` | Optional email-domain allow-list for the sign-in form (blank: any email) |
 
 Full lists with defaults: `backend/.env.example` and `frontend/.env.example`.
 
@@ -119,9 +119,7 @@ Every change goes through the [workflow skill](.claude/skills/superday-workflow/
 ## Setup outside the code
 
 - **GitHub repo secrets:** `AI_REVIEW_API_KEY` (the GPT PR review; the endpoint and model are set in `ai-review.yml`).
-- **Hosted Supabase project:** `supabase/config.jsonc` only configures local Supabase. Follow "With a hosted Supabase project" above; in short, in the hosted dashboard:
-  - set the sign-in email (Auth → Emails) to `supabase/templates/sign-in-code.html` for both the confirmation and magic-link emails, with an OTP expiry of 600 s;
-  - enable the before-user-created hook (Auth → Hooks) using `public.hook_before_user_created`.
+- **Hosted Supabase project:** `supabase/config.jsonc` only configures local Supabase. Follow "With a hosted Supabase project" above; the default Auth settings work (email + password, default emails). Set the site URL and redirect URL, and set up custom SMTP before real students sign up.
 - **Hosting:** not set up yet (see `docs/architecture.md`).
 
 ## Content

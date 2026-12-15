@@ -27,7 +27,7 @@ Browser (Next.js app)
 | Backend | FastAPI, Python 3.13, `uv` in `backend/` | Owner's choice; Python suits the quant/scoring logic. |
 | Database | Supabase Postgres, row-level security on user-owned tables | Managed Postgres with auth built in; plenty for 5 users. |
 | Migrations | SQL files in `supabase/migrations/`, applied with the Supabase CLI | One migration system for schema and RLS policies. The backend does not run migrations. |
-| Auth | Supabase Auth, email one-time codes | Owner's choice. Sign-up limited to `@mail.utoronto.ca` and `@utoronto.ca` by default (a before-user-created hook). |
+| Auth | Supabase Auth, email + password | Owner's choice (works with Supabase's default emails). Any email address by default; `ALLOWED_EMAIL_DOMAINS` / `NEXT_PUBLIC_ALLOWED_EMAIL_DOMAINS` and the optional before-user-created hook can limit it to some domains. |
 | Backend auth | FastAPI dependency that verifies the Supabase access token (JWKS, asymmetric keys) | The backend never trusts a user id sent by the browser. |
 | Storage | Supabase Storage, not used in the MVP | Reserved for audio recordings and question images later. |
 | Voice | Turn-based. The backend speaks each question (`POST /api/v1/sessions/{id}/speech`, OpenAI text-to-speech in the student's chosen voice); the browser transcribes the answer with the Web Speech API, with typing as the fallback | One question at a time, as in a real first round. Answer audio goes only to the browser's own speech service (in Chrome, Google's), never to our backend or OpenAI; only the text is stored and graded. `OPENAI_API_KEY` stays on the server. |
