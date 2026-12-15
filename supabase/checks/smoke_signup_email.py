@@ -114,6 +114,9 @@ def problems(message: dict, subject: str) -> list[str]:
     parts = bodies(message)
     if not parts:
         return found + ["the email has no body"]
+    # Only inline styles are checked for hiding, so the template may not use stylesheets or classes.
+    if re.search(r"<style\b|<link\b[^>]*stylesheet|\sclass\s*=", message.get("HTML") or "", re.IGNORECASE):
+        found.append("the HTML body uses a stylesheet or classes; use inline styles only")
     per_body = {}
     for name, text, links in parts:
         shown = _six_digits(text)
@@ -123,7 +126,7 @@ def problems(message: dict, subject: str) -> list[str]:
             found.append(f"the {name} body shows {len(shown)} six-digit numbers ({shown}); it must show the code once")
         else:
             per_body[name] = shown[0]
-        if links or re.search(r"https?://|www\.", text):
+        if links or re.search(r"https?://|www\.", text, re.IGNORECASE):
             found.append(f"the {name} body contains a link")
     if len(set(per_body.values())) > 1:
         found.append(f"the HTML and plain-text bodies show different codes: {per_body}")

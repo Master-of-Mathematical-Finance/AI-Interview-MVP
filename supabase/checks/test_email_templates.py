@@ -119,6 +119,15 @@ class SmokeCheckTest(unittest.TestCase):
         html = '<p hidden>Preview text</p><br><p style="font-size:28px">123456</p>'
         self.assertEqual(self.problems({"Subject": "S", "HTML": html}, "S"), [])
 
+    def test_rejects_stylesheets_and_classes(self):
+        html = "<style>.otp { display: none }</style><p class=\"otp\">123456</p>"
+        found = self.problems({"Subject": "S", "HTML": html}, "S")
+        self.assertIn("the HTML body uses a stylesheet or classes; use inline styles only", found)
+
+    def test_rejects_a_bare_link_in_any_letter_case(self):
+        found = self.problems({"Subject": "S", "Text": "123456 or HTTPS://example.org/confirm"}, "S")
+        self.assertIn("the plain-text body contains a link", found)
+
     def test_rejects_the_same_code_shown_twice(self):
         found = self.problems({"Subject": "S", "Text": "Code 123456. Again: 123456"}, "S")
         self.assertTrue(any("show the code once" in f for f in found))
