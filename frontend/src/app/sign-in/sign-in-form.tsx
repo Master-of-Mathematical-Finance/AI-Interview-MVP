@@ -372,9 +372,12 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
     if (!resendError || isRateLimited(resendError)) rest(address);
     if (resendError) {
       setError(
-        isRateLimited(resendError)
-          ? "Too many emails were sent just now. Wait a few minutes, then send a new code."
-          : (deliveryErrorMessage(resendError) ?? "We couldn't send a new code just now. Wait a minute and try again."),
+        resendError.code === "over_request_rate_limit"
+          ? "Too many requests from this browser just now. Wait a few minutes, then send a new code."
+          : isRateLimited(resendError)
+            ? "Too many emails were sent just now. Wait a few minutes, then send a new code."
+            : (deliveryErrorMessage(resendError) ??
+              "We couldn't send a new code just now. Wait a minute and try again."),
       );
       return false;
     }
@@ -525,7 +528,24 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
                 Back to sign in
               </button>
             ) : (
-              <Link href={switchHref("signin", next)}>Go to sign in</Link>
+              // The same on every sign-up code view: if the account was never created (or no email
+              // came), the student can create it again, and nothing here says which it was.
+              <>
+                <button
+                  className="link-btn"
+                  type="button"
+                  disabled={pending}
+                  onClick={() => {
+                    setError(null);
+                    setNotice(null);
+                    setView("form");
+                  }}
+                >
+                  Try creating your account again
+                </button>
+                {" · "}
+                <Link href={switchHref("signin", next)}>Go to sign in</Link>
+              </>
             )}
           </p>
         </form>

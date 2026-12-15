@@ -152,6 +152,7 @@ describe("SignInForm: sign in", () => {
     for (const [error, expected] of [
       [{ message: "Email address not authorized", code: "email_address_not_authorized" }, /only reaches its team/],
       [{ message: "rate limit", code: "over_email_send_rate_limit" }, /Too many emails/],
+      [{ message: "For security purposes…", code: "over_request_rate_limit" }, /Too many requests from this browser/],
       [{ message: "Database error", code: "unexpected_failure" }, /couldn't send a new code/],
     ] as const) {
       const auth = fakeAuth();
@@ -450,6 +451,28 @@ describe("SignInForm: create account", () => {
     expect(screens[0]).not.toMatch(/role="alert"/);
     // The shared copy claims no delivery: the email may have failed, been refused or throttled.
     expect(screens[0]).not.toMatch(/we sent|we've sent|we emailed/i);
+  });
+
+  it("lets the student create the account again from any sign-up code view", async () => {
+    const auth = fakeAuth();
+    auth.signUp
+      .mockResolvedValueOnce({
+        data: { session: null, user: null },
+        error: { message: "Error sending confirmation email", code: "unexpected_failure" },
+      })
+      .mockResolvedValueOnce({ data: { session: null, user: { identities: [{}] } }, error: null });
+    render(<SignInForm mode="signup" auth={auth} />);
+    await fillSignUp();
+    await userEvent.click(screen.getByRole("button", { name: "Create account" }));
+
+    await userEvent.click(screen.getByRole("button", { name: "Try creating your account again" }));
+    // Name, email and cohort are kept; the password is asked for again.
+    expect(screen.getByLabelText("Name")).toHaveValue("Alice Chen");
+    expect(screen.getByLabelText("Email")).toHaveValue("alice@gmail.com");
+    await userEvent.type(screen.getByLabelText("Password"), "long enough");
+    await userEvent.click(screen.getByRole("button", { name: "Create account" }));
+    expect(auth.signUp).toHaveBeenCalledTimes(2);
+    expect(screen.getByLabelText("Confirmation code")).toBeInTheDocument();
   });
 
   it("shows an error, not the code view, when sign-up gets no answer", async () => {
