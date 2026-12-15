@@ -6,6 +6,8 @@ name: Linked issue
 # on the PR's head, which the merge procedure requires. Re-checked when the description or base
 # branch is edited (both fire `edited`) and on every push.
 #
+# GitHub runs this event in the default branch context even if a PR targets another branch.
+# https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request_target
 # pull_request_target runs this file and the checker from the default branch, never from the
 # PR, so a PR can't edit the check to pass itself. Nothing from the PR is checked out or run:
 # the description is read from the event as data. Changes to the checker are tested by the

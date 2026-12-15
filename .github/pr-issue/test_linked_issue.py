@@ -368,6 +368,15 @@ class AuditTest(unittest.TestCase):
             for call in api.call_args_list:
                 self.assertIn("--paginate", call.args[0])
 
+    def test_commit_evidence_with_missing_or_different_actor(self):
+        from audit_merge import candidates
+
+        pr = {"merged_at": "2026-01-01T00:01:00Z", "merged_by": {"login": "owner"}}
+        events = [{"event": "closed", "created_at": pr["merged_at"], "commit_id": sha, "actor": actor}
+                  for sha, actor in (("merge", None), ("head", {"login": "other"}))]
+        with mock.patch("audit_merge.pages", side_effect=[[{"number": 1}, {"number": 2}], events[:1], events[1:]]):
+            self.assertEqual(list(candidates(REPO, pr, {"merge", "head"})), [1, 2])
+
     def test_includes_late_and_reopened_candidates(self):
         from audit_merge import poll
 
