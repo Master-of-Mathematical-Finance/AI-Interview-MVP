@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SignInForm, switchHref } from "./sign-in-form";
 
@@ -139,12 +139,12 @@ describe("SignInForm: sign in", () => {
     await signIn("alice@gmail.com");
 
     expect(screen.getByText(/Send a new 6-digit code to/)).toBeInTheDocument();
-    expect(screen.queryByText(/We sent a 6-digit code/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/We asked for a 6-digit code/)).not.toBeInTheDocument();
     expect(screen.getByRole("alert")).toHaveTextContent(/send the email/);
 
     // A failed send could be retried at once; a sent code rests the button.
     await userEvent.click(screen.getByRole("button", { name: "send a new code" }));
-    expect(screen.getByText(/We sent a 6-digit code to/)).toBeInTheDocument();
+    expect(screen.getByText(/We asked for a 6-digit code to be emailed to/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "send a new code" })).toBeDisabled();
   });
 
@@ -164,7 +164,7 @@ describe("SignInForm: sign in", () => {
       const { unmount } = render(<SignInForm auth={auth} />);
       await signIn("alice@gmail.com");
       expect(screen.getByRole("alert")).toHaveTextContent(expected);
-      expect(screen.queryByText(/We sent a 6-digit code/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/We asked for a 6-digit code/)).not.toBeInTheDocument();
       unmount();
     }
   });
@@ -210,19 +210,40 @@ describe("SignInForm: sign in", () => {
       act(() => vi.advanceTimersByTime(10_000));
       await signInAs("alice@gmail.com");
       expect(auth.resend.mock.calls.map(([request]) => request.email)).toEqual(["alice@gmail.com", "bob@gmail.com"]);
-      expect(screen.getByText(/newest Superday email/)).toBeInTheDocument();
+      expect(screen.getByText(/We asked for a 6-digit code to be emailed to/)).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "send a new code" })).toBeDisabled();
 
       // A minute after A's request (B's rest has 10 s left), signing in as A asks for a new code.
       act(() => vi.advanceTimersByTime(40_000));
       await signInAs("alice@gmail.com");
       expect(auth.resend).toHaveBeenCalledTimes(3);
-      expect(screen.getByText(/We sent a 6-digit code to/)).toBeInTheDocument();
+      expect(screen.getByText(/We asked for a 6-digit code to be emailed to/)).toBeInTheDocument();
       await signInAs("bob@gmail.com");
       expect(auth.resend).toHaveBeenCalledTimes(3);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("keeps a rate-limit explanation when the student signs in again within the minute", async () => {
+    const auth = fakeAuth();
+    auth.signInWithPassword.mockResolvedValue({
+      data: {},
+      error: { message: "Email not confirmed", code: "email_not_confirmed" },
+    });
+    auth.resend.mockResolvedValue({ data: {}, error: { message: "rate limit", code: "over_email_send_rate_limit" } });
+    render(<SignInForm auth={auth} />);
+
+    await signIn("alice@gmail.com");
+    expect(screen.getByRole("alert")).toHaveTextContent(/Too many emails/);
+    await userEvent.click(screen.getByRole("button", { name: "Back to sign in" }));
+    await userEvent.type(screen.getByLabelText("Password"), "correct horse");
+    await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+    expect(auth.resend).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("alert")).toHaveTextContent(/Too many emails/);
+    expect(screen.queryByText(/We asked for a 6-digit code/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "send a new code" })).toBeDisabled();
   });
 
   it("rests the resend button only for the address it was used for", async () => {
@@ -375,7 +396,9 @@ describe("SignInForm: create account", () => {
     expect(input).toHaveAttribute("inputmode", "numeric");
     expect(screen.getByRole("link", { name: "Go to sign in" })).toHaveAttribute("href", "/sign-in");
     // Projects that can't customise the email still send Supabase's default link.
-    expect(screen.getByText(/Got a link instead of a code\? Open it in this browser/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/Got a link instead of a code\? Open it, then come back here and sign in with your password/),
+    ).toBeInTheDocument();
     expect(replace).not.toHaveBeenCalled();
   });
 
@@ -560,6 +583,15 @@ describe("SignInForm: create account", () => {
 });
 
 describe("SignInForm: confirmation code", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** The code view rests "send a new code" for a minute from the start; this waits it out. */
+  function waitOutRest() {
+    act(() => vi.advanceTimersByTime(60_000));
+  }
+
   beforeEach(() => {
     replace.mockReset();
     refresh.mockReset();
@@ -568,10 +600,13 @@ describe("SignInForm: confirmation code", () => {
   });
 
   async function reachCodeView(auth: ReturnType<typeof fakeAuth>, next?: string) {
+    // Fake timers that still run with the clock, so userEvent works and the rest can be skipped.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     auth.signUp.mockResolvedValueOnce({ data: { session: null, user: { identities: [{}] } }, error: null });
     render(<SignInForm mode="signup" next={next} auth={auth} />);
     await fillSignUp();
     await userEvent.click(screen.getByRole("button", { name: "Create account" }));
+    waitOutRest();
   }
 
   it("confirms the account with the code and goes on to next", async () => {
@@ -734,36 +769,41 @@ describe("SignInForm: confirmation code", () => {
     expect(screen.getByRole("status")).not.toHaveTextContent(/we sent|arrives within|will arrive/i);
   });
 
-  it("rests the resend button for a minute after every request, whatever the answer", async () => {
-    try {
-      for (const answer of [
-        { data: {}, error: null },
-        { data: {}, error: { message: "rate limit", code: "over_email_send_rate_limit" } },
-      ]) {
-        const auth = fakeAuth();
-        auth.resend.mockResolvedValue(answer);
-        const { unmount } = render(<SignInForm mode="signup" auth={auth} />);
-        auth.signUp.mockResolvedValueOnce({ data: { session: null, user: { identities: [{}] } }, error: null });
-        await fillSignUp();
-        await userEvent.click(screen.getByRole("button", { name: "Create account" }));
+  it("rests the resend button for a minute from sign-up and after every request, whatever the answer", async () => {
+    for (const answer of [
+      { data: {}, error: null },
+      { data: {}, error: { message: "rate limit", code: "over_email_send_rate_limit" } },
+    ]) {
+      // Time moves only when the test moves it.
+      vi.useFakeTimers();
+      const auth = fakeAuth();
+      auth.resend.mockResolvedValue(answer);
+      auth.signUp.mockResolvedValueOnce({ data: { session: null, user: { identities: [{}] } }, error: null });
+      const { unmount } = render(<SignInForm mode="signup" auth={auth} />);
+      fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Alice Chen" } });
+      fireEvent.change(screen.getByLabelText("Email"), { target: { value: "alice@gmail.com" } });
+      fireEvent.change(screen.getByLabelText("Password"), { target: { value: "long enough" } });
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Create account" })));
 
-        // From here time moves only when the test moves it.
-        vi.useFakeTimers();
-        const resend = screen.getByRole("button", { name: "send a new code" });
-        await act(async () => fireEvent.click(resend));
-        expect(resend).toBeDisabled();
-        await act(async () => fireEvent.click(resend));
-        expect(auth.resend).toHaveBeenCalledTimes(1);
+      // Sign-up itself just asked for an email, so the button starts resting.
+      const resend = screen.getByRole("button", { name: "send a new code" });
+      expect(resend).toBeDisabled();
+      act(() => vi.advanceTimersByTime(60_000 - 1));
+      expect(resend).toBeDisabled();
+      act(() => vi.advanceTimersByTime(1));
+      expect(resend).toBeEnabled();
 
-        // Exactly one minute: still resting a millisecond before, available at 60 s.
-        act(() => vi.advanceTimersByTime(60_000 - 1));
-        expect(resend).toBeDisabled();
-        act(() => vi.advanceTimersByTime(1));
-        expect(resend).toBeEnabled();
-        vi.useRealTimers();
-        unmount();
-      }
-    } finally {
+      await act(async () => fireEvent.click(resend));
+      expect(resend).toBeDisabled();
+      await act(async () => fireEvent.click(resend));
+      expect(auth.resend).toHaveBeenCalledTimes(1);
+
+      // Exactly one minute: still resting a millisecond before, available at 60 s.
+      act(() => vi.advanceTimersByTime(60_000 - 1));
+      expect(resend).toBeDisabled();
+      act(() => vi.advanceTimersByTime(1));
+      expect(resend).toBeEnabled();
+      unmount();
       vi.useRealTimers();
     }
   });
@@ -777,15 +817,20 @@ describe("SignInForm: confirmation code", () => {
       { data: {}, error: { message: "For security purposes…", code: "over_request_rate_limit" } },
       { data: {}, error: { message: "User already confirmed", code: "unexpected" } },
     ]) {
+      vi.useFakeTimers();
       const auth = fakeAuth();
       auth.resend.mockResolvedValueOnce(answer);
       const { container, unmount } = render(<SignInForm mode="signup" auth={auth} />);
       auth.signUp.mockResolvedValueOnce({ data: { session: null, user: { identities: [{}] } }, error: null });
-      await fillSignUp();
-      await userEvent.click(screen.getByRole("button", { name: "Create account" }));
-      await userEvent.click(screen.getByRole("button", { name: "send a new code" }));
+      fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Alice Chen" } });
+      fireEvent.change(screen.getByLabelText("Email"), { target: { value: "alice@gmail.com" } });
+      fireEvent.change(screen.getByLabelText("Password"), { target: { value: "long enough" } });
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Create account" })));
+      waitOutRest();
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "send a new code" })));
       screens.push(container.innerHTML);
       unmount();
+      vi.useRealTimers();
     }
     expect(new Set(screens).size).toBe(1);
     expect(screens[0]).toContain("We asked for a new code");

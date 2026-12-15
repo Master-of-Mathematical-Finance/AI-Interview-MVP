@@ -182,6 +182,10 @@ function verifyErrorMessage(error: NonNullable<AuthError>): string {
   return "That code is wrong or has expired. Check the newest email from Superday, or send a new code.";
 }
 
+type CodeState = "sent" | "not-sent";
+/** What a resend request showed: whether Supabase accepted it, and the error shown, if any. */
+type Outcome = { state: CodeState; error: string | null };
+
 export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFormProps) {
   const router = useRouter();
   const [name, setName] = useState("");
@@ -196,13 +200,13 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
   const [code, setCode] = useState("");
   /** A quiet confirmation, e.g. "We sent a new code", shown on the code view. */
   const [notice, setNotice] = useState<string | null>(null);
+  /** After a password sign-in: whether Supabase accepted the request for a code. */
+  const [codeState, setCodeState] = useState<CodeState>("not-sent");
   /**
-   * After a password sign-in: whether a code was just sent ("sent"), the send failed ("not-sent"),
-   * or this address asked within the last minute, so no new one was requested ("recent").
+   * Addresses whose "send a new code" is resting after a request (see RESEND_COOLDOWN_MS), with
+   * what that request's answer showed, so reopening the code view inside the minute shows it again.
    */
-  const [codeState, setCodeState] = useState<"sent" | "not-sent" | "recent">("not-sent");
-  /** Addresses whose "send a new code" is resting after a request (see RESEND_COOLDOWN_MS). */
-  const [resting, setResting] = useState<ReadonlySet<string>>(new Set());
+  const [resting, setResting] = useState<ReadonlyMap<string, Outcome>>(new Map());
   const restTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   useEffect(() => {
     const timers = restTimers.current;
@@ -285,8 +289,10 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
         // The password was right but the account was never confirmed: send a fresh code, unless
         // this address asked within the last minute (then the newest email still holds the code).
         setPassword("");
-        if (resting.has(address)) {
-          showCodeEntry(address, "recent");
+        const earlier = resting.get(address);
+        if (earlier) {
+          showCodeEntry(address, earlier.state);
+          setError(earlier.error);
           return;
         }
         const sent = await sendNewCode(address, { quiet: true });
@@ -323,9 +329,12 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
     // revealsNoAccount), so this screen must not say which it was.
     setPassword("");
     showCodeEntry(address, "sent");
+    // Sign-up has just asked for an email (or Supabase quietly did nothing): the same one-minute
+    // rest as after a resend, whatever the outcome, so the button can't reveal which it was.
+    rest(address, { state: "sent", error: null });
   }
 
-  function showCodeEntry(address: string, state: typeof codeState) {
+  function showCodeEntry(address: string, state: CodeState) {
     setPending(false);
     setCodeState(state);
     setCode("");
@@ -363,39 +372,42 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
       return false;
     }
     if (!exact) {
-      rest(address);
+      rest(address, { state: "sent", error: null });
       if (!quiet) setNotice(NEUTRAL_RESEND);
       return true;
     }
-    // After a password sign-in the account is proven, so only a send or a rate limit rests the
-    // button; a failed send can be retried at once.
-    if (!resendError || isRateLimited(resendError)) rest(address);
+    // After a password sign-in the account is proven, so only an accepted request or a rate limit
+    // rests the button; a failed send can be retried at once.
     if (resendError) {
-      setError(
+      const message =
         resendError.code === "over_request_rate_limit"
           ? "Too many requests from this browser just now. Wait a few minutes, then send a new code."
           : isRateLimited(resendError)
             ? "Too many emails were sent just now. Wait a few minutes, then send a new code."
             : (deliveryErrorMessage(resendError) ??
-              "We couldn't send a new code just now. Wait a minute and try again."),
-      );
+              "We couldn't send a new code just now. Wait a minute and try again.");
+      if (isRateLimited(resendError)) rest(address, { state: "not-sent", error: message });
+      setError(message);
       return false;
     }
-    if (!quiet) setNotice("We sent a new code. It replaces any earlier one. You can ask again in a minute.");
+    rest(address, { state: "sent", error: null });
+    // Supabase accepting the request doesn't prove an email went out (the account may have been
+    // confirmed meanwhile), so the copy says what was asked, not what was sent.
+    if (!quiet) setNotice("We asked for a new code. It replaces any earlier one. You can ask again in a minute.");
     return true;
   }
 
   /** Rests the button for this address only, so another address's code view isn't blocked. */
-  function rest(address: string) {
+  function rest(address: string, outcome: Outcome) {
     const timers = restTimers.current;
     clearTimeout(timers.get(address));
-    setResting((addresses) => new Set(addresses).add(address));
+    setResting((addresses) => new Map(addresses).set(address, outcome));
     timers.set(
       address,
       setTimeout(() => {
         timers.delete(address);
         setResting((addresses) => {
-          const left = new Set(addresses);
+          const left = new Map(addresses);
           left.delete(address);
           return left;
         });
@@ -457,15 +469,11 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
             If <strong>{sentTo}</strong> can get a {CODE_LENGTH}-digit code, it&rsquo;s in an email from Superday. Enter
             it to finish creating your account. If you already have an account, sign in instead, or reset your password.
           </p>
-        ) : codeState === "recent" ? (
-          <p className="lede auth__lede">
-            Your account isn&rsquo;t confirmed yet. Enter the {CODE_LENGTH}-digit code from the newest Superday email to{" "}
-            <strong>{sentTo}</strong>. You can ask for a new code after a minute.
-          </p>
         ) : codeState === "sent" ? (
           <p className="lede auth__lede">
-            Your account isn&rsquo;t confirmed yet. We sent a {CODE_LENGTH}-digit code to <strong>{sentTo}</strong>.
-            Enter it to finish signing in.
+            Your account isn&rsquo;t confirmed yet. We asked for a {CODE_LENGTH}-digit code to be emailed to{" "}
+            <strong>{sentTo}</strong>. Enter the code from the newest email to finish signing in. If you&rsquo;ve
+            confirmed your account since, go back and sign in.
           </p>
         ) : (
           <p className="lede auth__lede">
@@ -474,9 +482,12 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
           </p>
         )}
         {/* Supabase projects that can't customise their email (new Free-plan projects on the built-in
-            sender) send the default Confirm signup email, which has a link instead of a code. The link
-            lands on /auth/callback, which signs the student in. */}
-        <p className="auth__switch">Got a link instead of a code? Open it in this browser and it signs you in.</p>
+            sender) send the default Confirm signup email, which has a link instead of a code. Opening it
+            confirms the account, but a resent link may not carry a session /auth/callback can use, so
+            the copy only promises that signing in works afterwards. */}
+        <p className="auth__switch">
+          Got a link instead of a code? Open it, then come back here and sign in with your password.
+        </p>
         <form className="auth__form" method="post" onSubmit={verifyCode} noValidate aria-labelledby="auth-title">
           <label className="field">
             <span className="field__label">Confirmation code</span>
