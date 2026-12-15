@@ -292,7 +292,7 @@
       "template": {
         "confirmation": {
           "subject": "Your Superday confirmation code",
-          "content_path": "./supabase/templates/confirm-signup-code.html"
+          "content_path": "./supabase/templates/confirmation.html"
         }
       },
 
