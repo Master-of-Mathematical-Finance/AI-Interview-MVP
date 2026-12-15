@@ -53,6 +53,10 @@ const COPY = {
 } as const;
 
 const UNEXPECTED = "Something went wrong on our side. Wait a minute and try again.";
+/** The only answer to "send a new code" after sign-up: it must not depend on the account. */
+const NEUTRAL_RESEND =
+  "If this address is waiting for confirmation, we sent it a new code, which replaces any earlier one. " +
+  "If nothing arrives in a few minutes, check spam, then try again.";
 
 /** The Confirm signup email carries this many digits (Supabase's email OTP length). */
 export const CODE_LENGTH = 6;
@@ -112,6 +116,10 @@ function isExistingAccount(error: NonNullable<AuthError>): boolean {
 function signUpErrorMessage(error: NonNullable<AuthError>): string {
   if (error.code === "weak_password") {
     return "Choose a stronger password: longer, and not a common one.";
+  }
+  // Supabase refuses example and test domains (example.com, *.test), which can't receive email.
+  if (error.code === "email_address_invalid") {
+    return "That email address can't receive email. Use an address you can open.";
   }
   if (isRateLimited(error)) {
     return "Too many sign-up emails were sent just now. Wait a while and try again.";
@@ -270,29 +278,38 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
     setView("verify");
   }
 
-  /** Asks Supabase for another Confirm signup email and says whether it went. Rate limits and
-   * failed deliveries are explained; any other answer gets the same account-neutral
-   * acknowledgement, so this can't reveal whether the address has an account waiting. */
-  async function sendNewCode(address: string, { quiet = false } = {}): Promise<boolean> {
+  /**
+   * Asks Supabase for another Confirm signup email; returns whether it was sent.
+   *
+   * After sign-up nothing may depend on the account: Supabase sends (and can fail, or throttle
+   * per address) only for an address with an account waiting, so every answer from Supabase gets
+   * the same neutral acknowledgement there. Only a request that never got an answer (thrown) shows
+   * an error. After a password sign-in the student has already proved the account exists, so the
+   * answer is reported exactly: it says a code was sent only when Supabase returned no error.
+   */
+  async function sendNewCode(address: string, { quiet = false, exact = mode === "signin" } = {}): Promise<boolean> {
     setError(null);
     setNotice(null);
+    let resendError: AuthError;
     try {
-      const { error: resendError } = await getAuth().resend({ type: "signup", email: address });
-      if (resendError && isRateLimited(resendError)) {
-        setError("Too many emails were sent just now. Wait a few minutes, then send a new code.");
-        return false;
-      }
-      const delivery = resendError ? deliveryErrorMessage(resendError) : null;
-      if (delivery) {
-        setError(delivery);
-        return false;
-      }
+      ({ error: resendError } = await getAuth().resend({ type: "signup", email: address }));
     } catch {
       setError(UNEXPECTED);
       return false;
     }
-    if (!quiet)
-      setNotice("If this address is waiting for confirmation, we sent it a new code. It replaces any earlier one.");
+    if (!exact) {
+      if (!quiet) setNotice(NEUTRAL_RESEND);
+      return true;
+    }
+    if (resendError) {
+      setError(
+        isRateLimited(resendError)
+          ? "Too many emails were sent just now. Wait a few minutes, then send a new code."
+          : (deliveryErrorMessage(resendError) ?? "We couldn't send a new code just now. Wait a minute and try again."),
+      );
+      return false;
+    }
+    if (!quiet) setNotice("We sent a new code. It replaces any earlier one.");
     return true;
   }
 

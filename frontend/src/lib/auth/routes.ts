@@ -23,6 +23,8 @@ export function safeNextPath(next: string | null | undefined): string {
 }
 
 const AUTH_CALLBACK = "/auth/callback";
+/** Supabase's PKCE auth codes are UUIDs. */
+const AUTH_CODE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * Where to send an email link that landed somewhere other than /auth/callback, or null to carry on.
@@ -34,10 +36,12 @@ const AUTH_CALLBACK = "/auth/callback";
  */
 export function emailLinkLanding(url: URL): string | null {
   if (url.pathname === AUTH_CALLBACK) return null;
-  // An error wins over a code: Supabase reports a used or expired link with error_code.
-  if (url.searchParams.has("error_code")) return "/sign-in?error=link";
-  const code = url.searchParams.get("code");
-  if (code) {
+  // Only Supabase's own shapes count, so other pages keep their query strings. An error wins over
+  // a code: Supabase reports a used or expired link with error, error_code and error_description.
+  const params = url.searchParams;
+  if (params.has("error_code") && params.has("error_description")) return "/sign-in?error=link";
+  const code = params.get("code");
+  if (code && AUTH_CODE.test(code)) {
     const params = new URLSearchParams({ code, next: safeNextPath(url.pathname) });
     return `${AUTH_CALLBACK}?${params.toString()}`;
   }

@@ -55,8 +55,12 @@ describe("emailLinkLanding", () => {
   const at = (path: string) => new URL(path, "http://localhost:3000");
 
   it("forwards a stray one-time code to /auth/callback, keeping the page as next", () => {
-    expect(emailLinkLanding(at("/?code=af41-59"))).toBe("/auth/callback?code=af41-59&next=%2F");
-    expect(emailLinkLanding(at("/interview?code=abc"))).toBe("/auth/callback?code=abc&next=%2Finterview");
+    expect(emailLinkLanding(at("/?code=9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f"))).toBe(
+      "/auth/callback?code=9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f&next=%2F",
+    );
+    expect(emailLinkLanding(at("/interview?code=9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f"))).toBe(
+      "/auth/callback?code=9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f&next=%2Finterview",
+    );
   });
 
   it("sends an expired or used link's error to sign-in", () => {
@@ -68,11 +72,22 @@ describe("emailLinkLanding", () => {
   });
 
   it("prefers the error when a landing has both a code and an error_code", () => {
-    expect(emailLinkLanding(at("/?code=abc&error=access_denied&error_code=otp_expired"))).toBe("/sign-in?error=link");
+    expect(
+      emailLinkLanding(
+        at(
+          "/?code=9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f&error=access_denied&error_code=otp_expired&error_description=expired",
+        ),
+      ),
+    ).toBe("/sign-in?error=link");
+  });
+
+  it("leaves other pages' own code and error parameters alone", () => {
+    expect(emailLinkLanding(at("/questions?code=python"))).toBeNull();
+    expect(emailLinkLanding(at("/interview?error_code=mic"))).toBeNull();
   });
 
   it("leaves /auth/callback and ordinary pages alone", () => {
-    expect(emailLinkLanding(at("/auth/callback?code=abc&next=%2F"))).toBeNull();
+    expect(emailLinkLanding(at("/auth/callback?code=9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f&next=%2F"))).toBeNull();
     expect(emailLinkLanding(at("/"))).toBeNull();
     expect(emailLinkLanding(at("/questions?track=probability"))).toBeNull();
     expect(emailLinkLanding(at("/?code="))).toBeNull();

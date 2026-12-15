@@ -56,9 +56,11 @@ describe("proxy", () => {
 
   it("forwards a stray email-link code on the home page to /auth/callback", async () => {
     signedIn = false;
-    const response = await proxy(new NextRequest("http://localhost:3000/?code=af41-59"));
+    const response = await proxy(new NextRequest("http://localhost:3000/?code=9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f"));
 
-    expect(response.headers.get("location")).toBe("http://localhost:3000/auth/callback?code=af41-59&next=%2F");
+    expect(response.headers.get("location")).toBe(
+      "http://localhost:3000/auth/callback?code=9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f&next=%2F",
+    );
     expect(response.cookies.get("sb-test-auth-token")?.value).toBe("refreshed");
   });
 
@@ -73,7 +75,9 @@ describe("proxy", () => {
 
   it("lets /auth/callback handle its own code", async () => {
     signedIn = false;
-    const response = await proxy(new NextRequest("http://localhost:3000/auth/callback?code=abc&next=%2F"));
+    const response = await proxy(
+      new NextRequest("http://localhost:3000/auth/callback?code=9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f&next=%2F"),
+    );
 
     expect(response.headers.get("location")).toBeNull();
   });

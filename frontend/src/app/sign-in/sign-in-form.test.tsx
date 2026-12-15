@@ -142,6 +142,26 @@ describe("SignInForm: sign in", () => {
     expect(screen.getByText(/We sent a 6-digit code to/)).toBeInTheDocument();
   });
 
+  it("reports each resend failure exactly after a password sign-in", async () => {
+    for (const [error, expected] of [
+      [{ message: "Email address not authorized", code: "email_address_not_authorized" }, /only reaches its team/],
+      [{ message: "rate limit", code: "over_email_send_rate_limit" }, /Too many emails/],
+      [{ message: "Database error", code: "unexpected_failure" }, /couldn't send a new code/],
+    ] as const) {
+      const auth = fakeAuth();
+      auth.signInWithPassword.mockResolvedValueOnce({
+        data: {},
+        error: { message: "Email not confirmed", code: "email_not_confirmed" },
+      });
+      auth.resend.mockResolvedValueOnce({ data: {}, error });
+      const { unmount } = render(<SignInForm auth={auth} />);
+      await signIn("alice@gmail.com");
+      expect(screen.getByRole("alert")).toHaveTextContent(expected);
+      expect(screen.queryByText(/We sent a 6-digit code/)).not.toBeInTheDocument();
+      unmount();
+    }
+  });
+
   it("goes back to the sign-in form from the code view", async () => {
     const auth = fakeAuth();
     auth.signInWithPassword.mockResolvedValueOnce({
@@ -323,6 +343,20 @@ describe("SignInForm: create account", () => {
     expect(screen.getByRole("button", { name: "Create account" })).toBeEnabled();
   });
 
+  it("explains an address Supabase can't email (example and test domains)", async () => {
+    const auth = fakeAuth();
+    auth.signUp.mockResolvedValueOnce({
+      data: { session: null, user: null },
+      error: { message: "Example and test domains are currently not supported", code: "email_address_invalid" },
+    });
+    render(<SignInForm mode="signup" auth={auth} />);
+
+    await fillSignUp();
+    await userEvent.click(screen.getByRole("button", { name: "Create account" }));
+
+    expect(screen.getByRole("alert")).toHaveTextContent("That email address can't receive email.");
+  });
+
   it("explains rate limits and weak passwords", async () => {
     const auth = fakeAuth();
     auth.signUp.mockResolvedValueOnce({
@@ -428,27 +462,6 @@ describe("SignInForm: confirmation code", () => {
     expect(auth.verifyOtp).not.toHaveBeenCalled();
   });
 
-  it("explains a failed delivery instead of saying a code was sent", async () => {
-    const auth = fakeAuth();
-    auth.resend
-      .mockResolvedValueOnce({
-        data: {},
-        error: { message: "Error sending confirmation email", code: "unexpected_failure" },
-      })
-      .mockResolvedValueOnce({
-        data: {},
-        error: { message: "Email address not authorized", code: "email_address_not_authorized" },
-      });
-    await reachCodeView(auth);
-
-    await userEvent.click(screen.getByRole("button", { name: "send a new code" }));
-    expect(screen.getByRole("alert")).toHaveTextContent(/couldn’t send the email|couldn't send the email/);
-    expect(screen.queryByRole("status")).not.toBeInTheDocument();
-
-    await userEvent.click(screen.getByRole("button", { name: "send a new code" }));
-    expect(screen.getByRole("alert")).toHaveTextContent(/only reaches its team/);
-  });
-
   it("refuses anything but 6 digits before calling Supabase", async () => {
     const auth = fakeAuth();
     await reachCodeView(auth);
@@ -509,18 +522,37 @@ describe("SignInForm: confirmation code", () => {
     expect(screen.getByRole("status")).toHaveTextContent("we sent it a new code");
   });
 
-  it("acknowledges a resend the same way whatever Supabase answers, except rate limits", async () => {
+  it("answers every resend the same way after sign-up, so it can't reveal an account", async () => {
+    const screens: string[] = [];
+    for (const answer of [
+      { data: {}, error: null },
+      { data: {}, error: { message: "rate limit", code: "over_email_send_rate_limit" } },
+      { data: {}, error: { message: "Error sending confirmation email", code: "unexpected_failure" } },
+      { data: {}, error: { message: "For security purposes…", code: "over_request_rate_limit" } },
+      { data: {}, error: { message: "User already confirmed", code: "unexpected" } },
+    ]) {
+      const auth = fakeAuth();
+      auth.resend.mockResolvedValueOnce(answer);
+      const { container, unmount } = render(<SignInForm mode="signup" auth={auth} />);
+      auth.signUp.mockResolvedValueOnce({ data: { session: null, user: { identities: [{}] } }, error: null });
+      await fillSignUp();
+      await userEvent.click(screen.getByRole("button", { name: "Create account" }));
+      await userEvent.click(screen.getByRole("button", { name: "send a new code" }));
+      screens.push(container.innerHTML);
+      unmount();
+    }
+    expect(new Set(screens).size).toBe(1);
+    expect(screens[0]).toContain("we sent it a new code");
+  });
+
+  it("explains a resend request that never got an answer", async () => {
     const auth = fakeAuth();
-    auth.resend
-      .mockResolvedValueOnce({ data: {}, error: { message: "User already confirmed", code: "unexpected" } })
-      .mockResolvedValueOnce({ data: {}, error: { message: "rate limit", code: "over_email_send_rate_limit" } });
+    auth.resend.mockRejectedValueOnce(new Error("offline"));
     await reachCodeView(auth);
 
     await userEvent.click(screen.getByRole("button", { name: "send a new code" }));
-    expect(screen.getByRole("status")).toHaveTextContent("we sent it a new code");
 
-    await userEvent.click(screen.getByRole("button", { name: "send a new code" }));
-    expect(screen.getByRole("alert")).toHaveTextContent(/Too many emails/);
+    expect(screen.getByRole("alert")).toHaveTextContent(/Something went wrong/);
   });
 });
 
