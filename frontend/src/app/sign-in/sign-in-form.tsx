@@ -464,8 +464,8 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
           </p>
         ) : (
           <p className="lede auth__lede">
-            Your account isn&rsquo;t confirmed yet. Send a new {CODE_LENGTH}-digit code to <strong>{sentTo}</strong>,
-            then enter it here.
+            Your account isn&rsquo;t confirmed yet. Enter the newest {CODE_LENGTH}-digit code you have for{" "}
+            <strong>{sentTo}</strong>, or request a new code when the button is available.
           </p>
         )}
         {/* Supabase projects that can't customise their email (new Free-plan projects on the built-in

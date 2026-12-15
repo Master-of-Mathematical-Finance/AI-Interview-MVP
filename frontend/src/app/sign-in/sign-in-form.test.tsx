@@ -1,3 +1,4 @@
+import { createClient } from "@supabase/supabase-js";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -114,7 +115,11 @@ describe("SignInForm: sign in", () => {
         .mockImplementationOnce(() => new Promise(() => {}))
         .mockImplementationOnce(() => Promise.resolve(new Response(new ReadableStream())));
       vi.stubGlobal("fetch", transport);
-      auth.resend.mockImplementation(() => supabaseFetch("https://example.org/auth/v1/resend"));
+      const sdk = createClient("https://example.org", "test-key", {
+        auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false, flowType: "pkce" },
+        global: { fetch: supabaseFetch },
+      });
+      auth.resend.mockImplementation((args) => sdk.auth.resend(args));
       render(<SignInForm auth={auth} />);
       await signIn("alice@gmail.com");
       await act(async () => vi.advanceTimersByTimeAsync(15_000));
@@ -173,7 +178,7 @@ describe("SignInForm: sign in", () => {
 
     await signIn("alice@gmail.com");
 
-    expect(screen.getByText(/Send a new 6-digit code to/)).toBeInTheDocument();
+    expect(screen.getByText(/Enter the newest 6-digit code you have/)).toBeInTheDocument();
     expect(screen.queryByText(/We asked for a 6-digit code/)).not.toBeInTheDocument();
     expect(screen.getByRole("alert")).toHaveTextContent(/send the email/);
 
@@ -200,6 +205,7 @@ describe("SignInForm: sign in", () => {
       const { unmount } = render(<SignInForm auth={auth} />);
       await signIn("alice@gmail.com");
       expect(screen.getByRole("alert")).toHaveTextContent(expected);
+      expect(screen.getByText(/request a new code when the button is available/)).toBeInTheDocument();
       expect(screen.queryByText(/We asked for a 6-digit code/)).not.toBeInTheDocument();
       unmount();
     }
