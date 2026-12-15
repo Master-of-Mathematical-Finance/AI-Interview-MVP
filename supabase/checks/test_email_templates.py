@@ -52,3 +52,23 @@ class ConfirmSignupEmailTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SmokeCheckTest(unittest.TestCase):
+    """The end-to-end check's verdict on an email, without a running Supabase."""
+
+    def setUp(self):
+        import smoke_signup_email
+
+        self.problems = smoke_signup_email.problems
+
+    def test_accepts_a_code_email(self):
+        self.assertEqual(self.problems({"Subject": "S", "Text": "Your code: 123456"}, "S"), [])
+
+    def test_rejects_a_link_email(self):
+        message = {"Subject": "S", "HTML": '<a href="http://127.0.0.1:54321/auth/v1/verify?token=abc">x</a> 123456'}
+        self.assertIn("the email contains a confirmation link", self.problems(message, "S"))
+
+    def test_rejects_a_missing_code_and_wrong_subject(self):
+        found = self.problems({"Subject": "Confirm Your Signup", "Text": "Hello"}, "S")
+        self.assertEqual(len(found), 2)
