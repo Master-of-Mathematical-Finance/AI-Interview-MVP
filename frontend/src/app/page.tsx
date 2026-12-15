@@ -1,4 +1,5 @@
 /* eslint-disable @next/next/no-img-element -- remote photos sized by the prototype's CSS */
+import { EmailLinkError } from "./email-link-error";
 import Link from "next/link";
 
 import { Icon } from "@/components/ui/icons";
@@ -11,6 +12,7 @@ export default async function Home() {
   const summary = await loadSummary();
   return (
     <section className="view" data-view="home">
+      <EmailLinkError />
       <div className="home-first">
         <div className="container home-hero">
           <div className="home-hero__copy">

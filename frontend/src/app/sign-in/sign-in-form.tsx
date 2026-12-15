@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 
 import { Select } from "@/components/ui/select";
 import { emailRequirement, isAllowedEmail } from "@/lib/auth/email";
@@ -10,7 +10,7 @@ import { MIN_PASSWORD_LENGTH } from "@/lib/auth/password";
 import { safeNextPath } from "@/lib/auth/routes";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 
-type AuthError = { message: string; code?: string } | null;
+type AuthError = { message: string; code?: string; name?: string } | null;
 
 /** The slice of Supabase Auth this form uses: email + password, any email address. */
 export interface PasswordAuth {
@@ -24,6 +24,16 @@ export interface PasswordAuth {
   }>;
   signInWithPassword(args: { email: string; password: string }): Promise<{ error: AuthError }>;
   resetPasswordForEmail(email: string, options: { redirectTo: string }): Promise<{ error: AuthError }>;
+  /** Confirms a new account with the 6-digit code from its Confirm signup email. */
+  verifyOtp(args: { email: string; token: string; type: "signup" }): Promise<{
+    data: { session: unknown };
+    error: AuthError;
+  }>;
+  resend(args: {
+    type: "signup";
+    email: string;
+    options?: { emailRedirectTo?: string };
+  }): Promise<{ error: AuthError }>;
 }
 
 export type AuthMode = "signin" | "signup";
@@ -47,6 +57,23 @@ const COPY = {
 } as const;
 
 const UNEXPECTED = "Something went wrong on our side. Wait a minute and try again.";
+/**
+ * The only answer to "send a new code" after sign-up. It must not depend on the account, and it
+ * claims no delivery: Supabase may have throttled or skipped the send for this address.
+ */
+const NEUTRAL_RESEND =
+  "We asked for a new code for this address. Asking can replace the earlier code, so use the code " +
+  "in the newest email you get. You can ask again in a minute.";
+
+/**
+ * After any request for a new code, the button rests this long, whatever the account or the answer.
+ * It matches Supabase's minimum gap between emails to one address, so a student following the page
+ * isn't throttled, and the wait never depends on which addresses have accounts.
+ */
+export const RESEND_COOLDOWN_MS = 60_000;
+
+/** The Confirm signup email carries this many digits (Supabase's email OTP length). */
+export const CODE_LENGTH = 6;
 
 /** Errors carried back to /sign-in in `?error=`, e.g. by /auth/callback. */
 const PAGE_ERRORS: Record<string, string> = {
@@ -80,30 +107,49 @@ export function emailLinkRedirect(next: string): string {
   return `${window.location.origin}/auth/callback?${params.toString()}`;
 }
 
+function isUnconfirmed(error: NonNullable<AuthError>): boolean {
+  return error.code === "email_not_confirmed" || /email not confirmed/i.test(error.message);
+}
+
+/**
+ * supabase-js returns a network failure (or a gateway error) as AuthRetryableFetchError instead
+ * of throwing: Auth never answered, so the request can simply be retried.
+ */
+function isNoAnswer(error: AuthError): boolean {
+  return error?.name === "AuthRetryableFetchError";
+}
+
+function isRateLimited(error: NonNullable<AuthError>): boolean {
+  return Boolean(error.code?.startsWith("over_")) || /rate limit/i.test(error.message);
+}
+
 function signInErrorMessage(error: NonNullable<AuthError>): string {
-  if (error.code === "email_not_confirmed" || /email not confirmed/i.test(error.message)) {
-    return "Confirm your email first: open the link we sent you, then sign in.";
-  }
   if (error.code === "invalid_credentials" || /invalid login credentials/i.test(error.message)) {
     return "That email and password don't match. Check them and try again.";
   }
   return "We couldn't sign you in just now. Wait a minute and try again.";
 }
 
-/** Supabase's answer to signing up an email that has an account, when "Confirm email" is off. */
-function isExistingAccount(error: NonNullable<AuthError>): boolean {
-  return error.code === "user_already_exists" || /already registered/i.test(error.message);
+/** Supabase couldn't send the email (SMTP failure, or built-in email refusing a non-team address). */
+function deliveryErrorMessage(error: NonNullable<AuthError>): string | null {
+  if (error.code === "email_address_not_authorized") {
+    return "We can't email that address yet: this site's email service only reaches its team. Try again later.";
+  }
+  if (error.code === "email_send_failed" || /error sending/i.test(error.message)) {
+    return "We couldn't send the email just now. Wait a minute, then send a new code.";
+  }
+  return null;
 }
 
-function signUpErrorMessage(error: NonNullable<AuthError>): string {
-  if (error.code === "weak_password") {
-    return "Choose a stronger password: longer, and not a common one.";
-  }
-  if (error.code?.startsWith("over_") || /rate limit/i.test(error.message)) {
-    return "Too many sign-up emails were sent just now. Wait a while and try again.";
-  }
-  return "We couldn't create your account just now. Wait a minute and try again.";
+function verifyErrorMessage(error: NonNullable<AuthError>): string {
+  if (isRateLimited(error)) return "Too many attempts just now. Wait a few minutes and try again.";
+  if (error.code !== "otp_expired") return UNEXPECTED;
+  return "That code is wrong or has expired. Check the newest email from Superday, or send a new code.";
 }
+
+type CodeState = "sent" | "not-sent";
+/** What a resend request showed: whether Supabase accepted it, and the error shown, if any. */
+type Outcome = { state: CodeState; error: string | null };
 
 export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFormProps) {
   const router = useRouter();
@@ -116,7 +162,26 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
   );
   const [pending, setPending] = useState(false);
   /** "forgot" asks for the email to reset; the "sent-*" views follow an email being sent. */
-  const [view, setView] = useState<"form" | "forgot" | "sent-confirm" | "sent-reset">("form");
+  const [resending, setResending] = useState(false);
+  const [codeError, setCodeError] = useState<string | null>(null);
+  const [code, setCode] = useState("");
+  /** A quiet confirmation, e.g. "We sent a new code", shown on the code view. */
+  const [notice, setNotice] = useState<string | null>(null);
+  /** After a password sign-in: whether Supabase accepted the request for a code. */
+  const [codeState, setCodeState] = useState<CodeState>("not-sent");
+  /**
+   * Addresses whose "send a new code" is resting after a request (see RESEND_COOLDOWN_MS), with
+   * what that request's answer showed, so reopening the code view inside the minute shows it again.
+   */
+  const [resting, setResting] = useState<ReadonlyMap<string, Outcome>>(new Map());
+  /** The same, current at any moment: a handler reads it after an await, when its snapshot may be stale. */
+  const restingNow = useRef(new Map<string, Outcome>());
+  const restTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  useEffect(() => {
+    const timers = restTimers.current;
+    return () => timers.forEach((timer) => clearTimeout(timer));
+  }, []);
+  const [view, setView] = useState<"form" | "forgot" | "verify" | "sent-reset">("form");
   const [sentTo, setSentTo] = useState("");
   const copy = COPY[mode];
   const destination = safeNextPath(next);
@@ -176,6 +241,10 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
       setError(emailRequirement());
       return;
     }
+    if (mode === "signup" && restingNow.current.has(address)) {
+      setError("Wait a minute after your last request before trying this address again.");
+      return;
+    }
     if (!password) {
       setError("Enter your password.");
       return;
@@ -189,6 +258,20 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
 
     if (mode === "signin") {
       const { error: signInError } = await getAuth().signInWithPassword({ email: address, password });
+      if (signInError && isUnconfirmed(signInError)) {
+        // The password was right but the account was never confirmed: send a fresh code, unless
+        // this address asked within the last minute (then the newest email still holds the code).
+        setPassword("");
+        const earlier = restingNow.current.get(address);
+        if (earlier) {
+          showCodeEntry(address, earlier.state);
+          setError(earlier.error);
+          return;
+        }
+        const sent = await sendNewCode(address, { quiet: true });
+        showCodeEntry(address, sent ? "sent" : "not-sent");
+        return;
+      }
       if (signInError) {
         setPending(false);
         setError(signInErrorMessage(signInError));
@@ -204,8 +287,8 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
       options: { data: { display_name: displayName, cohort }, emailRedirectTo: emailLinkRedirect(destination) },
     });
     setPending(false);
-    if (signUpError && !isExistingAccount(signUpError)) {
-      setError(signUpErrorMessage(signUpError));
+    if (isNoAnswer(signUpError)) {
+      setError("We couldn't create your account just now. Wait a minute and try again.");
       return;
     }
     if (!signUpError && data.session) {
@@ -214,11 +297,144 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
       enterApp();
       return;
     }
+    // How long Supabase takes to answer is not hidden here: anyone can send this same request to
+    // the public Auth API with the anon key and time it, so padding the page's transition would
+    // protect nothing. That timing is Supabase's to even out (see #129).
     // With "Confirm email" on, Supabase answers an existing email the same way as a new one
-    // (no session), so this screen must not say which it was.
+    // (no session), so every answered request without a session gets the same guidance.
     setPassword("");
+    showCodeEntry(address, "sent");
+    // Sign-up has just asked for an email (or Supabase quietly did nothing): the same one-minute
+    // rest as after a resend, whatever the outcome, so the button can't reveal which it was.
+    rest(address, { state: "sent", error: null });
+  }
+
+  function showCodeEntry(address: string, state: CodeState) {
+    setPending(false);
+    setCodeError(null);
+    setCodeState(state);
+    setCode("");
     setSentTo(address);
-    setView("sent-confirm");
+    setView("verify");
+  }
+
+  /**
+   * Asks Supabase for another Confirm signup email; returns whether it was sent.
+   *
+   * After sign-up nothing may depend on the account: Supabase sends (and can fail, or throttle
+   * per address) only for an address with an account waiting, so every answer from Supabase gets
+   * the same neutral acknowledgement there, which claims no delivery. Only a request that never got
+   * an answer (thrown) shows an error. After sign-up any answered request rests the button for RESEND_COOLDOWN_MS. After a password sign-in the student has already proved the account exists, so the
+   * answer is reported exactly: it says a code was sent only when Supabase returned no error.
+   */
+  async function sendNewCode(address: string, { quiet = false, exact = mode === "signin" } = {}): Promise<boolean> {
+    setError(null);
+    setNotice(null);
+    const retry = "Something went wrong. Try again, or use the newest code if another email arrives.";
+    let resendError: AuthError;
+    try {
+      const request = getAuth().resend({
+        type: "signup",
+        email: address,
+        options: { emailRedirectTo: emailLinkRedirect(destination) },
+      });
+      ({ error: resendError } = await request);
+    } catch {
+      setError(retry);
+      return false;
+    }
+    if (isNoAnswer(resendError)) {
+      setError(retry);
+      return false;
+    }
+    if (!exact) {
+      rest(address, { state: "sent", error: null });
+      if (!quiet) setNotice(NEUTRAL_RESEND);
+      return true;
+    }
+    // After a password sign-in the account is proven, so only an accepted request or a rate limit
+    // rests the button; a failed send can be retried at once.
+    if (resendError) {
+      const message =
+        resendError.code === "over_request_rate_limit"
+          ? "Too many requests right now. Wait a few minutes, then send a new code."
+          : isRateLimited(resendError)
+            ? "Too many emails were sent just now. Wait a few minutes, then send a new code."
+            : (deliveryErrorMessage(resendError) ??
+              "We couldn't send a new code just now. Wait a minute and try again.");
+      if (isRateLimited(resendError)) rest(address, { state: "not-sent", error: message });
+      setError(message);
+      return false;
+    }
+    rest(address, { state: "sent", error: null });
+    // Supabase accepting the request doesn't prove an email went out (the account may have been
+    // confirmed meanwhile), so the copy says what was asked, not what was sent.
+    if (!quiet)
+      setNotice("We asked for a new code. If a new email arrives, use its code. You can ask again in a minute.");
+    return true;
+  }
+
+  /** Rests the button for this address only, so another address's code view isn't blocked. */
+  function rest(address: string, outcome: Outcome) {
+    const timers = restTimers.current;
+    clearTimeout(timers.get(address));
+    restingNow.current.set(address, outcome);
+    setResting(new Map(restingNow.current));
+    timers.set(
+      address,
+      setTimeout(() => {
+        timers.delete(address);
+        restingNow.current.delete(address);
+        setResting((addresses) => {
+          const left = new Map(addresses);
+          left.delete(address);
+          return left;
+        });
+      }, RESEND_COOLDOWN_MS),
+    );
+  }
+
+  async function resendCode() {
+    setPending(true);
+    setResending(true);
+    if (await sendNewCode(sentTo)) setCodeState("sent");
+    setResending(false);
+    setPending(false);
+  }
+
+  async function verifyCode(event: FormEvent) {
+    event.preventDefault();
+    if (pending) return;
+    setCodeError(null);
+    const token = code.replace(/\s/g, "");
+    setNotice(null);
+    if (!new RegExp(`^\\d{${CODE_LENGTH}}$`).test(token)) {
+      setError(null);
+      setCodeError(`Enter the ${CODE_LENGTH}-digit code from the email.`);
+      return;
+    }
+    setError(null);
+    setPending(true);
+    try {
+      const { data, error: verifyError } = await getAuth().verifyOtp({ email: sentTo, token, type: "signup" });
+      if (isNoAnswer(verifyError)) {
+        // The code wasn't checked, so it isn't wrong: let the student send it again.
+        setPending(false);
+        setError(UNEXPECTED);
+        return;
+      }
+      if (verifyError || !data.session) {
+        setPending(false);
+        if (verifyError?.code === "otp_expired") setCodeError(verifyErrorMessage(verifyError));
+        else setError(verifyError ? verifyErrorMessage(verifyError) : UNEXPECTED);
+        return;
+      }
+    } catch {
+      setPending(false);
+      setError(UNEXPECTED);
+      return;
+    }
+    enterApp();
   }
 
   function showForgot() {
@@ -227,23 +443,134 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
     setView("forgot");
   }
 
-  if (view === "sent-confirm" || view === "sent-reset") {
+  if (view === "verify") {
     return (
       <div className="auth__form-wrap">
         <h1 className="display auth__title" id="auth-title">
           Check your email.
         </h1>
-        {view === "sent-confirm" ? (
+        {mode === "signup" ? (
           <p className="lede auth__lede">
-            If <strong>{sentTo}</strong> is new to Superday, we sent it a link to confirm your account. Opening it signs
-            you in. If you already have an account, sign in instead, or reset your password.
+            If <strong>{sentTo}</strong> can get a {CODE_LENGTH}-digit code, it&rsquo;s in an email from Superday. Enter
+            it to finish creating your account. If no code arrives after a few minutes, try creating your account again
+            with an address you can open and a strong password. If you already have an account, sign in instead, or
+            reset your password.
+          </p>
+        ) : codeState === "sent" ? (
+          <p className="lede auth__lede">
+            Your account isn&rsquo;t confirmed yet. We asked for a {CODE_LENGTH}-digit code to be emailed to{" "}
+            <strong>{sentTo}</strong>. Enter the code from the newest email to finish signing in. If you&rsquo;ve
+            confirmed your account since, go back and sign in.
           </p>
         ) : (
           <p className="lede auth__lede">
-            If <strong>{sentTo}</strong> has a Superday account, we sent it a link to choose a new password. It works
-            once, in this browser.
+            Your account isn&rsquo;t confirmed yet. Enter the newest {CODE_LENGTH}-digit code you have for{" "}
+            <strong>{sentTo}</strong>, or request a new code when the button is available.
           </p>
         )}
+        {/* Supabase projects that can't customise their email (new Free-plan projects on the built-in
+            sender) send the default Confirm signup email, which has a link instead of a code. Opening it
+            confirms the account, but a resent link may not carry a session /auth/callback can use, so
+            the copy only promises that signing in works afterwards. */}
+        <p className="auth__switch">
+          Got a link instead of a code? Open it, then come back here and sign in with your password.
+        </p>
+        <form className="auth__form" method="post" onSubmit={verifyCode} noValidate aria-labelledby="auth-title">
+          <label className="field">
+            <span className="field__label">Confirmation code</span>
+            <input
+              className="input"
+              name="code"
+              autoComplete="one-time-code"
+              inputMode="numeric"
+              pattern="[0-9]*"
+              placeholder={"0".repeat(CODE_LENGTH)}
+              value={code}
+              readOnly={pending && !resending}
+              onChange={(event) => {
+                setCode(event.target.value.replace(/\s/g, ""));
+                setCodeError(null);
+              }}
+              aria-describedby={codeError ? "confirmation-code-error" : undefined}
+              aria-invalid={codeError ? true : undefined}
+              required
+            />
+          </label>
+          {codeError ? (
+            <p id="confirmation-code-error" role="alert" className="auth__error">
+              {codeError}
+            </p>
+          ) : null}
+          {error ? (
+            <p role="alert" className="auth__error">
+              {error}
+            </p>
+          ) : null}
+          {notice ? (
+            <p role="status" className="auth__switch">
+              {notice}
+            </p>
+          ) : null}
+          <button className="btn btn--primary btn--lg auth__submit" type="submit" disabled={pending}>
+            {pending && !resending ? "Confirming…" : "Confirm"}
+          </button>
+          <p className="auth__switch">
+            No email after a minute? Check spam, or{" "}
+            <button className="link-btn" type="button" onClick={resendCode} disabled={pending || resting.has(sentTo)}>
+              {resending ? "Sending…" : "send a new code"}
+            </button>
+            .
+          </p>
+          <p className="auth__switch">
+            {mode === "signin" ? (
+              <button
+                className="link-btn"
+                type="button"
+                disabled={pending}
+                onClick={() => {
+                  setError(null);
+                  setNotice(null);
+                  setView("form");
+                }}
+              >
+                Back to sign in
+              </button>
+            ) : (
+              // The same on every sign-up code view: if the account was never created (or no email
+              // came), the student can create it again, and nothing here says which it was.
+              <>
+                <button
+                  className="link-btn"
+                  type="button"
+                  disabled={pending}
+                  onClick={() => {
+                    setError(null);
+                    setNotice(null);
+                    setView("form");
+                  }}
+                >
+                  Try creating your account again
+                </button>
+                {" · "}
+                <Link href={switchHref("signin", next)}>Go to sign in</Link>
+              </>
+            )}
+          </p>
+        </form>
+      </div>
+    );
+  }
+
+  if (view === "sent-reset") {
+    return (
+      <div className="auth__form-wrap">
+        <h1 className="display auth__title" id="auth-title">
+          Check your email.
+        </h1>
+        <p className="lede auth__lede">
+          If <strong>{sentTo}</strong> has a Superday account, we sent it a link to choose a new password. It works
+          once, in this browser.
+        </p>
         <p className="auth__switch">
           {mode === "signin" ? (
             <button className="link-btn" type="button" onClick={() => setView("form")}>
