@@ -9,8 +9,8 @@ export function allowedEmailDomains(configured = process.env.NEXT_PUBLIC_ALLOWED
     .filter(Boolean);
 }
 
-/** A local part, one "@", and a dotted domain, with no spaces. */
-const WELL_FORMED = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+/** A local part, one "@", and two or more nonempty dot-separated domain labels, with no spaces. */
+const WELL_FORMED = /^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/;
 
 export function isAllowedEmail(email: string, domains = allowedEmailDomains()): boolean {
   const normalized = email.trim().toLowerCase();

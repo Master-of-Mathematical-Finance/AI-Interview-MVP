@@ -10,12 +10,20 @@ describe("isAllowedEmail with no domains configured", () => {
     },
   );
 
-  it.each(["alice@", "@example.com", "not-an-email", "a@b", "a b@example.com", "a@@example.com", ""])(
-    "rejects malformed %s",
-    (email) => {
-      expect(isAllowedEmail(email, [])).toBe(false);
-    },
-  );
+  it.each([
+    "alice@",
+    "@example.com",
+    "not-an-email",
+    "a@b",
+    "a b@example.com",
+    "a@@example.com",
+    "a@example..com",
+    "a@.example.com",
+    "a@example.com.",
+    "",
+  ])("rejects malformed %s", (email) => {
+    expect(isAllowedEmail(email, [])).toBe(false);
+  });
 });
 
 describe("isAllowedEmail with domains configured", () => {
