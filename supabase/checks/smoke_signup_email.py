@@ -44,6 +44,8 @@ def wait_for_email(mailpit: str, address: str, timeout: float = 30) -> dict:
 
 VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
 NEVER_SHOWN = {"style", "script", "head", "title", "template"}
+INLINE = {"a", "abbr", "b", "bdi", "bdo", "cite", "code", "data", "dfn", "em", "font", "i", "kbd", "label", "mark",
+          "q", "s", "samp", "small", "span", "strong", "sub", "sup", "time", "u", "var"}
 HIDING_STYLE = re.compile(r"display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0(?![.\d])|opacity\s*:\s*0(?![.\d])", re.I)
 
 
@@ -62,6 +64,8 @@ class _Reader(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         self.links += [value for name, value in attrs if name in ("href", "src", "action") and value]
+        if tag not in INLINE:
+            self.text.append("\n")  # a block or a line break separates text; inline tags don't
         if tag in VOID:
             return
         values = dict(attrs)
@@ -69,6 +73,8 @@ class _Reader(HTMLParser):
         self._open.append((tag, hides))
 
     def handle_endtag(self, tag):
+        if tag not in INLINE:
+            self.text.append("\n")
         for index in range(len(self._open) - 1, -1, -1):
             if self._open[index][0] == tag:
                 del self._open[index:]
@@ -85,7 +91,7 @@ def bodies(message: dict) -> list[tuple[str, str, list[str]]]:
     if message.get("HTML"):
         reader = _Reader()
         reader.feed(message["HTML"])
-        found.append(("HTML", " ".join(reader.text), reader.links))
+        found.append(("HTML", "".join(reader.text), reader.links))
     if message.get("Text"):
         found.append(("plain-text", message["Text"], []))
     return found

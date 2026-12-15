@@ -107,6 +107,14 @@ class SmokeCheckTest(unittest.TestCase):
             with self.subTest(html=html):
                 self.assertIn("no 6-digit code in the HTML body", self.problems({"Subject": "S", "HTML": html}, "S"))
 
+    def test_reads_text_across_inline_elements_as_the_reader_does(self):
+        # The reader sees seven digits here, so there is no 6-digit code.
+        html = "<p><span>123456</span>7</p>"
+        self.assertIn("no 6-digit code in the HTML body", self.problems({"Subject": "S", "HTML": html}, "S"))
+        # Blocks and line breaks do separate text.
+        self.assertEqual(self.codes({"HTML": "<p>Code</p><p>123456</p><div>7</div>"}), ["123456"])
+        self.assertEqual(self.codes({"HTML": "Code<br>123456<br>7"}), ["123456"])
+
     def test_counts_text_after_a_hidden_element(self):
         html = '<p hidden>Preview text</p><br><p style="font-size:28px">123456</p>'
         self.assertEqual(self.problems({"Subject": "S", "HTML": html}, "S"), [])
