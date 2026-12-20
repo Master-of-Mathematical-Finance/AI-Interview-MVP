@@ -115,6 +115,11 @@ _JS_SPACES = re.compile(f"[{_JS_SPACE}]+")
 _JS_EDGES = re.compile(f"^[{_JS_SPACE}]+|[{_JS_SPACE}]+$")
 
 
+def has_words(text: str) -> bool:
+    """Whether a turn says anything, by the frontend's rule (`trim()`)."""
+    return bool(_JS_EDGES.sub("", text))
+
+
 def plain_text(text: str) -> str:
     """The text without maths markup, as the app shows and saves a question
     (the frontend's `plainText`, whitespace rules included)."""
@@ -187,7 +192,7 @@ def graded_transcript(questions: list[Question], transcript: list[TurnIn]) -> li
                     if turn.attempt_id
                     else opened.get(turn.question_id, f"before:{turn.question_id}")
                 )
-                if turn.content.strip():
+                if has_words(turn.content):
                     answered_at[attempt] = i
                     last_of[attempt] = i
                     with_words.setdefault(turn.question_id, set()).add(attempt)

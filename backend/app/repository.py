@@ -36,6 +36,7 @@ from app.schemas import (
     TurnIn,
     VoiceCallReservation,
 )
+from app.scoring import has_words
 
 logger = logging.getLogger(__name__)
 
@@ -234,7 +235,7 @@ def in_spoken_order(turns: list[TurnIn]) -> list[TurnIn]:
             turn.speaker == "candidate"
             and turn.attempt_id is not None
             and turn.began_at is not None
-            and turn.content.strip()
+            and has_words(turn.content)
         ):
             slots.setdefault((turn.question_id, turn.attempt_id), []).append(i)
     ordered = list(turns)

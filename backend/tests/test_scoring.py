@@ -889,12 +889,22 @@ def test_a_timed_blank_turn_never_moves_an_older_answer_past_a_newer_one() -> No
     """With no markers the latest answer is the one saved last; a blank turn has
     no words to order, so it keeps its place and the answers keep theirs."""
     older, newer = uuid.uuid4(), uuid.uuid4()
-    saved = [at(said("Old.", older), 2000), said("New.", newer), at(said(" ", older), 1000)]
+    for blank in (" ", "\ufeff"):  # blank to the browser's trim() too
+        saved = [at(said("Old.", older), 2000), said("New.", newer), at(said(blank, older), 1000)]
 
-    graded = graded_transcript([Q1], in_spoken_order(saved))
+        graded = graded_transcript([Q1], in_spoken_order(saved))
 
-    assert [t.content for t in graded if t.content.strip()] == ["New."]
-    assert in_spoken_order(saved) == saved
+        assert [t.content for t in graded if t.content != blank] == ["New."]
+        assert in_spoken_order(saved) == saved
+
+
+def test_an_answer_blank_to_the_browser_has_no_words() -> None:
+    """The scorer reads blanks as the browser does: a later answer of only a
+    byte-order mark doesn't replace the answer before it."""
+    older, newer = uuid.uuid4(), uuid.uuid4()
+    saved = [said("Old.", older), said("\ufeff", newer)]
+
+    assert [t.content for t in graded_transcript([Q1], saved)] == ["Old."]
 
 
 def test_spoken_order_keeps_a_turn_of_no_attempt_graded_where_it_was_saved() -> None:
