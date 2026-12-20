@@ -69,6 +69,7 @@ Example: `claude/be-7-sessions-api`. One branch per issue.
 
 ## 3. Build in small, pushed steps
 
+- **Supabase work starts from Supabase's docs.** (Owner's rule, 2026-12-15.) Before writing any Supabase-related code, config or docs (migrations, `supabase/config.jsonc`, auth settings, email templates, client code that calls Supabase), load the relevant Supabase skill (`supabase`, and `supabase-postgres-best-practices` for SQL) and check current behaviour with the Supabase MCP server configured in `.mcp.json`: `search_docs`, plus project tools where needed. Cite what you checked in the PR's "Notes for the reviewer". If the MCP is unreachable, say so in the PR instead of guessing.
 - Write the failing test first, then the code (see the `test-driven-development` skill).
 - Commit each working step with a clear message (`git-workflow-and-versioning` skill) and **push after every commit or two**; do not save everything for the end:
   ```bash

@@ -18,6 +18,7 @@ Enable the git hook once per clone: `git config core.hooksPath .githooks`. `.git
 - Read `frontend/AGENTS.md` before touching the frontend: its Next.js version differs from what you know, and its docs ship in `node_modules/next/dist/docs/`.
 - A migration already on `main` may be applied to a database: never edit it, add a new one. A hook and CI enforce this.
 - Unit tests mock OpenAI and Supabase at the boundary; they never call real services.
+- **Supabase changes follow Supabase's current docs, not memory.** (Owner's rule, 2026-12-15.) Before writing Supabase-related code, config or docs (migrations, `supabase/config.jsonc`, auth settings, email templates, client code that calls Supabase), load the relevant Supabase skill (`.claude/skills/supabase/`, and `.claude/skills/supabase-postgres-best-practices/` for SQL) and check current behaviour with the Supabase MCP server from `.mcp.json` (`search_docs`, and project tools where needed). Cite what you checked in the PR's "Notes for the reviewer". If the MCP is unreachable, say so in the PR instead of guessing.
 
 ## How to work
 

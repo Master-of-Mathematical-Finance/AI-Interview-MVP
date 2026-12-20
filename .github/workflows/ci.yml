@@ -59,6 +59,10 @@ jobs:
               - '.github/workflows/ci.yml'
               - 'AGENTS.md'
               - 'CLAUDE.md'
+              - '.mcp.json'
+              - 'skills-lock.json'
+              - '.claude/skills/supabase/**'
+              - '.claude/skills/supabase-postgres-best-practices/**'
       - id: exists
         run: |
           echo "backend=$([ -f backend/pyproject.toml ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
