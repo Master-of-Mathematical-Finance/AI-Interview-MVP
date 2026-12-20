@@ -77,6 +77,7 @@ class AgentsMdContent(unittest.TestCase):
             "AGENTS.md",
             "CLAUDE.md",
             "README.md",
+            "frontend/README.md",
             "docs/architecture.md",
             ".claude/skills/superday-workflow/**",
             ".github/workflows/ci.yml",
