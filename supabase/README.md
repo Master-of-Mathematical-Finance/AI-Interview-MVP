@@ -5,3 +5,8 @@ This directory holds the local configuration for your Supabase project, along wi
 Run `supabase --help` to see what the CLI can do, or read the [local development guide](https://supabase.com/docs/guides/local-development).
 
 [Supabase](https://supabase.com) is an open source Postgres development platform.
+
+## Checks
+
+- `supabase test db` runs the pgTAP tests in `tests/database/`.
+- `bash supabase/checks/smoke_prune_voice_calls.sh` (opt-in, after `supabase start`; up to a minute) checks that the scheduled `prune-voice-calls` job deletes a committed call that has left the hour.
