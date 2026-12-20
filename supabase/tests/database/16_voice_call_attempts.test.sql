@@ -1,7 +1,7 @@
 -- Every voice-call request forwarded to OpenAI counts towards a per-student
 -- hourly cap of its own, refused or not (issues #91 and #148).
 begin;
-select plan(19);
+select plan(22);
 
 select has_table('public', 'voice_call_attempts', 'attempts have a table');
 select ok(
@@ -49,14 +49,23 @@ select is(
 );
 select is(public.record_voice_call_attempt('abababab-0000-0000-0000-000000000002', 2), null, 'another student has a cap of their own');
 
--- An attempt that left the hour stops counting, and is deleted.
+-- An attempt that left the hour stops counting; the scheduled job deletes it.
 update public.voice_call_attempts set attempted_at = clock_timestamp() - interval '61 minutes'
   where id = (select min(id) from public.voice_call_attempts where user_id = 'abababab-0000-0000-0000-000000000001');
 select is(public.record_voice_call_attempt('abababab-0000-0000-0000-000000000001', 2), null, 'an attempt from over an hour ago no longer counts');
 select is(
   (select count(*)::int from public.voice_call_attempts
    where user_id = 'abababab-0000-0000-0000-000000000001' and attempted_at <= clock_timestamp() - interval '1 hour'),
-  0, 'and is deleted'
+  1, 'and is left for the scheduled job (no row locks a deletion of the student could wait on)'
+);
+
+-- At the cap, an attempt about to leave the hour still waits at least a second.
+update public.voice_call_attempts set attempted_at = clock_timestamp() - interval '3599.9 seconds'
+  where id = (select min(id) from public.voice_call_attempts
+    where user_id = 'abababab-0000-0000-0000-000000000001' and attempted_at > clock_timestamp() - interval '1 hour');
+select is(
+  public.record_voice_call_attempt('abababab-0000-0000-0000-000000000001', 2), 1,
+  'the retry is never under a second'
 );
 
 select throws_ok(
@@ -70,7 +79,17 @@ select throws_ok(
 
 select is(
   (select active from cron.job where jobname = 'prune-voice-call-attempts'),
-  true, 'a scheduled job deletes everyone''s attempts that left the hour'
+  true, 'a scheduled job is active'
+);
+-- Run the job's own command: it deletes the attempts that left the hour, and only those.
+do $$ begin execute (select command from cron.job where jobname = 'prune-voice-call-attempts'); end $$;
+select is(
+  (select count(*)::int from public.voice_call_attempts where attempted_at <= now() - interval '1 hour'),
+  0, 'the job deletes everyone''s attempts that left the hour'
+);
+select is(
+  (select count(*)::int from public.voice_call_attempts),
+  3, 'and keeps the ones still in the hour'
 );
 
 delete from auth.users where id = 'abababab-0000-0000-0000-000000000001';

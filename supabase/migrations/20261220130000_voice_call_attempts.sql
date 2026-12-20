@@ -45,22 +45,28 @@ begin
   end if;
 
   perform pg_advisory_xact_lock(hashtextextended('voice_call_attempts:' || p_user_id::text, 0));
-  -- Read after the lock, so it sees every attempt committed before it.
-  at_time := clock_timestamp();
 
-  -- This student's attempts that left the hour never count again.
-  delete from public.voice_call_attempts a
-    where a.user_id = p_user_id and a.attempted_at <= at_time - interval '1 hour';
-
+  -- Attempts that left the hour are left for the scheduled job: deleting this
+  -- student's rows here would lock them, and a deletion of the student waiting
+  -- on those rows while this insert waits on the student would deadlock.
+  -- The time is read once, inside the counting statement, so after its
+  -- snapshot (taken after the lock, so it sees every attempt committed before):
+  -- a row the job pruned meanwhile had already left the hour by then.
   -- With n attempts in the hour and a cap of c, one is free when the c-th
   -- newest leaves the hour.
-  select count(*)::integer,
-    (select r.attempted_at from public.voice_call_attempts r
-      where r.user_id = p_user_id and r.attempted_at > at_time - interval '1 hour'
-      order by r.attempted_at desc offset p_per_hour - 1 limit 1)
-  into attempts, frees_at
-  from public.voice_call_attempts a
-  where a.user_id = p_user_id and a.attempted_at > at_time - interval '1 hour';
+  with clock as materialized (
+    select clock_timestamp() as at
+  ), recent as (
+    select a.attempted_at
+    from public.voice_call_attempts a
+    where a.user_id = p_user_id
+      and a.attempted_at > (select c.at from clock c) - interval '1 hour'
+  )
+  select
+    (select c.at from clock c),
+    (select count(*)::integer from recent),
+    (select r.attempted_at from recent r order by r.attempted_at desc offset p_per_hour - 1 limit 1)
+  into at_time, attempts, frees_at;
 
   if attempts >= p_per_hour then
     return greatest(1, ceil(extract(epoch from frees_at + interval '1 hour' - at_time)))::integer;
