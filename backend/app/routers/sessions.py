@@ -75,8 +75,9 @@ async def create_session(body: SessionCreate, user: CurrentUserDep, repo: Reposi
             detail="Every question must belong to the chosen track",
         )
     if body.question_count is not None:
-        # A fresh random set each time; a track smaller than the count gives all of it.
-        pool = await repo.track_question_ids(body.track_id)
+        # A fresh random set each time, of askable questions only; a track smaller
+        # than the count gives all of it.
+        pool = await repo.askable_track_question_ids(body.track_id)
         question_ids = random.sample(pool, min(body.question_count, len(pool)))
     session = await repo.create_session(
         user_id=user.id, track_id=body.track_id, mode=body.mode, question_ids=question_ids

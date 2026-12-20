@@ -445,3 +445,49 @@ def test_default_session_lists_the_tracks_default_set(client: TestClient) -> Non
 
     assert body["question_ids"] == []
     assert [q["prompt"] for q in body["questions"]] == ["Coin flips", "Put-call parity"]
+
+
+# Note-style rows (questions.askable = false, #88) are never drawn for a mock interview.
+def add_note_row(repo: FakeRepository) -> str:
+    note = Question(id=uuid.uuid4(), topic="behavioral", difficulty=None, prompt="Resume-based.")
+    repo.questions.insert(0, (note, {"trading"}))
+    repo.unaskable.add(note.id)
+    return str(note.id)
+
+
+def test_question_count_never_draws_a_note_row(client: TestClient, repo: FakeRepository) -> None:
+    note = add_note_row(repo)
+
+    for _ in range(10):
+        body = client.post(
+            "/api/v1/sessions", json={"track_id": str(TRADING.id), "question_count": 20}
+        ).json()
+        assert note not in body["question_ids"]
+        assert len(body["question_ids"]) == 2
+
+
+def test_default_session_skips_note_rows(client: TestClient, repo: FakeRepository) -> None:
+    add_note_row(repo)
+
+    body = client.post("/api/v1/sessions", json={"track_id": str(TRADING.id)}).json()
+
+    assert [q["prompt"] for q in body["questions"]] == ["Coin flips", "Put-call parity"]
+
+
+def test_a_chosen_note_row_is_still_asked(client: TestClient, repo: FakeRepository) -> None:
+    note = add_note_row(repo)
+
+    response = client.post(
+        "/api/v1/sessions", json={"track_id": str(TRADING.id), "question_ids": [note]}
+    )
+
+    assert response.status_code == 201
+    assert [q["id"] for q in response.json()["questions"]] == [note]
+
+
+def test_question_bank_still_lists_note_rows(client: TestClient, repo: FakeRepository) -> None:
+    note = add_note_row(repo)
+
+    listed = client.get("/api/v1/questions", params={"track": "trading"}).json()
+
+    assert note in [q["id"] for q in listed]
