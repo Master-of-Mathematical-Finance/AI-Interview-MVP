@@ -2,7 +2,7 @@
 
 Interview practice for students in the University of Toronto Master of Mathematical Finance (MMF) program. Students sign in with an email and password, pick a role track, browse its questions, run a spoken mock interview with an AI interviewer, and get per-question scores and next steps. Their progress is tracked by topic over time.
 
-See [`PRODUCT.md`](PRODUCT.md) for who it's for, [`docs/architecture.md`](docs/architecture.md) for how it's built, and [`DESIGN.md`](DESIGN.md) for the visual system.
+See [`PRODUCT.md`](PRODUCT.md) for who it's for and [`docs/architecture.md`](docs/architecture.md) for how it's built.
 
 ## Repository layout
 
@@ -12,7 +12,7 @@ See [`PRODUCT.md`](PRODUCT.md) for who it's for, [`docs/architecture.md`](docs/a
 | `backend/` | FastAPI, Python 3.13, `uv`, pytest, ruff (lint), black (format) |
 | `supabase/` | Supabase CLI config, SQL migrations, seed data, pgTAP tests, email template |
 | `docs/` | Architecture decision record |
-| `.github/` | CI, the GPT PR review, issue and PR templates |
+| `.github/` | CI, PR checks, issue and PR templates |
 | `.claude/` | Project skills (including the required [workflow](.claude/skills/superday-workflow/SKILL.md)) and hooks |
 
 ## Prerequisites
@@ -23,6 +23,8 @@ See [`PRODUCT.md`](PRODUCT.md) for who it's for, [`docs/architecture.md`](docs/a
 - Supabase CLI 3.6 (`npx supabase@3.6.0 …` works without installing it)
 
 ## Run it locally
+
+**0. Git hook.** Once per clone, from the repo root: `git config core.hooksPath .githooks`. The pre-commit hook checks staged files before each commit (see `AGENTS.md`). Git then runs the hook from whatever branch is checked out, and the hook runs that branch's lint tools and their config (for example `frontend/eslint.config.mjs`). Before you commit on a branch you don't trust (for example a fork's PR), turn the hook off with `git config --unset core.hooksPath`, or use a separate clone without it. CI is the required gate either way.
 
 **1. Database and auth (local Supabase).** From the repo root:
 
@@ -119,11 +121,10 @@ Backend integration tests run against local Supabase when you set `TEST_DATABASE
 
 ## Contributing
 
-Every change goes through the [workflow skill](.claude/skills/superday-workflow/SKILL.md): an issue first, a `claude/<fe|be|infra>-<issue>-<slug>` branch, unit tests for each acceptance criterion, then a PR. Frontend and backend changes go in separate PRs. Every PR gets CI and a GPT review (`.github/workflows/ai-review.yml`) before it is merged, and its branch is deleted after the merge by `.github/workflows/delete-merged-branch.yml`. Nothing is pushed straight to `main`.
+Every change goes through the [workflow skill](.claude/skills/superday-workflow/SKILL.md): an issue first, a `claude/<fe|be|infra>-<issue>-<slug>` branch, unit tests for each acceptance criterion, then a PR. Frontend and backend changes go in separate PRs. Every PR gets CI and a CodeRabbit review before it is merged, and its branch is deleted after the merge by `.github/workflows/delete-merged-branch.yml`. Nothing is pushed straight to `main`.
 
 ## Setup outside the code
 
-- **GitHub repo secrets:** `AI_REVIEW_API_KEY` (the GPT PR review; the endpoint and model are set in `ai-review.yml`).
 - **Hosted Supabase project:** `supabase/config.jsonc` only configures local Supabase. Follow "With a hosted Supabase project" above: paste the Confirm signup code template (new Free-plan projects need custom SMTP first) and set the email OTP length and expiry as described there. Set the site URL and the `http://localhost:3000/**` redirect URL, and set up custom SMTP before real students sign up: Supabase's built-in email reaches only your organisation's members.
 - **Hosting:** not set up yet (see `docs/architecture.md`).
 

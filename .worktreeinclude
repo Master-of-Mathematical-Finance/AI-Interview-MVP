@@ -1,0 +1,3 @@
+# Gitignored files Claude Code copies into each new worktree it creates.
+backend/.env
+frontend/.env.local
