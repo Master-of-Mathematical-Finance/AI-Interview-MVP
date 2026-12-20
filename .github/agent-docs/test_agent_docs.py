@@ -83,6 +83,10 @@ class AgentsMdContent(unittest.TestCase):
             ".github/workflows/ci.yml",
             ".coderabbit.yaml",
             ".gitignore",
+            ".mcp.json",
+            "skills-lock.json",
+            ".claude/skills/supabase/**",
+            ".claude/skills/supabase-postgres-best-practices/**",
         ):
             self.assertIn(f"- '{path}'", tooling)
 
@@ -138,6 +142,34 @@ class AgentsMdContent(unittest.TestCase):
         paths -= ignored
         missing = sorted(p for p in paths if not (ROOT / p.rstrip("/")).exists())
         self.assertEqual(missing, [])
+
+
+class SupabaseRule(unittest.TestCase):
+    # Supabase work follows Supabase's skills and current docs (owner's rule, #136).
+    SKILLS = ("supabase", "supabase-postgres-best-practices")
+
+    def test_supabase_skills_are_installed_and_locked(self):
+        lock = json.loads((ROOT / "skills-lock.json").read_text(encoding="utf-8"))["skills"]
+        for name in self.SKILLS:
+            with self.subTest(skill=name):
+                self.assertTrue((ROOT / ".claude/skills" / name / "SKILL.md").is_file())
+                self.assertEqual(lock[name]["source"], "supabase/agent-skills")
+
+    def test_rule_is_in_agents_md_and_the_workflow_skill(self):
+        skill = (ROOT / ".claude/skills/superday-workflow/SKILL.md").read_text(encoding="utf-8")
+        for doc, text in (("AGENTS.md", AGENTS), ("superday-workflow", skill)):
+            for phrase in (
+                "supabase-postgres-best-practices",
+                "search_docs",
+                "`.mcp.json`",
+                "Notes for the reviewer",
+                "unreachable",
+            ):
+                self.assertIn(phrase, text, f"{doc} lacks {phrase}")
+
+    def test_mcp_json_keeps_the_supabase_server(self):
+        servers = json.loads((ROOT / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]
+        self.assertTrue(servers["supabase"]["url"].startswith("https://mcp.supabase.com/mcp"))
 
 
 class ClaudeCodeSettings(unittest.TestCase):
