@@ -2,7 +2,7 @@
 
 Interview practice for students in the University of Toronto Master of Mathematical Finance (MMF) program. Students sign in with an email and password, pick a role track, browse its questions, run a spoken mock interview with an AI interviewer, and get per-question scores and next steps. Their progress is tracked by topic over time.
 
-See [`PRODUCT.md`](PRODUCT.md) for who it's for, [`docs/architecture.md`](docs/architecture.md) for how it's built, and [`DESIGN.md`](DESIGN.md) for the visual system.
+See [`PRODUCT.md`](PRODUCT.md) for who it's for and [`docs/architecture.md`](docs/architecture.md) for how it's built.
 
 ## Repository layout
 

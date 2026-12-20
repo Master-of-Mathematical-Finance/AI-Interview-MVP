@@ -23,10 +23,12 @@ Enable the git hook once per clone: `git config core.hooksPath .githooks`. `.git
 
 Adapted from [andrej-karpathy-skills](https://github.com/forrestchang/andrej-karpathy-skills) (MIT).
 
-1. **Think before coding.** If the request has more than one reading, or contradicts the code, say so and ask; don't pick one silently.
-2. **Simplicity first.** Write the least code that solves the issue: no features, options or abstractions nobody asked for.
+1. **Think before coding.** State your assumptions. If the request has more than one reading, or contradicts the code, say so and ask; don't pick one silently. If a simpler approach exists, push back. When something confuses you, stop and say what is unclear instead of guessing.
+2. **Simplicity first.** Write the least code that solves the issue: no features, options or abstractions nobody asked for, and no error handling for cases that can't happen. If 200 lines could be 50, rewrite it.
 3. **Surgical changes.** Every changed line traces back to the issue. Don't reformat, rename or "improve" code next to yours, and match the existing style. Remove what your change left unused; mention other dead code, don't delete it.
-4. **Goal-driven execution.** Turn the task into checks: a bug fix starts with a failing test, each acceptance criterion gets a test, a refactor keeps the tests green. Report the commands you ran and their results, and say so if a check was skipped or fails.
+4. **Goal-driven execution.** Turn the task into checks: a bug fix starts with a failing test, each acceptance criterion gets a test, a refactor keeps the tests green. For several steps, write a short plan with the check for each. Report the commands you ran and their results, and say so if a check was skipped or fails.
+
+These favour care over speed; for a trivial change, use judgment.
 
 ## Repo rules (hard)
 

@@ -25,6 +25,18 @@ class AgentsMdContent(unittest.TestCase):
         ):
             self.assertIn(heading, AGENTS)
 
+    def test_keeps_the_points_easy_to_skip(self):
+        # From the source: state assumptions, push back, stop when confused, plan with checks.
+        for phrase in ("assumptions", "push back", "stop and say what is unclear", "plan"):
+            self.assertIn(phrase, AGENTS)
+
+    def test_root_readme_links_resolve(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        links = re.findall(r"\]\(([^)#\s]+)\)", readme)
+        local = [link for link in links if "://" not in link and not link.startswith("mailto:")]
+        self.assertTrue(local)
+        self.assertEqual(sorted(link for link in local if not (ROOT / link).exists()), [])
+
     def test_credits_the_source(self):
         self.assertIn("andrej-karpathy-skills", AGENTS)
         self.assertIn("MIT", AGENTS)
