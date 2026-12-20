@@ -10,15 +10,20 @@ MIGRATIONS = "supabase/migrations/"
 
 
 def parse_name_status(text):
-    """Turn `git diff --name-status -M` output into (status, old path, new path) tuples."""
-    changes = []
-    for line in text.splitlines():
-        if not line.strip():
-            continue
-        parts = line.split("\t")
-        status = parts[0][0]
-        old, new = (parts[1], parts[2]) if status in "RC" else (parts[1], parts[1])
-        changes.append((status, old, new))
+    """Turn `git diff --name-status -z -M` output into (status, old path, new path) tuples.
+
+    -z keeps paths raw: Git quotes names with special characters in its normal output.
+    """
+    fields = text.split("\0")
+    changes, i = [], 0
+    while i < len(fields) and fields[i]:
+        status = fields[i][0]
+        if status in "RC":
+            changes.append((status, fields[i + 1], fields[i + 2]))
+            i += 3
+        else:
+            changes.append((status, fields[i + 1], fields[i + 1]))
+            i += 2
     return changes
 
 
@@ -33,7 +38,7 @@ def problems(changes):
         )
     for status, old, _ in changes:
         # The old side of the diff is the merge base, so it is already on main.
-        if status in "MDR" and old.startswith(MIGRATIONS):
+        if status in "MDRT" and old.startswith(MIGRATIONS):
             found.append(
                 f"{old} is already on main and may be applied. Revert the change"
                 " and add a new migration instead."
@@ -47,7 +52,7 @@ def main(argv):
         return 2
     base, head = argv[1], argv[2]
     diff = subprocess.run(
-        ["git", "diff", "--name-status", "-M", f"{base}...{head}"],
+        ["git", "diff", "--name-status", "-z", "-M", f"{base}...{head}"],
         check=True,
         capture_output=True,
         text=True,
