@@ -52,6 +52,7 @@ jobs:
               - '.gitignore'
               - '.coderabbit.yaml'
               - 'README.md'
+              - 'frontend/README.md'
               - 'docs/architecture.md'
               - '.claude/skills/superday-workflow/**'
               - '.github/workflows/ci.yml'
