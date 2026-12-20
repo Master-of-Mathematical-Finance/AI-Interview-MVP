@@ -49,5 +49,6 @@ Every change goes **issue → branch → tested commits → PR → CI + CodeRabb
 - **Never commit on, or push to, `main`.** Hooks enforce it; don't work around them.
 - **Frontend and backend never share a PR.** A PR touches `frontend/**` or `backend/**`, not both (CI checks). `supabase/**`, `.github/**`, `.claude/**`, `.githooks/**`, `docs/**` and root files (`README.md`, `AGENTS.md`, `CLAUDE.md`) are infra. A feature that needs both sides is two issues and two PRs, backend first.
 - **No PR without tests**, and every PR passes CI and its CodeRabbit review (all findings fixed or answered) before it merges.
-- **At most 3 open PRs**, and every merged branch is deleted.
+- **A PR that isn't merge-ready is opened as a draft.** (Owner's rule, 2026-12-20.) Merge-ready means its work is complete: every local check passes, the `reviewer` agent has run, and any PR it depends on has merged. Mark it ready for review once it is (CodeRabbit reviews it then); a draft is never merged.
+- **At most 3 open PRs** (drafts count), and every merged branch is deleted.
 - **Secrets stay out of the repo.** Never write Supabase keys or OpenAI keys in a file, commit, issue, PR or comment.
