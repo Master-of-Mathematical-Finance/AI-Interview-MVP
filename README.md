@@ -24,7 +24,7 @@ See [`PRODUCT.md`](PRODUCT.md) for who it's for, [`docs/architecture.md`](docs/a
 
 ## Run it locally
 
-**0. Git hook.** Once per clone, from the repo root: `git config core.hooksPath .githooks`. The pre-commit hook checks staged files before each commit (see `AGENTS.md`).
+**0. Git hook.** Once per clone, from the repo root: `git config core.hooksPath .githooks`. The pre-commit hook checks staged files before each commit (see `AGENTS.md`). Git then runs the hook from whatever branch is checked out, so before you commit on a branch you don't trust (for example a fork's PR), review `.githooks/` or turn the hook off with `git config --unset core.hooksPath`. CI is the required gate either way.
 
 **1. Database and auth (local Supabase).** From the repo root:
 

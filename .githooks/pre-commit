@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Superday pre-commit hook: fast checks on the staged files only. CI still runs the full suites.
 # Enable once per clone: git config core.hooksPath .githooks
+# Lint reads the working tree; if a staged file also has unstaged edits, it warns.
 set -u
 cd "$(git rev-parse --show-toplevel)" || exit 1
 
@@ -9,15 +10,21 @@ fail() { echo "pre-commit: $*" >&2; exit 1; }
 [ "$(git symbolic-ref --short -q HEAD)" = main ] &&
   fail "never commit on main. Branch first: git checkout -b claude/<side>-<issue>-<slug>"
 
-staged=$(git diff --cached --name-only --diff-filter=ACMR)
-[ -z "$staged" ] && exit 0
+# quotePath=false keeps non-ASCII paths readable; --no-renames lists a rename's source too.
+staged_paths() { git -c core.quotePath=false diff --cached --name-only --no-renames "$@"; }
+touched=$(staged_paths)
+[ -z "$touched" ] && exit 0
+staged=$(staged_paths --diff-filter=ACM)
 
-if grep -q '^frontend/' <<<"$staged" && grep -q '^backend/' <<<"$staged"; then
+if grep -q '^frontend/' <<<"$touched" && grep -q '^backend/' <<<"$touched"; then
   fail "frontend/ and backend/ are staged together. They go in separate issues and PRs."
 fi
 
-if grep -qx 'CLAUDE.md' <<<"$staged" && [ "$(git show :CLAUDE.md | tr -d '[:space:]')" != "@AGENTS.md" ]; then
-  fail "CLAUDE.md must contain only @AGENTS.md. Put the rules in AGENTS.md."
+if grep -qx 'CLAUDE.md' <<<"$staged"; then
+  import=$(git show :CLAUDE.md)
+  import=${import#"${import%%[![:space:]]*}"}
+  [ "${import%"${import##*[![:space:]]}"}" = "@AGENTS.md" ] ||
+    fail "CLAUDE.md must contain only @AGENTS.md. Put the rules in AGENTS.md."
 fi
 
 env_files=$(grep -E '(^|/)\.env(\.[^/]+)?$' <<<"$staged" | grep -vE '\.env\.example$')
@@ -28,5 +35,8 @@ if git diff --cached -U0 --no-color --no-ext-diff | grep '^+' | grep -v '^+++' |
   fail "a staged line looks like an API key or private key. Keep secrets out of the repo."
 fi
 
+[ -z "$staged" ] && exit 0
+partly=$(git -c core.quotePath=false diff --name-only | grep -Fxf <(printf '%s\n' "$staged"))
+[ -n "$partly" ] && echo "pre-commit: these files have unstaged changes, and lint checks the working-tree version: $(tr '\n' ' ' <<<"$partly")" >&2
 mapfile -t files <<<"$staged"
 bash "$(dirname "$0")/lint-files.sh" "${files[@]}" || fail "fix the errors above, then stage and commit again."

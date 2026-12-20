@@ -6,7 +6,7 @@ set -u
 cd "${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}" || exit 0
 base=$(git merge-base HEAD origin/main 2>/dev/null) || exit 0
 
-mapfile -t files < <({ git diff --name-only "$base"; git ls-files --others --exclude-standard; } |
+mapfile -t files < <({ git -c core.quotePath=false diff --name-only "$base"; git -c core.quotePath=false ls-files --others --exclude-standard; } |
   sort -u | while IFS= read -r f; do [ -f "$f" ] && printf '%s\n' "$f"; done)
 [ ${#files[@]} -eq 0 ] && exit 0
 

@@ -5,7 +5,10 @@ set -u
 hook="$(cd "$(dirname "$0")" && pwd)/pre-commit"
 tmp=$(mktemp -d)
 stubs=$(mktemp -d)
+out="$stubs/hook.out"
 trap 'rm -rf "$tmp" "$stubs"' EXIT
+# Keep the user's own git config (such as a global excludesFile) out of the fixtures.
+export GIT_CONFIG_GLOBAL=/dev/null
 git -C "$tmp" init -q -b main
 git -C "$tmp" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
 mkdir -p "$tmp/frontend/node_modules/.bin" "$tmp/backend"
@@ -23,10 +26,14 @@ check() {
   shift 3
   git -C "$tmp" checkout -q -B "$branch"
   git -C "$tmp" reset -q --hard
-  (cd "$tmp" && eval "$*" >/dev/null 2>&1 && PATH="$stubs:$PATH" bash "$hook" >/dev/null 2>&1)
+  # A failed setup step exits 99, so it can't pass for the hook's refusal.
+  (cd "$tmp" && { eval "$*" >/dev/null 2>&1 || exit 99; } && PATH="$stubs:$PATH" bash "$hook" >"$out" 2>&1)
   local got=$?
-  if [ "$got" = "$want" ]; then echo "ok   $name"; else echo "FAIL $name (exit $got, want $want)"; fail=1; fi
+  if [ "$got" = 99 ]; then echo "FAIL $name (setup failed)"; fail=1
+  elif [ "$got" = "$want" ]; then echo "ok   $name"
+  else echo "FAIL $name (exit $got, want $want)"; fail=1; fi
 }
+commit() { git -c user.name=t -c user.email=t@t commit -qm "$1"; }
 add() { mkdir -p "$(dirname "$1")" && printf '%s\n' "$2" >"$1" && git add "$1"; }
 
 # Built at runtime so this file doesn't trip the hook's own key check.
@@ -42,6 +49,11 @@ check 0 "frontend alone passes" claude/x "add frontend/a.md a"
 check 1 "CLAUDE.md with extra rules is refused" claude/x "add CLAUDE.md '@AGENTS.md
 more rules'"
 check 0 "CLAUDE.md that only imports AGENTS.md passes" claude/x "add CLAUDE.md @AGENTS.md"
+check 1 "CLAUDE.md with the import split across lines is refused" claude/x "add CLAUDE.md '@AGENTS.
+md'"
+check 1 "deleting frontend and adding backend is refused" claude/x "add frontend/old.md a; commit old; git rm -q frontend/old.md; add backend/b.md b"
+check 1 "renaming frontend to backend is refused" claude/x "add frontend/mv.md same; commit mv; mkdir -p backend; git mv frontend/mv.md backend/mv.md"
+check 1 "a non-ASCII frontend path with backend is refused" claude/x "add frontend/é.md a; add backend/b.md b"
 check 1 ".env is refused" claude/x "add backend/.env X=1"
 check 1 ".env.local is refused" claude/x "add frontend/.env.local X=1"
 check 0 ".env.example passes" claude/x "add backend/.env.example X="
@@ -51,5 +63,7 @@ check 0 "backend python passes when ruff and black pass" claude/x "add backend/a
 check 1 "backend python fails when lint fails" claude/x "export STUB_EXIT=1; add backend/app.py x=1"
 check 0 "frontend ts passes when prettier and eslint pass" claude/x "add frontend/a.ts 'export {}'"
 check 1 "frontend ts fails when lint fails" claude/x "export STUB_EXIT=1; add frontend/a.ts 'export {}'"
+check 0 "a partly staged file passes but warns" claude/x "add frontend/p.ts 'export {}'; echo more >>frontend/p.ts"
+if grep -q "unstaged changes" "$out"; then echo "ok   the warning names the unstaged changes"; else echo "FAIL no unstaged-changes warning"; fail=1; fi
 
 exit $fail
