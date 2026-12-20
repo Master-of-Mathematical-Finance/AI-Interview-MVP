@@ -178,8 +178,20 @@ def test_list_turns_in_order(client: TestClient) -> None:
 
     assert response.status_code == 200
     assert response.json() == [
-        {"speaker": "interviewer", "content": "Q1", "question_id": None, "attempt_id": None},
-        {"speaker": "candidate", "content": "A1", "question_id": None, "attempt_id": None},
+        {
+            "speaker": "interviewer",
+            "content": "Q1",
+            "question_id": None,
+            "attempt_id": None,
+            "kind": None,
+        },
+        {
+            "speaker": "candidate",
+            "content": "A1",
+            "question_id": None,
+            "attempt_id": None,
+            "kind": None,
+        },
     ]
 
 
@@ -193,8 +205,34 @@ def test_turns_keep_their_attempt(client: TestClient) -> None:
     )
     listed = client.get(f"/api/v1/sessions/{created['id']}/turns").json()
     assert listed == [
-        {"speaker": "candidate", "content": "A1", "question_id": None, "attempt_id": attempt}
+        {
+            "speaker": "candidate",
+            "content": "A1",
+            "question_id": None,
+            "attempt_id": attempt,
+            "kind": None,
+        }
     ]
+
+
+def test_turns_keep_their_kind(client: TestClient) -> None:
+    created = client.post("/api/v1/sessions", json={"track_id": str(TRADING.id)}).json()
+    turns = [
+        {"speaker": "interviewer", "content": "Q1", "kind": "marker"},
+        {"speaker": "interviewer", "content": "Q1", "kind": "line"},
+        {"speaker": "candidate", "content": "A1"},
+    ]
+    url = f"/api/v1/sessions/{created['id']}/turns"
+    assert client.post(url, json={"turns": turns}).status_code == 201
+    assert [t["kind"] for t in client.get(url).json()] == ["marker", "line", None]
+
+
+@pytest.mark.parametrize("kind", ["question", "", "MARKER", 1])
+def test_an_unknown_turn_kind_is_422(client: TestClient, kind) -> None:
+    created = client.post("/api/v1/sessions", json={"track_id": str(TRADING.id)}).json()
+    turns = [{"speaker": "interviewer", "content": "Q1", "kind": kind}]
+    response = client.post(f"/api/v1/sessions/{created['id']}/turns", json={"turns": turns})
+    assert response.status_code == 422
 
 
 def test_a_batch_already_stored_is_stored_once(client: TestClient, repo: FakeRepository) -> None:

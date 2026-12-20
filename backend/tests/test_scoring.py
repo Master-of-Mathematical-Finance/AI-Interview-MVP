@@ -517,6 +517,38 @@ def test_a_revisit_with_nothing_said_keeps_the_earlier_answer() -> None:
     assert candidate_lines(build_scoring_input(material(), again)) == [on("Third.")]
 
 
+def repeated(kind: str | None, question: Question = Q1) -> TurnIn:
+    """The interviewer reading the question out word for word."""
+    return TurnIn(
+        speaker="interviewer", content=asked_text(question), question_id=question.id, kind=kind
+    )
+
+
+def test_a_verbatim_repeat_saved_as_a_line_keeps_the_answer_in_its_attempt() -> None:
+    opened = TurnIn(**marker().model_dump(exclude={"kind"}), kind="marker")
+    transcript = [opened, said("Part one."), repeated("line"), said("Part two.")]
+    assert candidate_lines(build_scoring_input(material(), transcript)) == [
+        on("Part one."),
+        on("Part two."),
+    ]
+    # Saved before turns had a kind, the same words read as a marker: a new attempt.
+    legacy = [marker(), said("Part one."), repeated(None), said("Part two.")]
+    assert candidate_lines(build_scoring_input(material(), legacy)) == [on("Part two.")]
+
+
+def test_a_turn_saved_as_a_marker_opens_an_attempt_whatever_its_text() -> None:
+    reworded = TurnIn(
+        speaker="interviewer", content="The question, as worded then.", question_id=Q1.id
+    )
+    transcript = [
+        TurnIn(**reworded.model_dump(exclude={"kind"}), kind="marker"),
+        said("First try."),
+        TurnIn(**reworded.model_dump(exclude={"kind"}), kind="marker"),
+        said("Second try."),
+    ]
+    assert candidate_lines(build_scoring_input(material(), transcript)) == [on("Second try.")]
+
+
 def test_a_marker_the_earlier_read_aloud_call_saved_is_recognised() -> None:
     """That call read the prompt as HTML: tags dropped, entities decoded."""
     question = Question(
