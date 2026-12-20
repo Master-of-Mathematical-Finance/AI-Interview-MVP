@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Superday pre-commit hook: fast checks on the staged files only. CI still runs the full suites.
+# Enable once per clone: git config core.hooksPath .githooks
+set -u
+cd "$(git rev-parse --show-toplevel)" || exit 1
+
+fail() { echo "pre-commit: $*" >&2; exit 1; }
+warn() { echo "pre-commit: $*" >&2; }
+
+[ "$(git symbolic-ref --short -q HEAD)" = main ] &&
+  fail "never commit on main. Branch first: git checkout -b claude/<side>-<issue>-<slug>"
+
+staged=$(git diff --cached --name-only --diff-filter=ACMR)
+[ -z "$staged" ] && exit 0
+
+if grep -q '^frontend/' <<<"$staged" && grep -q '^backend/' <<<"$staged"; then
+  fail "frontend/ and backend/ are staged together. They go in separate issues and PRs."
+fi
+
+if grep -qx 'CLAUDE.md' <<<"$staged" && [ "$(git show :CLAUDE.md | tr -d '[:space:]')" != "@AGENTS.md" ]; then
+  fail "CLAUDE.md must contain only @AGENTS.md. Put the rules in AGENTS.md."
+fi
+
+env_files=$(grep -E '(^|/)\.env(\.[^/]+)?$' <<<"$staged" | grep -vE '\.env\.example$')
+[ -n "$env_files" ] && fail "do not commit env files: $(tr '\n' ' ' <<<"$env_files")"
+
+if git diff --cached -U0 --no-color --no-ext-diff | grep '^+' | grep -v '^+++' |
+  grep -qE 'sk-[A-Za-z0-9_-]{20,}|sb_secret_[A-Za-z0-9_-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----'; then
+  fail "a staged line looks like an API key or private key. Keep secrets out of the repo."
+fi
+
+mapfile -t py < <(grep -E '^backend/.*\.py$' <<<"$staged" | sed 's#^backend/##')
+if [ ${#py[@]} -gt 0 ]; then
+  if command -v uv >/dev/null; then
+    (cd backend && uv run --quiet ruff check "${py[@]}" && uv run --quiet black --check --quiet "${py[@]}") ||
+      fail "backend lint or format failed. Fix with: cd backend && uv run ruff check --fix . && uv run black ."
+  else
+    warn "uv not found; skipped backend ruff and black (CI still runs them)."
+  fi
+fi
+
+mapfile -t fe < <(grep '^frontend/' <<<"$staged" | sed 's#^frontend/##')
+if [ ${#fe[@]} -gt 0 ]; then
+  if [ -x frontend/node_modules/.bin/prettier ] && [ -x frontend/node_modules/.bin/eslint ]; then
+    (cd frontend && node_modules/.bin/prettier --check --ignore-unknown "${fe[@]}") ||
+      fail "frontend format failed. Fix with: cd frontend && npm run format"
+    mapfile -t js < <(printf '%s\n' "${fe[@]}" | grep -E '\.(js|jsx|ts|tsx|mjs|cjs)$')
+    if [ ${#js[@]} -gt 0 ]; then
+      (cd frontend && node_modules/.bin/eslint "${js[@]}") || fail "frontend lint failed (eslint above)."
+    fi
+  else
+    warn "frontend/node_modules missing; skipped prettier and eslint (run npm ci in frontend/)."
+  fi
+fi
+exit 0

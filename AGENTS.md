@@ -50,6 +50,7 @@ Every change goes **issue → branch → tested commits → PR → CI + GPT revi
 - **Issue first.** Never open a PR without one: a user story plus testable acceptance criteria, labelled `frontend`, `backend` or `infra`.
 - **Every PR closes exactly one issue.** (Owner's rule, 2026-12-15.) The description has a standalone `Closes #<issue>` line, and the PR targets `main`. Commit messages never use a closing keyword for another issue; write `Part of #N`. Never merge without a fresh, successful `linked-issue-<n>` status on the head being merged. After the merge, confirm the issue is closed.
 - **Never commit on, or push to, `main`.** The `.claude/hooks/block-main-push.sh` hook enforces it; don't work around it.
+- **Enable the pre-commit hook** once per clone: `git config core.hooksPath .githooks`. `.githooks/pre-commit` checks the staged files (no commit on `main`, one side per commit, `CLAUDE.md` stays `@AGENTS.md`, no env files or keys, ruff/black and prettier/eslint). Fix what it reports; never commit with `--no-verify`.
 - **Frontend and backend never share a PR.** A PR touches `frontend/**` or `backend/**`, not both. `supabase/**`, `.github/**`, `.claude/**`, `docs/**` and root files (`README.md`, `AGENTS.md`, `CLAUDE.md`) are infra. A feature that needs both sides is two issues and two PRs, backend first.
 - **No PR without tests**, and every PR passes CI and its GPT review (all findings fixed or answered) before it merges.
 - **At most 3 open PRs**, and every merged branch is deleted.

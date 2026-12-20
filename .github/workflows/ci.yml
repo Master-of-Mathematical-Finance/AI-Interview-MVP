@@ -46,6 +46,7 @@ jobs:
               - '.github/workflows/ai-review.yml'
               - '.claude/hooks/**'
               - '.github/agent-docs/**'
+              - '.githooks/**'
               - 'AGENTS.md'
               - 'CLAUDE.md'
       - id: exists
@@ -69,6 +70,7 @@ jobs:
       - run: python -m unittest discover -s .github/pr-issue -v
       - run: bash .claude/hooks/test-block-main-push.sh
       - run: python -m unittest discover -s .github/agent-docs -v
+      - run: bash .githooks/test-pre-commit.sh
 
   backend:
     needs: changes

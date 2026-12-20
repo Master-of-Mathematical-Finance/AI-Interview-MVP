@@ -39,6 +39,7 @@ class AgentsMdContent(unittest.TestCase):
             "At most 3 open PRs",
             "every merged branch is deleted",
             "Part of #N",
+            "git config core.hooksPath .githooks",
         ):
             self.assertIn(rule, AGENTS)
 

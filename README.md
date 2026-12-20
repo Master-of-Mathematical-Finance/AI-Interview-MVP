@@ -24,6 +24,8 @@ See [`PRODUCT.md`](PRODUCT.md) for who it's for, [`docs/architecture.md`](docs/a
 
 ## Run it locally
 
+**0. Git hook.** Once per clone, from the repo root: `git config core.hooksPath .githooks`. The pre-commit hook checks staged files before each commit (see `AGENTS.md`).
+
 **1. Database and auth (local Supabase).** From the repo root:
 
 ```bash
