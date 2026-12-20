@@ -22,6 +22,11 @@ describe("checkNode", () => {
     expect(checkNode("25.0.0", ">=24.15")).toBeNull();
   });
 
+  it("reads a version with a prerelease suffix", () => {
+    expect(checkNode("v24.15.0-pre", ">=24.15")).toBeNull();
+    expect(checkNode("v24.14.0-pre", ">=24.15")).not.toBeNull();
+  });
+
   it("compares the patch when the range gives one", () => {
     expect(checkNode("24.15.1", ">=24.15.2")).not.toBeNull();
     expect(checkNode("24.15.2", ">=24.15.2")).toBeNull();

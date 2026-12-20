@@ -13,7 +13,10 @@ export function parseMinimum(range) {
 /** An error message when `running` is below `range`, otherwise null. */
 export function checkNode(running, range) {
   const minimum = parseMinimum(range);
-  const actual = running.replace(/^v/, "").split(".").map(Number);
+  const actual = running
+    .replace(/^v/, "")
+    .split(".")
+    .map((part) => parseInt(part, 10));
   for (let i = 0; i < 3; i++) {
     if ((actual[i] ?? 0) > minimum[i]) return null;
     if ((actual[i] ?? 0) < minimum[i]) {
