@@ -231,6 +231,16 @@ def test_turns_keep_when_they_began(client: TestClient) -> None:
     ]
 
 
+@pytest.mark.parametrize("began_at", [0, 2**53 - 1])
+def test_the_bounds_of_began_at_are_accepted(client: TestClient, began_at: int) -> None:
+    created = client.post("/api/v1/sessions", json={"track_id": str(TRADING.id)}).json()
+    url = f"/api/v1/sessions/{created['id']}/turns"
+    turns = [{"speaker": "candidate", "content": "x", "began_at": began_at}]
+
+    assert client.post(url, json={"turns": turns}).status_code == 201
+    assert [t["began_at"] for t in client.get(url).json()] == [began_at]
+
+
 def test_late_speech_reads_back_before_the_typed_answer(client: TestClient) -> None:
     created = client.post("/api/v1/sessions", json={"track_id": str(TRADING.id)}).json()
     url = f"/api/v1/sessions/{created['id']}/turns"
