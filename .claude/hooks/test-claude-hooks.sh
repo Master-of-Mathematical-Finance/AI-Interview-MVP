@@ -46,6 +46,10 @@ run protect-migrations.sh "$tmp/supabase/migrations/2_new.sql"
 expect "writing a new migration is allowed" '[ $got = 0 ]'
 run protect-migrations.sh "$tmp/backend/app.py"
 expect "other files are allowed" '[ $got = 0 ]'
+run protect-migrations.sh "$tmp/supabase/./migrations/1_init.sql"
+expect "a merged migration spelled with ./ is still refused" '[ $got = 2 ]'
+run protect-migrations.sh "$tmp/backend/../supabase/migrations/1_init.sql"
+expect "a merged migration spelled with ../ is still refused" '[ $got = 2 ]'
 
 # format-edited-file.sh
 echo "x=1" >"$tmp/backend/app.py"
@@ -84,6 +88,15 @@ expect "a committed frontend change is linted and passes the typecheck" '[ $got 
 export TC_EXIT=1
 run check-on-stop.sh ""
 expect "a typecheck failure blocks the stop" '[ $got = 2 ] && [[ $err == *"typecheck fails"* ]]'
+git -C "$tmp" update-ref refs/remotes/origin/main HEAD # a.ts is now on main
+git -C "$tmp" rm -q frontend/a.ts
+run check-on-stop.sh ""
+expect "deleting a TypeScript file that is on main still runs the typecheck" '[ $got = 2 ] && [[ $err == *"typecheck fails"* ]]'
+reset_tree
+git -C "$tmp" rm -q frontend/a.ts && git -C "$tmp" -c user.name=t -c user.email=t@t commit -qm "drop ts"
+echo "export {}" >"$tmp/frontend/config.mts"
+run check-on-stop.sh ""
+expect "a .mts file alone is linted and typechecked" '[ $got = 2 ] && [[ $err == *"typecheck fails"* ]] && grep -q "eslint config.mts" "$log"'
 unset TC_EXIT
 
 exit $fail

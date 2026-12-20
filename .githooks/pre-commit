@@ -17,8 +17,12 @@ mapfile -d '' -t touched < <(git diff --cached --name-only -z --no-renames)
 mapfile -d '' -t staged < <(git diff --cached --name-only -z --no-renames --diff-filter=ACM)
 mapfile -d '' -t unstaged < <(git diff --name-only -z)
 
-sides=$(printf '%s\n' "${touched[@]}" | grep -oE '^(frontend|backend)/' | sort -u | wc -l)
-[ "$sides" -eq 2 ] && fail "frontend/ and backend/ are staged together. They go in separate issues and PRs."
+front=0 back=0
+for f in "${touched[@]}"; do
+  [[ $f == frontend/* ]] && front=1
+  [[ $f == backend/* ]] && back=1
+done
+[ $front = 1 ] && [ $back = 1 ] && fail "frontend/ and backend/ are staged together. They go in separate issues and PRs."
 
 env_files=() partly=()
 for f in "${staged[@]}"; do

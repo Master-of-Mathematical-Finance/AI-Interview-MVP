@@ -33,8 +33,10 @@ check() {
   elif [ "$got" = "$want" ]; then echo "ok   $name"
   else echo "FAIL $name (exit $got, want $want)"; fail=1; fi
 }
-commit() { git -c user.name=t -c user.email=t@t commit -qm "$1"; }
-add() { mkdir -p "$(dirname "$1")" && printf '%s\n' "$2" >"$1" && git add "$1"; }
+# Setup helpers exit 99 on any failure, so a broken fixture can't pass for the hook's refusal.
+must() { "$@" || exit 99; }
+commit() { must git -c user.name=t -c user.email=t@t commit -qm "$1"; }
+add() { must mkdir -p "$(dirname "$1")"; must printf '%s\n' "$2" >"$1"; must git add "$1"; }
 
 # Built at runtime so this file doesn't trip the hook's own key check.
 key="sk-$(printf 'a%.0s' {1..24})"
@@ -51,10 +53,14 @@ more rules'"
 check 0 "CLAUDE.md that only imports AGENTS.md passes" claude/x "add CLAUDE.md @AGENTS.md"
 check 1 "CLAUDE.md with the import split across lines is refused" claude/x "add CLAUDE.md '@AGENTS.
 md'"
-check 1 "deleting frontend and adding backend is refused" claude/x "add frontend/old.md a; commit old; git rm -q frontend/old.md; add backend/b.md b"
-check 1 "renaming frontend to backend is refused" claude/x "add frontend/mv.md same; commit mv; mkdir -p backend; git mv frontend/mv.md backend/mv.md"
+check 1 "deleting frontend and adding backend is refused" claude/x "add frontend/old.md a; commit old; must git rm -q frontend/old.md; add backend/b.md b"
+check 1 "renaming frontend to backend is refused" claude/x "add frontend/mv.md same; commit mv; must mkdir -p backend; must git mv frontend/mv.md backend/mv.md"
 check 1 "a non-ASCII frontend path with backend is refused" claude/x "add frontend/é.md a; add backend/b.md b"
 check 1 "a frontend path with a double quote, with backend, is refused" claude/x "add 'frontend/a\"b.md' a; add backend/b.md b"
+check 0 "an infra path with a newline and 'backend/' inside it is not a backend change" claude/x "add frontend/a.md a; add \"notes
+backend/info.md\" b"
+check 1 "a backend file with a newline in its name is still linted" claude/x "export STUB_EXIT=1; add \"backend/app
+broken.py\" x=1"
 check 1 "a frontend path with a double quote is still linted" claude/x "export STUB_EXIT=1; add 'frontend/q\"t.ts' 'export {}'"
 check 1 ".env is refused" claude/x "add backend/.env X=1"
 check 1 ".env.local is refused" claude/x "add frontend/.env.local X=1"

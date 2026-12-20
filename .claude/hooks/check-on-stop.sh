@@ -6,17 +6,22 @@ set -u
 cd "${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}" || exit 0
 base=$(git merge-base HEAD origin/main 2>/dev/null) || exit 0
 
-# NUL-delimited, so Git never quotes a path.
-mapfile -d '' -t files < <({ git diff --name-only -z "$base"; git ls-files -z --others --exclude-standard; } |
-  sort -zu | while IFS= read -r -d '' f; do [ -f "$f" ] && printf '%s\0' "$f"; done)
-[ ${#files[@]} -eq 0 ] && exit 0
+# NUL-delimited, so Git never quotes a path. `changed` keeps deletions (they decide whether to
+# typecheck); `files` holds only the ones that still exist, for lint.
+mapfile -d '' -t changed < <({ git diff --name-only -z "$base"; git ls-files -z --others --exclude-standard; } | sort -zu)
+[ ${#changed[@]} -eq 0 ] && exit 0
+files=() ts=0
+for f in "${changed[@]}"; do
+  [ -f "$f" ] && files+=("$f")
+  [[ $f == frontend/* && $f =~ \.(ts|tsx|mts|cts)$ ]] && ts=1
+done
 
-if ! out=$(bash .githooks/lint-files.sh "${files[@]}" 2>&1); then
+if [ ${#files[@]} -gt 0 ] && ! out=$(bash .githooks/lint-files.sh "${files[@]}" 2>&1); then
   printf 'Lint or format checks fail on files this branch changed:\n%s\n' "$out" >&2
   exit 2
 fi
 
-if printf '%s\n' "${files[@]}" | grep -qE '^frontend/.*\.(ts|tsx)$' && [ -x frontend/node_modules/.bin/tsc ]; then
+if [ $ts = 1 ] && [ -x frontend/node_modules/.bin/tsc ]; then
   if ! out=$(cd frontend && npm run -s typecheck 2>&1); then
     printf 'Frontend typecheck fails:\n%s\n' "$out" >&2
     exit 2
