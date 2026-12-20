@@ -1066,7 +1066,10 @@ describe("SignInForm: forgot password", () => {
 
   it("acknowledges success and account-dependent errors identically", async () => {
     const screens: string[] = [];
-    for (const error of [null, { message: "x", code: "over_email_send_rate_limit" }]) {
+    for (const error of [
+      null,
+      { message: "x", code: "over_email_send_rate_limit", name: "AuthApiError", status: 429 },
+    ]) {
       const auth = fakeAuth();
       auth.resetPasswordForEmail.mockResolvedValueOnce({ error });
       const { container, unmount } = render(<SignInForm auth={auth} />);
@@ -1077,6 +1080,21 @@ describe("SignInForm: forgot password", () => {
       unmount();
     }
     expect(screens[0]).toBe(screens[1]);
+  });
+
+  it.each([
+    ["a network failure", { message: "Failed to fetch", name: "AuthRetryableFetchError", status: 0 }],
+    ["a 503", { message: "Service Unavailable", name: "AuthRetryableFetchError", status: 503 }],
+    ["a 500", { message: "Internal Server Error", name: "AuthApiError", status: 500 }],
+  ])("asks to try again after %s, which doesn't depend on the address", async (_case, error) => {
+    const auth = await openForgot();
+    auth.resetPasswordForEmail.mockResolvedValueOnce({ error });
+    await userEvent.type(screen.getByLabelText("Email"), "a@gmail.com");
+    await userEvent.click(screen.getByRole("button", { name: "Send reset link" }));
+
+    expect(screen.getByRole("alert")).toHaveTextContent(/Something went wrong/);
+    expect(screen.getByRole("heading", { level: 1, name: "Reset your password." })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Send reset link" })).toBeEnabled();
   });
 
   it("keeps the student on the reset view while the request is pending", async () => {

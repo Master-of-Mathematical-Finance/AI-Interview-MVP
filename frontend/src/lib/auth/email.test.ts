@@ -9,6 +9,11 @@ describe("isAllowedEmail with no domains configured", () => {
     "  Carol@Example.ORG ",
     "d.e+tag@sub.example.co.uk",
     "user@example.xn--p1ai",
+    "o'brien@example.com",
+    "a!#$%&*+/=?^_`{|}~-z@example.com",
+    '"a,b"@example.com',
+    '"alice@desk"@example.com',
+    "user@bücher.de",
   ])("accepts %s", (email) => {
     expect(isAllowedEmail(email, [])).toBe(true);
   });
@@ -30,6 +35,15 @@ describe("isAllowedEmail with no domains configured", () => {
     "a..b@example.com",
     ".a@example.com",
     "a.@example.com",
+    "a,b@example.com",
+    "a(b)@example.com",
+    "a<b>@example.com",
+    "a;b@example.com",
+    "a:b@example.com",
+    "a[b]@example.com",
+    'a"b@example.com',
+    "a\\b@example.com",
+    '""@example.com',
     "",
   ])("rejects malformed %s", (email) => {
     expect(isAllowedEmail(email, [])).toBe(false);
@@ -45,6 +59,19 @@ describe("isAllowedEmail with domains configured", () => {
 
   it.each(["alice@gmail.com", "alice@evilutoronto.ca", "alice@utoronto.ca.evil.com"])("rejects %s", (email) => {
     expect(isAllowedEmail(email, domains)).toBe(false);
+  });
+});
+
+describe("isAllowedEmail with Unicode domains", () => {
+  it("checks a Unicode domain as its punycode against the allow-list", () => {
+    expect(isAllowedEmail("anna@bücher.de", ["xn--bcher-kva.de"])).toBe(true);
+    expect(isAllowedEmail("anna@BÜCHER.de", ["xn--bcher-kva.de"])).toBe(true);
+    expect(isAllowedEmail("anna@bücher.de", ["bucher.de"])).toBe(false);
+  });
+
+  it("rejects a domain that has no valid punycode form", () => {
+    expect(isAllowedEmail("anna@bü cher.de", [])).toBe(false);
+    expect(isAllowedEmail("anna@exa%41mple.com", [])).toBe(false);
   });
 });
 
