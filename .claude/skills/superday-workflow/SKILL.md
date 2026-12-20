@@ -42,7 +42,7 @@ Repo: `master-of-mathematical-finance/ai-interview-mvp`. In cloud sessions only 
      ```
      Only the workflow can read the PR's closing references (GraphQL `closingIssuesReferences`, which includes issues linked in the Development sidebar); cloud sessions can't. So **its run is the last check before the merge call**: dispatch it after every other check has passed (CI, CodeRabbit review, the issue's state), and once its status reads success for this PR and `<fp>`, merge straight away, pinned to that head (`-f sha=<head sha>`). If anything else needed fixing after the run, dispatch it again. What stays unguarded is the seconds between that run's GraphQL read and the merge call (an edit, an issue closed, or a second issue linked in the sidebar); the post-merge check in step 7 looks for its effect, and a wrongly closed issue is reopened by hand. Runs for one PR are serialized; each sets pending before it asks GitHub, fails if the head moved during the check, and binds its success to the description and base it read, so neither an older run, a failed one nor a later edit can pass for the current PR.
 
-  A push starts a new CodeRabbit review; wait for it. If CodeRabbit doesn't review the PR (it is down or paused and won't resume), don't merge: tell the owner and wait.
+  A push to a PR that isn't a draft starts a new CodeRabbit review; wait for it. If CodeRabbit doesn't review the PR (it is down or paused and won't resume), don't merge: tell the owner and wait.
 - **Merging:** the owner has asked Claude to merge PRs that meet the bar above. Merge through the API with a merge commit, pinned to the head commit the review covered, so a later push can't slip in unreviewed: `payload=$(gh api "$R/pulls/$n" | python3 .github/pr-issue/linked_issue.py merge-payload "$n" "$sha" "$fp" "$issue") && gh api -X PUT "$R/pulls/$n/merge" --input - <<<"$payload"` (GitHub refuses the merge if the head has moved). Use the reviewed PR number, head SHA, and linked-issue fingerprint from the successful status with the helper. This is a best-effort metadata check under the delegated merge decision. GitHub can pin a SHA but cannot atomically guard PR metadata. It fixes the title to `Merge pull request #<n>` and message to a verified record of the PR number, head SHA and issue number so the merge itself adds no closing keywords. Never override these fields. Never merge by pushing to `main`. Never approve your own PR, and never merge with failing CI or unaddressed review findings.
 - **Every merge deletes its branch.** (Owner's rule, 2026-12-12.) The `Delete merged branch` workflow (`.github/workflows/delete-merged-branch.yml`) deletes a PR's branch as soon as it merges. It keeps the branch only if someone pushed to it after the merge, it is `main`, it comes from a fork, or an open PR still uses it as its head or base. After every merge, confirm the branch is gone: `git ls-remote --heads origin <branch>` prints nothing. If it is still there, read that workflow run's log for why it was kept, fix the cause (for example, retarget a PR stacked on it to `main`), then run the workflow by hand (Actions → Delete merged branch → Run workflow); a manual run sweeps every merged branch still left. Turning on **Automatically delete head branches** (Settings → General) is a second safety net. Outside cloud sessions you may also delete a branch that still points at the merged head: `git push --force-with-lease=<branch>:<merged head sha> origin --delete <branch>` (the main-push hook allows exactly this command, on its own, for any branch but `main`). Cloud sessions' git proxy refuses branch deletes; if a branch can't be deleted, tell the owner which one.
 - **No PR without tests.** Each acceptance criterion maps to at least one unit test.
@@ -80,7 +80,7 @@ Example: `claude/be-7-sessions-api`. One branch per issue.
 - Before each push, keep up with `main`: `git fetch origin main && git merge --no-edit origin/main` (merge, don't rebase a pushed branch).
 - End every commit message with the attribution lines the session asks for.
 
-## 4. Tests and checks (must pass locally before the PR)
+## 4. Tests and checks (must pass locally before the PR is opened, or marked ready if a draft)
 
 | Side | Run from | Commands |
 |---|---|---|
@@ -90,7 +90,7 @@ Example: `claude/be-7-sessions-api`. One branch per issue.
 - Backend tests: pytest + `httpx.AsyncClient`/`TestClient`; mock OpenAI and Supabase at the boundary, never call real services in unit tests.
 - Frontend tests: Vitest + React Testing Library; mock `fetch`, Supabase and the realtime session.
 - Paste the summary line of the test output into the PR body.
-- Before opening the PR, have the read-only `reviewer` agent (`.claude/agents/reviewer.md`) check the diff against the issue's acceptance criteria, and fix the gaps it reports.
+- Before opening the PR (or marking a draft ready), have the read-only `reviewer` agent (`.claude/agents/reviewer.md`) check the diff against the issue's acceptance criteria, and fix the gaps it reports.
 
 ## 5. Open the PR
 
@@ -105,11 +105,13 @@ If the PR isn't merge-ready yet (see Hard rules), open it as a draft by adding `
 gh api -X POST $R/pulls/<pr#>/ccr/ready_for_review
 ```
 
+Outside cloud sessions, `gh pr ready <pr#>` does the same.
+
 The body follows `.github/pull_request_template.md`: `Closes #<issue>`, what changed, a table mapping each acceptance criterion to its test, and the test output. Then subscribe to the PR's activity so CI results and review comments arrive in the session.
 
 ## 6. CodeRabbit review
 
-- CodeRabbit, a GitHub app, reviews every PR and every push to it, and posts inline comments plus a summary with a merge-risk rating. It needs no secret in this repo.
+- CodeRabbit, a GitHub app, reviews every PR that isn't a draft and every push to it (a draft when it is marked ready), and posts inline comments plus a summary with a merge-risk rating. It needs no secret in this repo.
 - When the review or CI arrives, use the `pr-address-feedback` skill: for each review finding, either fix it (new commit, push) or reply with the reason it doesn't apply. Never skip, disable, or delete a test to get CI green.
 - When CI is green and every finding is addressed, merge the PR (see Hard rules) and tell the user.
 

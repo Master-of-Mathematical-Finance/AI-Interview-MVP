@@ -176,7 +176,13 @@ class DraftRule(unittest.TestCase):
     def test_rule_is_in_agents_md_and_the_workflow_skill(self):
         skill = (ROOT / ".claude/skills/superday-workflow/SKILL.md").read_text(encoding="utf-8")
         for doc, text in (("AGENTS.md", AGENTS), ("superday-workflow", skill)):
-            for phrase in ("isn't merge-ready is opened as a draft", "ready for review"):
+            for phrase in (
+                "isn't merge-ready is opened as a draft",
+                "Merge-ready means",
+                "`reviewer` agent has run",
+                "depends on has merged",
+                "ready for review",
+            ):
                 self.assertIn(phrase, text, f"{doc} lacks {phrase}")
         self.assertIn("(drafts count)", AGENTS)
 
@@ -185,6 +191,7 @@ class DraftRule(unittest.TestCase):
         self.assertIn("-F draft=true", skill)
         self.assertIn("gh api -X POST $R/pulls/<pr#>/ccr/ready_for_review", skill)
         self.assertIn("--jq .draft` prints `false`", skill)
+        self.assertIn("`gh pr ready <pr#>`", skill)
 
 
 class ClaudeCodeSettings(unittest.TestCase):
