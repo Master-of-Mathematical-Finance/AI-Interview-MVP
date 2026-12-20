@@ -10,33 +10,34 @@ fail() { echo "pre-commit: $*" >&2; exit 1; }
 [ "$(git symbolic-ref --short -q HEAD)" = main ] &&
   fail "never commit on main. Branch first: git checkout -b claude/<side>-<issue>-<slug>"
 
-# quotePath=false keeps non-ASCII paths readable; --no-renames lists a rename's source too.
-staged_paths() { git -c core.quotePath=false diff --cached --name-only --no-renames "$@"; }
-touched=$(staged_paths)
-[ -z "$touched" ] && exit 0
-staged=$(staged_paths --diff-filter=ACM)
+# Paths are read NUL-delimited, so Git never quotes them. --no-renames lists a rename's source too.
+mapfile -d '' -t touched < <(git diff --cached --name-only -z --no-renames)
+[ ${#touched[@]} -eq 0 ] && exit 0
+mapfile -d '' -t staged < <(git diff --cached --name-only -z --no-renames --diff-filter=ACM)
+mapfile -d '' -t unstaged < <(git diff --name-only -z)
 
-if grep -q '^frontend/' <<<"$touched" && grep -q '^backend/' <<<"$touched"; then
-  fail "frontend/ and backend/ are staged together. They go in separate issues and PRs."
-fi
+sides=$(printf '%s\n' "${touched[@]}" | grep -oE '^(frontend|backend)/' | sort -u | wc -l)
+[ "$sides" -eq 2 ] && fail "frontend/ and backend/ are staged together. They go in separate issues and PRs."
 
-if grep -qx 'CLAUDE.md' <<<"$staged"; then
-  import=$(git show :CLAUDE.md)
-  import=${import#"${import%%[![:space:]]*}"}
-  [ "${import%"${import##*[![:space:]]}"}" = "@AGENTS.md" ] ||
-    fail "CLAUDE.md must contain only @AGENTS.md. Put the rules in AGENTS.md."
-fi
-
-env_files=$(grep -E '(^|/)\.env(\.[^/]+)?$' <<<"$staged" | grep -vE '\.env\.example$')
-[ -n "$env_files" ] && fail "do not commit env files: $(tr '\n' ' ' <<<"$env_files")"
+env_files=() partly=()
+for f in "${staged[@]}"; do
+  if [ "$f" = CLAUDE.md ]; then
+    import=$(git show :CLAUDE.md)
+    import=${import#"${import%%[![:space:]]*}"}
+    [ "${import%"${import##*[![:space:]]}"}" = "@AGENTS.md" ] ||
+      fail "CLAUDE.md must contain only @AGENTS.md. Put the rules in AGENTS.md."
+  fi
+  [[ $f =~ (^|/)\.env(\.[^/]+)?$ && $f != *.env.example ]] && env_files+=("$f")
+  for u in "${unstaged[@]}"; do [ "$u" = "$f" ] && partly+=("$f"); done
+done
+[ ${#env_files[@]} -gt 0 ] && fail "do not commit env files: ${env_files[*]}"
 
 if git diff --cached -U0 --no-color --no-ext-diff | grep '^+' | grep -v '^+++' |
   grep -qE 'sk-[A-Za-z0-9_-]{20,}|sb_secret_[A-Za-z0-9_-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----'; then
   fail "a staged line looks like an API key or private key. Keep secrets out of the repo."
 fi
 
-[ -z "$staged" ] && exit 0
-partly=$(git -c core.quotePath=false diff --name-only | grep -Fxf <(printf '%s\n' "$staged"))
-[ -n "$partly" ] && echo "pre-commit: these files have unstaged changes, and lint checks the working-tree version: $(tr '\n' ' ' <<<"$partly")" >&2
-mapfile -t files <<<"$staged"
-bash "$(dirname "$0")/lint-files.sh" "${files[@]}" || fail "fix the errors above, then stage and commit again."
+[ ${#staged[@]} -eq 0 ] && exit 0
+[ ${#partly[@]} -gt 0 ] &&
+  echo "pre-commit: these files have unstaged changes, and lint checks the working-tree version: ${partly[*]}" >&2
+bash "$(dirname "$0")/lint-files.sh" "${staged[@]}" || fail "fix the errors above, then stage and commit again."

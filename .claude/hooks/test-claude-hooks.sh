@@ -73,6 +73,10 @@ run check-on-stop.sh ""
 expect "a lint failure blocks the stop with the reason" '[ $got = 2 ] && [[ $err == *"backend lint or format failed"* ]]'
 unset STUB_EXIT
 reset_tree
+echo "export {}" >"$tmp/frontend/q\"t.ts"
+run check-on-stop.sh ""
+expect "a file name with a double quote is still linted" '[ $got = 0 ] && grep -q "eslint q\"t.ts" "$log"'
+reset_tree
 echo "export {}" >"$tmp/frontend/a.ts"
 git -C "$tmp" add -A && git -C "$tmp" -c user.name=t -c user.email=t@t commit -qm ts
 run check-on-stop.sh ""

@@ -6,8 +6,9 @@ set -u
 cd "${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}" || exit 0
 base=$(git merge-base HEAD origin/main 2>/dev/null) || exit 0
 
-mapfile -t files < <({ git -c core.quotePath=false diff --name-only "$base"; git -c core.quotePath=false ls-files --others --exclude-standard; } |
-  sort -u | while IFS= read -r f; do [ -f "$f" ] && printf '%s\n' "$f"; done)
+# NUL-delimited, so Git never quotes a path.
+mapfile -d '' -t files < <({ git diff --name-only -z "$base"; git ls-files -z --others --exclude-standard; } |
+  sort -zu | while IFS= read -r -d '' f; do [ -f "$f" ] && printf '%s\0' "$f"; done)
 [ ${#files[@]} -eq 0 ] && exit 0
 
 if ! out=$(bash .githooks/lint-files.sh "${files[@]}" 2>&1); then
