@@ -1,5 +1,6 @@
 """Checks that AGENTS.md is the single agent-rules file and stays accurate."""
 
+import json
 import re
 import unittest
 from pathlib import Path
@@ -17,10 +18,10 @@ class ClaudeMdImportsAgentsMd(unittest.TestCase):
 class AgentsMdContent(unittest.TestCase):
     def test_has_the_four_working_principles(self):
         for heading in (
-            "### 1. Think before coding",
-            "### 2. Simplicity first",
-            "### 3. Surgical changes",
-            "### 4. Goal-driven execution",
+            "1. **Think before coding.**",
+            "2. **Simplicity first.**",
+            "3. **Surgical changes.**",
+            "4. **Goal-driven execution.**",
         ):
             self.assertIn(heading, AGENTS)
 
@@ -51,6 +52,10 @@ class AgentsMdContent(unittest.TestCase):
         self.assertIn("npm run test", AGENTS)
         self.assertIn("frontend/AGENTS.md", AGENTS)
 
+    def test_warns_that_integration_tests_skip_without_a_database(self):
+        self.assertIn("skipped, not failed", AGENTS)
+        self.assertIn("TEST_DATABASE_URL=", AGENTS)
+
     def test_every_named_repo_path_exists(self):
         # Backticked tokens that look like repo files (contain a "/" or end in
         # .md), skipping globs, placeholders and commands.
@@ -62,8 +67,43 @@ class AgentsMdContent(unittest.TestCase):
             and not token.startswith(("node_modules", "@"))
         }
         self.assertTrue(paths)
+        # Personal files (CLAUDE.local.md) are named on purpose but never committed.
+        ignored = set((ROOT / ".gitignore").read_text(encoding="utf-8").splitlines())
+        paths -= ignored
         missing = sorted(p for p in paths if not (ROOT / p.rstrip("/")).exists())
         self.assertEqual(missing, [])
+
+
+class ClaudeCodeSettings(unittest.TestCase):
+    settings = json.loads((ROOT / ".claude/settings.json").read_text(encoding="utf-8"))
+
+    def commands(self, event):
+        return [h["command"] for group in self.settings["hooks"][event] for h in group["hooks"]]
+
+    def test_env_files_cannot_be_read(self):
+        deny = self.settings["permissions"]["deny"]
+        self.assertIn("Read(**/.env)", deny)
+        self.assertIn("Read(**/.env.local)", deny)
+
+    def test_hooks_are_registered_and_exist(self):
+        for event, script in (
+            ("PreToolUse", "block-main-push.sh"),
+            ("PreToolUse", "protect-migrations.sh"),
+            ("PostToolUse", "format-edited-file.sh"),
+            ("Stop", "check-on-stop.sh"),
+        ):
+            self.assertTrue(any(script in c for c in self.commands(event)), (event, script))
+            self.assertTrue((ROOT / ".claude/hooks" / script).is_file(), script)
+
+    def test_personal_files_are_gitignored(self):
+        ignored = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+        self.assertIn("CLAUDE.local.md", ignored)
+        self.assertIn(".claude/settings.local.json", ignored)
+
+    def test_reviewer_agent_is_read_only(self):
+        text = (ROOT / ".claude/agents/reviewer.md").read_text(encoding="utf-8")
+        tools = re.search(r"^tools: (.+)$", text, re.M).group(1)
+        self.assertEqual({t.strip() for t in tools.split(",")}, {"Read", "Grep", "Glob"})
 
 
 if __name__ == "__main__":
