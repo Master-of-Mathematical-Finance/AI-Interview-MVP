@@ -2346,6 +2346,27 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     expect(progress()).toHaveTextContent("Question 2 of 3");
   });
 
+  it("the SDK's reply after a tool's result answers the screen the result left: its tools are stale after a jump acknowledged before it begins", async () => {
+    const { voice } = await connected();
+    act(() => voice.responds("resp_q1"));
+    let result = "";
+    await act(async () => {
+      result = await voice.handlers.nextQuestion("answered", { responseId: "resp_q1" });
+    });
+    expect(progress()).toHaveTextContent("Question 2 of 3");
+    // The candidate jumps back to question 1; the server acknowledges the jump
+    // before the SDK's reply to the tool's result begins.
+    await userEvent.click(within(rail()).getAllByRole("button")[0]);
+    expect(progress()).toHaveTextContent("Question 1 of 3");
+    act(() => voice.continues("resp_cont"));
+
+    await act(async () => {
+      result = await voice.handlers.nextQuestion("answered", { responseId: "resp_cont" });
+    });
+    expect(result).toBe(toolResults.stale(0, CALL_QUESTIONS[0], 3));
+    expect(progress()).toHaveTextContent("Question 1 of 3");
+  });
+
   it("Ask again makes the interrupted reply's tool calls stale", async () => {
     const { voice } = await connected();
     act(() => voice.responds("resp_cut"));

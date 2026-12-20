@@ -17,6 +17,8 @@ import type { HistoryItem } from "@/lib/interview/voice-agent";
 export class FakeVoice {
   setup: VoiceAgentSetup | null = null;
   handlers!: VoiceHandlers;
+  /** The app's stamp after the latest tool ran (as the real session reads it). */
+  toolStamp?: number;
   events: Partial<VoiceEvents> = {};
   history: HistoryItem[] = [];
   /** How many app messages have been said. */
@@ -78,9 +80,15 @@ export class FakeVoice {
   factory: VoiceSessionFactory = (setup, handlers, events) => {
     this.setup = setup;
     // A tool call always comes from a response: one a test doesn't name is a fresh one.
+    // As the real session: the app's stamp is read once each tool has run.
+    const stamped = async (result: Promise<string>) => {
+      const output = await result;
+      this.toolStamp = handlers.stamp?.();
+      return output;
+    };
     this.handlers = {
-      nextQuestion: (reason, call) => handlers.nextQuestion(reason, call ?? this.freshResponse()),
-      endInterview: (call) => handlers.endInterview(call ?? this.freshResponse()),
+      nextQuestion: (reason, call) => stamped(handlers.nextQuestion(reason, call ?? this.freshResponse())),
+      endInterview: (call) => stamped(handlers.endInterview(call ?? this.freshResponse())),
     };
     this.events = events;
     return this.session;
@@ -275,9 +283,12 @@ export class FakeVoice {
     this.events.responseStarted?.(responseId, false);
   }
 
-  /** The model continues on its own after a tool's result (the SDK asked for the reply). */
-  continues(responseId: string) {
-    this.events.responseStarted?.(responseId, false, undefined, undefined, false, true);
+  /**
+   * The model continues on its own after a tool's result (the SDK asked for the
+   * reply), stamped with the screen the latest tool's result left.
+   */
+  continues(responseId: string, stamp = this.toolStamp) {
+    this.events.responseStarted?.(responseId, false, undefined, stamp, false, true);
   }
 
   /**

@@ -1094,8 +1094,10 @@ export function VoiceCallScreen({
           // A reply the app asked for answers the screen it was asked from (its
           // stamp), however far the server has heard since: a typed answer's
           // reply begun after a jump's message was confirmed answers the
-          // question it was typed on.
-          serverMoves: requested && stamp !== undefined ? stamp : serverMoves.current,
+          // question it was typed on. The SDK's reply after a tool's result
+          // answers the screen that result left, even when a jump is
+          // acknowledged before it begins.
+          serverMoves: (requested || continuation) && stamp !== undefined ? stamp : serverMoves.current,
           latest: shown.current.length - 1,
           waiting: [],
         });
@@ -1210,6 +1212,8 @@ export function VoiceCallScreen({
       nextQuestion: async (reason, call) =>
         cancelled ? toolResults.over() : handlersRef.current.nextQuestion(reason, call),
       endInterview: async (call) => (cancelled ? toolResults.ended() : handlersRef.current.endInterview(call)),
+      // The screen a tool's result leaves: the SDK's reply after it answers that.
+      stamp: () => moves.current,
     };
     const events = () => (cancelled ? {} : eventsRef.current);
     const stableEvents: Partial<VoiceEvents> = {
