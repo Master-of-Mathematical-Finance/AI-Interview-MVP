@@ -490,3 +490,32 @@ async def test_mock_sets_skip_note_rows_but_the_bank_and_choices_keep_them(
     assert note in [
         q.id for q in await repo.list_questions(track_slug=None, topic=None, difficulty=None)
     ]
+
+
+async def test_progress_counts_only_the_askable_default_set(
+    db: AsyncSession, repo: SqlRepository
+) -> None:
+    from app.schemas import FeedbackDraft
+
+    alice = await make_user(db, "alice@mail.utoronto.ca")
+    quant = next(t for t in await repo.list_tracks() if t.slug == "quant")
+    in_track = [
+        q.id for q in await repo.list_questions(track_slug="quant", topic=None, difficulty=None)
+    ]
+    # Leave two askable questions in the track, fewer than the default five.
+    await db.execute(
+        text("update public.questions set askable = false where id = any(:ids)"),
+        {"ids": in_track[2:]},
+    )
+    session = await repo.create_session(user_id=alice, track_id=quant.id, mode="voice")
+    material = await repo.get_interview_material(session_id=session.id)
+    assert [q.id for q in material.questions] == in_track[:2]
+
+    await repo.save_feedback(
+        session_id=session.id,
+        draft=FeedbackDraft(overall_score=5.0, summary="s", question_scores=[], next_steps=[]),
+        model="m",
+    )
+
+    progress = await repo.get_progress(user_id=alice)
+    assert [p.question_count for p in progress.sessions] == [2]
