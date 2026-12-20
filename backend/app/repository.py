@@ -225,14 +225,16 @@ def in_spoken_order(turns: list[TurnIn]) -> list[TurnIn]:
     a later typed answer was saved reads back first, #110). They take the places
     that attempt's timed candidate turns had, so every other turn stays where it
     was saved. Markers never move: which attempt is a question's latest, and which
-    attempt a turn naming none belongs to, still follow save order. Equal times
-    keep save order."""
+    attempt a turn naming none belongs to, still follow save order. Blank turns
+    have no words to order and stay put too, so an answer never moves past
+    another attempt's. Equal times keep save order."""
     slots: dict[tuple[uuid.UUID | None, uuid.UUID], list[int]] = {}
     for i, turn in enumerate(turns):
         if (
             turn.speaker == "candidate"
             and turn.attempt_id is not None
             and turn.began_at is not None
+            and turn.content.strip()
         ):
             slots.setdefault((turn.question_id, turn.attempt_id), []).append(i)
     ordered = list(turns)

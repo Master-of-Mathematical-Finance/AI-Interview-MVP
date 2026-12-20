@@ -885,6 +885,18 @@ def test_a_late_turn_of_an_older_attempt_never_makes_it_the_latest() -> None:
     assert [t.speaker for t in in_spoken_order(saved)] == [t.speaker for t in saved]
 
 
+def test_a_timed_blank_turn_never_moves_an_older_answer_past_a_newer_one() -> None:
+    """With no markers the latest answer is the one saved last; a blank turn has
+    no words to order, so it keeps its place and the answers keep theirs."""
+    older, newer = uuid.uuid4(), uuid.uuid4()
+    saved = [at(said("Old.", older), 2000), said("New.", newer), at(said(" ", older), 1000)]
+
+    graded = graded_transcript([Q1], in_spoken_order(saved))
+
+    assert [t.content for t in graded if t.content.strip()] == ["New."]
+    assert in_spoken_order(saved) == saved
+
+
 def test_spoken_order_keeps_a_turn_of_no_attempt_graded_where_it_was_saved() -> None:
     """A candidate turn that names no attempt belongs to the attempt open where it
     was saved; reordering an attempt across it would move it into another one."""
