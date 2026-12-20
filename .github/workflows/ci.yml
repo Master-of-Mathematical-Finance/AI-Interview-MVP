@@ -30,6 +30,7 @@ jobs:
             backend:
               - 'backend/**'
               - 'supabase/**'
+              - '.github/workflows/voice-smoke.yml'
               - '.github/workflows/ci.yml'
             frontend:
               - 'frontend/**'
