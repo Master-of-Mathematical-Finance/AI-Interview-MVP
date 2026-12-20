@@ -15,4 +15,4 @@ npm run lint
 npm run typecheck
 ```
 
-Screens: sign-in (`/sign-in`), practice with the track picker and question bank (`/practice`), the voice interview (`/interview/[id]`), feedback (`/feedback/[id]`) and progress (`/progress`). Visual rules are in [`DESIGN.md`](../DESIGN.md). For full local setup with Supabase and the backend, see the [root README](../README.md).
+Screens: sign-in (`/sign-in`), practice with the track picker and question bank (`/practice`), the voice interview (`/interview/[id]`), feedback (`/feedback/[id]`) and progress (`/progress`). For full local setup with Supabase and the backend, see the [root README](../README.md).
