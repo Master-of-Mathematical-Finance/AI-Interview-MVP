@@ -30,6 +30,15 @@ Adapted from [andrej-karpathy-skills](https://github.com/forrestchang/andrej-kar
 
 These favour care over speed; for a trivial change, use judgment.
 
+## Review guidelines
+
+For any code reviewer, including Codex on GitHub (it reads this heading). Treat each of these as P1:
+
+- A backend route that reads or changes a user's data without `CurrentUserDep`, or a repository query that isn't filtered by that user's `user_id`.
+- A new table in `supabase/migrations/` without row level security and its policies.
+- A secret (OpenAI key, Supabase secret key) sent to the browser, logged, returned in a response, or read through a `NEXT_PUBLIC_` variable.
+- Audio, text or a voice call whose size, length or quota is no longer checked on the server.
+
 ## Repo rules (hard)
 
 Every change goes **issue → branch → tested commits → PR → CI + GPT review → merge → delete branch**. Follow `.claude/skills/superday-workflow/SKILL.md`; it has the exact commands and the merge checklist. In short:

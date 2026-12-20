@@ -37,6 +37,14 @@ class AgentsMdContent(unittest.TestCase):
         self.assertTrue(local)
         self.assertEqual(sorted(link for link in local if not (ROOT / link).exists()), [])
 
+    def test_has_review_guidelines_for_codex(self):
+        # Codex code review reads this exact heading in AGENTS.md.
+        section = AGENTS.split("## Review guidelines", 1)
+        self.assertEqual(len(section), 2)
+        body = section[1].split("\n## ", 1)[0]
+        for phrase in ("CurrentUserDep", "user_id", "row level security", "P1"):
+            self.assertIn(phrase, body)
+
     def test_credits_the_source(self):
         self.assertIn("andrej-karpathy-skills", AGENTS)
         self.assertIn("MIT", AGENTS)
