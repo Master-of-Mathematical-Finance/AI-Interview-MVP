@@ -4,7 +4,7 @@ This is the one rules file for every coding agent. Codex, OpenCode and Kilo Code
 
 ## Checks
 
-| Side | Run from | All checks (must pass before a PR) | One test |
+| Side | Run from | All checks (must pass before a PR is opened, or marked ready if a draft) | One test |
 |---|---|---|---|
 | backend | `backend/` | `uv run ruff check . && uv run black --check . && uv run pytest` | `uv run pytest tests/test_auth.py::<test name>` |
 | frontend | `frontend/` | `npm run format:check && npm run lint && npm run typecheck && npm run test` | `npx vitest run <path to .test.tsx>` |
@@ -18,6 +18,7 @@ Enable the git hook once per clone: `git config core.hooksPath .githooks`. `.git
 - Read `frontend/AGENTS.md` before touching the frontend: its Next.js version differs from what you know, and its docs ship in `node_modules/next/dist/docs/`.
 - A migration already on `main` may be applied to a database: never edit it, add a new one. A hook and CI enforce this.
 - Unit tests mock OpenAI and Supabase at the boundary; they never call real services.
+- **Supabase changes follow Supabase's current docs, not memory.** (Owner's rule, 2026-12-15.) Before writing Supabase-related code, config or docs (migrations, `supabase/config.jsonc`, auth settings, email templates, client code that calls Supabase), load the relevant Supabase skill (`.claude/skills/supabase/`, and `.claude/skills/supabase-postgres-best-practices/` for SQL) and check current behaviour with the Supabase MCP server from `.mcp.json` (`search_docs`, and project tools where needed). Cite what you checked in the PR's "Notes for the reviewer". If the MCP is unreachable, say so in the PR instead of guessing.
 
 ## How to work
 
@@ -48,5 +49,6 @@ Every change goes **issue → branch → tested commits → PR → CI + CodeRabb
 - **Never commit on, or push to, `main`.** Hooks enforce it; don't work around them.
 - **Frontend and backend never share a PR.** A PR touches `frontend/**` or `backend/**`, not both (CI checks). `supabase/**`, `.github/**`, `.claude/**`, `.githooks/**`, `docs/**` and root files (`README.md`, `AGENTS.md`, `CLAUDE.md`) are infra. A feature that needs both sides is two issues and two PRs, backend first.
 - **No PR without tests**, and every PR passes CI and its CodeRabbit review (all findings fixed or answered) before it merges.
-- **At most 3 open PRs**, and every merged branch is deleted.
+- **A PR that isn't merge-ready is opened as a draft.** (Owner's rule, 2026-12-20.) Merge-ready means its work is complete: every local check passes, the `reviewer` agent has run, and any PR it depends on has merged. Mark it ready for review once it is (CodeRabbit reviews it then); a draft is never merged.
+- **At most 3 open PRs** (drafts count), and every merged branch is deleted.
 - **Secrets stay out of the repo.** Never write Supabase keys or OpenAI keys in a file, commit, issue, PR or comment.
