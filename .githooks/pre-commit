@@ -14,7 +14,7 @@ fail() { echo "pre-commit: $*" >&2; exit 1; }
 # Paths are read NUL-delimited, so Git never quotes them. --no-renames lists a rename's source too.
 mapfile -d '' -t touched < <(git diff --cached --name-only -z --no-renames)
 [ ${#touched[@]} -eq 0 ] && exit 0
-mapfile -d '' -t staged < <(git diff --cached --name-only -z --no-renames --diff-filter=ACM)
+mapfile -d '' -t staged < <(git diff --cached --name-only -z --no-renames --diff-filter=ACMT)
 mapfile -d '' -t unstaged < <(git diff --name-only -z)
 
 front=0 back=0

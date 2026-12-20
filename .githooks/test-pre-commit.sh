@@ -74,5 +74,6 @@ check 1 "frontend ts fails when lint fails" claude/x "export STUB_EXIT=1; add fr
 check 1 "a partly staged file that gets linted is refused" claude/x "add frontend/p.ts 'export {}'; echo more >>frontend/p.ts"
 if grep -q -- "--keep-index" "$out"; then echo "ok   the refusal says how to commit only the staged part"; else echo "FAIL refusal gives no way forward"; fail=1; fi
 check 0 "a partly staged file that isn't linted passes" claude/x "add notes.md a; echo more >>notes.md"
+check 1 "a symlink replaced by a TypeScript file is linted" claude/x "must ln -s elsewhere frontend/t.ts; must git add frontend/t.ts; commit link; must rm frontend/t.ts; export STUB_EXIT=1; add frontend/t.ts 'export {}'"
 
 exit $fail

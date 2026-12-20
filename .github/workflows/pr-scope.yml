@@ -11,7 +11,8 @@ name: PR scope
 
 on:
   pull_request_target:
-    # edited: retargeting the PR changes its diff without a push.
+    # edited: retargeting the PR changes its diff without a push. Every edit runs the check, so
+    # the latest run is never a skipped one.
     types: [opened, reopened, synchronize, edited]
 
 permissions:
@@ -19,8 +20,6 @@ permissions:
 
 jobs:
   scope:
-    # Of the edits, only a base change can change the result.
-    if: github.event.action != 'edited' || github.event.changes.base
     runs-on: ubuntu-latest
     env:
       PR_NUMBER: ${{ github.event.pull_request.number }}
