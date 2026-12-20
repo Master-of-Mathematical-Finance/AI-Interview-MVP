@@ -227,14 +227,60 @@ def test_a_missing_or_malformed_email_is_403_without_domains(
     response = open_client.get("/api/v1/me", headers=bearer(make_token(email=email)))
 
     assert response.status_code == 403
-    assert "Toronto" not in response.json()["detail"]
+    assert response.json()["detail"] == "Sign in with an email address"
 
 
 def test_anonymous_user_is_403_without_domains(open_client: TestClient) -> None:
     response = open_client.get("/api/v1/me", headers=bearer(make_token(is_anonymous=True)))
 
     assert response.status_code == 403
-    assert "Toronto" not in response.json()["detail"]
+    assert response.json()["detail"] == "Sign in with your email address"
+
+
+@pytest.mark.parametrize(
+    "email",
+    [
+        '"alice@desk"@example.org',
+        '"alice smith"@example.org',
+        '"al\\"ice"@example.org',
+        '"a\\\\b"@example.org',
+    ],
+)
+def test_a_quoted_local_part_is_accepted(open_client: TestClient, email: str) -> None:
+    response = open_client.get("/api/v1/me", headers=bearer(make_token(email=email)))
+
+    assert response.status_code == 200
+    assert response.json()["email"] == email.lower()
+
+
+@pytest.mark.parametrize(
+    "email",
+    [
+        '""@example.org',
+        '"alice@example.org',
+        '"alice"bob@example.org',
+        '"alice"@@example.org',
+        '"alice"@',
+        '"al"ice"@example.org',
+        '"alice\\"@example.org',
+        '"al\tice"@example.org',
+        '"al\nice"@example.org',
+        'alice"@desk"@example.org',
+    ],
+)
+def test_a_malformed_quoted_local_part_is_403(open_client: TestClient, email: str) -> None:
+    response = open_client.get("/api/v1/me", headers=bearer(make_token(email=email)))
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "Sign in with an email address"
+
+
+def test_the_domain_is_read_after_the_quoted_local_part(auth_client: TestClient) -> None:
+    allowed = make_token(email='"alice@gmail.com"@utoronto.ca')
+    refused = make_token(email='"alice@utoronto.ca"@gmail.com')
+
+    assert auth_client.get("/api/v1/me", headers=bearer(allowed)).status_code == 200
+    assert auth_client.get("/api/v1/me", headers=bearer(refused)).status_code == 403
 
 
 def test_an_extra_at_sign_cannot_slip_past_the_allow_list(auth_client: TestClient) -> None:

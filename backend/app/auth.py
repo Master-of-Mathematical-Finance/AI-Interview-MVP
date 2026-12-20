@@ -65,17 +65,36 @@ def _unauthorized(detail: str) -> HTTPException:
     )
 
 
-# A local part, exactly one "@", and a domain of two or more nonempty dot-separated labels,
-# with no whitespace anywhere.
-_WELL_FORMED_EMAIL = re.compile(r"[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+")
+# The domain: two or more nonempty dot-separated labels, with no whitespace or "@".
+_DOMAIN = re.compile(r"[^\s@.]+(?:\.[^\s@.]+)+")
+# An unquoted local part: no whitespace and no "@".
+_UNQUOTED_LOCAL = re.compile(r"[^\s@]+")
+# A quoted local part (RFC 5322), such as "alice@desk": any character but whitespace,
+# '"' and '\', plus plain spaces and backslash-escaped characters. It may contain "@".
+_QUOTED_LOCAL = re.compile(r'"(?:[^\s"\\]| |\\[^\t\r\n])+"')
+
+
+def _email_domain(email: str) -> str | None:
+    """The domain of a well-formed address, read after the last unquoted "@", or None."""
+    if email.startswith('"'):
+        quoted = _QUOTED_LOCAL.match(email)
+        if quoted is None or email[quoted.end() : quoted.end() + 1] != "@":
+            return None
+        domain = email[quoted.end() + 1 :]
+    else:
+        local, at, domain = email.partition("@")
+        if not at or not _UNQUOTED_LOCAL.fullmatch(local):
+            return None
+    return domain if _DOMAIN.fullmatch(domain) else None
 
 
 def email_domain_allowed(email: str, allowed_domains: list[str]) -> bool:
     """True when the address is well formed and, if domains are configured, its domain is one
-    of them. An empty list accepts any domain."""
-    if not _WELL_FORMED_EMAIL.fullmatch(email):
+    of them. An empty list accepts any domain. A quoted local part may contain "@"; any other
+    extra "@" makes the address malformed."""
+    domain = _email_domain(email)
+    if domain is None:
         return False
-    domain = email.rpartition("@")[2]
     return not allowed_domains or domain.lower() in {d.lower() for d in allowed_domains}
 
 
