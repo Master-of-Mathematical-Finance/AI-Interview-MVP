@@ -25,23 +25,39 @@ class ReviewRules(unittest.TestCase):
         for verdict in g.VERDICTS:
             self.assertIn(f"**{verdict}**", self.rules)
 
-    def test_prioritises_bugs_edge_cases_and_the_linked_issue(self):
-        for phrase in ("Severe bugs", "realistic edge cases", "acceptance criterion"):
-            self.assertIn(phrase, self.rules)
-
-    def test_defines_each_severity(self):
-        for severity in ("**blocking**", "**should-fix**", "**nit**"):
+    def test_maps_each_severity_to_a_verdict(self):
+        for severity in ("### Critical - must fix", "### Warning - should fix",
+                         "### Info - optional improvement"):
             self.assertIn(severity, self.rules)
+        self.assertIn("**Blocking issues** when there is at least one Critical", self.rules)
+        self.assertIn("**Changes requested** when there are Warning", self.rules)
+        self.assertIn("**Looks good** when there are only Info", self.rules)
 
-    def test_says_what_is_not_a_finding(self):
-        self.assertIn("## What is not a finding", self.rules)
+    def test_covers_the_six_dimensions_and_the_linked_issue(self):
+        for heading in ("### 1. Readability and style", "### 2. Architecture principles",
+                        "### 3. Test coverage", "### 4. Security", "### 5. Performance",
+                        "### 6. Maintainability"):
+            self.assertIn(heading, self.rules)
+        self.assertIn("acceptance criterion of the linked issue", self.rules)
+
+    def test_says_what_is_never_critical_or_warning(self):
+        self.assertIn("## Calibration", self.rules)
         for phrase in ("adversarial", "predate this diff", "beyond the linked issue",
                        "Live end-to-end tests", "already answers"):
             self.assertIn(phrase, self.rules)
 
     def test_caps_the_findings(self):
-        self.assertIn("At most three nits", self.rules)
+        self.assertIn("At most three Info items", self.rules)
         self.assertIn("Prefer a few well-argued findings", self.rules)
+
+    def test_the_template_puts_the_verdict_first_and_nowhere_else(self):
+        self.assertIn("The very first line is the verdict", self.rules)
+        self.assertIn("Do not write a verdict phrase anywhere else", self.rules)
+        # A reply that follows the template parses, and its headings survive clean-up.
+        reply = ("**Changes requested**\n\n### Critical\nNone.\n\n### Warning\n"
+                 "1. `a.py:1` bug\n   - Fix: fix it\n\n### Summary\n- Critical: 0\n")
+        self.assertEqual(g.verdict_of(reply), "Changes requested")
+        self.assertIn("### Warning", g.comment_body(reply, "a" * 40, "m"))
 
 
 class LinkedIssues(unittest.TestCase):
