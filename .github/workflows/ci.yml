@@ -45,6 +45,9 @@ jobs:
               - '.github/workflows/delete-merged-branch.yml'
               - '.github/workflows/ai-review.yml'
               - '.claude/hooks/**'
+              - '.github/agent-docs/**'
+              - 'AGENTS.md'
+              - 'CLAUDE.md'
       - id: exists
         run: |
           echo "backend=$([ -f backend/pyproject.toml ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
@@ -65,6 +68,7 @@ jobs:
       - run: pip install --require-hashes -r .github/pr-issue/requirements.txt
       - run: python -m unittest discover -s .github/pr-issue -v
       - run: bash .claude/hooks/test-block-main-push.sh
+      - run: python -m unittest discover -s .github/agent-docs -v
 
   backend:
     needs: changes
