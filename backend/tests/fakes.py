@@ -196,11 +196,7 @@ class FakeRepository:
             by_id = {q.id: q for q, _ in self.questions}
             questions = [by_id[qid] for qid in session.question_ids]
         else:
-            questions = [
-                q
-                for q, slugs in self.questions
-                if track.slug in slugs and q.id not in self.unaskable
-            ][:5]
+            questions = [q for q, slugs in self.questions if track.slug in slugs][:5]
         return InterviewMaterial(track=track, questions=questions)
 
     async def set_session_status(self, *, session_id: uuid.UUID, status: SessionStatus) -> Session:

@@ -467,14 +467,20 @@ async def test_mock_sets_skip_note_rows_but_the_bank_and_choices_keep_them(
     assert note not in pool
     assert not set(pool) & await note_rows(db)
 
-    default = await repo.create_session(user_id=alice, track_id=quant.id, mode="voice")
-    default_set = [
-        q.id for q in (await repo.get_interview_material(session_id=default.id)).questions
-    ]
-    assert note not in default_set
-    assert default_set == pool[:DEFAULT_INTERVIEW_QUESTIONS]
+    # POST /sessions stores a full interview's default set from this pool.
+    default_set = pool[:DEFAULT_INTERVIEW_QUESTIONS]
+    default = await repo.create_session(
+        user_id=alice, track_id=quant.id, mode="voice", question_ids=default_set
+    )
+    interview = await repo.get_interview_material(session_id=default.id)
     scoring = await repo.get_scoring_material(session_id=default.id)
+    assert [q.id for q in interview.questions] == default_set
     assert [q.id for q in scoring.questions] == default_set
+
+    # A session from before #89 stored nothing: it keeps the set it was shown.
+    old = await repo.create_session(user_id=alice, track_id=quant.id, mode="voice")
+    old_set = (await repo.get_scoring_material(session_id=old.id)).questions
+    assert [q.id for q in old_set] == in_track[:DEFAULT_INTERVIEW_QUESTIONS]
 
     # A student who picks it on purpose still gets it.
     chosen = await repo.create_session(
@@ -490,32 +496,3 @@ async def test_mock_sets_skip_note_rows_but_the_bank_and_choices_keep_them(
     assert note in [
         q.id for q in await repo.list_questions(track_slug=None, topic=None, difficulty=None)
     ]
-
-
-async def test_progress_counts_only_the_askable_default_set(
-    db: AsyncSession, repo: SqlRepository
-) -> None:
-    from app.schemas import FeedbackDraft
-
-    alice = await make_user(db, "alice@mail.utoronto.ca")
-    quant = next(t for t in await repo.list_tracks() if t.slug == "quant")
-    in_track = [
-        q.id for q in await repo.list_questions(track_slug="quant", topic=None, difficulty=None)
-    ]
-    # Leave two askable questions in the track, fewer than the default five.
-    await db.execute(
-        text("update public.questions set askable = false where id = any(:ids)"),
-        {"ids": in_track[2:]},
-    )
-    session = await repo.create_session(user_id=alice, track_id=quant.id, mode="voice")
-    material = await repo.get_interview_material(session_id=session.id)
-    assert [q.id for q in material.questions] == in_track[:2]
-
-    await repo.save_feedback(
-        session_id=session.id,
-        draft=FeedbackDraft(overall_score=5.0, summary="s", question_scores=[], next_steps=[]),
-        model="m",
-    )
-
-    progress = await repo.get_progress(user_id=alice)
-    assert [p.question_count for p in progress.sessions] == [2]

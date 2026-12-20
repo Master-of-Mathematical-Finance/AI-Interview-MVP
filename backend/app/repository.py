@@ -549,7 +549,8 @@ class SqlRepository:
         )
         # The interviewer and the scorer must see the same questions, in the same order:
         # the session's chosen (or randomly drawn) questions if it has any, otherwise
-        # the track's default set, which skips note-style rows (#89).
+        # the track's default set. New sessions store their default set when created
+        # (#89), so this fallback only serves sessions created before that.
         question_rows = await self.db.execute(
             text(f"""
                 with chosen as (
@@ -558,9 +559,7 @@ class SqlRepository:
                 ),
                 default_set as (
                   select tq.question_id, tq.position from public.track_questions tq
-                  join public.questions q on q.id = tq.question_id
-                  where tq.track_id = :track_id and q.askable
-                    and not exists (select 1 from chosen)
+                  where tq.track_id = :track_id and not exists (select 1 from chosen)
                   order by tq.position, tq.question_id
                   limit :default_size
                 ),
@@ -692,8 +691,7 @@ class SqlRepository:
                          nullif((select count(*) from public.session_questions sq
                                  where sq.session_id = s.id), 0),
                          (select least(count(*), :default_size) from public.track_questions tq
-                          join public.questions q on q.id = tq.question_id
-                          where tq.track_id = s.track_id and q.askable)
+                          where tq.track_id = s.track_id)
                        )::int as question_count,
                        (select count(distinct st.question_id) from public.session_turns st
                         where st.session_id = s.id and st.speaker = 'candidate'
