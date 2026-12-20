@@ -180,7 +180,7 @@ class TurnIn(BaseModel):
     attempt_id: uuid.UUID | None = None
     # When the turn began, in client ms since the epoch: an attempt's turns read
     # back in this order, whichever batch saved them (#110). None keeps save order.
-    began_at: Annotated[int, Field(ge=0, le=2**53 - 1)] | None = None
+    began_at: Annotated[int, Field(strict=True, ge=0, le=2**53 - 1)] | None = None
 
 
 class TurnsCreate(BaseModel):

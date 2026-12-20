@@ -224,13 +224,24 @@ def in_spoken_order(turns: list[TurnIn]) -> list[TurnIn]:
     when they began are put in that order (a speech start reported after a later
     typed answer was saved reads back first, #110). They take the places that
     attempt's timed turns had, so turns without `began_at`, and turns of no
-    attempt, stay where they were saved. Equal times keep save order."""
+    attempt, stay where they were saved. Equal times keep save order. An attempt
+    whose timed turns include its marker and straddle a candidate turn of its
+    question that names no attempt keeps save order too: that turn belongs to the
+    attempt open where it was saved, and moving the marker across it would change
+    which one."""
     slots: dict[tuple[uuid.UUID | None, uuid.UUID], list[int]] = {}
     for i, turn in enumerate(turns):
         if turn.attempt_id is not None and turn.began_at is not None:
             slots.setdefault((turn.question_id, turn.attempt_id), []).append(i)
     ordered = list(turns)
-    for places in slots.values():
+    for (question, _), places in slots.items():
+        if any(turns[i].speaker == "interviewer" for i in places) and any(
+            turns[i].speaker == "candidate"
+            and turns[i].question_id == question
+            and turns[i].attempt_id is None
+            for i in range(places[0] + 1, places[-1])
+        ):
+            continue
         timed = sorted((turns[i] for i in places), key=lambda turn: turn.began_at or 0)
         for place, turn in zip(places, timed, strict=True):
             ordered[place] = turn

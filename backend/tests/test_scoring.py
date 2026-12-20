@@ -25,6 +25,7 @@ from app.scoring import (
     asked_text,
     build_scoring_input,
     get_scoring_client,
+    graded_transcript,
     marker_texts,
 )
 from tests.fakes import FakeRepository
@@ -864,3 +865,19 @@ def test_spoken_order_keeps_untimed_turns_and_other_attempts_in_place() -> None:
         said("1", first),
         said("2", first),
     ]
+
+
+def test_spoken_order_keeps_a_turn_of_no_attempt_graded_where_it_was_saved() -> None:
+    """A candidate turn that names no attempt belongs to the attempt open where it
+    was saved; reordering an attempt across it would move it into another one."""
+    attempt = uuid.uuid4()
+    saved = [
+        at(said("Typed.", attempt), 2000),
+        said("Untimed."),  # before the marker: a whole answer under no marker
+        at(marker(attempt), 1000),
+    ]
+
+    graded = graded_transcript([Q1], in_spoken_order(saved))
+
+    assert graded == graded_transcript([Q1], saved)
+    assert "Untimed." not in [t.content for t in graded]

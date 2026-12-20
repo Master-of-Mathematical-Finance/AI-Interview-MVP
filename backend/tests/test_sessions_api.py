@@ -316,6 +316,10 @@ def test_add_turns_to_finished_session_is_409(client: TestClient, repo: FakeRepo
         {"turns": [{"speaker": "candidate", "content": "x", "began_at": -1}]},
         {"turns": [{"speaker": "candidate", "content": "x", "began_at": 2**53}]},
         {"turns": [{"speaker": "candidate", "content": "x", "began_at": "soon"}]},
+        # Not coerced into a time (strict): a string of digits, a float, a boolean.
+        {"turns": [{"speaker": "candidate", "content": "x", "began_at": "1000"}]},
+        {"turns": [{"speaker": "candidate", "content": "x", "began_at": 1000.0}]},
+        {"turns": [{"speaker": "candidate", "content": "x", "began_at": True}]},
     ],
 )
 def test_add_turns_validates_payload(client: TestClient, payload: dict) -> None:
