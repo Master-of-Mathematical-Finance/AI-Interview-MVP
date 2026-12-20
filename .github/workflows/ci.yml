@@ -51,6 +51,10 @@ jobs:
               - '.claude/agents/**'
               - '.gitignore'
               - '.coderabbit.yaml'
+              - 'README.md'
+              - 'docs/architecture.md'
+              - '.claude/skills/superday-workflow/**'
+              - '.github/workflows/ci.yml'
               - 'AGENTS.md'
               - 'CLAUDE.md'
       - id: exists

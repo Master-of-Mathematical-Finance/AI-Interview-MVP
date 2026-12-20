@@ -68,6 +68,21 @@ class AgentsMdContent(unittest.TestCase):
         # A retarget changes what is merged without a new head.
         self.assertIn("base_ref_changed", skill)
 
+    def test_ci_runs_these_tests_when_their_inputs_change(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        tooling = ci.split("            tooling:\n", 1)[1].split("\n      - ", 1)[0]
+        for path in (
+            "AGENTS.md",
+            "CLAUDE.md",
+            "README.md",
+            "docs/architecture.md",
+            ".claude/skills/superday-workflow/**",
+            ".github/workflows/ci.yml",
+            ".coderabbit.yaml",
+            ".gitignore",
+        ):
+            self.assertIn(f"- '{path}'", tooling)
+
     def test_coderabbit_never_pauses(self):
         # CodeRabbit is the required review, so a pause would block merging.
         text = (ROOT / ".coderabbit.yaml").read_text(encoding="utf-8")
