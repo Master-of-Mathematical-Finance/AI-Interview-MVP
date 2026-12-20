@@ -7,8 +7,9 @@ cd "${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}" || exit 0
 base=$(git merge-base HEAD origin/main 2>/dev/null) || exit 0
 
 # NUL-delimited, so Git never quotes a path. `changed` keeps deletions (they decide whether to
-# typecheck); `files` holds only the ones that still exist, for lint.
-mapfile -d '' -t changed < <({ git diff --name-only -z "$base"; git ls-files -z --others --exclude-standard; } | sort -zu)
+# typecheck); `files` holds only the ones that still exist, for lint. --no-renames lists both
+# sides of a rename, so renaming x.ts to x.txt still typechecks.
+mapfile -d '' -t changed < <({ git diff --no-renames --name-only -z "$base"; git ls-files -z --others --exclude-standard; } | sort -zu)
 [ ${#changed[@]} -eq 0 ] && exit 0
 files=() ts=0
 for f in "${changed[@]}"; do

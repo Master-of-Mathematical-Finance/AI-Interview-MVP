@@ -1,5 +1,6 @@
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -96,6 +97,36 @@ class AgainstARealRepo(unittest.TestCase):
         self.git("add", "supabase/migrations/1_init.sql")
         self.git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "symlink")
         self.assertEqual(self.run_check(), 1)
+
+    def run_script(self):
+        # As CI runs it: a real process with a strict UTF-8 stdout.
+        script = Path(__file__).with_name("check_pr_scope.py").resolve()
+        env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+        return subprocess.run(
+            [sys.executable, str(script), self.base, self.rev()],
+            cwd=self.dir,
+            env=env,
+            capture_output=True,
+        )
+
+    def test_a_frontend_name_that_is_not_utf8_with_backend_fails(self):
+        self.commit(os.fsdecode(b"frontend/invalid-\xff.ts"), "export {}\n")
+        self.commit("backend/a.py", "x = 1\n")
+        result = self.run_script()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(b"both frontend/ and backend/", result.stdout)
+
+    def test_editing_a_merged_migration_whose_name_is_not_utf8_fails(self):
+        name = os.fsdecode(b"supabase/migrations/3_\xff.sql")
+        self.git("checkout", "-q", "main")
+        self.commit(name, "create table c ();\n")
+        self.base = self.rev()
+        self.git("checkout", "-q", "feature")
+        self.git("reset", "-q", "--hard", "main")
+        self.commit(name, "create table c (id int);\n")
+        result = self.run_script()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(b"is already on main", result.stdout)
 
     def test_editing_the_merged_migration_fails(self):
         self.commit("supabase/migrations/1_init.sql", "create table a (id int);\n")

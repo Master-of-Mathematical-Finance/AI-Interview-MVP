@@ -94,9 +94,16 @@ run check-on-stop.sh ""
 expect "deleting a TypeScript file that is on main still runs the typecheck" '[ $got = 2 ] && [[ $err == *"typecheck fails"* ]]'
 reset_tree
 git -C "$tmp" rm -q frontend/a.ts && git -C "$tmp" -c user.name=t -c user.email=t@t commit -qm "drop ts"
+git -C "$tmp" update-ref refs/remotes/origin/main HEAD # so the deleted a.ts is not part of the next case
 echo "export {}" >"$tmp/frontend/config.mts"
 run check-on-stop.sh ""
 expect "a .mts file alone is linted and typechecked" '[ $got = 2 ] && [[ $err == *"typecheck fails"* ]] && grep -q "eslint config.mts" "$log"'
+git -C "$tmp" add -A && git -C "$tmp" -c user.name=t -c user.email=t@t commit -qm mts
+git -C "$tmp" update-ref refs/remotes/origin/main HEAD # config.mts is now on main
+git -C "$tmp" mv frontend/config.mts frontend/config.txt
+git -C "$tmp" -c user.name=t -c user.email=t@t commit -qm "rename away from TypeScript"
+run check-on-stop.sh ""
+expect "renaming a TypeScript file to another type still runs the typecheck" '[ $got = 2 ] && [[ $err == *"typecheck fails"* ]]'
 unset TC_EXIT
 
 exit $fail

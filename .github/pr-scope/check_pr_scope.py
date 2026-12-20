@@ -55,8 +55,10 @@ def main(argv):
         ["git", "diff", "--name-status", "-z", "-M", f"{base}...{head}"],
         check=True,
         capture_output=True,
-        text=True,
     ).stdout
+    # Paths are bytes and need not be UTF-8: keep any other byte as-is, and print it escaped.
+    diff = diff.decode("utf-8", "surrogateescape")
+    sys.stdout.reconfigure(errors="backslashreplace")
     found = problems(parse_name_status(diff))
     for problem in found:
         print(f"::error::{problem}")
