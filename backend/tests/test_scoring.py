@@ -9,7 +9,7 @@ from pydantic import SecretStr
 from app.auth import current_user
 from app.config import Settings
 from app.main import create_app
-from app.repository import get_repository
+from app.repository import get_repository, in_spoken_order
 from app.schemas import (
     Feedback,
     Question,
@@ -816,4 +816,51 @@ def test_the_marker_text_follows_the_frontends_whitespace_rules(prompt: str, ask
     assert candidate_lines(build_scoring_input(material(question), transcript)) == [
         on("New.", question),
         on("More.", question),
+    ]
+
+
+# Turns that say when they began read back in that order within their attempt (#110).
+def at(turn: TurnIn, began_at: int) -> TurnIn:
+    return turn.model_copy(update={"began_at": began_at})
+
+
+def test_the_scorer_reads_late_speech_before_the_typed_answer() -> None:
+    attempt = uuid.uuid4()
+    saved = [marker(attempt), at(said("Typed part.", attempt), 2000)]
+    saved += [at(said("Spoken part.", attempt), 1000)]  # reported after the typed batch
+
+    text = build_scoring_input(material(), in_spoken_order(saved))
+
+    assert candidate_lines(text) == [on("Spoken part."), on("Typed part.")]
+
+
+def test_spoken_order_keeps_untimed_turns_and_other_attempts_in_place() -> None:
+    first, second = uuid.uuid4(), uuid.uuid4()
+    saved = [
+        marker(first),
+        at(said("b", first), 20),
+        said("untimed", first),
+        marker(second),
+        at(said("x", second), 5),
+        at(said("a", first), 10),
+        said("no attempt"),
+        at(said("c", first), 10),  # the same time as "a": save order breaks the tie
+    ]
+
+    ordered = in_spoken_order(saved)
+
+    assert [t.content for t in ordered] == [
+        asked_text(Q1),
+        "a",
+        "untimed",
+        asked_text(Q1),
+        "x",
+        "c",
+        "no attempt",
+        "b",
+    ]
+    # Rows from before #110 have no times and keep their save order.
+    assert in_spoken_order([said("1", first), said("2", first)]) == [
+        said("1", first),
+        said("2", first),
     ]

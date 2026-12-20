@@ -178,8 +178,20 @@ def test_list_turns_in_order(client: TestClient) -> None:
 
     assert response.status_code == 200
     assert response.json() == [
-        {"speaker": "interviewer", "content": "Q1", "question_id": None, "attempt_id": None},
-        {"speaker": "candidate", "content": "A1", "question_id": None, "attempt_id": None},
+        {
+            "speaker": "interviewer",
+            "content": "Q1",
+            "question_id": None,
+            "attempt_id": None,
+            "began_at": None,
+        },
+        {
+            "speaker": "candidate",
+            "content": "A1",
+            "question_id": None,
+            "attempt_id": None,
+            "began_at": None,
+        },
     ]
 
 
@@ -193,8 +205,54 @@ def test_turns_keep_their_attempt(client: TestClient) -> None:
     )
     listed = client.get(f"/api/v1/sessions/{created['id']}/turns").json()
     assert listed == [
-        {"speaker": "candidate", "content": "A1", "question_id": None, "attempt_id": attempt}
+        {
+            "speaker": "candidate",
+            "content": "A1",
+            "question_id": None,
+            "attempt_id": attempt,
+            "began_at": None,
+        }
     ]
+
+
+def test_turns_keep_when_they_began(client: TestClient) -> None:
+    created = client.post("/api/v1/sessions", json={"track_id": str(TRADING.id)}).json()
+    url = f"/api/v1/sessions/{created['id']}/turns"
+    turns = [
+        {"speaker": "candidate", "content": "timed", "began_at": 1_765_000_000_000},
+        {"speaker": "candidate", "content": "untimed"},
+    ]
+
+    assert client.post(url, json={"turns": turns}).status_code == 201
+
+    assert [(t["content"], t["began_at"]) for t in client.get(url).json()] == [
+        ("timed", 1_765_000_000_000),
+        ("untimed", None),
+    ]
+
+
+def test_late_speech_reads_back_before_the_typed_answer(client: TestClient) -> None:
+    created = client.post("/api/v1/sessions", json={"track_id": str(TRADING.id)}).json()
+    url = f"/api/v1/sessions/{created['id']}/turns"
+    attempt = str(uuid.uuid4())
+    question = str(uuid.uuid4())
+
+    def turn(speaker: str, content: str, began_at: int | None) -> dict:
+        return {
+            "speaker": speaker,
+            "content": content,
+            "question_id": question,
+            "attempt_id": attempt,
+            "began_at": began_at,
+        }
+
+    # The typed answer is saved first; the speech that began before it comes later.
+    client.post(
+        url, json={"turns": [turn("interviewer", "Q", None), turn("candidate", "typed", 2000)]}
+    )
+    client.post(url, json={"turns": [turn("candidate", "spoken", 1000)]})
+
+    assert [t["content"] for t in client.get(url).json()] == ["Q", "spoken", "typed"]
 
 
 def test_a_batch_already_stored_is_stored_once(client: TestClient, repo: FakeRepository) -> None:
@@ -255,6 +313,9 @@ def test_add_turns_to_finished_session_is_409(client: TestClient, repo: FakeRepo
         {"turns": [{"speaker": "narrator", "content": "x"}]},
         {"turns": [{"speaker": "candidate", "content": "x"}], "batch_id": "not-a-uuid"},
         {"turns": [{"speaker": "candidate", "content": "x", "attempt_id": "nope"}]},
+        {"turns": [{"speaker": "candidate", "content": "x", "began_at": -1}]},
+        {"turns": [{"speaker": "candidate", "content": "x", "began_at": 2**53}]},
+        {"turns": [{"speaker": "candidate", "content": "x", "began_at": "soon"}]},
     ],
 )
 def test_add_turns_validates_payload(client: TestClient, payload: dict) -> None:

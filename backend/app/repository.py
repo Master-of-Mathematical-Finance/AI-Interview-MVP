@@ -217,6 +217,24 @@ class Repository(Protocol):
         ...
 
 
+def in_spoken_order(turns: list[TurnIn]) -> list[TurnIn]:
+    """Turns in save order, except that within each attempt the turns that say
+    when they began are put in that order (a speech start reported after a later
+    typed answer was saved reads back first, #110). They take the places that
+    attempt's timed turns had, so turns without `began_at`, and turns of no
+    attempt, stay where they were saved. Equal times keep save order."""
+    slots: dict[tuple[uuid.UUID | None, uuid.UUID], list[int]] = {}
+    for i, turn in enumerate(turns):
+        if turn.attempt_id is not None and turn.began_at is not None:
+            slots.setdefault((turn.question_id, turn.attempt_id), []).append(i)
+    ordered = list(turns)
+    for places in slots.values():
+        timed = sorted((turns[i] for i in places), key=lambda turn: turn.began_at or 0)
+        for place, turn in zip(places, timed, strict=True):
+            ordered[place] = turn
+    return ordered
+
+
 # Questions in a session that chose none: the first ones of its track.
 DEFAULT_INTERVIEW_QUESTIONS = 5
 
@@ -509,9 +527,9 @@ class SqlRepository:
         await self.db.execute(
             text("""
                 insert into public.session_turns
-                  (session_id, speaker, content, question_id, attempt_id)
+                  (session_id, speaker, content, question_id, attempt_id, began_at)
                 values (:session_id, cast(:speaker as public.turn_speaker), :content,
-                        :question_id, :attempt_id)
+                        :question_id, :attempt_id, :began_at)
                 """),
             [
                 {
@@ -520,6 +538,7 @@ class SqlRepository:
                     "content": turn.content,
                     "question_id": turn.question_id,
                     "attempt_id": turn.attempt_id,
+                    "began_at": turn.began_at,
                 }
                 for turn in turns
             ],
@@ -612,12 +631,12 @@ class SqlRepository:
     async def get_transcript(self, *, session_id: uuid.UUID) -> list[TurnIn]:
         rows = await self.db.execute(
             text("""
-                select speaker::text as speaker, content, question_id, attempt_id
+                select speaker::text as speaker, content, question_id, attempt_id, began_at
                 from public.session_turns where session_id = :id order by id
                 """),
             {"id": session_id},
         )
-        return [TurnIn.model_validate(row) for row in rows.mappings()]
+        return in_spoken_order([TurnIn.model_validate(row) for row in rows.mappings()])
 
     async def save_feedback(
         self, *, session_id: uuid.UUID, draft: FeedbackDraft, model: str
