@@ -1,0 +1,176 @@
+"""Checks that AGENTS.md is the single agent-rules file and stays accurate."""
+
+import json
+import re
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+AGENTS = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+
+
+class ClaudeMdImportsAgentsMd(unittest.TestCase):
+    def test_claude_md_is_only_the_import(self):
+        text = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+        self.assertEqual(text.strip(), "@AGENTS.md")
+
+
+class AgentsMdContent(unittest.TestCase):
+    def test_has_the_four_working_principles(self):
+        for heading in (
+            "1. **Think before coding.**",
+            "2. **Simplicity first.**",
+            "3. **Surgical changes.**",
+            "4. **Goal-driven execution.**",
+        ):
+            self.assertIn(heading, AGENTS)
+
+    def test_keeps_the_points_easy_to_skip(self):
+        # From the source: state assumptions, push back, stop when confused, plan with checks.
+        for phrase in ("assumptions", "push back", "stop and say what is unclear", "plan"):
+            self.assertIn(phrase, AGENTS)
+
+    def test_readme_links_resolve(self):
+        for readme in (ROOT / "README.md", ROOT / "frontend" / "README.md"):
+            with self.subTest(readme=readme.relative_to(ROOT)):
+                links = re.findall(r"\]\(([^)#\s]+)\)", readme.read_text(encoding="utf-8"))
+                local = [link for link in links if "://" not in link and not link.startswith("mailto:")]
+                self.assertTrue(local)
+                missing = [link for link in local if not (readme.parent / link).exists()]
+                self.assertEqual(sorted(missing), [])
+
+    def test_has_review_guidelines_for_codex(self):
+        # Codex code review reads this exact heading in AGENTS.md.
+        section = AGENTS.split("## Review guidelines", 1)
+        self.assertEqual(len(section), 2)
+        body = section[1].split("\n## ", 1)[0]
+        for phrase in ("CurrentUserDep", "user_id", "row level security", "P1"):
+            self.assertIn(phrase, body)
+
+    def test_the_gpt_review_is_gone(self):
+        # Replaced by CodeRabbit (owner's decision, 2026-12-20).
+        for path in (".github/review", ".github/workflows/ai-review.yml"):
+            self.assertFalse((ROOT / path).exists(), path)
+        for doc in (
+            "AGENTS.md",
+            "README.md",
+            "docs/architecture.md",
+            ".claude/skills/superday-workflow/SKILL.md",
+            ".github/workflows/ci.yml",
+        ):
+            text = (ROOT / doc).read_text(encoding="utf-8")
+            for word in ("GPT review", "gpt-review", "AI_REVIEW_API_KEY", "ai-review", ".github/review"):
+                self.assertNotIn(word, text, f"{doc} still mentions {word}")
+
+    def test_merge_checklist_checks_the_coderabbit_review_of_this_comparison(self):
+        skill = (ROOT / ".claude/skills/superday-workflow/SKILL.md").read_text(encoding="utf-8")
+        # CodeRabbit's check on the head commit, not one page of the PR's reviews.
+        self.assertIn("check-runs?check_name=CodeRabbit", skill)
+        self.assertNotIn("reviews?per_page=100", skill)
+        # A retarget changes what is merged without a new head.
+        self.assertIn("base_ref_changed", skill)
+
+    def test_ci_runs_these_tests_when_their_inputs_change(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        tooling = ci.split("            tooling:\n", 1)[1].split("\n      - ", 1)[0]
+        for path in (
+            "AGENTS.md",
+            "CLAUDE.md",
+            "README.md",
+            "frontend/README.md",
+            "docs/architecture.md",
+            ".claude/skills/superday-workflow/**",
+            ".github/workflows/ci.yml",
+            ".coderabbit.yaml",
+            ".gitignore",
+        ):
+            self.assertIn(f"- '{path}'", tooling)
+
+    def test_coderabbit_never_pauses(self):
+        # CodeRabbit is the required review, so a pause would block merging.
+        text = (ROOT / ".coderabbit.yaml").read_text(encoding="utf-8")
+        self.assertRegex(text, r"(?m)^reviews:\n  auto_review:\n    auto_pause_after_reviewed_commits: 0\b")
+
+    def test_credits_the_source(self):
+        self.assertIn("andrej-karpathy-skills", AGENTS)
+        self.assertIn("MIT", AGENTS)
+
+    def test_keeps_the_hard_rules(self):
+        for rule in (
+            "Closes #<issue>",
+            "linked-issue-<n>",
+            "Never commit on, or push to, `main`",
+            "`frontend/**` or `backend/**`, not both",
+            "No PR without tests",
+            "CodeRabbit review",
+            "At most 3 open PRs",
+            "every merged branch is deleted",
+            "Part of #N",
+            "git config core.hooksPath .githooks",
+        ):
+            self.assertIn(rule, AGENTS)
+
+    def test_drops_the_merged_bootstrap_exception(self):
+        self.assertNotIn("#132", AGENTS)
+
+    def test_lists_the_checks_for_each_side(self):
+        self.assertIn("uv run pytest", AGENTS)
+        self.assertIn("npm run test", AGENTS)
+        self.assertIn("frontend/AGENTS.md", AGENTS)
+
+    def test_warns_that_integration_tests_skip_without_a_database(self):
+        self.assertIn("skipped, not failed", AGENTS)
+        self.assertIn("TEST_DATABASE_URL=", AGENTS)
+
+    def test_every_named_repo_path_exists(self):
+        # Backticked tokens that look like repo files (contain a "/" or end in
+        # .md), skipping globs, placeholders and commands.
+        paths = {
+            token
+            for token in re.findall(r"`([^`\s]+)`", AGENTS)
+            if ("/" in token or token.endswith(".md"))
+            and not any(c in token for c in "*<>")
+            and not token.startswith(("node_modules", "@"))
+        }
+        self.assertTrue(paths)
+        # Personal files (CLAUDE.local.md) are named on purpose but never committed.
+        ignored = set((ROOT / ".gitignore").read_text(encoding="utf-8").splitlines())
+        paths -= ignored
+        missing = sorted(p for p in paths if not (ROOT / p.rstrip("/")).exists())
+        self.assertEqual(missing, [])
+
+
+class ClaudeCodeSettings(unittest.TestCase):
+    settings = json.loads((ROOT / ".claude/settings.json").read_text(encoding="utf-8"))
+
+    def commands(self, event):
+        return [h["command"] for group in self.settings["hooks"][event] for h in group["hooks"]]
+
+    def test_env_files_cannot_be_read(self):
+        deny = self.settings["permissions"]["deny"]
+        self.assertIn("Read(**/.env)", deny)
+        self.assertIn("Read(**/.env.local)", deny)
+
+    def test_hooks_are_registered_and_exist(self):
+        for event, script in (
+            ("PreToolUse", "block-main-push.sh"),
+            ("PreToolUse", "protect-migrations.sh"),
+            ("PostToolUse", "format-edited-file.sh"),
+            ("Stop", "check-on-stop.sh"),
+        ):
+            self.assertTrue(any(script in c for c in self.commands(event)), (event, script))
+            self.assertTrue((ROOT / ".claude/hooks" / script).is_file(), script)
+
+    def test_personal_files_are_gitignored(self):
+        ignored = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+        self.assertIn("CLAUDE.local.md", ignored)
+        self.assertIn(".claude/settings.local.json", ignored)
+
+    def test_reviewer_agent_is_read_only(self):
+        text = (ROOT / ".claude/agents/reviewer.md").read_text(encoding="utf-8")
+        tools = re.search(r"^tools: (.+)$", text, re.M).group(1)
+        self.assertEqual({t.strip() for t in tools.split(",")}, {"Read", "Grep", "Glob"})
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Superday pre-commit hook: fast checks on the staged files only. CI still runs the full suites.
+# Enable once per clone: git config core.hooksPath .githooks
+# Lint reads the working tree, so a file it lints must have no unstaged edits; then the
+# working tree and the commit agree.
+set -u
+cd "$(git rev-parse --show-toplevel)" || exit 1
+
+fail() { echo "pre-commit: $*" >&2; exit 1; }
+
+[ "$(git symbolic-ref --short -q HEAD)" = main ] &&
+  fail "never commit on main. Branch first: git checkout -b claude/<side>-<issue>-<slug>"
+
+# Paths are read NUL-delimited, so Git never quotes them. --no-renames lists a rename's source too.
+# This runs on macOS's bash 3.2 too: no mapfile, and under set -u "${a[@]}" of an empty array is
+# an error, so a loop over an array that can be empty uses ${a[@]+"${a[@]}"}.
+touched=() staged=() unstaged=()
+while IFS= read -r -d '' f; do touched+=("$f"); done < <(git diff --cached --name-only -z --no-renames)
+[ ${#touched[@]} -eq 0 ] && exit 0
+while IFS= read -r -d '' f; do staged+=("$f"); done < <(git diff --cached --name-only -z --no-renames --diff-filter=ACMT)
+while IFS= read -r -d '' f; do unstaged+=("$f"); done < <(git diff --name-only -z)
+
+front=0 back=0
+for f in "${touched[@]}"; do
+  [[ $f == frontend/* ]] && front=1
+  [[ $f == backend/* ]] && back=1
+done
+[ $front = 1 ] && [ $back = 1 ] && fail "frontend/ and backend/ are staged together. They go in separate issues and PRs."
+
+env_files=() partly=()
+for f in ${staged[@]+"${staged[@]}"}; do
+  if [ "$f" = CLAUDE.md ]; then
+    import=$(git show :CLAUDE.md)
+    import=${import#"${import%%[![:space:]]*}"}
+    [ "${import%"${import##*[![:space:]]}"}" = "@AGENTS.md" ] ||
+      fail "CLAUDE.md must contain only @AGENTS.md. Put the rules in AGENTS.md."
+  fi
+  [[ $f =~ (^|/)\.env(\.[^/]+)?$ && $f != *.env.example ]] && env_files+=("$f")
+  if [[ $f == backend/*.py || $f == frontend/* ]]; then
+    for u in ${unstaged[@]+"${unstaged[@]}"}; do [ "$u" = "$f" ] && partly+=("$f"); done
+  fi
+done
+[ ${#env_files[@]} -gt 0 ] && fail "do not commit env files: ${env_files[*]}"
+
+if git diff --cached -U0 --no-color --no-ext-diff | grep '^+' | grep -v '^+++' |
+  grep -qE 'sk-[A-Za-z0-9_-]{20,}|sb_secret_[A-Za-z0-9_-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----'; then
+  fail "a staged line looks like an API key or private key. Keep secrets out of the repo."
+fi
+
+[ ${#staged[@]} -eq 0 ] && exit 0
+[ ${#partly[@]} -gt 0 ] &&
+  fail "these files have unstaged edits too, and lint would check those instead of what you commit: ${partly[*]}.
+Stage them, or set them aside: git stash push --keep-index, commit, then git stash pop."
+bash "$(dirname "$0")/lint-files.sh" "${staged[@]}" || fail "fix the errors above, then stage and commit again."
