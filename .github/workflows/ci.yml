@@ -80,6 +80,15 @@ jobs:
       - run: bash .githooks/test-pre-commit.sh
       - run: bash .claude/hooks/test-claude-hooks.sh
       - run: python -m unittest discover -s .github/pr-scope -v
+      # macOS ships bash 3.2: no mapfile, and under set -u an empty array is "unbound". The hooks
+      # run on developers' Macs, so their tests run on bash 3.2 too.
+      - name: Hook tests on bash 3.2 (macOS's default bash)
+        run: >-
+          docker run --rm -v "$PWD:/repo" -w /repo
+          bash:3.2@sha256:cf0cad9724a4ef6abc3a94e83bb3b7622770ed3063f4a4827339c0ab62d2b643
+          sh -c 'apk add --no-cache -q git jq python3 npm && git config --global --add safe.directory /repo &&
+          bash .githooks/test-pre-commit.sh && bash .claude/hooks/test-claude-hooks.sh &&
+          bash .claude/hooks/test-block-main-push.sh'
 
   backend:
     needs: changes

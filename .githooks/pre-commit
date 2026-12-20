@@ -12,10 +12,13 @@ fail() { echo "pre-commit: $*" >&2; exit 1; }
   fail "never commit on main. Branch first: git checkout -b claude/<side>-<issue>-<slug>"
 
 # Paths are read NUL-delimited, so Git never quotes them. --no-renames lists a rename's source too.
-mapfile -d '' -t touched < <(git diff --cached --name-only -z --no-renames)
+# This runs on macOS's bash 3.2 too: no mapfile, and under set -u "${a[@]}" of an empty array is
+# an error, so a loop over an array that can be empty uses ${a[@]+"${a[@]}"}.
+touched=() staged=() unstaged=()
+while IFS= read -r -d '' f; do touched+=("$f"); done < <(git diff --cached --name-only -z --no-renames)
 [ ${#touched[@]} -eq 0 ] && exit 0
-mapfile -d '' -t staged < <(git diff --cached --name-only -z --no-renames --diff-filter=ACMT)
-mapfile -d '' -t unstaged < <(git diff --name-only -z)
+while IFS= read -r -d '' f; do staged+=("$f"); done < <(git diff --cached --name-only -z --no-renames --diff-filter=ACMT)
+while IFS= read -r -d '' f; do unstaged+=("$f"); done < <(git diff --name-only -z)
 
 front=0 back=0
 for f in "${touched[@]}"; do
@@ -25,7 +28,7 @@ done
 [ $front = 1 ] && [ $back = 1 ] && fail "frontend/ and backend/ are staged together. They go in separate issues and PRs."
 
 env_files=() partly=()
-for f in "${staged[@]}"; do
+for f in ${staged[@]+"${staged[@]}"}; do
   if [ "$f" = CLAUDE.md ]; then
     import=$(git show :CLAUDE.md)
     import=${import#"${import%%[![:space:]]*}"}
@@ -34,7 +37,7 @@ for f in "${staged[@]}"; do
   fi
   [[ $f =~ (^|/)\.env(\.[^/]+)?$ && $f != *.env.example ]] && env_files+=("$f")
   if [[ $f == backend/*.py || $f == frontend/* ]]; then
-    for u in "${unstaged[@]}"; do [ "$u" = "$f" ] && partly+=("$f"); done
+    for u in ${unstaged[@]+"${unstaged[@]}"}; do [ "$u" = "$f" ] && partly+=("$f"); done
   fi
 done
 [ ${#env_files[@]} -gt 0 ] && fail "do not commit env files: ${env_files[*]}"

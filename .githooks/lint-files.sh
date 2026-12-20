@@ -12,7 +12,7 @@ for f in "$@"; do
   [[ $f == backend/*.py ]] && py+=("${f#backend/}")
   [[ $f == frontend/* ]] && fe+=("${f#frontend/}")
 done
-for f in "${fe[@]}"; do
+for f in ${fe[@]+"${fe[@]}"}; do # bash 3.2 (macOS): "${fe[@]}" of an empty array fails under set -u
   [[ $f =~ \.(js|jsx|ts|tsx|mjs|cjs|mts|cts)$ ]] && js+=("$f")
 done
 
