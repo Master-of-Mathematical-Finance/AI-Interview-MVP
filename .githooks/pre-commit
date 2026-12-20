@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Superday pre-commit hook: fast checks on the staged files only. CI still runs the full suites.
 # Enable once per clone: git config core.hooksPath .githooks
-# Lint reads the working tree; if a staged file also has unstaged edits, it warns.
+# Lint reads the working tree, so a file it lints must have no unstaged edits; then the
+# working tree and the commit agree.
 set -u
 cd "$(git rev-parse --show-toplevel)" || exit 1
 
@@ -28,7 +29,9 @@ for f in "${staged[@]}"; do
       fail "CLAUDE.md must contain only @AGENTS.md. Put the rules in AGENTS.md."
   fi
   [[ $f =~ (^|/)\.env(\.[^/]+)?$ && $f != *.env.example ]] && env_files+=("$f")
-  for u in "${unstaged[@]}"; do [ "$u" = "$f" ] && partly+=("$f"); done
+  if [[ $f == backend/*.py || $f == frontend/* ]]; then
+    for u in "${unstaged[@]}"; do [ "$u" = "$f" ] && partly+=("$f"); done
+  fi
 done
 [ ${#env_files[@]} -gt 0 ] && fail "do not commit env files: ${env_files[*]}"
 
@@ -39,5 +42,6 @@ fi
 
 [ ${#staged[@]} -eq 0 ] && exit 0
 [ ${#partly[@]} -gt 0 ] &&
-  echo "pre-commit: these files have unstaged changes, and lint checks the working-tree version: ${partly[*]}" >&2
+  fail "these files have unstaged edits too, and lint would check those instead of what you commit: ${partly[*]}.
+Stage them, or set them aside: git stash push --keep-index, commit, then git stash pop."
 bash "$(dirname "$0")/lint-files.sh" "${staged[@]}" || fail "fix the errors above, then stage and commit again."

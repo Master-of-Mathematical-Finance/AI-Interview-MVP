@@ -65,7 +65,8 @@ check 0 "backend python passes when ruff and black pass" claude/x "add backend/a
 check 1 "backend python fails when lint fails" claude/x "export STUB_EXIT=1; add backend/app.py x=1"
 check 0 "frontend ts passes when prettier and eslint pass" claude/x "add frontend/a.ts 'export {}'"
 check 1 "frontend ts fails when lint fails" claude/x "export STUB_EXIT=1; add frontend/a.ts 'export {}'"
-check 0 "a partly staged file passes but warns" claude/x "add frontend/p.ts 'export {}'; echo more >>frontend/p.ts"
-if grep -q "unstaged changes" "$out"; then echo "ok   the warning names the unstaged changes"; else echo "FAIL no unstaged-changes warning"; fail=1; fi
+check 1 "a partly staged file that gets linted is refused" claude/x "add frontend/p.ts 'export {}'; echo more >>frontend/p.ts"
+if grep -q -- "--keep-index" "$out"; then echo "ok   the refusal says how to commit only the staged part"; else echo "FAIL refusal gives no way forward"; fail=1; fi
+check 0 "a partly staged file that isn't linted passes" claude/x "add notes.md a; echo more >>notes.md"
 
 exit $fail
