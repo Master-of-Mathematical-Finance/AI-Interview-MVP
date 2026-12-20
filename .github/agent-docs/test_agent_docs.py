@@ -45,6 +45,21 @@ class AgentsMdContent(unittest.TestCase):
         for phrase in ("CurrentUserDep", "user_id", "row level security", "P1"):
             self.assertIn(phrase, body)
 
+    def test_the_gpt_review_is_gone(self):
+        # Replaced by CodeRabbit (owner's decision, 2026-12-20).
+        for path in (".github/review", ".github/workflows/ai-review.yml"):
+            self.assertFalse((ROOT / path).exists(), path)
+        for doc in (
+            "AGENTS.md",
+            "README.md",
+            "docs/architecture.md",
+            ".claude/skills/superday-workflow/SKILL.md",
+            ".github/workflows/ci.yml",
+        ):
+            text = (ROOT / doc).read_text(encoding="utf-8")
+            for word in ("GPT review", "gpt-review", "AI_REVIEW_API_KEY", "ai-review", ".github/review"):
+                self.assertNotIn(word, text, f"{doc} still mentions {word}")
+
     def test_credits_the_source(self):
         self.assertIn("andrej-karpathy-skills", AGENTS)
         self.assertIn("MIT", AGENTS)
@@ -56,7 +71,7 @@ class AgentsMdContent(unittest.TestCase):
             "Never commit on, or push to, `main`",
             "`frontend/**` or `backend/**`, not both",
             "No PR without tests",
-            "GPT review",
+            "CodeRabbit review",
             "At most 3 open PRs",
             "every merged branch is deleted",
             "Part of #N",

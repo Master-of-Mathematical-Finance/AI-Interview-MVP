@@ -41,12 +41,12 @@ For any code reviewer, including Codex on GitHub (it reads this heading). Treat 
 
 ## Repo rules (hard)
 
-Every change goes **issue → branch → tested commits → PR → CI + GPT review → merge → delete branch**. Follow `.claude/skills/superday-workflow/SKILL.md`; it has the exact commands and the merge checklist. In short:
+Every change goes **issue → branch → tested commits → PR → CI + CodeRabbit review → merge → delete branch**. Follow `.claude/skills/superday-workflow/SKILL.md`; it has the exact commands and the merge checklist. In short:
 
 - **Issue first.** Never open a PR without one: a user story plus testable acceptance criteria, labelled `frontend`, `backend` or `infra`.
 - **Every PR closes exactly one issue.** (Owner's rule, 2026-12-15.) The description has a standalone `Closes #<issue>` line, and the PR targets `main`. Commit messages never use a closing keyword for another issue; write `Part of #N`. Never merge without a fresh, successful `linked-issue-<n>` status on the head being merged. After the merge, confirm the issue is closed.
 - **Never commit on, or push to, `main`.** Hooks enforce it; don't work around them.
 - **Frontend and backend never share a PR.** A PR touches `frontend/**` or `backend/**`, not both (CI checks). `supabase/**`, `.github/**`, `.claude/**`, `.githooks/**`, `docs/**` and root files (`README.md`, `AGENTS.md`, `CLAUDE.md`) are infra. A feature that needs both sides is two issues and two PRs, backend first.
-- **No PR without tests**, and every PR passes CI and its GPT review (all findings fixed or answered) before it merges.
+- **No PR without tests**, and every PR passes CI and its CodeRabbit review (all findings fixed or answered) before it merges.
 - **At most 3 open PRs**, and every merged branch is deleted.
-- **Secrets stay out of the repo.** Never write `AI_REVIEW_API_KEY`, Supabase keys or OpenAI keys in a file, commit, issue, PR or comment.
+- **Secrets stay out of the repo.** Never write Supabase keys or OpenAI keys in a file, commit, issue, PR or comment.

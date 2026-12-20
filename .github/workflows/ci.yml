@@ -38,12 +38,10 @@ jobs:
               - 'supabase/**'
               - '.github/workflows/ci.yml'
             tooling:
-              - '.github/review/**'
               - '.github/branches/**'
               - '.github/pr-issue/**'
               - '.github/workflows/pr-linked-issue.yml'
               - '.github/workflows/delete-merged-branch.yml'
-              - '.github/workflows/ai-review.yml'
               - '.claude/hooks/**'
               - '.github/agent-docs/**'
               - '.githooks/**'
@@ -59,7 +57,7 @@ jobs:
           echo "backend=$([ -f backend/pyproject.toml ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
           echo "frontend=$([ -f frontend/package.json ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
-  # The GPT reviewer, the branch cleanup and the main-branch hook. Runs the PR's own copy, with no secrets.
+  # Repo tooling: branch cleanup, PR checks, agent docs and hooks. Runs the PR's own copy, with no secrets.
   tooling:
     needs: changes
     if: needs.changes.outputs.tooling == 'true'
@@ -69,7 +67,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m unittest discover -s .github/review -v
       - run: python -m unittest discover -s .github/branches -v
       - run: pip install --require-hashes -r .github/pr-issue/requirements.txt
       - run: python -m unittest discover -s .github/pr-issue -v
