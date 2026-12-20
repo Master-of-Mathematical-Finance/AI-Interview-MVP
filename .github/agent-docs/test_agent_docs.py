@@ -30,12 +30,14 @@ class AgentsMdContent(unittest.TestCase):
         for phrase in ("assumptions", "push back", "stop and say what is unclear", "plan"):
             self.assertIn(phrase, AGENTS)
 
-    def test_root_readme_links_resolve(self):
-        readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        links = re.findall(r"\]\(([^)#\s]+)\)", readme)
-        local = [link for link in links if "://" not in link and not link.startswith("mailto:")]
-        self.assertTrue(local)
-        self.assertEqual(sorted(link for link in local if not (ROOT / link).exists()), [])
+    def test_readme_links_resolve(self):
+        for readme in (ROOT / "README.md", ROOT / "frontend" / "README.md"):
+            with self.subTest(readme=readme.relative_to(ROOT)):
+                links = re.findall(r"\]\(([^)#\s]+)\)", readme.read_text(encoding="utf-8"))
+                local = [link for link in links if "://" not in link and not link.startswith("mailto:")]
+                self.assertTrue(local)
+                missing = [link for link in local if not (readme.parent / link).exists()]
+                self.assertEqual(sorted(missing), [])
 
     def test_has_review_guidelines_for_codex(self):
         # Codex code review reads this exact heading in AGENTS.md.
