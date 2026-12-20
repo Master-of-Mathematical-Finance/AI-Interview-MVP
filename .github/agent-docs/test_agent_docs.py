@@ -60,6 +60,14 @@ class AgentsMdContent(unittest.TestCase):
             for word in ("GPT review", "gpt-review", "AI_REVIEW_API_KEY", "ai-review", ".github/review"):
                 self.assertNotIn(word, text, f"{doc} still mentions {word}")
 
+    def test_merge_checklist_checks_the_coderabbit_review_of_this_comparison(self):
+        skill = (ROOT / ".claude/skills/superday-workflow/SKILL.md").read_text(encoding="utf-8")
+        # CodeRabbit's check on the head commit, not one page of the PR's reviews.
+        self.assertIn("check-runs?check_name=CodeRabbit", skill)
+        self.assertNotIn("reviews?per_page=100", skill)
+        # A retarget changes what is merged without a new head.
+        self.assertIn("base_ref_changed", skill)
+
     def test_coderabbit_never_pauses(self):
         # CodeRabbit is the required review, so a pause would block merging.
         text = (ROOT / ".coderabbit.yaml").read_text(encoding="utf-8")
