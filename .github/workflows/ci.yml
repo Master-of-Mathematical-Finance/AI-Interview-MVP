@@ -47,12 +47,29 @@ jobs:
               - '.claude/hooks/**'
               - '.github/agent-docs/**'
               - '.githooks/**'
+              - '.github/pr-scope/**'
+              - '.claude/settings.json'
+              - '.claude/agents/**'
+              - '.gitignore'
               - 'AGENTS.md'
               - 'CLAUDE.md'
       - id: exists
         run: |
           echo "backend=$([ -f backend/pyproject.toml ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
           echo "frontend=$([ -f frontend/package.json ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+  # Every PR: one side only (frontend or backend), and no edits to migrations already on main.
+  scope:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: python3 .github/pr-scope/check_pr_scope.py "$BASE_SHA" "$HEAD_SHA"
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
 
   # The GPT reviewer, the branch cleanup and the main-branch hook. Runs the PR's own copy, with no secrets.
   tooling:
@@ -71,6 +88,8 @@ jobs:
       - run: bash .claude/hooks/test-block-main-push.sh
       - run: python -m unittest discover -s .github/agent-docs -v
       - run: bash .githooks/test-pre-commit.sh
+      - run: bash .claude/hooks/test-claude-hooks.sh
+      - run: python -m unittest discover -s .github/pr-scope -v
 
   backend:
     needs: changes

@@ -1,5 +1,11 @@
 {
-  "description": "Impeccable design detector hooks, plus a guard that blocks pushes to main and commits on main.",
+  "description": "Impeccable design hooks; guards for main and merged migrations; auto-format on edit; lint and typecheck before Claude stops; no reading env files.",
+  "permissions": {
+    "deny": [
+      "Read(**/.env)",
+      "Read(**/.env.local)"
+    ]
+  },
   "hooks": {
     "SessionStart": [
       {
@@ -24,6 +30,17 @@
             "statusMessage": "Checking UI changes"
           }
         ]
+      },
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PROJECT_DIR}/.claude/hooks/format-edited-file.sh\"",
+            "timeout": 30,
+            "statusMessage": "Formatting"
+          }
+        ]
       }
     ],
     "Stop": [
@@ -36,6 +53,16 @@
             "statusMessage": "Design deep pass"
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PROJECT_DIR}/.claude/hooks/check-on-stop.sh\"",
+            "timeout": 180,
+            "statusMessage": "Lint and typecheck"
+          }
+        ]
       }
     ],
     "PreToolUse": [
@@ -45,6 +72,16 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_PROJECT_DIR}/.claude/hooks/block-main-push.sh\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PROJECT_DIR}/.claude/hooks/protect-migrations.sh\"",
             "timeout": 10
           }
         ]

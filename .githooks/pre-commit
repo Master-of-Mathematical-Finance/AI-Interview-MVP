@@ -5,7 +5,6 @@ set -u
 cd "$(git rev-parse --show-toplevel)" || exit 1
 
 fail() { echo "pre-commit: $*" >&2; exit 1; }
-warn() { echo "pre-commit: $*" >&2; }
 
 [ "$(git symbolic-ref --short -q HEAD)" = main ] &&
   fail "never commit on main. Branch first: git checkout -b claude/<side>-<issue>-<slug>"
@@ -29,27 +28,5 @@ if git diff --cached -U0 --no-color --no-ext-diff | grep '^+' | grep -v '^+++' |
   fail "a staged line looks like an API key or private key. Keep secrets out of the repo."
 fi
 
-mapfile -t py < <(grep -E '^backend/.*\.py$' <<<"$staged" | sed 's#^backend/##')
-if [ ${#py[@]} -gt 0 ]; then
-  if command -v uv >/dev/null; then
-    (cd backend && uv run --quiet ruff check "${py[@]}" && uv run --quiet black --check --quiet "${py[@]}") ||
-      fail "backend lint or format failed. Fix with: cd backend && uv run ruff check --fix . && uv run black ."
-  else
-    warn "uv not found; skipped backend ruff and black (CI still runs them)."
-  fi
-fi
-
-mapfile -t fe < <(grep '^frontend/' <<<"$staged" | sed 's#^frontend/##')
-if [ ${#fe[@]} -gt 0 ]; then
-  if [ -x frontend/node_modules/.bin/prettier ] && [ -x frontend/node_modules/.bin/eslint ]; then
-    (cd frontend && node_modules/.bin/prettier --check --ignore-unknown "${fe[@]}") ||
-      fail "frontend format failed. Fix with: cd frontend && npm run format"
-    mapfile -t js < <(printf '%s\n' "${fe[@]}" | grep -E '\.(js|jsx|ts|tsx|mjs|cjs)$')
-    if [ ${#js[@]} -gt 0 ]; then
-      (cd frontend && node_modules/.bin/eslint "${js[@]}") || fail "frontend lint failed (eslint above)."
-    fi
-  else
-    warn "frontend/node_modules missing; skipped prettier and eslint (run npm ci in frontend/)."
-  fi
-fi
-exit 0
+mapfile -t files <<<"$staged"
+bash "$(dirname "$0")/lint-files.sh" "${files[@]}" || fail "fix the errors above, then stage and commit again."

@@ -1,0 +1,85 @@
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+import check_pr_scope as scope
+
+
+def changes(text):
+    return scope.parse_name_status(text)
+
+
+class Problems(unittest.TestCase):
+    def test_one_side_passes(self):
+        self.assertEqual(scope.problems(changes("M\tbackend/app/main.py\nA\tsupabase/x.sql")), [])
+
+    def test_infra_only_passes(self):
+        self.assertEqual(scope.problems(changes("M\tAGENTS.md\nA\t.github/x.py")), [])
+
+    def test_both_sides_fail(self):
+        found = scope.problems(changes("M\tfrontend/src/a.ts\nM\tbackend/app/b.py"))
+        self.assertEqual(len(found), 1)
+        self.assertIn("both frontend/ and backend/", found[0])
+
+    def test_rename_across_sides_fails(self):
+        self.assertTrue(scope.problems(changes("R100\tbackend/a.md\tfrontend/a.md")))
+
+    def test_new_migration_passes(self):
+        self.assertEqual(scope.problems(changes("A\tsupabase/migrations/2027_new.sql")), [])
+
+    def test_edited_migration_fails(self):
+        found = scope.problems(changes("M\tsupabase/migrations/2026_old.sql"))
+        self.assertEqual(len(found), 1)
+        self.assertIn("2026_old.sql is already on main", found[0])
+
+    def test_deleted_or_renamed_migration_fails(self):
+        self.assertTrue(scope.problems(changes("D\tsupabase/migrations/2026_old.sql")))
+        self.assertTrue(
+            scope.problems(changes("R090\tsupabase/migrations/a.sql\tsupabase/migrations/b.sql"))
+        )
+
+
+class AgainstARealRepo(unittest.TestCase):
+    def git(self, *args):
+        subprocess.run(["git", "-C", self.dir, *args], check=True, capture_output=True)
+
+    def commit(self, path, text):
+        file = Path(self.dir, path)
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text)
+        self.git("add", path)
+        self.git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", path)
+
+    def rev(self):
+        return subprocess.run(
+            ["git", "-C", self.dir, "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.git("init", "-q", "-b", "main")
+        self.commit("supabase/migrations/1_init.sql", "create table a ();\n")
+        self.base = self.rev()
+        self.git("checkout", "-qb", "feature")
+
+    def run_check(self):
+        cwd = os.getcwd()
+        os.chdir(self.dir)
+        try:
+            return scope.main(["check", self.base, self.rev()])
+        finally:
+            os.chdir(cwd)
+
+    def test_new_migration_on_a_branch_passes(self):
+        self.commit("supabase/migrations/2_next.sql", "create table b ();\n")
+        self.assertEqual(self.run_check(), 0)
+
+    def test_editing_the_merged_migration_fails(self):
+        self.commit("supabase/migrations/1_init.sql", "create table a (id int);\n")
+        self.assertEqual(self.run_check(), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
