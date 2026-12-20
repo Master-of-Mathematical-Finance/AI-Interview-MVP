@@ -16,6 +16,34 @@ from unittest import mock
 import gpt_review as g
 
 
+class ReviewRules(unittest.TestCase):
+    """The rules file the reviewer is given: verdicts the parser reads, and its calibration."""
+
+    rules = g.RULES_FILE.read_text(encoding="utf-8")
+
+    def test_states_every_verdict_the_parser_accepts(self):
+        for verdict in g.VERDICTS:
+            self.assertIn(f"**{verdict}**", self.rules)
+
+    def test_prioritises_bugs_edge_cases_and_the_linked_issue(self):
+        for phrase in ("Severe bugs", "realistic edge cases", "acceptance criterion"):
+            self.assertIn(phrase, self.rules)
+
+    def test_defines_each_severity(self):
+        for severity in ("**blocking**", "**should-fix**", "**nit**"):
+            self.assertIn(severity, self.rules)
+
+    def test_says_what_is_not_a_finding(self):
+        self.assertIn("## What is not a finding", self.rules)
+        for phrase in ("adversarial", "predate this diff", "beyond the linked issue",
+                       "Live end-to-end tests", "already answers"):
+            self.assertIn(phrase, self.rules)
+
+    def test_caps_the_findings(self):
+        self.assertIn("At most three nits", self.rules)
+        self.assertIn("Prefer a few well-argued findings", self.rules)
+
+
 class LinkedIssues(unittest.TestCase):
     def test_reads_closing_keywords(self):
         body = "Closes #80\nfixes #3, Resolves #12 and closed #3. See #99."
