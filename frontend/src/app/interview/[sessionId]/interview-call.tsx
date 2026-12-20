@@ -194,8 +194,16 @@ export function CallScreen({
     setTyped(true);
     setMode((m) => (m === "asking" ? m : "typing"));
   }, []);
-  const dictation = useDictation(recognition, () => {
-    toast("Microphone unavailable. Switched to typing.", "error");
+  // Told once that this browser's speech service is unreachable: Unmute may try again.
+  const toldNoVoice = useRef(false);
+  const dictation = useDictation(recognition, (error, dictated) => {
+    if (error !== "network") toast("Microphone unavailable. Switched to typing.", "error");
+    else if (!toldNoVoice.current) {
+      toldNoVoice.current = true;
+      toast("Voice answers aren't available in this browser. Switched to typing.", "error");
+    }
+    // What was dictated carries on as text to edit or add to.
+    if (dictated) setTypedText((text) => (text.trim() ? `${text.trimEnd()} ${dictated}` : dictated));
     switchToTyping();
   });
   const dictationRef = useRef(dictation);

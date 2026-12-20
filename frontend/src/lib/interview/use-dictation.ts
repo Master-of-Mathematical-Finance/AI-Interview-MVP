@@ -41,8 +41,12 @@ export function browserRecognition(): RecognitionConstructor | null {
   return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
 }
 
-/** Errors that mean the microphone can't be used at all. */
-const FATAL = new Set(["not-allowed", "service-not-allowed", "audio-capture"]);
+/**
+ * Errors that stop dictation: the microphone can't be used at all, or (`network`)
+ * the browser has recognition but can't reach its speech service, as in Chromium
+ * and Brave, where every restart fails the same way.
+ */
+const FATAL = new Set(["not-allowed", "service-not-allowed", "audio-capture", "network"]);
 
 export interface Dictation {
   supported: boolean;
@@ -55,7 +59,14 @@ export interface Dictation {
   reset(): void;
 }
 
-export function useDictation(Ctor: RecognitionConstructor | null, onFatalError: () => void): Dictation {
+/**
+ * `onFatalError` gets the error and everything dictated so far, which the
+ * dictation then forgets: the caller keeps it (in the answer box).
+ */
+export function useDictation(
+  Ctor: RecognitionConstructor | null,
+  onFatalError: (error: string, dictated: string) => void,
+): Dictation {
   const [listening, setListening] = useState(false);
   const [finalText, setFinalText] = useState("");
   const [interim, setInterim] = useState("");
@@ -80,6 +91,13 @@ export function useDictation(Ctor: RecognitionConstructor | null, onFatalError: 
     if (rest) appendFinal(`${rest} `);
   }, [appendFinal]);
 
+  const reset = useCallback(() => {
+    interimRef.current = "";
+    finalRef.current = "";
+    setFinalText("");
+    setInterim("");
+  }, []);
+
   const start = useCallback(() => {
     if (!Ctor || wanted.current) return;
     const r = new Ctor();
@@ -102,7 +120,10 @@ export function useDictation(Ctor: RecognitionConstructor | null, onFatalError: 
       if (!FATAL.has(event.error)) return;
       wanted.current = false;
       setListening(false);
-      onFatal.current();
+      keepInterim();
+      const dictated = finalRef.current.trim();
+      reset();
+      onFatal.current(event.error, dictated);
     };
     // Browsers end recognition after a pause; keep going until muted.
     r.onend = () => {
@@ -121,7 +142,7 @@ export function useDictation(Ctor: RecognitionConstructor | null, onFatalError: 
     } catch {
       // Already started.
     }
-  }, [Ctor, appendFinal]);
+  }, [Ctor, appendFinal, keepInterim, reset]);
 
   const stop = useCallback(() => {
     const r = rec.current;
@@ -145,13 +166,6 @@ export function useDictation(Ctor: RecognitionConstructor | null, onFatalError: 
       setTimeout(finish, 1500);
     });
   }, [keepInterim]);
-
-  const reset = useCallback(() => {
-    interimRef.current = "";
-    finalRef.current = "";
-    setFinalText("");
-    setInterim("");
-  }, []);
 
   useEffect(
     () => () => {

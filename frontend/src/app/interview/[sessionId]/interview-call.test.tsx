@@ -582,6 +582,49 @@ describe("InterviewCall", () => {
     expect(answerBox()).toBeInTheDocument();
   });
 
+  it("switches to typing, with what was dictated, when speech recognition can't reach its service", async () => {
+    await renderCall({ recognition: FakeRecognition });
+    await userEvent.click(screen.getByRole("button", { name: /Unmute/ }));
+    FakeRecognition.last!.say("I would start with");
+    FakeRecognition.last!.say("the payoff", false);
+    act(() => FakeRecognition.last!.onerror?.({ error: "network" }));
+
+    expect(
+      await screen.findByText("Voice answers aren't available in this browser. Switched to typing."),
+    ).toBeInTheDocument();
+    expect(answerBox()).toHaveValue("I would start with the payoff");
+    expect(screen.getByRole("button", { name: /Unmute/ })).toBeEnabled();
+  });
+
+  it("Unmute after a network error tries dictation again, and another one goes back to typing without a second toast", async () => {
+    const toastText = "Voice answers aren't available in this browser. Switched to typing.";
+    await renderCall({ recognition: FakeRecognition });
+    await userEvent.click(screen.getByRole("button", { name: /Unmute/ }));
+    act(() => FakeRecognition.last!.onerror?.({ error: "network" }));
+    expect(await screen.findByText(toastText)).toBeInTheDocument();
+    const first = FakeRecognition.last!;
+
+    await userEvent.click(screen.getByRole("button", { name: /Unmute/ }));
+    expect(FakeRecognition.last).not.toBe(first);
+    expect(FakeRecognition.last!.start).toHaveBeenCalled();
+    expect(screen.getByText(/Listening/)).toBeInTheDocument();
+
+    FakeRecognition.last!.say("Second go.");
+    act(() => FakeRecognition.last!.onerror?.({ error: "network" }));
+    await waitFor(() => expect(answerBox()).toHaveValue("Second go."));
+    expect(screen.getAllByText(toastText)).toHaveLength(1);
+  });
+
+  it.each(["no-speech", "aborted"])("a transient %s error keeps dictating", async (error) => {
+    await renderCall({ recognition: FakeRecognition });
+    await userEvent.click(screen.getByRole("button", { name: /Unmute/ }));
+    act(() => FakeRecognition.last!.onerror?.({ error }));
+
+    expect(screen.queryByRole("textbox", { name: "Your answer" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Mute/ })).toBeInTheDocument();
+    expect(screen.getByText(/Listening/)).toBeInTheDocument();
+  });
+
   it("End interview scores the session and shows the summary", async () => {
     const { api } = await renderCall();
     await userEvent.type(answerBox(), "I lead with results.");
