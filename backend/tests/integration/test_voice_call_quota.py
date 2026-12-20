@@ -54,7 +54,11 @@ async def interview(engines: list[AsyncEngine]) -> AsyncIterator[tuple[uuid.UUID
 async def reserve(engine: AsyncEngine, user_id: uuid.UUID, session_id: uuid.UUID):
     async with AsyncSession(engine) as db:
         return await SqlRepository(db).reserve_voice_call(
-            session_id=session_id, user_id=user_id, per_session=3, per_user=10
+            session_id=session_id,
+            user_id=user_id,
+            per_session=3,
+            per_user=10,
+            attempts_per_user=100,
         )
 
 
@@ -96,7 +100,11 @@ async def test_two_processes_share_the_student_cap_across_interviews(engines, in
     async def attempt(engine: AsyncEngine, session_id: uuid.UUID):
         async with AsyncSession(engine) as db:
             return await SqlRepository(db).reserve_voice_call(
-                session_id=session_id, user_id=user_id, per_session=3, per_user=5
+                session_id=session_id,
+                user_id=user_id,
+                per_session=3,
+                per_user=5,
+                attempts_per_user=100,
             )
 
     # Four interviews could take 3 calls each (12), but the student may take 5.
@@ -272,7 +280,11 @@ async def test_a_reservation_whose_commit_lands_but_reports_failure_is_released(
         db.commit = lands_then_fails  # type: ignore[method-assign]
         with pytest.raises(ConnectionResetError):
             await SqlRepository(db).reserve_voice_call(
-                session_id=session_id, user_id=user_id, per_session=3, per_user=10
+                session_id=session_id,
+                user_id=user_id,
+                per_session=3,
+                per_user=10,
+                attempts_per_user=100,
             )
     async with engines[1].connect() as conn:
         stored = await conn.scalar(
@@ -373,7 +385,11 @@ async def test_a_reservation_whose_commit_stalls_is_a_timeout_and_frees_its_slot
         db.commit = stalls  # type: ignore[method-assign]
         with pytest.raises(VoiceCallTimeoutError):
             await SqlRepository(db).reserve_voice_call(
-                session_id=session_id, user_id=user_id, per_session=3, per_user=10
+                session_id=session_id,
+                user_id=user_id,
+                per_session=3,
+                per_user=10,
+                attempts_per_user=100,
             )
     async with engines[1].connect() as conn:
         stored = await conn.scalar(
@@ -407,7 +423,11 @@ async def test_a_reservation_still_committing_when_its_cleanup_starts_is_still_f
         db.commit = stalls  # type: ignore[method-assign]
         with pytest.raises(VoiceCallTimeoutError):
             await SqlRepository(db).reserve_voice_call(
-                session_id=session_id, user_id=user_id, per_session=3, per_user=10
+                session_id=session_id,
+                user_id=user_id,
+                per_session=3,
+                per_user=10,
+                attempts_per_user=100,
             )
         await landed[0]
     async with engines[1].connect() as conn:
@@ -441,7 +461,11 @@ async def test_a_reservation_whose_statement_stalls_gives_up_in_time_recording_n
         async with asyncio.timeout(5):  # the API's own deadline, not this one, ends it
             with pytest.raises(VoiceCallTimeoutError):
                 await SqlRepository(db).reserve_voice_call(
-                    session_id=session_id, user_id=user_id, per_session=3, per_user=10
+                    session_id=session_id,
+                    user_id=user_id,
+                    per_session=3,
+                    per_user=10,
+                    attempts_per_user=100,
                 )
     async with engines[1].connect() as conn:
         stored = await conn.scalar(
@@ -457,7 +481,11 @@ async def test_a_release_whose_statement_stalls_gives_up_in_time_and_a_retry_fre
     user_id, session_id = interview
     async with AsyncSession(engines[0]) as db:
         granted = await SqlRepository(db).reserve_voice_call(
-            session_id=session_id, user_id=user_id, per_session=3, per_user=10
+            session_id=session_id,
+            user_id=user_id,
+            per_session=3,
+            per_user=10,
+            attempts_per_user=100,
         )
     assert granted.call_id is not None
     monkeypatch.setattr(repository, "VOICE_CALL_SECONDS", 0.2)
@@ -497,12 +525,20 @@ async def test_a_refused_call_whose_release_never_lands_stops_counting_once_it_l
     user_id, session_id = interview
     async with AsyncSession(engines[0]) as db:
         refused = await SqlRepository(db).reserve_voice_call(
-            session_id=session_id, user_id=user_id, per_session=1, per_user=10
+            session_id=session_id,
+            user_id=user_id,
+            per_session=1,
+            per_user=10,
+            attempts_per_user=100,
         )
     assert refused.call_id is not None
     async with AsyncSession(engines[1]) as db:  # another worker, after a restart
         blocked = await SqlRepository(db).reserve_voice_call(
-            session_id=session_id, user_id=user_id, per_session=1, per_user=10
+            session_id=session_id,
+            user_id=user_id,
+            per_session=1,
+            per_user=10,
+            attempts_per_user=100,
         )
     assert blocked.call_id is None and blocked.retry_after is not None
     assert blocked.retry_after <= 120  # it waits for the reservation's window, not an hour
@@ -510,14 +546,22 @@ async def test_a_refused_call_whose_release_never_lands_stops_counting_once_it_l
     async with AsyncSession(engines[1]) as db:
         repo = SqlRepository(db)
         opened = await repo.reserve_voice_call(
-            session_id=session_id, user_id=user_id, per_session=1, per_user=10
+            session_id=session_id,
+            user_id=user_id,
+            per_session=1,
+            per_user=10,
+            attempts_per_user=100,
         )
         assert opened.call_id is not None
         assert await repo.hold_voice_call(call_id=opened.call_id)  # OpenAI opened this one
     await lapse(engines[0], opened.call_id)  # nothing to lapse: it is held
     async with AsyncSession(engines[1]) as db:
         still = await SqlRepository(db).reserve_voice_call(
-            session_id=session_id, user_id=user_id, per_session=1, per_user=10
+            session_id=session_id,
+            user_id=user_id,
+            per_session=1,
+            per_user=10,
+            attempts_per_user=100,
         )
     assert still.call_id is None
     assert still.retry_after is not None and still.retry_after > 3500  # held for its hour
@@ -532,14 +576,22 @@ async def test_a_late_hold_of_a_lapsed_reservation_is_refused_and_the_cap_holds(
     user_id, session_id = interview
     async with AsyncSession(engines[0]) as db:
         stalled = await SqlRepository(db).reserve_voice_call(
-            session_id=session_id, user_id=user_id, per_session=1, per_user=10
+            session_id=session_id,
+            user_id=user_id,
+            per_session=1,
+            per_user=10,
+            attempts_per_user=100,
         )
     assert stalled.call_id is not None
     await lapse(engines[0], stalled.call_id)
     async with AsyncSession(engines[1]) as db:
         repo = SqlRepository(db)
         other = await repo.reserve_voice_call(
-            session_id=session_id, user_id=user_id, per_session=1, per_user=10
+            session_id=session_id,
+            user_id=user_id,
+            per_session=1,
+            per_user=10,
+            attempts_per_user=100,
         )
         assert other.call_id is not None
         assert await repo.hold_voice_call(call_id=other.call_id) is True
@@ -554,3 +606,67 @@ async def test_a_late_hold_of_a_lapsed_reservation_is_refused_and_the_cap_holds(
             {"user": user_id},
         )
     assert counting == 1
+
+
+async def test_refused_attempts_count_and_hit_their_own_cap(
+    engines: list[AsyncEngine], interview: tuple[uuid.UUID, uuid.UUID]
+) -> None:
+    """#91: a call OpenAI refuses gives its slot back, but its attempt stays."""
+    user_id, session_id = interview
+
+    async def attempt():
+        async with AsyncSession(engines[0]) as db:
+            return await SqlRepository(db).reserve_voice_call(
+                session_id=session_id,
+                user_id=user_id,
+                per_session=3,
+                per_user=10,
+                attempts_per_user=2,
+            )
+
+    for _ in range(2):
+        granted = await attempt()
+        assert granted.call_id is not None
+        async with AsyncSession(engines[1]) as db:
+            await SqlRepository(db).release_voice_call(call_id=granted.call_id)  # refused upstream
+
+    capped = await attempt()
+    assert capped.call_id is None and 3500 < capped.retry_after <= 3600
+    async with engines[0].connect() as conn:
+        calls, attempts = (
+            await conn.execute(
+                text("""
+                    select (select count(*) from public.voice_calls where user_id = :id),
+                           (select count(*) from public.voice_call_attempts where user_id = :id)
+                    """),
+                {"id": user_id},
+            )
+        ).one()
+    assert (calls, attempts) == (0, 2)
+
+
+async def test_a_call_the_call_caps_refuse_is_not_an_attempt(
+    engines: list[AsyncEngine], interview: tuple[uuid.UUID, uuid.UUID]
+) -> None:
+    user_id, session_id = interview
+    async with AsyncSession(engines[0]) as db:
+        repo = SqlRepository(db)
+        assert (
+            await repo.reserve_voice_call(
+                session_id=session_id,
+                user_id=user_id,
+                per_session=1,
+                per_user=10,
+                attempts_per_user=5,
+            )
+        ).call_id is not None
+        refused = await repo.reserve_voice_call(
+            session_id=session_id, user_id=user_id, per_session=1, per_user=10, attempts_per_user=5
+        )
+    assert refused.call_id is None and refused.retry_after
+    async with engines[0].connect() as conn:
+        attempts = await conn.scalar(
+            text("select count(*) from public.voice_call_attempts where user_id = :id"),
+            {"id": user_id},
+        )
+    assert attempts == 1
