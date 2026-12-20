@@ -1,0 +1,5 @@
+# CodeRabbit is the required review on every PR (see AGENTS.md).
+# https://docs.coderabbit.ai/configuration/auto-review
+reviews:
+  auto_review:
+    auto_pause_after_reviewed_commits: 0 # never pause: review every push, so merging isn't blocked

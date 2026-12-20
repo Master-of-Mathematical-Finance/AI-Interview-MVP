@@ -60,6 +60,11 @@ class AgentsMdContent(unittest.TestCase):
             for word in ("GPT review", "gpt-review", "AI_REVIEW_API_KEY", "ai-review", ".github/review"):
                 self.assertNotIn(word, text, f"{doc} still mentions {word}")
 
+    def test_coderabbit_never_pauses(self):
+        # CodeRabbit is the required review, so a pause would block merging.
+        text = (ROOT / ".coderabbit.yaml").read_text(encoding="utf-8")
+        self.assertRegex(text, r"(?m)^reviews:\n  auto_review:\n    auto_pause_after_reviewed_commits: 0\b")
+
     def test_credits_the_source(self):
         self.assertIn("andrej-karpathy-skills", AGENTS)
         self.assertIn("MIT", AGENTS)

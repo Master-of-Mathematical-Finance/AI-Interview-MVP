@@ -50,6 +50,7 @@ jobs:
               - '.claude/settings.json'
               - '.claude/agents/**'
               - '.gitignore'
+              - '.coderabbit.yaml'
               - 'AGENTS.md'
               - 'CLAUDE.md'
       - id: exists
