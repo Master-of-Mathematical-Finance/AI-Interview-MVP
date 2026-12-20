@@ -331,10 +331,13 @@ def trading_questions(repo: FakeRepository) -> list[str]:
     return [str(q.id) for q, slugs in repo.questions if "trading" in slugs]
 
 
-def test_full_interview_has_no_chosen_questions(client: TestClient) -> None:
+def test_full_interview_stores_the_tracks_default_set(
+    client: TestClient, repo: FakeRepository
+) -> None:
     body = client.post("/api/v1/sessions", json={"track_id": str(TRADING.id)}).json()
 
-    assert body["question_ids"] == []
+    # Stored when created, so the scorer reads the set the interviewer asked.
+    assert body["question_ids"] == trading_questions(repo)
 
 
 def test_drill_on_chosen_questions_keeps_their_order(
@@ -504,5 +507,66 @@ def test_get_session_lists_its_questions_in_order(client: TestClient, repo: Fake
 def test_default_session_lists_the_tracks_default_set(client: TestClient) -> None:
     body = client.post("/api/v1/sessions", json={"track_id": str(TRADING.id)}).json()
 
-    assert body["question_ids"] == []
+    assert body["question_ids"] == [q["id"] for q in body["questions"]]
     assert [q["prompt"] for q in body["questions"]] == ["Coin flips", "Put-call parity"]
+
+
+# Note-style rows (questions.askable = false, #88) are never drawn for a mock interview.
+def add_note_row(repo: FakeRepository) -> str:
+    note = Question(id=uuid.uuid4(), topic="behavioral", difficulty=None, prompt="Resume-based.")
+    repo.questions.insert(0, (note, {"trading"}))
+    repo.unaskable.add(note.id)
+    return str(note.id)
+
+
+def test_question_count_never_draws_a_note_row(client: TestClient, repo: FakeRepository) -> None:
+    note = add_note_row(repo)
+
+    for _ in range(10):
+        body = client.post(
+            "/api/v1/sessions", json={"track_id": str(TRADING.id), "question_count": 20}
+        ).json()
+        assert note not in body["question_ids"]
+        assert len(body["question_ids"]) == 2
+
+
+def test_default_session_skips_note_rows(client: TestClient, repo: FakeRepository) -> None:
+    note = add_note_row(repo)
+    add_trading_questions(repo, 10)
+
+    body = client.post("/api/v1/sessions", json={"track_id": str(TRADING.id)}).json()
+
+    assert note not in body["question_ids"]
+    assert [q["prompt"] for q in body["questions"]][:2] == ["Coin flips", "Put-call parity"]
+    assert len(body["questions"]) == 5
+
+
+async def test_a_session_from_before_note_rows_keeps_the_set_it_was_shown(
+    make_client, repo: FakeRepository
+) -> None:
+    note = add_note_row(repo)
+    # Created before default sets were stored: nothing chosen, nothing stored.
+    old = await repo.create_session(user_id=ALICE.id, track_id=TRADING.id, mode="voice")
+
+    body = make_client().get(f"/api/v1/sessions/{old.id}").json()
+
+    assert [q["id"] for q in body["questions"]][0] == note
+
+
+def test_a_chosen_note_row_is_still_asked(client: TestClient, repo: FakeRepository) -> None:
+    note = add_note_row(repo)
+
+    response = client.post(
+        "/api/v1/sessions", json={"track_id": str(TRADING.id), "question_ids": [note]}
+    )
+
+    assert response.status_code == 201
+    assert [q["id"] for q in response.json()["questions"]] == [note]
+
+
+def test_question_bank_still_lists_note_rows(client: TestClient, repo: FakeRepository) -> None:
+    note = add_note_row(repo)
+
+    listed = client.get("/api/v1/questions", params={"track": "trading"}).json()
+
+    assert note in [q["id"] for q in listed]

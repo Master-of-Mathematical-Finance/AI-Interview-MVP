@@ -271,9 +271,10 @@ async def test_twenty_question_session_with_rich_feedback(
 
     alice = await make_user(db, "alice@mail.utoronto.ca")
     behavioural = next(t for t in await repo.list_tracks() if t.slug == "behavioral")
-    pool = await repo.track_question_ids(behavioural.id)
+    pool = await repo.askable_track_question_ids(behavioural.id)
     listed = await repo.list_questions(track_slug="behavioral", topic=None, difficulty=None)
-    assert pool == [q.id for q in listed]
+    unaskable = await note_rows(db)
+    assert pool == [q.id for q in listed if q.id not in unaskable]
 
     chosen = pool[-20:]
     session = await repo.create_session(
@@ -486,3 +487,57 @@ async def test_late_speech_saved_in_a_later_batch_reads_back_first(
     ]
     scoring_input = build_scoring_input(material, transcript)
     assert scoring_input.index("Spoken.") < scoring_input.index("Typed.")
+
+
+async def note_rows(db: AsyncSession) -> set[uuid.UUID]:
+    result = await db.execute(text("select id from public.questions where not askable"))
+    return set(result.scalars())
+
+
+async def test_mock_sets_skip_note_rows_but_the_bank_and_choices_keep_them(
+    db: AsyncSession, repo: SqlRepository
+) -> None:
+    alice = await make_user(db, "alice@mail.utoronto.ca")
+    quant = next(t for t in await repo.list_tracks() if t.slug == "quant")
+    in_track = [
+        q.id for q in await repo.list_questions(track_slug="quant", topic=None, difficulty=None)
+    ]
+    # Make the first question of the track's default set a note-style row.
+    note = in_track[0]
+    await db.execute(
+        text("update public.questions set askable = false where id = :id"), {"id": note}
+    )
+
+    pool = await repo.askable_track_question_ids(quant.id)
+    assert note not in pool
+    assert not set(pool) & await note_rows(db)
+
+    # POST /sessions stores a full interview's default set from this pool.
+    default_set = pool[:DEFAULT_INTERVIEW_QUESTIONS]
+    default = await repo.create_session(
+        user_id=alice, track_id=quant.id, mode="voice", question_ids=default_set
+    )
+    interview = await repo.get_interview_material(session_id=default.id)
+    scoring = await repo.get_scoring_material(session_id=default.id)
+    assert [q.id for q in interview.questions] == default_set
+    assert [q.id for q in scoring.questions] == default_set
+
+    # A session from before #89 stored nothing: it keeps the set it was shown.
+    old = await repo.create_session(user_id=alice, track_id=quant.id, mode="voice")
+    old_set = (await repo.get_scoring_material(session_id=old.id)).questions
+    assert [q.id for q in old_set] == in_track[:DEFAULT_INTERVIEW_QUESTIONS]
+
+    # A student who picks it on purpose still gets it.
+    chosen = await repo.create_session(
+        user_id=alice, track_id=quant.id, mode="voice", question_ids=[note]
+    )
+    material = await repo.get_interview_material(session_id=chosen.id)
+    assert [q.id for q in material.questions] == [note]
+
+    # The bank still lists every question.
+    assert note in [
+        q.id for q in await repo.list_questions(track_slug="quant", topic=None, difficulty=None)
+    ]
+    assert note in [
+        q.id for q in await repo.list_questions(track_slug=None, topic=None, difficulty=None)
+    ]
