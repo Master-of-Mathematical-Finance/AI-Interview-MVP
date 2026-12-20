@@ -12,6 +12,7 @@ from starlette.requests import ClientDisconnect
 
 from app.auth import CurrentUser, CurrentUserDep
 from app.repository import (
+    DEFAULT_INTERVIEW_QUESTIONS,
     InterviewNotActiveError,
     Repository,
     RepositoryDep,
@@ -75,9 +76,15 @@ async def create_session(body: SessionCreate, user: CurrentUserDep, repo: Reposi
             detail="Every question must belong to the chosen track",
         )
     if body.question_count is not None:
-        # A fresh random set each time; a track smaller than the count gives all of it.
-        pool = await repo.track_question_ids(body.track_id)
+        # A fresh random set each time, of askable questions only; a track smaller
+        # than the count gives all of it.
+        pool = await repo.askable_track_question_ids(body.track_id)
         question_ids = random.sample(pool, min(body.question_count, len(pool)))
+    elif not question_ids:
+        # The track's default set, stored now: the interviewer and the scorer read
+        # this set even if the bank changes before the interview is scored.
+        pool = await repo.askable_track_question_ids(body.track_id)
+        question_ids = pool[:DEFAULT_INTERVIEW_QUESTIONS]
     session = await repo.create_session(
         user_id=user.id, track_id=body.track_id, mode=body.mode, question_ids=question_ids
     )
