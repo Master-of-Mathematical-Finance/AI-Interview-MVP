@@ -491,7 +491,7 @@ class MediaSection:
     codecs: tuple[tuple[str, str], ...] = ()
     # The section's ICE candidates for RTP (component 1), as (kind, family):
     # kind udp, tcp-active, tcp-passive or tcp-so (RFC 6544), family 4, 6,
-    # 6-link-local or None (a hostname, such as a browser's mDNS name).
+    # 4-link-local, 6-link-local or None (a hostname, such as a browser's mDNS name).
     candidates: tuple[tuple[str, str | None], ...] = ()
     bundle_only: bool = False  # port 0, on its BUNDLE group's transport
     rtcp_mux: bool = False  # RTP and RTCP on one port (a=rtcp-mux)
@@ -698,9 +698,10 @@ def _loopback(address: str) -> bool:
 
 def _candidate_kind(value: str) -> tuple[str, str | None]:
     """A valid candidate's kind (`udp`, or `tcp-` and its TCP type) and its
-    address family (4, 6, `6-link-local`, or None for a hostname). An IPv6
-    link-local address pairs only with another (RFC 8445 §6.1.2.2), so it is
-    a family of its own here."""
+    address family (4, 6, `4-link-local`, `6-link-local`, or None for a
+    hostname). An IPv6 link-local address pairs only with another (RFC 8445
+    §6.1.2.2), so it is a family of its own here; an IPv4 one (169.254.0.0/16)
+    pairs as IPv4, but is reachable only on its own link."""
     fields = value.split()
     transport = fields[2].lower()
     if transport == "tcp":
@@ -711,7 +712,9 @@ def _candidate_kind(value: str) -> tuple[str, str | None]:
         ip = _as_used(_sdp_ip(fields[4]))
     except ValueError:
         return transport, None
-    return transport, "6-link-local" if ip.version == 6 and ip.is_link_local else str(ip.version)
+    if ip.is_link_local:
+        return transport, f"{ip.version}-link-local"
+    return transport, str(ip.version)
 
 
 # Which kinds of candidate can form a pair (RFC 6544 §6.2): UDP with UDP, an
@@ -731,9 +734,9 @@ _ALWAYS_USABLE = {"udp", "tcp-passive"}
 
 def _always_usable(candidate: tuple[str, str | None]) -> bool:
     """A candidate any browser can reach, whatever it gathers: of a usable kind,
-    and not IPv6 link-local, which only a peer on the same link reaches."""
+    and not link-local, which only a peer on the same link reaches."""
     kind, family = candidate
-    return kind in _ALWAYS_USABLE and family != "6-link-local"
+    return kind in _ALWAYS_USABLE and family not in ("4-link-local", "6-link-local")
 
 
 def _pairs_with(answered: tuple[str, str | None], offered: list[tuple[str, str | None]]) -> bool:
@@ -742,7 +745,7 @@ def _pairs_with(answered: tuple[str, str | None], offered: list[tuple[str, str |
         return _always_usable(answered)
     return any(
         theirs in _PAIRS[kind] and (family is None or other is None or family == other)
-        for theirs, other in offered
+        for theirs, other in ((t, "4" if o == "4-link-local" else o) for t, o in offered)
     )
 
 
@@ -1160,8 +1163,8 @@ def check_sdp(sdp: str, *, answer: bool = False) -> list[MediaSection]:
     )
     # A bundle-only section (and, in an answer, any bundled section other than
     # the tag) has the tag's transport: whatever ICE credentials, fingerprint or
-    # DTLS role it leaves out are the tag's. And RTP on a bundle-only section
-    # always multiplexes RTCP (RFC 9143 §9.1).
+    # DTLS role it leaves out are the tag's. It still states a=rtcp-mux itself
+    # (RFC 9143 §9.1), so it is checked like any other audio section below.
     tag = next((s for s in sections if bundle and s.mid == bundle[0]), None)
 
     def on_tag(s: MediaSection) -> MediaSection:
@@ -1174,7 +1177,6 @@ def check_sdp(sdp: str, *, answer: bool = False) -> list[MediaSection]:
             s,
             setup=s.setup or tag.setup,
             transport=transport,
-            rtcp_mux=s.rtcp_mux or s.bundle_only,
         )
 
     sections = [
@@ -1384,9 +1386,10 @@ def check_answer(answer: str, offer: str, *, largest_message: int = 0) -> None:
 
     def usable(candidate: tuple[str, str | None], mine: MediaSection) -> bool:
         # OpenAI is reached over the internet: a candidate of its on a link-local
-        # address (on a link of its own, not the browser's) or a host name (an
-        # mDNS one resolves only on its own link) is never one the browser can use.
-        if candidate[1] in (None, "6-link-local"):
+        # address, IPv4 or IPv6 (on a link of its own, not the browser's), or a
+        # host name (an mDNS one resolves only on its own link) is never one the
+        # browser can use.
+        if candidate[1] in (None, "4-link-local", "6-link-local"):
             return False
         # A final list (a=end-of-candidates, a lite agent's, or one from an
         # agent that doesn't trickle: it gave them all) must hold a pair. Until

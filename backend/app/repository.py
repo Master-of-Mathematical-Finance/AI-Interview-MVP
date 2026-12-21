@@ -800,7 +800,8 @@ class SqlRepository:
                 await _abandon(self.db)
                 raise VoiceCallTimeoutError from exc
             except DBAPIError as exc:
-                await self.db.rollback()
+                # Bounded: a rollback that stalls drops its connection (#117).
+                await _abandon(self.db)
                 state = getattr(exc.orig, "sqlstate", None)
                 if state == UNDEFINED_FUNCTION and function != _RESERVE_FUNCTIONS[-1]:
                     # Deployed before #113's migration ran: the older function
