@@ -542,9 +542,9 @@ class SqlRepository:
         await self.db.execute(
             text("""
                 insert into public.session_turns
-                  (session_id, speaker, content, question_id, attempt_id, began_at)
+                  (session_id, speaker, content, question_id, attempt_id, kind, began_at)
                 values (:session_id, cast(:speaker as public.turn_speaker), :content,
-                        :question_id, :attempt_id, :began_at)
+                        :question_id, :attempt_id, :kind, :began_at)
                 """),
             [
                 {
@@ -553,6 +553,7 @@ class SqlRepository:
                     "content": turn.content,
                     "question_id": turn.question_id,
                     "attempt_id": turn.attempt_id,
+                    "kind": turn.kind,
                     "began_at": turn.began_at,
                 }
                 for turn in turns
@@ -647,7 +648,7 @@ class SqlRepository:
     async def get_transcript(self, *, session_id: uuid.UUID) -> list[TurnIn]:
         rows = await self.db.execute(
             text("""
-                select speaker::text as speaker, content, question_id, attempt_id, began_at
+                select speaker::text as speaker, content, question_id, attempt_id, kind, began_at
                 from public.session_turns where session_id = :id order by id
                 """),
             {"id": session_id},
