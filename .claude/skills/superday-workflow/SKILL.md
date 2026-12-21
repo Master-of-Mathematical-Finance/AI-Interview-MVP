@@ -27,7 +27,8 @@ Repo: `master-of-mathematical-finance/ai-interview-mvp`. In cloud sessions only 
        python3 .github/review/codex_review.py fingerprint
      ```
      If it differs, the review covered an older title, description or base: wait for the new run. Recompute it once more right after the `linked-issue-<n>` run in step 3, just before the merge call: an edit in between leaves the Codex review on older inputs. If none starts (the base moved without a PR event), merge `main` into the branch and push, which starts one.
-  2. Its comment (by `github-actions[bot]`, first lines `<!-- codex-review -->` and `<!-- head: <full head sha> -->`) has every Critical and Warning finding fixed or answered, and has no truncation warning (or you reviewed the unreviewed part yourself).
+  2. Its comment (by `github-actions[bot]`, first lines `<!-- codex-review -->` and `<!-- head: <full head sha> -->`) has every Critical and Warning finding fixed or answered, and has no truncation warning (or you reviewed the unreviewed part yourself). Answer a finding in a PR comment (not a review thread): the next review reads earlier reviews and the maintainers' answers, and doesn't raise an answered finding as Critical again.
+  2a. **The loop stops after two rounds.** When two earlier heads were already reviewed as **Blocking issues**, a third Blocking result sets the status to success with a description starting `Owner decides:`. Such a status is not a pass: don't merge until the owner, in the conversation, has read the remaining findings and said to merge. Fix what is real before asking.
   3. The `linked-issue-<n>` status on that head is **success**, from a run you start right before merging, and it was judged on the PR's current description and base. A success can go stale without any PR event (someone closes the issue), so re-run it and wait for **that exact run**:
      ```bash
      nonce=merge-$(date +%s)-$RANDOM

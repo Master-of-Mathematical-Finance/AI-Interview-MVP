@@ -71,6 +71,9 @@ class AgentsMdContent(unittest.TestCase):
         self.assertIn("from a checkout of `origin/main`", skill)
         self.assertIn("Recompute it once more right after the `linked-issue-<n>` run", skill)
         self.assertIn("CODEX_API_KEY", skill)
+        # The review can't loop forever: after two Blocking rounds the owner decides.
+        self.assertIn("`Owner decides:`", skill)
+        self.assertIn("don't merge until the owner", skill)
         self.assertTrue((ROOT / ".github/workflows/codex-review.yml").exists())
 
     def test_ci_runs_these_tests_when_their_inputs_change(self):

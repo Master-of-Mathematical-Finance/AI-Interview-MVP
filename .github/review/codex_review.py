@@ -337,6 +337,55 @@ def existing_review_id(
     return None
 
 
+# Who may answer a finding: people with write access, never any passer-by.
+_MAINTAINERS = {"OWNER", "MEMBER", "COLLABORATOR"}
+# After this many Blocking reviews of earlier heads, a Blocking result goes to the owner.
+MAX_BLOCKING_ROUNDS = 2
+MAX_CONTEXT_CHARS = 4000
+
+
+def _review_of(comment: dict, author: str) -> str | None:
+    """The review text of one of our review comments, or None for any other comment."""
+    lines = (comment.get("body") or "").splitlines()
+    if (comment.get("user") or {}).get("login") != author or lines[:1] != [MARKER]:
+        return None
+    return "\n".join(line for line in lines[1:] if not line.startswith("<!-- "))
+
+
+def _earlier_reviews(comments: list[dict], head_sha: str, author: str) -> list[tuple[dict, str]]:
+    """Our reviews of other heads (this head's own comment is the one being replaced)."""
+    found = []
+    for comment in comments:
+        text = _review_of(comment, author)
+        if text is not None and head_tag(head_sha) not in (comment.get("body") or ""):
+            found.append((comment, text))
+    return found
+
+
+def blocking_rounds(comments: list[dict], head_sha: str, author: str) -> int:
+    """How many earlier heads Codex reviewed as Blocking issues."""
+    count = 0
+    for _, text in _earlier_reviews(comments, head_sha, author):
+        body = text.split("\n", 1)[1] if text.startswith("## Codex review") else text
+        count += verdict_of(body) == "Blocking issues"
+    return count
+
+
+def conversation(comments: list[dict], head_sha: str, author: str) -> str:
+    """Earlier Codex reviews and the maintainers' answers, oldest first, for the
+    prompt: a finding already answered is weighed against its answer."""
+    earlier = {id(c) for c, _ in _earlier_reviews(comments, head_sha, author)}
+    parts = []
+    for comment in comments:
+        body = comment.get("body") or ""
+        if id(comment) in earlier:
+            parts.append(_review_of(comment, author)[:MAX_CONTEXT_CHARS])
+        elif _review_of(comment, author) is None and comment.get("author_association") in _MAINTAINERS:
+            who = (comment.get("user") or {}).get("login", "")
+            parts.append(f"#### Answer by {who}\n{body[:MAX_CONTEXT_CHARS]}")
+    return "\n\n".join(parts)
+
+
 def _diff_for_prompt(diff: str) -> str:
     """The diff reordered (`order_diff`), cut only if the diff as given is over the
     limit: a newline the reordering adds can't push an at-limit diff over it."""
@@ -347,13 +396,15 @@ def _diff_for_prompt(diff: str) -> str:
 
 
 def build_messages(
-    rules: str, title: str, body: str, base: str, head: str, issues: list[str], diff: str
+    rules: str, title: str, body: str, base: str, head: str, issues: list[str], diff: str,
+    history: str = "",
 ) -> list[dict[str, str]]:
     parts = [
         f"## Pull request: {title}",
         f"Base commit: {base}\nHead commit: {head}",
         "### PR description\n" + (body.strip() or "(empty)"),
         *issues,
+        *(["### Earlier reviews and answers (earlier heads of this PR)\n" + history] if history else []),
         "### Diff (`git diff base...head`; source files first, then tests, then lockfiles)\n"
         "```diff\n" + _diff_for_prompt(diff) + "\n```",
     ]
@@ -667,8 +718,14 @@ def review(env: os._Environ | dict) -> tuple[int, str, str]:
     if unread:
         print(f"::error::Could not read linked issue(s) {unread}; re-run the review.")
         return 1, "Linked issue could not be read; re-run the review", ""
+    author = env.get("REVIEW_AUTHOR", "github-actions[bot]")
+    try:
+        comments = pr_comments(repo, number)
+    except (subprocess.CalledProcessError, ValueError):
+        comments = []  # no history: the review is only stricter
     messages = build_messages(
-        RULES_FILE.read_text(), env.get("PR_TITLE", ""), body, base, head, issues, diff
+        RULES_FILE.read_text(), env.get("PR_TITLE", ""), body, base, head, issues, diff,
+        conversation(comments, head, author),
     )
     try:
         text = chat(base_url, key, model, messages)
@@ -682,7 +739,6 @@ def review(env: os._Environ | dict) -> tuple[int, str, str]:
     if env.get("DRY_RUN") == "1":
         print(comment)
     else:
-        author = env.get("REVIEW_AUTHOR", "github-actions[bot]")
         url = post_comment(repo, number, head, comment, author, tag)
 
     verdict = verdict_of(text)
@@ -694,6 +750,11 @@ def review(env: os._Environ | dict) -> tuple[int, str, str]:
     if problem:
         print(f"::error::Codex review: {problem}; it can't pass.")
         return 1, f"Failed: {problem}", url
+    rounds = blocking_rounds(comments, head, author)
+    if verdict in FAILING_VERDICTS and rounds >= MAX_BLOCKING_ROUNDS:
+        # Two Blocking rounds already: stop the loop and hand the call to the owner.
+        print(f"::warning::Codex review: {verdict} after {rounds} rounds; the owner decides.")
+        return 0, f"Owner decides: {verdict} after {rounds} rounds", url
     if verdict in FAILING_VERDICTS:
         print(f"::error::Codex review: {verdict}. Fix the blocking findings and push again.")
         return 1, verdict, url
