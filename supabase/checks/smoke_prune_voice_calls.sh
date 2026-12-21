@@ -2,23 +2,22 @@
 # Opt-in smoke test (#95): the scheduled `prune-voice-calls` job deletes a
 # committed call that has left the hour. pg_cron runs the job once a minute, so
 # this waits up to 75 seconds. Needs `supabase start` first; DB_URL defaults to
-# the local stack. Don't run it alongside `supabase test db`, whose tests call
-# the pruner themselves. Exits 1 with the reason on failure.
+# the local stack. Use a stack nothing else is testing on: a prune called by
+# hand or by `supabase test db` could delete the call first. Exits 1 with the reason on failure.
 #   bash supabase/checks/smoke_prune_voice_calls.sh
 set -euo pipefail
 
 DB_URL="${DB_URL:-postgresql://postgres:postgres@127.0.0.1:54322/postgres}"
-USER_ID="5e5e5e5e-0000-4000-8000-$(printf '%012d' "$$")"
 sql() { psql "$DB_URL" -X -q -t -A -v ON_ERROR_STOP=1 -c "$1"; }
+USER_ID="$(sql "select gen_random_uuid()")"
 cleanup() { sql "delete from auth.users where id = '$USER_ID'" >/dev/null || true; }
 trap cleanup EXIT
 
 [ "$(sql "select active from cron.job where jobname = 'prune-voice-calls'")" = "t" ] ||
   { echo "the prune-voice-calls job is not scheduled and active" >&2; exit 1; }
 
-cleanup
 call_id="$(sql "
-  insert into auth.users (id, email) values ('$USER_ID', 'prune-smoke-$$@mail.utoronto.ca');
+  insert into auth.users (id, email) values ('$USER_ID', 'prune-smoke-$USER_ID@mail.utoronto.ca');
   insert into public.interview_sessions (user_id, track_id)
     values ('$USER_ID', (select id from public.tracks where slug = 'mixed'));
   insert into public.voice_calls (session_id, user_id, started_at)

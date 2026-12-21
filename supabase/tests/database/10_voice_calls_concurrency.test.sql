@@ -307,7 +307,7 @@ create temporary table replacement on commit drop as
   $$) as t(started_at timestamptz);
 select is((select count(*)::int from replacement), 1, 'the pruned call is gone: only its replacement is left');
 select ok(
-  (select started_at from replacement) >= (select started_at from expiring) + interval '1 hour',
+  (select max(started_at) from replacement) >= (select started_at from expiring) + interval '1 hour',
   'dated at or after the call left the hour, so the hour never held two calls'
 );
 

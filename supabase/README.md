@@ -9,4 +9,4 @@ Run `supabase --help` to see what the CLI can do, or read the [local development
 ## Checks
 
 - `supabase test db` runs the pgTAP tests in `tests/database/`.
-- `bash supabase/checks/smoke_prune_voice_calls.sh` (opt-in, after `supabase start`; up to a minute) checks that the scheduled `prune-voice-calls` job deletes a committed call that has left the hour.
+- `bash supabase/checks/smoke_prune_voice_calls.sh` (opt-in, after `supabase start`, on a local stack nothing else is testing on; up to a minute) checks that the scheduled `prune-voice-calls` job deletes a committed call that has left the hour.
