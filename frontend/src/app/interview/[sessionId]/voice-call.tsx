@@ -352,7 +352,7 @@ export function VoiceCallScreen({
   const unplacedVisits = useRef(new Map<string, number[]>());
   // Turns placed while a visit among their choices wasn't on screen yet: where
   // their speech began, so they can be placed again if that visit never is.
-  const provisionalTurns = useRef(new Map<string, { span: Span; visits: number[] }>());
+  const provisionalTurns = useRef(new Map<string, { span: Span; began: number; visits: number[] }>());
   // `supersede`, for the commit of a render (set after every render).
   const supersedeRef = useRef<(k: number) => void>(() => {});
 
@@ -706,6 +706,16 @@ export function VoiceCallScreen({
   };
 
   /**
+   * Where in a visit a turn that began at `began` goes: before the `next` visit's
+   * marker, and before a typed answer sent after the speech began (its start was
+   * reported late, after the typed answer was filed).
+   */
+  const placeIn = (visit: Visit, next: Visit | undefined, began: number) => {
+    const typed = log.typedAfter(visit.attempt, began);
+    return typed === undefined ? next?.mark : Math.min(typed, next?.mark ?? Infinity);
+  };
+
+  /**
    * Files a turn under the visit on screen when its speech began. The server
    * reports that `audioStartMs` into the call's audio, a clock the screen can
    * only bound (`AudioClock`): a span inside one visit places the turn there
@@ -732,22 +742,18 @@ export function VoiceCallScreen({
       span = clock.span(audioStartMs, speechPadding.current, receivedAt);
     }
     lastTurnFrom.current = Math.max(lastTurnFrom.current, span.from);
-    log.began(itemId, span.from);
+    // Its place among the attempt's turns: the start of its span. Without a place
+    // in the audio nothing dates it but its report: it comes after what was sent before.
+    const began = audioStartMs === undefined ? receivedAt : span.from;
+    log.began(itemId, began);
     const placed = placement(span);
     turnOrigin.current = { itemId, visits: placed.visits, from: span.from };
     if (placed.visits.some((k) => visits[k].shownBy === undefined)) {
-      provisionalTurns.current.set(itemId, { span, visits: placed.visits });
+      provisionalTurns.current.set(itemId, { span, began, visits: placed.visits });
     }
     // Nothing settles which visit the turn began in: the candidate says
     // (one choice per visit, so a question shown twice offers both attempts).
-    // Where in visit k the turn goes: before the next visit's marker, and
-    // before a typed answer sent after the speech began (its start was
-    // reported late, after the typed answer was filed).
-    const before = (k: number) => {
-      const next = k === visits.length - 1 ? undefined : visits[k + 1].mark;
-      const typed = log.typedAfter(visits[k].attempt, span.from);
-      return typed === undefined ? next : next === undefined ? typed : Math.min(typed, next);
-    };
+    const before = (k: number) => placeIn(visits[k], visits[k + 1], began);
     if (placed.visits.length > 1) {
       unplacedVisits.current.set(itemId, placed.visits);
       log.reserveUnplaced(
@@ -792,13 +798,13 @@ export function VoiceCallScreen({
       if (!turn.visits.includes(k) || placements.current.has(itemId)) continue;
       const placed = placement(turn.span);
       turn.visits = placed.visits;
-      const after = (j: number) => visits.slice(j + 1).find((v) => !v.superseded)?.mark;
+      const next = (j: number) => visits.slice(j + 1).find((v) => !v.superseded);
       log.refile(
         itemId,
         placed.visits.map((j) => ({
           question: visits[j].question,
           attempt: visits[j].attempt,
-          seq: log.slot(after(j)),
+          seq: log.slot(placeIn(visits[j], next(j), turn.began)),
         })),
       );
       if (placed.visits.length > 1) unplacedVisits.current.set(itemId, placed.visits);
