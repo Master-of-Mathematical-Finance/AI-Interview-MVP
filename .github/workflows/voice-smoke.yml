@@ -1,0 +1,51 @@
+# A real browser voice call against OpenAI (backend/tests/test_voice_call_browser_live.py).
+# It opens a billed call and needs the OPENAI_API_KEY repository secret, so it runs
+# by hand or nightly, never on a pull request or a push.
+name: Voice smoke
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 7 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: voice-smoke
+  cancel-in-progress: false
+
+jobs:
+  browser-call:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      PLAYWRIGHT: playwright==1.63.0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      # The app's own Agents SDK version, which the page loads.
+      - run: npm ci
+        working-directory: frontend
+      - run: uv sync --locked
+      - run: uv run --with "$PLAYWRIGHT" playwright install --with-deps chromium
+      # Fail rather than skip when the secret is missing: a skipped smoke test reads as green.
+      - name: Require the OpenAI key
+        run: test -n "$OPENAI_API_KEY" || { echo "::error::Set the OPENAI_API_KEY repository secret."; exit 1; }
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      - name: Browser voice call
+        run: uv run --with "$PLAYWRIGHT" pytest tests/test_voice_call_browser_live.py -rs -p no:cacheprovider
+        env:
+          OPENAI_LIVE_BROWSER_TEST: "1"
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
