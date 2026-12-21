@@ -3285,7 +3285,8 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
       await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2: question 1 is saved
       const saved = () => vi.mocked(api.saveTurns).mock.calls.flatMap(([, turns]) => turns);
       const savedAt = (content: string) => saved().findIndex((t) => t.content === content);
-      await waitFor(() => expect(savedAt("and to add")).toBeGreaterThan(-1)); // committed at once
+      // Stored, not just sent: only then is the speech's start reported.
+      await waitFor(async () => expect((await api.turns("s1")).map((t) => t.content)).toContain("and to add"));
       clock.at(5300);
       let spoken = "";
       act(() => {

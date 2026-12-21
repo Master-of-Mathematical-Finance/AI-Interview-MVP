@@ -972,7 +972,9 @@ export function inSpokenOrder(turns: TurnIn[]): TurnIn[] {
   turns.forEach((t, i) => {
     if (t.speaker !== "candidate" || !t.attempt_id || t.began_at == null || !t.content.trim()) return;
     const attempt = `${t.question_id}:${t.attempt_id}`;
-    slots.set(attempt, [...(slots.get(attempt) ?? []), i]);
+    const places = slots.get(attempt);
+    if (places) places.push(i);
+    else slots.set(attempt, [i]);
   });
   const ordered = [...turns];
   for (const places of slots.values()) {
