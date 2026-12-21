@@ -959,6 +959,35 @@ describe("realtimeVoiceSession", () => {
     expect(again.metadata.app_mixed).toBeUndefined();
   });
 
+  it("a typed answer's request refused after the continuation's is asked for again, once, with its own stamp", () => {
+    const { voice, session } = build();
+    const { transport } = session as unknown as { transport: { requestResponse: () => void } };
+    const busy = () =>
+      session.listeners.error({
+        type: "error",
+        error: {
+          type: "error",
+          error: { type: "invalid_request_error", code: "conversation_already_has_active_response", message: "busy" },
+        },
+      });
+    transport.requestResponse();
+    voice.sendText("A typed answer.", "typed_1", 3);
+    session.listeners.transport_event({ type: "response.created", response: { id: "resp_speech" } });
+    busy(); // the continuation's
+    busy(); // the typed answer's
+    expect(session.requests).toHaveLength(2);
+    session.listeners.transport_event({ type: "response.done" });
+    expect(session.requests).toHaveLength(3);
+    const again = session.requests.at(-1) as { metadata: Record<string, string> };
+    expect(again.metadata.app_stamp).toBe("3");
+    session.listeners.transport_event({
+      type: "response.created",
+      response: { id: "resp_typed", metadata: again.metadata },
+    });
+    session.listeners.transport_event({ type: "response.done" });
+    expect(session.requests).toHaveLength(3);
+  });
+
   it("endTurn sends its commit again, a bounded number of times, while the server refuses it as empty", () => {
     vi.useFakeTimers();
     try {
