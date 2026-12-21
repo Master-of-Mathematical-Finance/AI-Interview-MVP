@@ -30,6 +30,17 @@ describe("handleAuthCallback", () => {
     expect(location(response)).toBe("http://localhost:3000/");
   });
 
+  it("never redirects off-site through a tab or newline in next", async () => {
+    for (const next of ["%2F%09%2Fevil.com", "%2F%0a%2Fevil.com", "%2F%0d%2Fevil.com"]) {
+      const response = await handleAuthCallback(
+        new URL(`http://localhost:3000/auth/callback?code=abc&next=${next}`),
+        async () => exchanger(),
+      );
+
+      expect(location(response)).toBe("http://localhost:3000/");
+    }
+  });
+
   it("sends an expired or reused link back to sign-in with an error, keeping next", async () => {
     const response = await handleAuthCallback(
       new URL("http://localhost:3000/auth/callback?code=old&next=%2Fquestions"),
