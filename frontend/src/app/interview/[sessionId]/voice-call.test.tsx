@@ -475,16 +475,17 @@ describe("the voice-agent interview", () => {
     const { voice } = await connected({ api });
     expect(progress()).toHaveTextContent("Question 3 of 3");
     act(() => voice.agentSays("Welcome back, carry on whenever you're ready.")); // the reconnect's greeting
-    act(() => voice.agentSays(askedText(CALL_QUESTIONS[2]))); // a reading, filtered out of the save
+    act(() => voice.agentSays(askedText(CALL_QUESTIONS[2]))); // a reading: a line, not a marker
     await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
     await waitFor(() => expect(api.complete).toHaveBeenCalledWith("s1"));
     const turns = await api.turns("s1");
-    // The legacy rows stand, and only the greeting is new: no marker, no copied answer.
+    // The legacy rows stand, and only what the interviewer said is new: no marker, no copied answer.
     expect(
       turns.slice(0, legacy.length).map((t) => [t.speaker, t.content, t.question_id, t.attempt_id ?? null]),
     ).toEqual(legacy.map((t) => [t.speaker, t.content, t.question_id, null]));
-    expect(turns.slice(legacy.length).map((t) => [t.speaker, t.content])).toEqual([
-      ["interviewer", "Welcome back, carry on whenever you're ready."],
+    expect(turns.slice(legacy.length).map((t) => [t.speaker, t.kind, t.content])).toEqual([
+      ["interviewer", "line", "Welcome back, carry on whenever you're ready."],
+      ["interviewer", "line", askedText(CALL_QUESTIONS[2])],
     ]);
     expect(answersFromTurns(turns, CALL_QUESTIONS)).toEqual({ q1: "Answer one.", q2: "Answer two.", q5: "Part one." });
   });
@@ -2344,6 +2345,27 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     });
     expect(result).toBe(toolResults.stale(1, CALL_QUESTIONS[1], 3));
     expect(progress()).toHaveTextContent("Question 2 of 3");
+  });
+
+  it("the SDK's reply after a tool's result answers the screen the result left: its tools are stale after a jump acknowledged before it begins", async () => {
+    const { voice } = await connected();
+    act(() => voice.responds("resp_q1"));
+    let result = "";
+    await act(async () => {
+      result = await voice.handlers.nextQuestion("answered", { responseId: "resp_q1" });
+    });
+    expect(progress()).toHaveTextContent("Question 2 of 3");
+    // The candidate jumps back to question 1; the server acknowledges the jump
+    // before the SDK's reply to the tool's result begins.
+    await userEvent.click(within(rail()).getAllByRole("button")[0]);
+    expect(progress()).toHaveTextContent("Question 1 of 3");
+    act(() => voice.continues("resp_cont"));
+
+    await act(async () => {
+      result = await voice.handlers.nextQuestion("answered", { responseId: "resp_cont" });
+    });
+    expect(result).toBe(toolResults.stale(0, CALL_QUESTIONS[0], 3));
+    expect(progress()).toHaveTextContent("Question 1 of 3");
   });
 
   it("Ask again makes the interrupted reply's tool calls stale", async () => {

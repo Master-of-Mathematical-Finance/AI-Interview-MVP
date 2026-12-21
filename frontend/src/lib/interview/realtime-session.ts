@@ -46,6 +46,11 @@ export interface ToolCall {
 export interface VoiceHandlers {
   nextQuestion(reason: MoveReason, call?: ToolCall): Promise<string>;
   endInterview(call?: ToolCall): Promise<string>;
+  /**
+   * The app's stamp (as for `say`) once a tool has run: the screen its result
+   * leaves. The SDK's reply after the result comes back with it (`responseStarted`).
+   */
+  stamp?(): number;
 }
 
 /** An error the SDK reported. `fatal` unless it is one a live call shrugs off. */
@@ -276,6 +281,13 @@ function openSession(
   transport: RealtimeTransportLayer,
 ): VoiceSession {
   const config = sessionConfig(setup.session);
+  // The stamp of the screen the latest tool result left: the SDK's reply after it answers that.
+  let toolStamp: number | undefined;
+  const stamped = async (result: Promise<string>) => {
+    const output = await result;
+    toolStamp = handlers.stamp?.();
+    return output;
+  };
   const agent = new RealtimeAgent({
     name: "Interviewer",
     instructions: setup.session.instructions,
@@ -284,12 +296,12 @@ function openSession(
       tool({
         ...NEXT_QUESTION_TOOL,
         parameters: z.object({ reason: z.enum(["answered", "skipped"]) }),
-        execute: async ({ reason }, _context, details) => handlers.nextQuestion(reason, toolCall(details)),
+        execute: async ({ reason }, _context, details) => stamped(handlers.nextQuestion(reason, toolCall(details))),
       }),
       tool({
         ...END_INTERVIEW_TOOL,
         parameters: z.object({}),
-        execute: async (_input, _context, details) => handlers.endInterview(toolCall(details)),
+        execute: async (_input, _context, details) => stamped(handlers.endInterview(toolCall(details))),
       }),
     ],
   });
@@ -339,7 +351,8 @@ function openSession(
   let owedAsk: Ask | undefined;
   // Requests sent and not yet answered by the server, oldest first: it takes or
   // refuses them in order, so a refusal is the oldest's, with its own stamp.
-  const outstanding: Ask[] = [];
+  // `null` is the SDK's own request after a tool's result.
+  const outstanding: (Ask | null)[] = [];
   // The latest app message the server has (confirmed, or sent without waiting).
   let heard = 0;
   const later = (a?: number, b?: number) => (a === undefined ? b : b === undefined ? a : Math.max(a, b));
@@ -371,11 +384,20 @@ function openSession(
     owed = true;
     owedAsk = merge(owedAsk, ask);
   };
-  // The SDK's own requests for a reply (after a tool's result) pass no response: tagged.
+  // The SDK's own requests for a reply (after a tool's result) pass no response:
+  // tagged, with the stamp of the screen the result left, and queued with the app's.
   const sdkTransport = session.transport as { requestResponse?: (response?: unknown) => void };
   if (sdkTransport.requestResponse) {
     const request = sdkTransport.requestResponse.bind(sdkTransport);
-    sdkTransport.requestResponse = (response?: unknown) => request(response ?? CONTINUATION);
+    sdkTransport.requestResponse = (response?: unknown) => {
+      if (response !== undefined) return request(response);
+      outstanding.push(null);
+      request(
+        toolStamp === undefined
+          ? CONTINUATION
+          : { metadata: { ...CONTINUATION.metadata, [STAMP_KEY]: String(toolStamp) } },
+      );
+    };
   }
   // The commit `endTurn` sent, until the server commits the buffer: retried if refused as empty.
   let committing: { retries: number; timer?: ReturnType<typeof setTimeout> } | undefined;
@@ -396,12 +418,16 @@ function openSession(
       } else commitTaken();
     }
     if (error.code === "conversation_already_has_active_response") {
-      owed = true;
       const refused = outstanding.shift();
-      // An app message's request refused after a newer message was said: the
-      // newer one's reply covers it.
-      if (refused && (refused.typed || refused.message >= messages)) owedAsk = merge(owedAsk, refused);
-      else if (refused && !owedAsk) owed = false;
+      // The SDK's request after a tool's result: the reply under way goes on
+      // from the result, so none is owed for it.
+      if (refused !== null) {
+        owed = true;
+        // An app message's request refused after a newer message was said: the
+        // newer one's reply covers it.
+        if (refused && (refused.typed || refused.message >= messages)) owedAsk = merge(owedAsk, refused);
+        else if (refused && !owedAsk) owed = false;
+      }
     }
     events.error?.(error);
   });
@@ -465,13 +491,22 @@ function openSession(
       // The app asked for it (an app message or a typed answer), or the server
       // began it on its own, in reply to the candidate's speech.
       const requested = response?.metadata?.[APP_RESPONSE_KEY] === APP_RESPONSE.metadata[APP_RESPONSE_KEY];
-      if (requested) outstanding.shift(); // taken: no longer the one a refusal would be
+      const continuation = response?.metadata?.[APP_RESPONSE_KEY] === CONTINUATION.metadata[APP_RESPONSE_KEY];
+      // Taken: no longer the one a refusal would be.
+      if (requested || continuation) outstanding.shift();
       const after = Number(response?.metadata?.[AFTER_MESSAGE_KEY]);
       const stamp = response?.metadata?.[STAMP_KEY];
-      const stamped = requested && typeof stamp === "string" && stamp !== "" ? Number(stamp) : NaN;
+      const stamped = (requested || continuation) && typeof stamp === "string" && stamp !== "" ? Number(stamp) : NaN;
       const mixed = requested && response?.metadata?.[MIXED_KEY] === "1";
-      const continuation = response?.metadata?.[APP_RESPONSE_KEY] === CONTINUATION.metadata[APP_RESPONSE_KEY];
-      if (response?.id && continuation) events.responseStarted?.(response.id, false, undefined, undefined, false, true);
+      if (response?.id && continuation)
+        events.responseStarted?.(
+          response.id,
+          false,
+          undefined,
+          Number.isInteger(stamped) ? stamped : undefined,
+          false,
+          true,
+        );
       else if (response?.id)
         events.responseStarted?.(
           response.id,

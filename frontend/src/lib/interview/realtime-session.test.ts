@@ -889,6 +889,105 @@ describe("realtimeVoiceSession", () => {
     expect(events.responseStarted).toHaveBeenLastCalledWith("resp_server", false, undefined, undefined);
   });
 
+  it("stamps the SDK's reply after a tool's result with the screen the result left", async () => {
+    let screen = 4;
+    const events = { responseStarted: vi.fn() };
+    realtimeVoiceSession(
+      VOICE_SETUP,
+      {
+        nextQuestion: vi.fn(async () => {
+          screen += 1; // the tool moved the screen on
+          return "next";
+        }),
+        endInterview: vi.fn(async () => "ended"),
+        stamp: () => screen,
+      },
+      events,
+    );
+    const session = sdk.sessions.at(-1)!;
+    const tool = sdk.agents.at(-1)!.tools.find((t) => t.name === "next_question")!;
+    await tool.execute({ reason: "answered" }, undefined, { toolCall: { responseId: "resp_asked" } });
+    screen = 6; // a jump, acknowledged before the continuation begins
+    const { transport } = session as unknown as { transport: { requestResponse: () => void } };
+    transport.requestResponse(); // as the SDK does once the tool's result is sent
+    const request = session.requests.at(-1) as { metadata: Record<string, string> };
+    expect(request).toEqual({ metadata: { requested_by: "tool_result", app_stamp: "5" } });
+    session.listeners.transport_event({
+      type: "response.created",
+      response: { id: "resp_cont", metadata: request.metadata },
+    });
+    expect(events.responseStarted).toHaveBeenLastCalledWith("resp_cont", false, undefined, 5, false, true);
+  });
+
+  it("a refused continuation shifts no queued app request and leaves no reply owed", () => {
+    const { voice, session } = build();
+    const { transport } = session as unknown as { transport: { requestResponse: () => void } };
+    const busy = () =>
+      session.listeners.error({
+        type: "error",
+        error: {
+          type: "error",
+          error: { type: "invalid_request_error", code: "conversation_already_has_active_response", message: "busy" },
+        },
+      });
+    // On its own: refused while the server's reply to speech is under way.
+    transport.requestResponse();
+    busy();
+    session.listeners.transport_event({ type: "response.created", response: { id: "resp_speech" } });
+    session.listeners.transport_event({ type: "response.done" });
+    expect(session.requests).toHaveLength(1); // nothing asked for again
+
+    // With a typed answer's request queued behind it: the refusal is the continuation's.
+    transport.requestResponse();
+    voice.sendText("A typed answer.", "typed_1", 3);
+    busy();
+    const typed = session.requests.at(-1) as { metadata: Record<string, string> };
+    session.listeners.transport_event({
+      type: "response.created",
+      response: { id: "resp_typed", metadata: typed.metadata },
+    });
+    session.listeners.transport_event({ type: "response.done" });
+    // The typed answer's request was taken: none is owed, and a later refusal is nobody's.
+    expect(session.requests).toHaveLength(3);
+    voice.say("[Interview app] jumped", undefined, 4);
+    busy(); // the jump's request: asked for again once the reply under way is done
+    session.listeners.transport_event({ type: "response.created", response: { id: "resp_other" } });
+    session.listeners.transport_event({ type: "response.done" });
+    const again = session.requests.at(-1) as { metadata: Record<string, string> };
+    expect(session.requests).toHaveLength(5);
+    expect(again.metadata.app_stamp).toBe("4");
+    expect(again.metadata.app_mixed).toBeUndefined();
+  });
+
+  it("a typed answer's request refused after the continuation's is asked for again, once, with its own stamp", () => {
+    const { voice, session } = build();
+    const { transport } = session as unknown as { transport: { requestResponse: () => void } };
+    const busy = () =>
+      session.listeners.error({
+        type: "error",
+        error: {
+          type: "error",
+          error: { type: "invalid_request_error", code: "conversation_already_has_active_response", message: "busy" },
+        },
+      });
+    transport.requestResponse();
+    voice.sendText("A typed answer.", "typed_1", 3);
+    session.listeners.transport_event({ type: "response.created", response: { id: "resp_speech" } });
+    busy(); // the continuation's
+    busy(); // the typed answer's
+    expect(session.requests).toHaveLength(2);
+    session.listeners.transport_event({ type: "response.done" });
+    expect(session.requests).toHaveLength(3);
+    const again = session.requests.at(-1) as { metadata: Record<string, string> };
+    expect(again.metadata.app_stamp).toBe("3");
+    session.listeners.transport_event({
+      type: "response.created",
+      response: { id: "resp_typed", metadata: again.metadata },
+    });
+    session.listeners.transport_event({ type: "response.done" });
+    expect(session.requests).toHaveLength(3);
+  });
+
   it("endTurn sends its commit again, a bounded number of times, while the server refuses it as empty", () => {
     vi.useFakeTimers();
     try {

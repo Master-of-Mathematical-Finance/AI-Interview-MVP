@@ -418,7 +418,7 @@ export function VoiceCallScreen({
       .settled(question)
       .then(() => save(question))
       .then((ok) => {
-        if (ok && !log.hasPending(question) && log.hasUnsaved(questions, question)) saveLater(question);
+        if (ok && !log.hasPending(question) && log.hasUnsaved(question)) saveLater(question);
       })
       .finally(() => saves.current.delete(p));
     saves.current.add(p);
@@ -434,7 +434,7 @@ export function VoiceCallScreen({
     const current = callRef.current.current;
     questions.forEach((_, question) => {
       if (question === current || late.current.has(question)) return;
-      if (log.hasPending(question) || !log.hasUnsaved(questions, question)) return;
+      if (log.hasPending(question) || !log.hasUnsaved(question)) return;
       late.current.add(question);
       void saveLater(question).finally(() => late.current.delete(question));
     });
@@ -478,8 +478,8 @@ export function VoiceCallScreen({
     // Lines still waiting for a transcript never get one.
     await Promise.all(saves.current);
     await save(undefined, true);
-    if (unsent.current || log.hasUnsaved(questions, undefined, { force: true })) await save(undefined, true);
-    return !unsent.current && !log.hasUnsaved(questions, undefined, { force: true });
+    if (unsent.current || log.hasUnsaved(undefined, { force: true })) await save(undefined, true);
+    return !unsent.current && !log.hasUnsaved(undefined, { force: true });
   };
 
   // The screen went away while a failed final save waited for "Try again":
@@ -1099,8 +1099,10 @@ export function VoiceCallScreen({
           // A reply the app asked for answers the screen it was asked from (its
           // stamp), however far the server has heard since: a typed answer's
           // reply begun after a jump's message was confirmed answers the
-          // question it was typed on.
-          serverMoves: requested && stamp !== undefined ? stamp : serverMoves.current,
+          // question it was typed on. The SDK's reply after a tool's result
+          // answers the screen that result left, even when a jump is
+          // acknowledged before it begins.
+          serverMoves: (requested || continuation) && stamp !== undefined ? stamp : serverMoves.current,
           latest: shown.current.length - 1,
           waiting: [],
         });
@@ -1215,6 +1217,8 @@ export function VoiceCallScreen({
       nextQuestion: async (reason, call) =>
         cancelled ? toolResults.over() : handlersRef.current.nextQuestion(reason, call),
       endInterview: async (call) => (cancelled ? toolResults.ended() : handlersRef.current.endInterview(call)),
+      // The screen a tool's result leaves: the SDK's reply after it answers that.
+      stamp: () => moves.current,
     };
     const events = () => (cancelled ? {} : eventsRef.current);
     const stableEvents: Partial<VoiceEvents> = {
