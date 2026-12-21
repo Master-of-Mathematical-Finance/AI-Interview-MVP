@@ -142,7 +142,9 @@ class Repository(Protocol):
 
     async def track_exists(self, track_id: uuid.UUID) -> bool: ...
 
-    async def track_question_ids(self, track_id: uuid.UUID) -> list[uuid.UUID]: ...
+    async def askable_track_question_ids(self, track_id: uuid.UUID) -> list[uuid.UUID]:
+        """The track's questions that can be asked in a mock interview (#89)."""
+        ...
 
     async def questions_in_track(
         self, *, track_id: uuid.UUID, question_ids: list[uuid.UUID]
@@ -410,11 +412,13 @@ class SqlRepository:
         )
         return bool(result.scalar())
 
-    async def track_question_ids(self, track_id: uuid.UUID) -> list[uuid.UUID]:
+    async def askable_track_question_ids(self, track_id: uuid.UUID) -> list[uuid.UUID]:
         result = await self.db.execute(
             text("""
-                select question_id from public.track_questions
-                where track_id = :track_id order by position, question_id
+                select tq.question_id from public.track_questions tq
+                join public.questions q on q.id = tq.question_id
+                where tq.track_id = :track_id and q.askable
+                order by tq.position, tq.question_id
                 """),
             {"track_id": track_id},
         )
@@ -547,7 +551,8 @@ class SqlRepository:
         )
         # The interviewer and the scorer must see the same questions, in the same order:
         # the session's chosen (or randomly drawn) questions if it has any, otherwise
-        # the track's default set.
+        # the track's default set. New sessions store their default set when created
+        # (#89), so this fallback only serves sessions created before that.
         question_rows = await self.db.execute(
             text(f"""
                 with chosen as (
