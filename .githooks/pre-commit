@@ -20,8 +20,15 @@ while IFS= read -r -d '' f; do touched+=("$f"); done < <(git diff --cached --nam
 while IFS= read -r -d '' f; do staged+=("$f"); done < <(git diff --cached --name-only -z --no-renames --diff-filter=ACMT)
 while IFS= read -r -d '' f; do unstaged+=("$f"); done < <(git diff --name-only -z)
 
+# A merge also stages everything the merged-in commit gained since the branch forked. The side
+# check judges only what the branch itself changes: its diff against that commit, as CI does.
+own=("${touched[@]}")
+if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+  own=()
+  while IFS= read -r -d '' f; do own+=("$f"); done < <(git diff --cached --name-only -z --no-renames MERGE_HEAD)
+fi
 front=0 back=0
-for f in "${touched[@]}"; do
+for f in ${own[@]+"${own[@]}"}; do
   [[ $f == frontend/* ]] && front=1
   [[ $f == backend/* ]] && back=1
 done
