@@ -480,6 +480,27 @@ def test_default_session_skips_note_rows(client: TestClient, repo: FakeRepositor
     assert len(body["questions"]) == 5
 
 
+@pytest.mark.parametrize("extra", [{"question_count": 3}, {}])
+def test_a_track_with_only_note_rows_gives_no_mock_set(
+    client: TestClient, repo: FakeRepository, extra: dict
+) -> None:
+    repo.questions = []
+    note = add_note_row(repo)
+    before = len(repo.sessions)
+
+    response = client.post("/api/v1/sessions", json={"track_id": str(TRADING.id), **extra})
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "This track has no questions to ask yet"
+    assert len(repo.sessions) == before
+    # A question the student chose is still asked.
+    chosen = client.post(
+        "/api/v1/sessions", json={"track_id": str(TRADING.id), "question_ids": [note]}
+    )
+    assert chosen.status_code == 201
+    assert chosen.json()["question_ids"] == [note]
+
+
 async def test_a_session_from_before_note_rows_keeps_the_set_it_was_shown(
     make_client, repo: FakeRepository
 ) -> None:
