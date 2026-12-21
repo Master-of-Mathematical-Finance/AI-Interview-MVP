@@ -122,6 +122,9 @@ export function useDictation(
       r.onerror = (event) => {
         // Muted or submitted meanwhile: dictation is ending anyway, with its words kept (`stop`).
         if (!FATAL.has(event.error) || !wanted.current || rec.current !== r) return;
+        // Its end may come after Unmute has started another: it must not restart beside that one.
+        r.onend = null;
+        r.onresult = null;
         wanted.current = false;
         setListening(false);
         keepInterim();

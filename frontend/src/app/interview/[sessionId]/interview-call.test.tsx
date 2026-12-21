@@ -621,6 +621,20 @@ describe("InterviewCall", () => {
     expect(screen.getByText(/Couldn't save that answer/)).toBeInTheDocument();
   });
 
+  it("a recognizer that failed stays stopped when its end comes after Unmute", async () => {
+    await renderCall({ recognition: FakeRecognition });
+    await userEvent.click(screen.getByRole("button", { name: /Unmute/ }));
+    const failed = FakeRecognition.last!;
+    act(() => failed.onerror?.({ error: "network" }));
+    await userEvent.click(await screen.findByRole("button", { name: /Unmute/ }));
+    expect(FakeRecognition.last).not.toBe(failed);
+
+    act(() => failed.onend?.());
+    expect(failed.start).toHaveBeenCalledTimes(1);
+    failed.say("Heard twice.");
+    expect(screen.queryByText(/Heard twice/)).not.toBeInTheDocument();
+  });
+
   it("Unmute with words in the box goes on from them: a dictated answer keeps them", async () => {
     const { api } = await renderCall({ recognition: FakeRecognition });
     await userEvent.click(screen.getByRole("button", { name: /Unmute/ }));
