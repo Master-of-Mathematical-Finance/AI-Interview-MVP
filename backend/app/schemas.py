@@ -194,6 +194,17 @@ class TurnsCreate(BaseModel):
     # timeout that had landed) stores nothing.
     batch_id: uuid.UUID | None = None
 
+    @model_validator(mode="after")
+    def _markers_put_a_question(self) -> "TurnsCreate":
+        """Refuses a marker grading would ignore. Checked on saving only: stored
+        rows are read back through `TurnIn` whatever they hold."""
+        for turn in self.turns:
+            if turn.kind == "marker" and (
+                turn.speaker != "interviewer" or turn.question_id is None
+            ):
+                raise ValueError("A marker is the interviewer's and names its question")
+        return self
+
 
 class TurnsCreated(BaseModel):
     count: int

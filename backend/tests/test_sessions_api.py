@@ -221,7 +221,12 @@ def test_turns_keep_their_attempt(client: TestClient) -> None:
 def test_turns_keep_their_kind(client: TestClient) -> None:
     created = client.post("/api/v1/sessions", json={"track_id": str(TRADING.id)}).json()
     turns = [
-        {"speaker": "interviewer", "content": "Q1", "kind": "marker"},
+        {
+            "speaker": "interviewer",
+            "content": "Q1",
+            "kind": "marker",
+            "question_id": created["question_ids"][0],
+        },
         {"speaker": "interviewer", "content": "Q1", "kind": "line"},
         {"speaker": "candidate", "content": "A1"},
     ]
@@ -235,6 +240,19 @@ def test_an_unknown_turn_kind_is_422(client: TestClient, kind) -> None:
     created = client.post("/api/v1/sessions", json={"track_id": str(TRADING.id)}).json()
     turns = [{"speaker": "interviewer", "content": "Q1", "kind": kind}]
     response = client.post(f"/api/v1/sessions/{created['id']}/turns", json={"turns": turns})
+    assert response.status_code == 422
+
+
+@pytest.mark.parametrize("linked, speaker", [(False, "interviewer"), (True, "candidate")])
+def test_a_marker_grading_would_ignore_is_422(
+    client: TestClient, linked: bool, speaker: str
+) -> None:
+    """A marker says the interviewer put a question: it names the question."""
+    created = client.post("/api/v1/sessions", json={"track_id": str(TRADING.id)}).json()
+    marker = {"speaker": speaker, "content": "Q1", "kind": "marker"}
+    if linked:
+        marker["question_id"] = created["question_ids"][0]
+    response = client.post(f"/api/v1/sessions/{created['id']}/turns", json={"turns": [marker]})
     assert response.status_code == 422
 
 
