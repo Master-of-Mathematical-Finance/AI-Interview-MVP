@@ -115,9 +115,14 @@ _JS_SPACES = re.compile(f"[{_JS_SPACE}]+")
 _JS_EDGES = re.compile(f"^[{_JS_SPACE}]+|[{_JS_SPACE}]+$")
 
 
+_JS_NON_SPACE = re.compile(f"[^{_JS_SPACE}]")
+
+
 def has_words(text: str) -> bool:
-    """Whether a turn says anything, by the frontend's rule (`trim()`)."""
-    return bool(_JS_EDGES.sub("", text))
+    """Whether a turn says anything, by the frontend's rule (`trim()`): it has a
+    character `trim()` keeps. A search, not a trim, so a long run of spaces
+    can't make it backtrack."""
+    return _JS_NON_SPACE.search(text) is not None
 
 
 def plain_text(text: str) -> str:

@@ -1,4 +1,5 @@
 import json
+import time
 import uuid
 
 import httpx
@@ -26,6 +27,7 @@ from app.scoring import (
     build_scoring_input,
     get_scoring_client,
     graded_transcript,
+    has_words,
     marker_texts,
 )
 from tests.fakes import FakeRepository
@@ -905,6 +907,15 @@ def test_an_answer_blank_to_the_browser_has_no_words() -> None:
     saved = [said("Old.", older), said("\ufeff", newer)]
 
     assert [t.content for t in graded_transcript([Q1], saved)] == ["Old."]
+
+
+def test_a_long_run_of_spaces_is_read_in_linear_time() -> None:
+    """A turn of the longest allowed size, mostly spaces, is read at once: the
+    check doesn't backtrack over the run (it took over a second per turn)."""
+    started = time.perf_counter()
+    assert has_words("x" + " " * 19998 + "x")
+    assert not has_words(" " * 20000)
+    assert time.perf_counter() - started < 0.25
 
 
 def test_spoken_order_keeps_a_turn_of_no_attempt_graded_where_it_was_saved() -> None:
