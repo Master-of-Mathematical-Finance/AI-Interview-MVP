@@ -74,6 +74,13 @@ describe("isAllowedEmail with Unicode domains", () => {
     expect(isAllowedEmail("anna@xn--bcher-kva.de", allowedEmailDomains("bücher.de"))).toBe(true);
   });
 
+  it("converts the domain as typed: lower-casing it first would turn some capital sigmas into a final one", () => {
+    // "ΟΣ-Α" lower-cases to "ος-α" in JavaScript, but the URL standard reads it as "οσ-α".
+    expect(normalizedEmail("Anna@ΟΣ-Α.com", [])).toBe(normalizedEmail("anna@οσ-α.com", []));
+    expect(isAllowedEmail("anna@ΟΣ-Α.com", allowedEmailDomains("οσ-α.com"))).toBe(true);
+    expect(isAllowedEmail("anna@οσ-α.com", allowedEmailDomains("ΟΣ-Α.com"))).toBe(true);
+  });
+
   it("rejects characters the conversion would silently drop", () => {
     expect(isAllowedEmail("a@utoronto\u00AD.ca", ["utoronto.ca"])).toBe(false);
     expect(isAllowedEmail("a@uto\u200Bronto.ca", [])).toBe(false);

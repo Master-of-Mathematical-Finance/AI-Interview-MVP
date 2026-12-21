@@ -60,6 +60,8 @@ describe("GET /auth/callback", () => {
     const session = response.cookies.getAll().find((c) => /^sb-.+-auth-token(\.0)?$/.test(c.name));
     expect(session?.value).toBeTruthy();
     expect(response.headers.get("set-cookie")).toMatch(/sb-[^=]+-auth-token(\.0)?=/);
+    // A CDN must not cache a response that carries a session.
+    expect(response.headers.get("cache-control")).toContain("no-store");
   });
 
   it("sends a link without its PKCE verifier back to sign-in, asking Supabase nothing", async () => {

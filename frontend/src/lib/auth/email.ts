@@ -6,10 +6,10 @@ export function allowedEmailDomains(configured = process.env.NEXT_PUBLIC_ALLOWED
   return (
     configured
       .split(",")
-      .map((domain) => domain.trim().toLowerCase())
+      .map((domain) => domain.trim())
       .filter(Boolean)
       // Compared as the address's domain is: a Unicode entry as its punycode.
-      .map((domain) => asciiDomain(domain) ?? domain)
+      .map((domain) => asciiDomain(domain) ?? domain.toLowerCase())
   );
 }
 
@@ -27,7 +27,10 @@ const LOCAL_PART = new RegExp(`^(?:${ATOM}(?:\\.${ATOM})*|"(?:[^\\s"\\\\]| |\\\\
  */
 const HOSTNAME = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:[a-z]{2,}|xn--[a-z0-9-]+)$/;
 
-/** The domain as ASCII (a Unicode one as its punycode, as the URL standard converts it), or null. */
+/**
+ * The domain as lower-case ASCII (a Unicode one as its punycode, as the URL standard converts it),
+ * or null. Pass it as typed: `toLowerCase` first could change it (a capital sigma can become ς).
+ */
 function asciiDomain(domain: string): string | null {
   // Characters the conversion would drop unseen (a soft hyphen, a zero-width space) are refused,
   // so a look-alike of an allowed domain can't pass as it.
@@ -44,13 +47,14 @@ function asciiDomain(domain: string): string | null {
  * punycode), or null if it isn't a valid address on an allowed domain.
  */
 export function normalizedEmail(email: string, domains = allowedEmailDomains()): string | null {
-  const normalized = email.trim().toLowerCase();
-  const at = normalized.lastIndexOf("@");
-  if (at < 1 || !LOCAL_PART.test(normalized.slice(0, at))) return null;
-  const domain = asciiDomain(normalized.slice(at + 1));
+  const trimmed = email.trim();
+  const at = trimmed.lastIndexOf("@");
+  const localPart = trimmed.slice(0, Math.max(at, 0)).toLowerCase();
+  if (!LOCAL_PART.test(localPart)) return null;
+  const domain = asciiDomain(trimmed.slice(at + 1));
   if (domain === null || !HOSTNAME.test(domain)) return null;
   if (domains.length > 0 && !domains.includes(domain)) return null;
-  return `${normalized.slice(0, at)}@${domain}`;
+  return `${localPart}@${domain}`;
 }
 
 export function isAllowedEmail(email: string, domains = allowedEmailDomains()): boolean {

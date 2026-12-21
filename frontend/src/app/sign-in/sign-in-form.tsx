@@ -218,11 +218,11 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
       setPending(false);
       // Supabase can rate-limit a repeat email to a known address while answering an unknown one
       // with success, so every answer gets the same acknowledgement: this must not reveal who has
-      // an account. Only a failure that doesn't depend on the address asks to try again: no answer
-      // from the service, which supabase-js reports as AuthRetryableFetchError (a network failure,
-      // or a 502, 503 or 504 from the gateway). A 500 from Supabase Auth is not one: it answers
-      // 500 when it can't send to a known address and 200 for an unknown one.
-      if (resetError?.name === "AuthRetryableFetchError") {
+      // an account. Only a failure that doesn't depend on the address asks to try again: the service
+      // couldn't be reached (supabase-js reports status 0) or was unavailable (503). A 500, 502 or
+      // 504 is not one: sending to a known address can fail or time out, while an unknown one,
+      // which gets no email, is answered 200.
+      if (resetError?.name === "AuthRetryableFetchError" && (resetError.status === 0 || resetError.status === 503)) {
         setError(UNEXPECTED);
         return;
       }

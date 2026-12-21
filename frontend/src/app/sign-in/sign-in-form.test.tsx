@@ -1079,6 +1079,9 @@ describe("SignInForm: forgot password", () => {
       { message: "x", code: "over_email_send_rate_limit", name: "AuthApiError", status: 429 },
       // Supabase answers 500 when it can't send to a known address, and 200 for an unknown one.
       { message: "Error sending recovery email", name: "AuthApiError", status: 500 },
+      // A stalled mail relay can time out or drop only the request for a known address.
+      { message: "Bad Gateway", name: "AuthRetryableFetchError", status: 502 },
+      { message: "Gateway Timeout", name: "AuthRetryableFetchError", status: 504 },
     ]) {
       const auth = fakeAuth();
       auth.resetPasswordForEmail.mockResolvedValueOnce({ error });
@@ -1089,8 +1092,8 @@ describe("SignInForm: forgot password", () => {
       screens.push(container.innerHTML);
       unmount();
     }
-    expect(screens[0]).toBe(screens[1]);
-    expect(screens[0]).toBe(screens[2]);
+    expect(screens).toHaveLength(5);
+    for (const screen of screens) expect(screen).toBe(screens[0]);
   });
 
   it.each([
