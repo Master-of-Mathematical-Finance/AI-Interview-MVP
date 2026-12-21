@@ -17,6 +17,20 @@ create index voice_call_attempts_attempted_idx
 alter table public.voice_call_attempts enable row level security;
 revoke all on public.voice_call_attempts from anon, authenticated;
 
+-- Whole seconds until an attempt made at p_frees_at leaves the hour, as seen at
+-- p_at: at least 1, so a refusal never says to retry at once.
+create function public.voice_call_retry_seconds(p_frees_at timestamptz, p_at timestamptz)
+returns integer
+language sql
+immutable
+set search_path = ''
+as $$
+  select greatest(1, ceil(extract(epoch from p_frees_at + interval '1 hour' - p_at)))::integer
+$$;
+
+revoke execute on function public.voice_call_retry_seconds(timestamptz, timestamptz)
+  from public, anon, authenticated;
+
 -- Records an attempt for the student and returns null if they have fewer than
 -- p_per_hour attempts in the last hour; otherwise records nothing and returns
 -- the seconds until one leaves the hour (at least 1). Runs one at a time per
@@ -69,7 +83,7 @@ begin
   into at_time, attempts, frees_at;
 
   if attempts >= p_per_hour then
-    return greatest(1, ceil(extract(epoch from frees_at + interval '1 hour' - at_time)))::integer;
+    return public.voice_call_retry_seconds(frees_at, at_time);
   end if;
 
   insert into public.voice_call_attempts (user_id, attempted_at) values (p_user_id, at_time);

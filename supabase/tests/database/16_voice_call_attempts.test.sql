@@ -1,7 +1,7 @@
 -- Every voice-call request forwarded to OpenAI counts towards a per-student
 -- hourly cap of its own, refused or not (issues #91 and #148).
 begin;
-select plan(22);
+select plan(25);
 
 select has_table('public', 'voice_call_attempts', 'attempts have a table');
 select ok(
@@ -59,15 +59,22 @@ select is(
   1, 'and is left for the scheduled job (no row locks a deletion of the student could wait on)'
 );
 
--- At the cap, an attempt about to leave the hour still waits at least a second. The function reads
--- clock_timestamp() itself, so the clock can't be pinned here: the row is left half a second, far
--- more than the gap between this statement and the next.
-update public.voice_call_attempts set attempted_at = clock_timestamp() - interval '3599.5 seconds'
-  where id = (select min(id) from public.voice_call_attempts
-    where user_id = 'abababab-0000-0000-0000-000000000001' and attempted_at > clock_timestamp() - interval '1 hour');
+-- The retry, with fixed times: whole seconds until the attempt leaves the hour, never under one.
 select is(
-  public.record_voice_call_attempt('abababab-0000-0000-0000-000000000001', 2), 1,
+  public.voice_call_retry_seconds('2026-01-01 00:00:00+00', '2026-01-01 00:59:59.9+00'), 1,
   'the retry is never under a second'
+);
+select is(
+  public.voice_call_retry_seconds('2026-01-01 00:00:00+00', '2026-01-01 01:00:00+00'), 1,
+  'not even for an attempt leaving the hour right now'
+);
+select is(
+  public.voice_call_retry_seconds('2026-01-01 00:00:00+00', '2026-01-01 00:59:58.5+00'), 2,
+  'a part of a second rounds up'
+);
+select ok(
+  not has_function_privilege('authenticated', 'public.voice_call_retry_seconds(timestamptz, timestamptz)', 'execute'),
+  'students cannot call the retry helper'
 );
 
 select throws_ok(
