@@ -3,7 +3,7 @@
 import uuid
 from datetime import UTC, datetime
 
-from app.repository import InterviewNotActiveError
+from app.repository import InterviewNotActiveError, in_spoken_order
 from app.schemas import (
     CatalogSummary,
     Feedback,
@@ -33,6 +33,7 @@ class FakeRepository:
     def __init__(self) -> None:
         self.tracks: list[Track] = []
         self.questions: list[tuple[Question, set[str]]] = []  # question, track slugs
+        self.unaskable: set[uuid.UUID] = set()  # note-style rows, never in a mock set (#89)
         self.sessions: dict[uuid.UUID, tuple[uuid.UUID, Session]] = {}  # id -> (owner, session)
         self.turns: dict[uuid.UUID, list[TurnIn]] = {}
         self.batches: set[tuple[uuid.UUID, uuid.UUID]] = set()
@@ -50,6 +51,8 @@ class FakeRepository:
         # Reservations whose pending window has lapsed: they can no longer be held.
         self.lapsed_calls: set[int] = set()
         self._next_call_id = 1
+        # Requests forwarded to OpenAI by student, refused ones included (#91).
+        self.attempts: dict[uuid.UUID, int] = {}
         self.marks: dict[tuple[uuid.UUID, uuid.UUID], QuestionMark] = {}  # (user, question)
         self.submissions: list[tuple[uuid.UUID, SubmissionCreate]] = []
 
@@ -135,9 +138,13 @@ class FakeRepository:
     async def track_exists(self, track_id: uuid.UUID) -> bool:
         return any(t.id == track_id for t in self.tracks)
 
-    async def track_question_ids(self, track_id: uuid.UUID) -> list[uuid.UUID]:
+    async def askable_track_question_ids(self, track_id: uuid.UUID) -> list[uuid.UUID]:
         track = next(t for t in self.tracks if t.id == track_id)
-        return [q.id for q, slugs in self.questions if track.slug in slugs]
+        return [
+            q.id
+            for q, slugs in self.questions
+            if track.slug in slugs and q.id not in self.unaskable
+        ]
 
     async def questions_in_track(
         self, *, track_id: uuid.UUID, question_ids: list[uuid.UUID]
@@ -216,7 +223,7 @@ class FakeRepository:
         )
 
     async def get_transcript(self, *, session_id: uuid.UUID) -> list[TurnIn]:
-        return list(self.turns[session_id])
+        return in_spoken_order(self.turns[session_id])
 
     async def save_feedback(
         self, *, session_id: uuid.UUID, draft: FeedbackDraft, model: str
@@ -279,16 +286,20 @@ class FakeRepository:
         user_id: uuid.UUID,
         per_session: int,
         per_user: int,
+        attempts_per_user: int = 40,
     ) -> VoiceCallReservation:
         _, session = self.sessions[session_id]
         if session.status != "active":
             raise InterviewNotActiveError
+        if self.attempts.get(user_id, 0) >= attempts_per_user:
+            return VoiceCallReservation(retry_after=3600)
         calls = self.voice_calls.values()
         if (
             sum(s == session_id for s, _ in calls) >= per_session
             or sum(u == user_id for _, u in calls) >= per_user
         ):
             return VoiceCallReservation(retry_after=3600)
+        self.attempts[user_id] = self.attempts.get(user_id, 0) + 1
         call_id = self._next_call_id
         self._next_call_id += 1
         self.voice_calls[call_id] = (session_id, user_id)
