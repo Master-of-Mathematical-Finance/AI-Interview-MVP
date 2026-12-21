@@ -80,7 +80,9 @@ FINANCE_TERMS = [
 ]
 
 # The prompt template; {{track}}, {{count}}, {{plural}} and {{plan}} are filled per session.
-INTERVIEWER_PROMPT = (Path(__file__).parent / "prompts" / "voice_interviewer.md").read_text()
+INTERVIEWER_PROMPT = (Path(__file__).parent / "prompts" / "voice_interviewer.md").read_text(
+    encoding="utf-8"
+)
 
 MAX_QUESTION_CHARS = 1500  # one bank question is far shorter; this bounds user submissions
 

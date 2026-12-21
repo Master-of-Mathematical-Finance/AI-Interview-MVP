@@ -3,7 +3,10 @@ import contextlib
 import email
 import hashlib
 import json
+import os
 import re
+import subprocess
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -23,6 +26,7 @@ from app.routers.sessions import read_capped
 from app.schemas import InterviewMaterial, Question, ScoringQuestion
 from app.voice_agent import (
     FINANCE_TERMS,
+    INTERVIEWER_PROMPT,
     InvalidOfferError,
     VoiceAgentClient,
     check_answer,
@@ -5605,3 +5609,12 @@ def test_the_attempt_cap_is_per_student(repo: FakeRepository) -> None:
     assert call(alice, start(alice), OFFER).status_code == 502
     assert call(alice, start(alice), OFFER).status_code == 429
     assert call(bob, start(bob), OFFER).status_code == 502
+
+
+def test_the_prompt_reads_the_same_when_the_default_encoding_is_not_utf8() -> None:
+    # UTF-8 mode off in the C locale: Python's default is ASCII, as it is GBK on Chinese Windows.
+    env = os.environ | {"LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}
+    code = "from app.voice_agent import INTERVIEWER_PROMPT; print(ascii(INTERVIEWER_PROMPT))"
+    run = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.strip() == ascii(INTERVIEWER_PROMPT)
