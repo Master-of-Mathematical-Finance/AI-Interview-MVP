@@ -444,6 +444,51 @@ async def test_concurrent_saves_of_one_batch_store_it_once() -> None:
         await engine.dispose()
 
 
+async def test_late_speech_saved_in_a_later_batch_reads_back_first(
+    db: AsyncSession, repo: SqlRepository
+) -> None:
+    from app.scoring import build_scoring_input
+
+    alice = await make_user(db, "alice@mail.utoronto.ca")
+    track = (await repo.list_tracks())[0]
+    session = await repo.create_session(user_id=alice, track_id=track.id, mode="voice")
+    material = await repo.get_scoring_material(session_id=session.id)
+    question = material.questions[0]
+    attempt = uuid.uuid4()
+
+    def turn(speaker: str, content: str, began_at: int | None) -> TurnIn:
+        return TurnIn(
+            speaker=speaker,
+            content=content,
+            question_id=question.id,
+            attempt_id=attempt,
+            began_at=began_at,
+        )
+
+    await repo.add_turns(
+        session_id=session.id,
+        turns=[turn("interviewer", "Asked", None), turn("candidate", "Typed.", 1_765_000_002_000)],
+        batch_id=uuid.uuid4(),
+    )
+    await repo.add_turns(
+        session_id=session.id,
+        turns=[turn("candidate", "Spoken.", 1_765_000_001_000)],
+        batch_id=uuid.uuid4(),
+    )
+    # A turn without a time, as older clients save, keeps its place.
+    await repo.add_turns(session_id=session.id, turns=[turn("candidate", "Untimed.", None)])
+
+    transcript = await repo.get_transcript(session_id=session.id)
+    assert [(t.content, t.began_at) for t in transcript] == [
+        ("Asked", None),
+        ("Spoken.", 1_765_000_001_000),
+        ("Typed.", 1_765_000_002_000),
+        ("Untimed.", None),
+    ]
+    scoring_input = build_scoring_input(material, transcript)
+    assert scoring_input.index("Spoken.") < scoring_input.index("Typed.")
+
+
 async def note_rows(db: AsyncSession) -> set[uuid.UUID]:
     result = await db.execute(text("select id from public.questions where not askable"))
     return set(result.scalars())
