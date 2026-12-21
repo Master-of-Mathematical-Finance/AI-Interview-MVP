@@ -85,6 +85,12 @@ async def create_session(body: SessionCreate, user: CurrentUserDep, repo: Reposi
         # this set even if the bank changes before the interview is scored.
         pool = await repo.askable_track_question_ids(body.track_id)
         question_ids = pool[:DEFAULT_INTERVIEW_QUESTIONS]
+    if not question_ids:
+        # Nothing stored would read as a session from before sets were stored,
+        # whose unfiltered default set may hold note rows: refused instead.
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, detail="This track has no questions to ask yet"
+        )
     session = await repo.create_session(
         user_id=user.id, track_id=body.track_id, mode=body.mode, question_ids=question_ids
     )
