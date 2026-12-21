@@ -1064,9 +1064,25 @@ describe("SignInForm: forgot password", () => {
     expect(screen.getByText(/has a Superday account/)).toBeInTheDocument();
   });
 
+  it("sends the address with its domain as punycode", async () => {
+    const auth = await openForgot();
+    await userEvent.type(screen.getByLabelText("Email"), "Anna@Bücher.de");
+    await userEvent.click(screen.getByRole("button", { name: "Send reset link" }));
+
+    expect(auth.resetPasswordForEmail).toHaveBeenCalledWith("anna@xn--bcher-kva.de", expect.anything());
+  });
+
   it("acknowledges success and account-dependent errors identically", async () => {
     const screens: string[] = [];
-    for (const error of [null, { message: "x", code: "over_email_send_rate_limit" }]) {
+    for (const error of [
+      null,
+      { message: "x", code: "over_email_send_rate_limit", name: "AuthApiError", status: 429 },
+      // Supabase answers 500 when it can't send to a known address, and 200 for an unknown one.
+      { message: "Error sending recovery email", name: "AuthApiError", status: 500 },
+      // A stalled mail relay can time out or drop only the request for a known address.
+      { message: "Bad Gateway", name: "AuthRetryableFetchError", status: 502 },
+      { message: "Gateway Timeout", name: "AuthRetryableFetchError", status: 504 },
+    ]) {
       const auth = fakeAuth();
       auth.resetPasswordForEmail.mockResolvedValueOnce({ error });
       const { container, unmount } = render(<SignInForm auth={auth} />);
@@ -1076,7 +1092,22 @@ describe("SignInForm: forgot password", () => {
       screens.push(container.innerHTML);
       unmount();
     }
-    expect(screens[0]).toBe(screens[1]);
+    expect(screens).toHaveLength(5);
+    for (const screen of screens) expect(screen).toBe(screens[0]);
+  });
+
+  it.each([
+    ["a network failure", { message: "Failed to fetch", name: "AuthRetryableFetchError", status: 0 }],
+    ["a 503", { message: "Service Unavailable", name: "AuthRetryableFetchError", status: 503 }],
+  ])("asks to try again after %s, which doesn't depend on the address", async (_case, error) => {
+    const auth = await openForgot();
+    auth.resetPasswordForEmail.mockResolvedValueOnce({ error });
+    await userEvent.type(screen.getByLabelText("Email"), "a@gmail.com");
+    await userEvent.click(screen.getByRole("button", { name: "Send reset link" }));
+
+    expect(screen.getByRole("alert")).toHaveTextContent(/Something went wrong/);
+    expect(screen.getByRole("heading", { level: 1, name: "Reset your password." })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Send reset link" })).toBeEnabled();
   });
 
   it("keeps the student on the reset view while the request is pending", async () => {

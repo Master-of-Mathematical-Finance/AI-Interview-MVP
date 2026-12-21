@@ -16,7 +16,7 @@ class Missing(Exception):
 
 
 class PreMigrationDatabase:
-    """A database with reserve_voice_call (#87) and neither function #113 adds."""
+    """A database with reserve_voice_call (#87) and none of the functions #113 and #148 add."""
 
     def __init__(self) -> None:
         self.statements: list[str] = []
@@ -25,7 +25,10 @@ class PreMigrationDatabase:
     def _run(self, statement: object) -> None:
         sql = str(statement)
         self.statements.append(sql)
-        if "reserve_pending_voice_call" in sql or "hold_voice_call" in sql:
+        if any(
+            f in sql
+            for f in ("reserve_pending_voice_call", "hold_voice_call", "record_voice_call_attempt")
+        ):
             raise DBAPIError(sql, None, Missing("function does not exist"))
 
     async def execute(self, statement: object, params: object = None) -> object:
@@ -52,11 +55,15 @@ async def test_without_the_pending_functions_a_call_is_reserved_held_the_old_way
     db = PreMigrationDatabase()
     repo = SqlRepository(db)  # type: ignore[arg-type]
     reservation = await repo.reserve_voice_call(
-        session_id=uuid.uuid4(), user_id=uuid.uuid4(), per_session=6, per_user=20
+        session_id=uuid.uuid4(),
+        user_id=uuid.uuid4(),
+        per_session=6,
+        per_user=20,
+        attempts_per_user=40,
     )
     assert reservation.call_id == 7 and reservation.retry_after is None
     assert reservation.held  # made by the older function
-    called = [s for s in db.statements if "voice_call" in s]
+    called = [s for s in db.statements if "reserve_" in s]
     assert "reserve_pending_voice_call" in called[0]  # the new function is tried first
     assert "public.reserve_voice_call(" in called[1]  # then the one that exists
     assert db.commits == 1
@@ -73,10 +80,16 @@ async def test_a_reservation_by_the_pending_function_is_not_made_held() -> None:
 
     async def execute(statement: object, params: object = None) -> object:
         db.statements.append(str(statement))
-        return SimpleNamespace(one=lambda: SimpleNamespace(call_id=8, retry_after=None))
+        return SimpleNamespace(
+            one=lambda: SimpleNamespace(call_id=8, retry_after=None), scalar=lambda: None
+        )
 
     db.execute = execute  # type: ignore[method-assign]
     reservation = await SqlRepository(db).reserve_voice_call(  # type: ignore[arg-type]
-        session_id=uuid.uuid4(), user_id=uuid.uuid4(), per_session=6, per_user=20
+        session_id=uuid.uuid4(),
+        user_id=uuid.uuid4(),
+        per_session=6,
+        per_user=20,
+        attempts_per_user=40,
     )
     assert reservation.call_id == 8 and not reservation.held

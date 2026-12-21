@@ -47,10 +47,9 @@ class AgentsMdContent(unittest.TestCase):
         for phrase in ("CurrentUserDep", "user_id", "row level security", "P1"):
             self.assertIn(phrase, body)
 
-    def test_the_gpt_review_is_gone(self):
-        # Replaced by CodeRabbit (owner's decision, 2026-12-20).
-        for path in (".github/review", ".github/workflows/ai-review.yml"):
-            self.assertFalse((ROOT / path).exists(), path)
+    def test_coderabbit_is_gone(self):
+        # Replaced by the Codex review (owner's decision, 2026-12-21).
+        self.assertFalse((ROOT / ".coderabbit.yaml").exists())
         for doc in (
             "AGENTS.md",
             "README.md",
@@ -59,16 +58,23 @@ class AgentsMdContent(unittest.TestCase):
             ".github/workflows/ci.yml",
         ):
             text = (ROOT / doc).read_text(encoding="utf-8")
-            for word in ("GPT review", "gpt-review", "AI_REVIEW_API_KEY", "ai-review", ".github/review"):
+            for word in ("CodeRabbit", "coderabbit"):
                 self.assertNotIn(word, text, f"{doc} still mentions {word}")
 
-    def test_merge_checklist_checks_the_coderabbit_review_of_this_comparison(self):
+    def test_merge_checklist_checks_the_codex_review_of_this_comparison(self):
         skill = (ROOT / ".claude/skills/superday-workflow/SKILL.md").read_text(encoding="utf-8")
-        # CodeRabbit's check on the head commit, not one page of the PR's reviews.
-        self.assertIn("check-runs?check_name=CodeRabbit", skill)
-        self.assertNotIn("reviews?per_page=100", skill)
-        # A retarget changes what is merged without a new head.
-        self.assertIn("base_ref_changed", skill)
+        # The codex-review status on the head, bound to the PR's current inputs.
+        self.assertIn('select(.context=="codex-review")', skill)
+        self.assertIn("python3 .github/review/codex_review.py fingerprint", skill)
+        self.assertIn("every Critical and Warning finding", skill)
+        # The verifier comes from main, and the Codex inputs are re-checked last.
+        self.assertIn("from a checkout of `origin/main`", skill)
+        self.assertIn("Recompute it once more right after the `linked-issue-<n>` run", skill)
+        self.assertIn("CODEX_API_KEY", skill)
+        # The review can't loop forever: after two Blocking rounds the owner decides.
+        self.assertIn("`Owner decides:`", skill)
+        self.assertIn("don't merge until the owner", skill)
+        self.assertTrue((ROOT / ".github/workflows/codex-review.yml").exists())
 
     def test_ci_runs_these_tests_when_their_inputs_change(self):
         ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
@@ -81,15 +87,15 @@ class AgentsMdContent(unittest.TestCase):
             "docs/architecture.md",
             ".claude/skills/superday-workflow/**",
             ".github/workflows/ci.yml",
-            ".coderabbit.yaml",
+            ".github/review/**",
+            ".github/workflows/codex-review.yml",
             ".gitignore",
+            ".mcp.json",
+            "skills-lock.json",
+            ".claude/skills/supabase/**",
+            ".claude/skills/supabase-postgres-best-practices/**",
         ):
             self.assertIn(f"- '{path}'", tooling)
-
-    def test_coderabbit_never_pauses(self):
-        # CodeRabbit is the required review, so a pause would block merging.
-        text = (ROOT / ".coderabbit.yaml").read_text(encoding="utf-8")
-        self.assertRegex(text, r"(?m)^reviews:\n  auto_review:\n    auto_pause_after_reviewed_commits: 0\b")
 
     def test_credits_the_source(self):
         self.assertIn("andrej-karpathy-skills", AGENTS)
@@ -102,7 +108,7 @@ class AgentsMdContent(unittest.TestCase):
             "Never commit on, or push to, `main`",
             "`frontend/**` or `backend/**`, not both",
             "No PR without tests",
-            "CodeRabbit review",
+            "Codex review",
             "At most 3 open PRs",
             "every merged branch is deleted",
             "Part of #N",
@@ -138,6 +144,56 @@ class AgentsMdContent(unittest.TestCase):
         paths -= ignored
         missing = sorted(p for p in paths if not (ROOT / p.rstrip("/")).exists())
         self.assertEqual(missing, [])
+
+
+class SupabaseRule(unittest.TestCase):
+    # Supabase work follows Supabase's skills and current docs (owner's rule, #136).
+    SKILLS = ("supabase", "supabase-postgres-best-practices")
+
+    def test_supabase_skills_are_installed_and_locked(self):
+        lock = json.loads((ROOT / "skills-lock.json").read_text(encoding="utf-8"))["skills"]
+        for name in self.SKILLS:
+            with self.subTest(skill=name):
+                self.assertTrue((ROOT / ".claude/skills" / name / "SKILL.md").is_file())
+                self.assertEqual(lock[name]["source"], "supabase/agent-skills")
+
+    def test_rule_is_in_agents_md_and_the_workflow_skill(self):
+        skill = (ROOT / ".claude/skills/superday-workflow/SKILL.md").read_text(encoding="utf-8")
+        for doc, text in (("AGENTS.md", AGENTS), ("superday-workflow", skill)):
+            for phrase in (
+                "supabase-postgres-best-practices",
+                "search_docs",
+                "`.mcp.json`",
+                "Notes for the reviewer",
+                "unreachable",
+            ):
+                self.assertIn(phrase, text, f"{doc} lacks {phrase}")
+
+    def test_mcp_json_keeps_the_supabase_server(self):
+        servers = json.loads((ROOT / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]
+        self.assertTrue(servers["supabase"]["url"].startswith("https://mcp.supabase.com/mcp"))
+
+
+class DraftRule(unittest.TestCase):
+    def test_rule_is_in_agents_md_and_the_workflow_skill(self):
+        skill = (ROOT / ".claude/skills/superday-workflow/SKILL.md").read_text(encoding="utf-8")
+        for doc, text in (("AGENTS.md", AGENTS), ("superday-workflow", skill)):
+            for phrase in (
+                "isn't merge-ready is opened as a draft",
+                "Merge-ready means",
+                "`reviewer` agent has run",
+                "depends on has merged",
+                "ready for review",
+            ):
+                self.assertIn(phrase, text, f"{doc} lacks {phrase}")
+        self.assertIn("(drafts count)", AGENTS)
+
+    def test_skill_gives_the_commands(self):
+        skill = (ROOT / ".claude/skills/superday-workflow/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("-F draft=true", skill)
+        self.assertIn("gh api -X POST $R/pulls/<pr#>/ccr/ready_for_review", skill)
+        self.assertIn("--jq .draft` prints `false`", skill)
+        self.assertIn("`gh pr ready <pr#>`", skill)
 
 
 class ClaudeCodeSettings(unittest.TestCase):

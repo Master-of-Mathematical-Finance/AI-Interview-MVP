@@ -85,4 +85,4 @@ docs/       architecture and decision records
 
 ## Development workflow
 
-See `.claude/skills/superday-workflow/SKILL.md`: issue first, separate frontend and backend PRs, unit tests per acceptance criterion, CI, and a CodeRabbit review on every PR before it is merged; each merged branch is deleted by `.github/workflows/delete-merged-branch.yml`. `main` is guarded locally by `.claude/hooks/block-main-push.sh` because GitHub branch protection is not available on this plan.
+See `.claude/skills/superday-workflow/SKILL.md`: issue first, separate frontend and backend PRs, unit tests per acceptance criterion, CI, and a Codex review (`.github/workflows/codex-review.yml`) on every PR before it is merged; each merged branch is deleted by `.github/workflows/delete-merged-branch.yml`. `main` is guarded locally by `.claude/hooks/block-main-push.sh` because GitHub branch protection is not available on this plan.
