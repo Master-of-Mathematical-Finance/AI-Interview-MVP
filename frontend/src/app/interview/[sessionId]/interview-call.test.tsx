@@ -621,6 +621,25 @@ describe("InterviewCall", () => {
     expect(screen.getByText(/Couldn't save that answer/)).toBeInTheDocument();
   });
 
+  it("Unmute that fails again at once keeps the edited answer in the box, without a second toast", async () => {
+    await renderCall({ recognition: FakeRecognition });
+    await userEvent.click(screen.getByRole("button", { name: /Unmute/ }));
+    FakeRecognition.last!.say("First part.");
+    act(() => FakeRecognition.last!.onerror?.({ error: "network" }));
+    const toast = (await screen.findByText(/Voice answers aren't available/)).closest(".toast")!;
+    await waitFor(() => expect(toast).toHaveClass("is-on"));
+    await userEvent.type(answerBox(), " Typed part.");
+    await userEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(toast).not.toHaveClass("is-on");
+
+    await userEvent.click(screen.getByRole("button", { name: /Unmute/ }));
+    act(() => FakeRecognition.last!.onerror?.({ error: "network" }));
+    await waitFor(() => expect(answerBox()).toHaveValue("First part. Typed part."));
+    // A toast slides in on the next frame: give a second one the time to.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(toast).not.toHaveClass("is-on");
+  });
+
   it("a recognizer that failed stays stopped when its end comes after Unmute", async () => {
     await renderCall({ recognition: FakeRecognition });
     await userEvent.click(screen.getByRole("button", { name: /Unmute/ }));
