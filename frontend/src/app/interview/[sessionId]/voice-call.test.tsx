@@ -3328,6 +3328,59 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     }
   });
 
+  it("speech reported without a place in the audio after a typed answer stays after it, on screen and reloaded", async () => {
+    const clock = stubClock(850);
+    try {
+      const voice = new FakeVoice();
+      voice.answerAt = 870;
+      const { api } = await connected({ voice });
+      clock.at(1000);
+      act(() => voice.transcribed(voice.candidateStarts(100), "So."));
+      clock.at(5000);
+      await userEvent.click(screen.getByRole("button", { name: /Type instead/ }));
+      await userEvent.type(screen.getByRole("textbox", { name: "Type your answer" }), "typed words,");
+      await userEvent.click(screen.getByRole("button", { name: /Send answer/ })); // sent at 5000
+      clock.at(20_000);
+      act(() => voice.transcribed(voice.candidateStartsUntimed(), "and spoken ones."));
+      expect(screen.getByLabelText("Your answer so far")).toHaveTextContent("So. typed words, and spoken ones.");
+      await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+      await waitFor(() => expect(api.complete).toHaveBeenCalled());
+      expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS).q1).toBe("So. typed words, and spoken ones.");
+    } finally {
+      clock.restore();
+    }
+  });
+
+  it("speech filed again after a move passed over reads before a typed answer sent after it began, on screen and reloaded", async () => {
+    const clock = stubClock(850);
+    try {
+      const voice = new FakeVoice();
+      voice.answerAt = 870;
+      const { api } = await connected({ voice });
+      clock.at(5000);
+      await userEvent.click(screen.getByRole("button", { name: /Type instead/ }));
+      await userEvent.type(screen.getByRole("textbox", { name: "Type your answer" }), "typed words.");
+      await userEvent.click(screen.getByRole("button", { name: /Send answer/ })); // sent at 5000
+      let spoken = "";
+      act(() => {
+        clock.at(5050);
+        void voice.handlers.nextQuestion("answered"); // question 2 asked for at 5050
+        clock.at(5400);
+        spoken = voice.candidateStarts(4000); // began between 4870 and 5400: question 1, or 2
+        clock.at(5450);
+        void voice.handlers.nextQuestion("skipped"); // question 3, before any render showed question 2
+      });
+      act(() => voice.transcribed(spoken, "Spoken first,"));
+      expect(progress()).toHaveTextContent("Question 3 of 3");
+      expect(within(rail()).getAllByRole("button")[0]).toHaveTextContent("Spoken first, typed words.");
+      await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+      await waitFor(() => expect(api.complete).toHaveBeenCalled());
+      expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS).q1).toBe("Spoken first, typed words.");
+    } finally {
+      clock.restore();
+    }
+  });
+
   it("a typed answer echoed after its question is left is saved when the echo comes, with no other event", async () => {
     const voice = new FakeVoice();
     voice.holdTyped = true;
