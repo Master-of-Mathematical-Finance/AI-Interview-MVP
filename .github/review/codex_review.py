@@ -67,12 +67,23 @@ _HOP_HEADERS = {
     "trailer", "transfer-encoding", "upgrade", "host", "content-length", "authorization",
 }
 
-_LINKED = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)", re.IGNORECASE)
+# The forms the linked-issue gate accepts: `#12`, `owner/repo#12` and an issue URL.
+_LINKED = re.compile(
+    r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+"
+    r"(?:https://github\.com/([\w.-]+/[\w.-]+)/issues/|([\w.-]+/[\w.-]+)#|#)(\d+)\b",
+    re.IGNORECASE,
+)
 
 
-def linked_issue_numbers(body: str | None) -> list[int]:
-    """Issue numbers the PR body closes (`Closes #12`, `fixes #3`, ...), sorted, no repeats."""
-    return sorted({int(n) for n in _LINKED.findall(body or "")})
+def linked_issue_numbers(body: str | None, repo: str = "") -> list[int]:
+    """Issue numbers of this repo the PR body closes (`Closes #12`, `fixes o/r#3`,
+    an issue URL, ...), sorted, no repeats."""
+    found = set()
+    for url_repo, short_repo, number in _LINKED.findall(body or ""):
+        other = url_repo or short_repo
+        if not other or other.lower() == repo.lower():
+            found.add(int(number))
+    return sorted(found)
 
 
 # Files the diff sends last: lockfiles and other generated files say little to a reviewer.
@@ -193,11 +204,10 @@ def _canonical(verdict: str) -> str:
 
 _CRITICAL_COUNT = re.compile(r"(?im)^\s*[-*]\s*Critical:\s*([1-9]\d*)\b")
 _SECTION = re.compile(r"(?m)^#{2,4}\s+(.+?)\s*$")
-_NUMBERED = re.compile(r"(?m)^\s*\d+[.)]\s+\S")
 
 
 def has_critical(review: str) -> bool:
-    """Whether the reply lists a Critical finding (a numbered item under its
+    """Whether the reply lists a Critical finding (anything but "None." under its
     Critical heading, or a non-zero Critical count in the summary), whatever its
     verdict says: a Critical finding fails the review even under a passing verdict."""
     if _CRITICAL_COUNT.search(review):
@@ -206,7 +216,8 @@ def has_critical(review: str) -> bool:
     for i, heading in enumerate(headings):
         if heading.group(1).strip("*: ").lower().startswith("critical"):
             end = headings[i + 1].start() if i + 1 < len(headings) else len(review)
-            if _NUMBERED.search(review, heading.end(), end):
+            content = review[heading.end():end].strip().strip(".*_ ").lower()
+            if content and content != "none":
                 return True
     return False
 
@@ -503,6 +514,10 @@ def chat(base_url: str, api_key: str, model: str, messages: list[dict[str, str]]
                     )
                 except subprocess.TimeoutExpired:
                     error = f"timed out after {CODEX_TIMEOUT_S} s"
+                    if run_as:
+                        # The timeout kills only sudo, not Codex under it: end every
+                        # process of the reviewer user before the next attempt.
+                        subprocess.run(["sudo", "-n", "pkill", "-KILL", "-u", run_as], check=False)
                 except OSError as exc:
                     raise RuntimeError(f"Codex CLI could not start: {exc.strerror}") from None
                 else:
@@ -543,7 +558,8 @@ def post_comment(
     """Post the review, or update our earlier one for the same head commit (re-runs)."""
     with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
         f.write(comment)
-    found = existing_review_id(pr_comments(repo, number), head, author, tag)
+    # Matched by head only: a re-run for new inputs replaces the comment, new tag included.
+    found = existing_review_id(pr_comments(repo, number), head, author)
     if found:
         args = ("-X", "PATCH", f"repos/{repo}/issues/comments/{found}")
     else:
@@ -555,11 +571,12 @@ def post_comment(
         return ""
 
 
-def issue_text(repo: str, number: int) -> str:
+def issue_text(repo: str, number: int) -> str | None:
+    """The linked issue for the prompt, or None when it can't be read."""
     try:
         raw = run("gh", "api", f"repos/{repo}/issues/{number}")
     except subprocess.CalledProcessError:
-        return f"### Linked issue #{number}\n(could not be read)"
+        return None
     issue = json.loads(raw)
     return f"### Linked issue #{number}: {issue.get('title', '')}\n{issue.get('body') or ''}"
 
@@ -598,7 +615,12 @@ def review(env: os._Environ | dict) -> tuple[int, str, str]:
     body = env.get("PR_BODY", "")
 
     diff = run("git", "diff", f"{base}...{head}")
-    issues = [issue_text(repo, n) for n in linked_issue_numbers(body)]
+    numbers = linked_issue_numbers(body, repo)
+    issues = [issue_text(repo, n) for n in numbers]
+    unread = [n for n, text in zip(numbers, issues) if text is None]
+    if unread:
+        print(f"::error::Could not read linked issue(s) {unread}; re-run the review.")
+        return 1, "Linked issue could not be read; re-run the review", ""
     messages = build_messages(
         RULES_FILE.read_text(), env.get("PR_TITLE", ""), body, base, head, issues, diff
     )

@@ -22,6 +22,13 @@ class ReviewRules(unittest.TestCase):
 
     rules = g.RULES_FILE.read_text(encoding="utf-8")
 
+    def test_carries_the_agents_md_review_guidelines(self):
+        agents = (Path(__file__).parents[2] / "AGENTS.md").read_text(encoding="utf-8")
+        guidelines = agents.split("## Review guidelines", 1)[1].split("\n## ", 1)[0]
+        for line in guidelines.splitlines():
+            if line.startswith("- "):
+                self.assertIn(line[2:], self.rules)
+
     def test_states_every_verdict_the_parser_accepts(self):
         for verdict in g.VERDICTS:
             self.assertIn(f"**{verdict}**", self.rules)
@@ -69,6 +76,13 @@ class LinkedIssues(unittest.TestCase):
     def test_empty_body(self):
         self.assertEqual(g.linked_issue_numbers(None), [])
 
+    def test_reads_the_qualified_forms_the_linked_issue_gate_accepts(self):
+        body = (
+            "Fixes Owner/Repo#42\nResolves https://github.com/owner/repo/issues/43\n"
+            "Closes: #44\nFixes other/repo#99\nResolves https://github.com/other/repo/issues/98"
+        )
+        self.assertEqual(g.linked_issue_numbers(body, "owner/repo"), [42, 43, 44])
+
 
 class TruncateDiff(unittest.TestCase):
     def test_short_diff_is_unchanged(self):
@@ -83,6 +97,11 @@ class TruncateDiff(unittest.TestCase):
 
 
 class Verdict(unittest.TestCase):
+    def test_any_content_under_the_critical_heading_counts(self):
+        self.assertTrue(g.has_critical("**Looks good**\n\n### Critical\n- `a.py:1` Missing authorization.\n"))
+        self.assertTrue(g.has_critical("**Looks good**\n### Critical\nThe route skips auth.\n### Warning\nNone."))
+        self.assertFalse(g.has_critical("**Looks good**\n### Critical\nNone\n### Warning\n1. x"))
+
     def test_counts_critical_findings_whatever_the_verdict(self):
         listed = "**Looks good**\n\n### Critical\n1. `a.py:1` bug\n   - Fix: x\n\n### Warning\nNone.\n"
         self.assertTrue(g.has_critical(listed))
@@ -153,11 +172,12 @@ class Fingerprint(unittest.TestCase):
             self.assertEqual(g.main(["fingerprint"]), 0)
         self.assertEqual(out.getvalue().strip(), g.inputs_fingerprint(*self.base))
 
-    def test_a_review_of_older_inputs_is_not_updated_in_place(self):
+    def test_a_review_of_older_inputs_on_the_same_head_is_updated_in_place(self):
+        # A title or description edit re-runs the review; it replaces the comment.
         old = g.inputs_tag("5", "old")
         comments = [{"id": 1, "user": {"login": "bot"}, "body": g.comment_body("**Looks good**", "h" * 40, "m", tag=old)}]
-        self.assertIsNone(g.existing_review_id(comments, "h" * 40, "bot", g.inputs_tag("5", "new")))
-        self.assertEqual(g.existing_review_id(comments, "h" * 40, "bot", old), 1)
+        self.assertEqual(g.existing_review_id(comments, "h" * 40, "bot"), 1)
+        self.assertIsNone(g.existing_review_id(comments, "o" * 40, "bot"))
 
 
 class DoneFile(unittest.TestCase):
@@ -449,6 +469,27 @@ class Chat(unittest.TestCase):
         self.assertLess(kwargs["input"].index("RULES"), kwargs["input"].index("DIFF"))
         self.assertEqual(kwargs["env"]["CODEX_HOME"], kwargs["env"]["HOME"])
 
+    def test_a_timed_out_run_as_attempt_kills_the_reviewer_users_processes(self):
+        calls = []
+
+        def fake(command, **kwargs):
+            calls.append(list(command))
+            if "--output-last-message" in command:
+                raise subprocess.TimeoutExpired(command, g.CODEX_TIMEOUT_S)
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        with (
+            mock.patch.dict(os.environ, {"CODEX_RUN_AS": "codex-reviewer"}),
+            mock.patch("subprocess.run", fake),
+            mock.patch("time.sleep"),
+            mock.patch("os.chmod"),
+            mock.patch("shutil.chown", create=True),
+        ):
+            with self.assertRaises(RuntimeError):
+                g.chat("https://api.example/v1/", KEY, "m", MESSAGES)
+        kills = [c for c in calls if c[:3] == ["sudo", "-n", "pkill"]]
+        self.assertEqual(kills, [["sudo", "-n", "pkill", "-KILL", "-u", "codex-reviewer"]] * g.CODEX_ATTEMPTS)
+
     def test_codex_never_gets_the_real_key(self):
         seen = {}
 
@@ -667,7 +708,7 @@ class Main(unittest.TestCase):
     def test_no_verdict_fails(self):
         self.assertEqual(self.run_main("Some text")[0], 1)
 
-    def run_posting(self, existing, review="**Looks good**", env_extra=None):
+    def run_posting(self, existing, review="**Looks good**", env_extra=None, unreadable_issue=False):
         """Run main() for real posting; return the commands it ran."""
         calls = []
 
@@ -675,6 +716,8 @@ class Main(unittest.TestCase):
             calls.append(args)
             if args[:2] == ("git", "diff"):
                 return "+diff"
+            if unreadable_issue and "/issues/7" in args[-1]:
+                raise subprocess.CalledProcessError(1, "gh")
             if "comments?per_page=100&page=1" in args[-1]:
                 return json.dumps(existing)
             return "{}"
@@ -709,6 +752,12 @@ class Main(unittest.TestCase):
         found = self.statuses(self.run_posting([], review="**Blocking issues**\n1. bug"))
         self.assertEqual(self.code, 1)
         self.assertEqual([s["state"] for s in found], ["pending", "failure"])
+
+    def test_an_unreadable_linked_issue_fails(self):
+        # Without the issue, its acceptance criteria can't be checked: fail closed.
+        found = self.statuses(self.run_posting([], env_extra={"PR_BODY": "Closes #7"}, unreadable_issue=True))
+        self.assertEqual(self.code, 1)
+        self.assertEqual(found[-1]["state"], "failure")
 
     def test_a_critical_finding_under_a_passing_verdict_fails(self):
         review = "**Looks good**\n### Critical\n1. `a.py:1` bug\n### Summary\n- Critical: 1"
@@ -771,7 +820,7 @@ class LinkedIssueText(unittest.TestCase):
     def test_an_unreadable_issue_is_noted(self):
         error = subprocess.CalledProcessError(1, "gh")
         with mock.patch.object(g, "run", side_effect=error):
-            self.assertIn("could not be read", g.issue_text("o/r", 7))
+            self.assertIsNone(g.issue_text("o/r", 7))
 
     def test_main_sends_linked_issues_to_the_model(self):
         sent = {}

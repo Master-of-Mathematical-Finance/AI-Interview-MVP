@@ -103,6 +103,11 @@ Code style, naming suggestions, documentation, small optimisations. At most thre
 
 **Project rules:**
 - **Linked issue**: check each acceptance criterion of the linked issue. Is it met by the code, and covered by a test that would fail if it broke?
+- **Always Critical** (the repository's review guidelines in `AGENTS.md`):
+  - A backend route that reads or changes a user's data without `CurrentUserDep`, or a repository query that isn't filtered by that user's `user_id`.
+  - A new table in `supabase/migrations/` without row level security and its policies.
+  - A secret (OpenAI key, Supabase secret key) sent to the browser, logged, returned in a response, or read through a `NEXT_PUBLIC_` variable.
+  - Audio, text or a voice call whose size, length or quota is no longer checked on the server.
 - **Scope**: a PR touches only one side: `frontend/**`, or `backend/**`, or only infra (`supabase/**`, `.github/**`, `.claude/**`, `.githooks/**`, `docs/**`, and the root docs `README.md`, `AGENTS.md` and `CLAUDE.md`, which belong to neither side). Flag mixed PRs.
 
 ---

@@ -67,6 +67,9 @@ class AgentsMdContent(unittest.TestCase):
         self.assertIn('select(.context=="codex-review")', skill)
         self.assertIn("python3 .github/review/codex_review.py fingerprint", skill)
         self.assertIn("every Critical and Warning finding", skill)
+        # The verifier comes from main, and the Codex inputs are re-checked last.
+        self.assertIn("from a checkout of `origin/main`", skill)
+        self.assertIn("Recompute it once more right after the `linked-issue-<n>` run", skill)
         self.assertIn("CODEX_API_KEY", skill)
         self.assertTrue((ROOT / ".github/workflows/codex-review.yml").exists())
 
