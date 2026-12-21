@@ -24,8 +24,8 @@ done
 check() {
   local want=$1 name=$2 branch=$3
   shift 3
+  git -C "$tmp" reset -q --hard # first: it also ends a merge the last case left in progress
   git -C "$tmp" checkout -q -B "$branch"
-  git -C "$tmp" reset -q --hard
   # A failed setup step exits 99, so it can't pass for the hook's refusal.
   (cd "$tmp" && { eval "$*" >/dev/null 2>&1 || exit 99; } && PATH="$stubs:$PATH" bash "$hook" >"$out" 2>&1)
   local got=$?
@@ -75,5 +75,19 @@ check 1 "a partly staged file that gets linted is refused" claude/x "add fronten
 if grep -q -- "--keep-index" "$out"; then echo "ok   the refusal says how to commit only the staged part"; else echo "FAIL refusal gives no way forward"; fail=1; fi
 check 0 "a partly staged file that isn't linted passes" claude/x "add notes.md a; echo more >>notes.md"
 check 1 "a symlink replaced by a TypeScript file is linted" claude/x "must ln -s elsewhere frontend/t.ts; must git add frontend/t.ts; commit link; must rm frontend/t.ts; export STUB_EXIT=1; add frontend/t.ts 'export {}'"
+
+# A merge in progress (MERGE_HEAD exists) of a "main" that gained both sides since the branch forked.
+merge_both() {
+  must git checkout -q -B upstream
+  add frontend/up.md a; commit "frontend PR"
+  add backend/up.md b; commit "backend PR"
+  must git checkout -q claude/x
+  add "$1" own; commit "own change"
+  must git -c user.name=t -c user.email=t@t merge -q --no-commit --no-ff upstream
+  must git rev-parse -q --verify MERGE_HEAD
+}
+check 0 "merging a main that gained both sides passes on a one-side branch" claude/x "merge_both backend/own1.md"
+check 1 "a merge that leaves the branch with both sides is refused" claude/x "merge_both backend/own2.md; add frontend/own2.md a"
+check 1 "a normal commit with both sides is still refused after a merge" claude/x "merge_both backend/own3.md; commit merge; add frontend/n.md a; add backend/n.md b"
 
 exit $fail
