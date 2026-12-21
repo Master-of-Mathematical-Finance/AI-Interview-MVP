@@ -32,6 +32,9 @@ $$;
 select pg_temp.connect('setup');
 select pg_temp.connect('first');
 select pg_temp.connect('second');
+-- Bounded: a stuck lock fails the test instead of hanging it.
+select extensions.dblink_exec('setup', 'set statement_timeout = ''15s''');
+select extensions.dblink_exec('first', 'set statement_timeout = ''15s''');
 -- The scheduled pruner would race the fixtures: hold it off with its own lock.
 select extensions.dblink_exec('setup', $$
   do $d$ begin perform pg_advisory_lock(hashtext('public.prune_voice_calls'), 0); end $d$
@@ -46,12 +49,6 @@ create temporary table first_pid on commit drop as
 create temporary table fixture on commit drop as
   select gen_random_uuid() as student, gen_random_uuid() as first_interview,
     gen_random_uuid() as second_interview;
--- Fixtures a run left behind (killed before its clean-up) are cleared once
--- they are an hour old: no run lasts that long, so none in progress is touched.
-select extensions.dblink_exec('setup', $$
-  delete from auth.users
-  where email like 'pgtap-reserve-pending-%@example.test' and created_at < now() - interval '1 hour'
-$$);
 select extensions.dblink_exec('setup', format($$
   insert into auth.users (id, email, created_at) values (%1$L, %4$L, now());
   insert into public.interview_sessions (id, user_id, track_id) values

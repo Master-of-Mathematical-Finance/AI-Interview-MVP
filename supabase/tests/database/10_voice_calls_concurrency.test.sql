@@ -2,7 +2,7 @@
 -- The rows these tests race on have to be committed for the other connections to
 -- see them, so they are made and removed over a separate connection.
 begin;
-select plan(22);
+select plan(24);
 
 create extension if not exists dblink with schema extensions;
 
@@ -270,8 +270,8 @@ create temporary table expiring on commit drop as
   select * from extensions.dblink('setup', $$
     insert into public.voice_calls (session_id, user_id, started_at) values
       ('f3000000-0000-0000-0000-000000000001', 'f3f3f3f3-0000-0000-0000-000000000003', clock_timestamp() - interval '1 hour' + interval '5 seconds')
-    returning started_at
-  $$) as t(started_at timestamptz);
+    returning id, started_at
+  $$) as t(id bigint, started_at timestamptz);
 select extensions.dblink_exec('other', 'begin');
 select * from extensions.dblink('other', $$
   select 1 from public.interview_sessions where id = 'f3000000-0000-0000-0000-000000000001' for no key update
@@ -286,17 +286,29 @@ select ok(
   'the reservation waits for the interview while the call is still inside the hour'
 );
 select pg_temp.wait_until((select started_at from expiring) + interval '1 hour');
+-- The setup connection holds the pruner's lock, so it plays the pruner: once the
+-- call has left the hour, and while the interview is still held, it prunes it.
+-- It prunes every user's expired calls, so look for this one, not at the count.
+select * from extensions.dblink('setup', 'select public.prune_voice_calls(100)') as t(n integer);
+select is(
+  (select n from extensions.dblink('setup', format(
+    'select count(*)::int from public.voice_calls where id = %s', (select id from expiring))) as t(n integer)),
+  0, 'the pruner deletes the call once it has left the hour, while the reservation still waits'
+);
 select extensions.dblink_exec('other', 'commit');
 select isnt(
   (select call_id from extensions.dblink_get_result('reserve') as t(call_id bigint)),
   null, 'the reservation takes the slot the call left'
 );
 select * from extensions.dblink_get_result('reserve') as t(call_id bigint);
+create temporary table replacement on commit drop as
+  select * from extensions.dblink('setup', $$
+    select started_at from public.voice_calls where user_id = 'f3f3f3f3-0000-0000-0000-000000000003'
+  $$) as t(started_at timestamptz);
+select is((select count(*)::int from replacement), 1, 'the pruned call is gone: only its replacement is left');
 select ok(
-  (select max(started_at) from extensions.dblink('setup', $$
-     select started_at from public.voice_calls where user_id = 'f3f3f3f3-0000-0000-0000-000000000003'
-   $$) as t(started_at timestamptz)) >= (select started_at from expiring) + interval '1 hour',
-  'dated after the call left the hour, so the hour never held two calls'
+  (select max(started_at) from replacement) >= (select started_at from expiring) + interval '1 hour',
+  'dated at or after the call left the hour, so the hour never held two calls'
 );
 
 select extensions.dblink_exec('setup', $$
