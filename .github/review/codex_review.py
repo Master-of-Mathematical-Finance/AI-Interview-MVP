@@ -206,6 +206,21 @@ _CRITICAL_COUNT = re.compile(r"(?im)^\s*[-*]\s*Critical:\s*([1-9]\d*)\b")
 _SECTION = re.compile(r"(?m)^#{2,4}\s+(.+?)\s*$")
 
 
+def summary_counts(review: str) -> dict[str, int] | None:
+    """The Critical and Warning counts from the reply's Summary section, or None
+    when it has no Summary with both: a reply without its report can't pass."""
+    match = re.search(r"(?im)^#{2,4}\s+\**summary\**\s*$", review)
+    if not match:
+        return None
+    counts = {}
+    for name in ("Critical", "Warning"):
+        found = re.search(rf"(?im)^\s*[-*]\s*\**{name}\**:\s*(\d+)\b", review[match.end():])
+        if not found:
+            return None
+        counts[name] = int(found.group(1))
+    return counts
+
+
 def has_critical(review: str) -> bool:
     """Whether the reply lists a Critical finding (anything but "None." under its
     Critical heading, or a non-zero Critical count in the summary), whatever its
@@ -644,6 +659,15 @@ def review(env: os._Environ | dict) -> tuple[int, str, str]:
     if verdict is None:
         print("::error::The reviewer gave no verdict; re-run the review.")
         return 1, "No verdict; re-run the review", url
+    counts = summary_counts(text)
+    if verdict not in FAILING_VERDICTS and counts is None:
+        print("::error::The reviewer's reply has no Summary with its counts; re-run the review.")
+        return 1, "Incomplete report; re-run the review", url
+    if verdict == "Looks good" and counts and counts["Warning"] > 0 or (
+        verdict == "Changes requested" and counts and counts["Warning"] == 0
+    ):
+        print("::error::The verdict contradicts the report's Warning count; re-run the review.")
+        return 1, "Verdict contradicts the report; re-run the review", url
     if verdict not in FAILING_VERDICTS and has_critical(text):
         print("::error::Codex review lists a Critical finding under a passing verdict.")
         return 1, "Blocking issues (a Critical finding is listed)", url

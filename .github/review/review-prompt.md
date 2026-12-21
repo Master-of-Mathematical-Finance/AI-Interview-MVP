@@ -170,4 +170,4 @@ Do not write a verdict phrase anywhere else in the reply. Then follow this templ
 - Overall: one or two sentences
 ```
 
-No praise, and don't restate the diff. If the diff was truncated, say which part you did not see.
+Always end with the Summary section and all three counts: a reply without it, or whose counts contradict the verdict, fails the review. No praise, and don't restate the diff. If the diff was truncated, say which part you did not see.

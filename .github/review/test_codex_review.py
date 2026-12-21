@@ -681,6 +681,11 @@ ENV = {
 }
 
 
+def report(verdict="Looks good", critical=0, warning=0):
+    """A complete reply: verdict, then the summary counts the script checks."""
+    return f"**{verdict}**\n\n### Summary\n- Critical: {critical}\n- Warning: {warning}\n- Info: 0\n"
+
+
 class Main(unittest.TestCase):
     def run_main(self, review, env=ENV):
         out = io.StringIO()
@@ -702,13 +707,23 @@ class Main(unittest.TestCase):
         self.assertEqual(self.run_main("**Blocking issues**\n1. bug")[0], 1)
 
     def test_looks_good_and_changes_requested_pass(self):
-        self.assertEqual(self.run_main("**Looks good**")[0], 0)
-        self.assertEqual(self.run_main("**Changes requested**\n1. nit")[0], 0)
+        self.assertEqual(self.run_main(report())[0], 0)
+        self.assertEqual(self.run_main(report("Changes requested", warning=1))[0], 0)
+
+    def test_a_passing_verdict_without_a_report_fails(self):
+        self.assertEqual(self.run_main("**Looks good**")[0], 1)
+        self.assertEqual(self.run_main("**Looks good**\n\nI couldn't review the diff.")[0], 1)
+        found = self.statuses(self.run_posting([], review="**Changes requested**\n1. nit"))
+        self.assertEqual([s["state"] for s in found], ["pending", "failure"])
+
+    def test_counts_that_contradict_the_verdict_fail(self):
+        self.assertEqual(self.run_main(report("Looks good", warning=2))[0], 1)
+        self.assertEqual(self.run_main(report("Changes requested", warning=0))[0], 1)
 
     def test_no_verdict_fails(self):
         self.assertEqual(self.run_main("Some text")[0], 1)
 
-    def run_posting(self, existing, review="**Looks good**", env_extra=None, unreadable_issue=False):
+    def run_posting(self, existing, review=report(), env_extra=None, unreadable_issue=False):
         """Run main() for real posting; return the commands it ran."""
         calls = []
 
@@ -786,7 +801,7 @@ class Main(unittest.TestCase):
         out = io.StringIO()
         with (
             mock.patch.dict(os.environ, ENV, clear=True),
-            mock.patch.object(g, "chat", return_value="**Looks good**"),
+            mock.patch.object(g, "chat", return_value=report()),
             mock.patch.object(g, "run", return_value="+diff") as run,
             redirect_stdout(out),
         ):
@@ -827,7 +842,7 @@ class LinkedIssueText(unittest.TestCase):
 
         def fake_chat(base_url, key, model, messages):
             sent["user"] = messages[1]["content"]
-            return "**Looks good**"
+            return report()
 
         def fake_run(*args):
             if args[:2] == ("gh", "api"):
