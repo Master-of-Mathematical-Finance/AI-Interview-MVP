@@ -639,6 +639,7 @@ async def start_voice_call(
                 user_id=user.id,
                 per_session=agent.settings.realtime_calls_per_session_hour,
                 per_user=agent.settings.realtime_calls_per_user_hour,
+                attempts_per_user=agent.settings.realtime_attempts_per_user_hour,
             )
         )
     )

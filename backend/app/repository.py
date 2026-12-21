@@ -195,8 +195,10 @@ class Repository(Protocol):
         user_id: uuid.UUID,
         per_session: int,
         per_user: int,
+        attempts_per_user: int,
     ) -> VoiceCallReservation:
-        """Counts a call against the interview's and the student's hourly caps, or refuses
+        """Counts a call against the interview's and the student's hourly caps, and
+        the request it forwards against the student's hourly attempt cap, or refuses
         it. Raises `InterviewNotActiveError` if the interview has finished, checked
         atomically with the reservation."""
         ...
@@ -758,14 +760,22 @@ class SqlRepository:
         user_id: uuid.UUID,
         per_session: int,
         per_user: int,
+        attempts_per_user: int,
     ) -> VoiceCallReservation:
         # Checked and recorded in one statement under a per-student lock, so the
         # caps hold across every API process and survive restarts (#86). The
         # function holds the interview row, so it can't finish meanwhile.
+        # The request is counted as an attempt in the same transaction (#91):
+        # committed with the call it forwards, so a call OpenAI then refuses
+        # gives its slot back but its attempt stays.
         for function in _RESERVE_FUNCTIONS:
             try:
                 async with asyncio.timeout(_app_deadline()):
                     await _bounded(self.db)
+                    attempt_retry = await self._record_attempt(user_id, attempts_per_user)
+                    if attempt_retry is not None:
+                        await self.db.rollback()
+                        return VoiceCallReservation(retry_after=attempt_retry)
                     row = await self.db.execute(
                         text(f"""
                             select call_id, retry_after
@@ -779,7 +789,11 @@ class SqlRepository:
                             "per_user": per_user,
                         },
                     )
-                row = row.one()
+                    row = row.one()
+                    if row.call_id is None:
+                        # Refused by the call caps: nothing is forwarded, so no attempt counts.
+                        await self.db.rollback()
+                        return VoiceCallReservation(retry_after=row.retry_after)
             except TimeoutError as exc:
                 # Stalled before the commit (getting a connection, or the result):
                 # nothing was committed, so nothing is recorded.
@@ -819,6 +833,27 @@ class SqlRepository:
             retry_after=row.retry_after,
             held=row.call_id is not None and function != _RESERVE_FUNCTIONS[0],
         )
+
+    async def _record_attempt(self, user_id: uuid.UUID, per_hour: int) -> int | None:
+        """Records the request as an attempt in this transaction and returns None,
+        or returns the seconds until the student may try again. A database without
+        #148's migration yet has no attempt cap: the transaction starts over without
+        one (its limits set again)."""
+        try:
+            result = await self.db.execute(
+                text("select public.record_voice_call_attempt(:user_id, :per_hour)"),
+                {"user_id": user_id, "per_hour": per_hour},
+            )
+        except DBAPIError as exc:
+            if getattr(exc.orig, "sqlstate", None) != UNDEFINED_FUNCTION:
+                raise
+            await self.db.rollback()
+            logger.warning(
+                "record_voice_call_attempt is missing: voice-call attempts are not capped"
+            )
+            await _bounded(self.db)
+            return None
+        return result.scalar()
 
     async def _forget_call(self, call_id: int, *, user_id: uuid.UUID) -> None:
         """Deletes a call on a connection of its own, whatever state this one is in.
