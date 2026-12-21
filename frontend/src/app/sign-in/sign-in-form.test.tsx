@@ -1064,11 +1064,21 @@ describe("SignInForm: forgot password", () => {
     expect(screen.getByText(/has a Superday account/)).toBeInTheDocument();
   });
 
+  it("sends the address with its domain as punycode", async () => {
+    const auth = await openForgot();
+    await userEvent.type(screen.getByLabelText("Email"), "Anna@Bücher.de");
+    await userEvent.click(screen.getByRole("button", { name: "Send reset link" }));
+
+    expect(auth.resetPasswordForEmail).toHaveBeenCalledWith("anna@xn--bcher-kva.de", expect.anything());
+  });
+
   it("acknowledges success and account-dependent errors identically", async () => {
     const screens: string[] = [];
     for (const error of [
       null,
       { message: "x", code: "over_email_send_rate_limit", name: "AuthApiError", status: 429 },
+      // Supabase answers 500 when it can't send to a known address, and 200 for an unknown one.
+      { message: "Error sending recovery email", name: "AuthApiError", status: 500 },
     ]) {
       const auth = fakeAuth();
       auth.resetPasswordForEmail.mockResolvedValueOnce({ error });
@@ -1080,12 +1090,12 @@ describe("SignInForm: forgot password", () => {
       unmount();
     }
     expect(screens[0]).toBe(screens[1]);
+    expect(screens[0]).toBe(screens[2]);
   });
 
   it.each([
     ["a network failure", { message: "Failed to fetch", name: "AuthRetryableFetchError", status: 0 }],
     ["a 503", { message: "Service Unavailable", name: "AuthRetryableFetchError", status: 503 }],
-    ["a 500", { message: "Internal Server Error", name: "AuthApiError", status: 500 }],
   ])("asks to try again after %s, which doesn't depend on the address", async (_case, error) => {
     const auth = await openForgot();
     auth.resetPasswordForEmail.mockResolvedValueOnce({ error });

@@ -3,10 +3,14 @@
  * (e.g. "mail.utoronto.ca,utoronto.ca"). Empty, the default, accepts any email address.
  */
 export function allowedEmailDomains(configured = process.env.NEXT_PUBLIC_ALLOWED_EMAIL_DOMAINS ?? ""): string[] {
-  return configured
-    .split(",")
-    .map((domain) => domain.trim().toLowerCase())
-    .filter(Boolean);
+  return (
+    configured
+      .split(",")
+      .map((domain) => domain.trim().toLowerCase())
+      .filter(Boolean)
+      // Compared as the address's domain is: a Unicode entry as its punycode.
+      .map((domain) => asciiDomain(domain) ?? domain)
+  );
 }
 
 /**
@@ -25,7 +29,9 @@ const HOSTNAME = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:[a-z]{2,}|xn--[a-z0-
 
 /** The domain as ASCII (a Unicode one as its punycode, as the URL standard converts it), or null. */
 function asciiDomain(domain: string): string | null {
-  if (!domain || /[\s%/?#:@[\]\\]/.test(domain)) return null;
+  // Characters the conversion would drop unseen (a soft hyphen, a zero-width space) are refused,
+  // so a look-alike of an allowed domain can't pass as it.
+  if (!domain || /[\s%/?#:@[\]\\]|\p{Default_Ignorable_Code_Point}/u.test(domain)) return null;
   try {
     return new URL(`http://${domain}`).hostname;
   } catch {
@@ -33,13 +39,22 @@ function asciiDomain(domain: string): string | null {
   }
 }
 
-export function isAllowedEmail(email: string, domains = allowedEmailDomains()): boolean {
+/**
+ * The address as it is checked and sent to Supabase (trimmed, lower-case, its domain as
+ * punycode), or null if it isn't a valid address on an allowed domain.
+ */
+export function normalizedEmail(email: string, domains = allowedEmailDomains()): string | null {
   const normalized = email.trim().toLowerCase();
   const at = normalized.lastIndexOf("@");
-  if (at < 1 || !LOCAL_PART.test(normalized.slice(0, at))) return false;
+  if (at < 1 || !LOCAL_PART.test(normalized.slice(0, at))) return null;
   const domain = asciiDomain(normalized.slice(at + 1));
-  if (domain === null || !HOSTNAME.test(domain)) return false;
-  return domains.length === 0 || domains.includes(domain);
+  if (domain === null || !HOSTNAME.test(domain)) return null;
+  if (domains.length > 0 && !domains.includes(domain)) return null;
+  return `${normalized.slice(0, at)}@${domain}`;
+}
+
+export function isAllowedEmail(email: string, domains = allowedEmailDomains()): boolean {
+  return normalizedEmail(email, domains) !== null;
 }
 
 /** What to tell someone whose address `isAllowedEmail` refused. */

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { allowedEmailDomains, emailRequirement, isAllowedEmail } from "./email";
+import { allowedEmailDomains, emailRequirement, isAllowedEmail, normalizedEmail } from "./email";
 
 describe("isAllowedEmail with no domains configured", () => {
   it.each([
@@ -69,6 +69,16 @@ describe("isAllowedEmail with Unicode domains", () => {
     expect(isAllowedEmail("anna@bücher.de", ["bucher.de"])).toBe(false);
   });
 
+  it("reads a Unicode allow-list entry as its punycode too", () => {
+    expect(isAllowedEmail("anna@bücher.de", allowedEmailDomains("Bücher.de"))).toBe(true);
+    expect(isAllowedEmail("anna@xn--bcher-kva.de", allowedEmailDomains("bücher.de"))).toBe(true);
+  });
+
+  it("rejects characters the conversion would silently drop", () => {
+    expect(isAllowedEmail("a@utoronto\u00AD.ca", ["utoronto.ca"])).toBe(false);
+    expect(isAllowedEmail("a@uto\u200Bronto.ca", [])).toBe(false);
+  });
+
   it("rejects a domain that has no valid punycode form", () => {
     expect(isAllowedEmail("anna@bü cher.de", [])).toBe(false);
     expect(isAllowedEmail("anna@exa%41mple.com", [])).toBe(false);
@@ -86,5 +96,17 @@ describe("emailRequirement", () => {
   it("names the configured domains, or asks for any valid address", () => {
     expect(emailRequirement([])).toBe("Enter a valid email address.");
     expect(emailRequirement(["a.ca", "b.ca"])).toBe("Use an email address ending in @a.ca or @b.ca.");
+  });
+});
+
+describe("normalizedEmail", () => {
+  it("gives the address as it is sent and checked: trimmed, lower-case, punycode domain", () => {
+    expect(normalizedEmail("  Anna@Bücher.DE ", [])).toBe("anna@xn--bcher-kva.de");
+    expect(normalizedEmail("bob@utoronto.ca", ["utoronto.ca"])).toBe("bob@utoronto.ca");
+  });
+
+  it("is null for an address that isn't allowed", () => {
+    expect(normalizedEmail("a,b@example.com", [])).toBeNull();
+    expect(normalizedEmail("bob@gmail.com", ["utoronto.ca"])).toBeNull();
   });
 });

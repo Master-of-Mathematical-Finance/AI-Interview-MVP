@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 
 import { Select } from "@/components/ui/select";
-import { emailRequirement, isAllowedEmail } from "@/lib/auth/email";
+import { emailRequirement, normalizedEmail } from "@/lib/auth/email";
 import { MIN_PASSWORD_LENGTH } from "@/lib/auth/password";
 import { safeNextPath } from "@/lib/auth/routes";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
@@ -204,8 +204,8 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
 
   async function sendReset(event: FormEvent) {
     event.preventDefault();
-    const address = email.trim().toLowerCase();
-    if (!isAllowedEmail(address)) {
+    const address = normalizedEmail(email);
+    if (address === null) {
       setError(emailRequirement());
       return;
     }
@@ -218,10 +218,11 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
       setPending(false);
       // Supabase can rate-limit a repeat email to a known address while answering an unknown one
       // with success, so every answer gets the same acknowledgement: this must not reveal who has
-      // an account. Only a failure that doesn't depend on the address asks to try again: the
-      // request never got an answer (supabase-js reports it as AuthRetryableFetchError, status 0)
-      // or the service failed (a 5xx).
-      if (resetError && (resetError.name === "AuthRetryableFetchError" || (resetError.status ?? 0) >= 500)) {
+      // an account. Only a failure that doesn't depend on the address asks to try again: no answer
+      // from the service, which supabase-js reports as AuthRetryableFetchError (a network failure,
+      // or a 502, 503 or 504 from the gateway). A 500 from Supabase Auth is not one: it answers
+      // 500 when it can't send to a known address and 200 for an unknown one.
+      if (resetError?.name === "AuthRetryableFetchError") {
         setError(UNEXPECTED);
         return;
       }
@@ -236,13 +237,13 @@ export function SignInForm({ mode = "signin", next, pageError, auth }: SignInFor
 
   async function submitCredentials(event: FormEvent) {
     event.preventDefault();
-    const address = email.trim().toLowerCase();
+    const address = normalizedEmail(email);
     const displayName = name.trim();
     if (mode === "signup" && !displayName) {
       setError("Enter your name.");
       return;
     }
-    if (!isAllowedEmail(address)) {
+    if (address === null) {
       setError(emailRequirement());
       return;
     }
