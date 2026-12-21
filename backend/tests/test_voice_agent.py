@@ -2572,6 +2572,10 @@ UDP_LINK_LOCAL = "1 1 udp 2122260223 fe80::1 54321 typ host"
 SERVER_UDP_V6 = "1 1 udp 2130706431 2001:db8::2 3478 typ host"
 SERVER_UDP_LINK_LOCAL = "1 1 udp 2130706431 fe80::2 3478 typ host"
 SERVER_MDNS = "1 1 udp 2130706431 9c0e7d4a-5b6f-4e2d-8a1c-3f7b2e6d9a0c.local 3478 typ host"
+# IPv4 link-local (169.254.0.0/16, RFC 3927): reachable only on its own link.
+SERVER_UDP_V4_LINK_LOCAL = "1 1 udp 2130706431 169.254.10.20 3478 typ host"
+SERVER_UDP_V4_LINK_LOCAL_MAPPED = "1 1 udp 2130706431 ::ffff:169.254.10.20 3478 typ host"
+UDP_V4_LINK_LOCAL = "1 1 udp 2122260223 169.254.1.2 54321 typ host"
 
 
 GATHERED = "a=end-of-candidates"
@@ -2595,6 +2599,10 @@ GATHERED = "a=end-of-candidates"
         ((UDP_LINK_LOCAL,), SERVER_UDP_LINK_LOCAL, True, 502),
         ((MDNS,), SERVER_MDNS, True, 502),
         ((), SERVER_MDNS, False, 502),
+        ((), SERVER_UDP_V4_LINK_LOCAL, False, 502),
+        ((UDP_V4,), SERVER_UDP_V4_LINK_LOCAL, True, 502),
+        ((UDP_V4,), SERVER_UDP_V4_LINK_LOCAL_MAPPED, True, 502),
+        ((UDP_V4_LINK_LOCAL,), SERVER_UDP_V4_LINK_LOCAL, True, 502),
         ((), SERVER_CANDIDATE, False, 201),  # before gathering: UDP is always usable
         ((), SERVER_TCP_PASSIVE_V4, False, 201),
         ((UDP_V4,), SERVER_CANDIDATE, True, 201),
@@ -2602,6 +2610,8 @@ GATHERED = "a=end-of-candidates"
         ((TCP_ACTIVE_V6,), SERVER_TCP_PASSIVE_V6, True, 201),
         ((UDP_MAPPED,), SERVER_CANDIDATE, True, 201),
         ((UDP_V4,), SERVER_UDP_MAPPED, True, 201),
+        # A browser on a link-local IPv4 address still pairs with OpenAI's IPv4.
+        ((UDP_V4_LINK_LOCAL,), SERVER_CANDIDATE, True, 201),
         ((UDP_V6,), SERVER_UDP_V6, True, 201),
         # Gathering still under way (trickle ICE): the browser may yet find a pair.
         ((UDP_V6,), SERVER_CANDIDATE, False, 201),
@@ -2620,6 +2630,10 @@ GATHERED = "a=end-of-candidates"
         "link-local IPv6, link-local IPv6 offered",
         "mDNS only, mDNS offered",
         "mDNS only, no offered candidates",
+        "link-local IPv4 only, no offered candidates",
+        "link-local IPv4 only, IPv4 offered",
+        "IPv4-mapped link-local IPv4 only, IPv4 offered",
+        "link-local IPv4, link-local IPv4 offered",
         "UDP, no offered candidates",
         "passive TCP, no offered candidates",
         "UDP, UDP offered",
@@ -2627,6 +2641,7 @@ GATHERED = "a=end-of-candidates"
         "passive TCP, active TCP offered",
         "IPv4 only, IPv4-mapped offered",
         "IPv4-mapped only, IPv4 offered",
+        "IPv4 only, link-local IPv4 offered",
         "global IPv6, global IPv6 offered",
         "IPv4 only, IPv6 offered so far",
         "passive TCP on IPv4, active TCP on IPv6 offered so far",
@@ -4673,7 +4688,7 @@ def bundle_only_audio(offer: str) -> str:
     audio = offer[offer.index("m=audio") : offer.index("m=application")]
     bare = (
         re.sub(
-            r"a=(ice-ufrag|ice-pwd|ice-options|fingerprint|setup|rtcp|rtcp-mux)(:[^\r]*)?\r\n",
+            r"a=(ice-ufrag|ice-pwd|ice-options|fingerprint|setup|rtcp)(:[^\r]*)?\r\n",
             "",
             audio,
         )
@@ -4683,11 +4698,27 @@ def bundle_only_audio(offer: str) -> str:
     return offer.replace(audio, bare).replace("a=group:BUNDLE 0 1", "a=group:BUNDLE 1 0")
 
 
-def test_bundle_only_audio_takes_its_transport_and_rtcp_mux_from_the_bundle() -> None:
+def test_bundle_only_audio_takes_its_transport_from_the_bundle() -> None:
     offer = bundle_only_audio(BROWSER_OFFER)
-    assert "a=rtcp-mux" not in offer and offer.count("a=setup:") == 1
+    assert offer.count("a=setup:") == 1
     audio = check_offer(offer)[0]
     assert (audio.bundle_only, audio.setup, audio.rtcp_mux) == (True, "actpass", True)
+
+
+def test_bundle_only_audio_without_rtcp_mux_is_400_before_reserving(
+    repo: FakeRepository,
+) -> None:
+    """Every bundled section states a=rtcp-mux, bundle-only ones too (RFC 9143 §9.1)."""
+    audio = bundle_only_audio(BROWSER_OFFER)
+    offer = audio.replace("a=rtcp-mux\r\n", "", 1)
+    assert offer != audio and "a=bundle-only" in offer
+    with pytest.raises(InvalidOfferError):
+        check_offer(offer)
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
+    assert call(client, start(client), offer).status_code == 400
+    assert sent == []
+    assert repo.voice_calls == {}
 
 
 @pytest.mark.parametrize(
