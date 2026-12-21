@@ -76,6 +76,13 @@ class LinkedIssues(unittest.TestCase):
     def test_empty_body(self):
         self.assertEqual(g.linked_issue_numbers(None), [])
 
+    def test_ignores_examples_in_code_and_html_comments(self):
+        body = (
+            "Closes #12\n\n```\nFixes #999\n```\n`Resolves #998` and <!-- Closes #997 -->\n"
+            "~~~md\nCloses #996\n~~~\n"
+        )
+        self.assertEqual(g.linked_issue_numbers(body, "o/r"), [12])
+
     def test_reads_the_qualified_forms_the_linked_issue_gate_accepts(self):
         body = (
             "Fixes Owner/Repo#42\nResolves https://github.com/owner/repo/issues/43\n"
@@ -441,6 +448,10 @@ class CodexConfig(unittest.TestCase):
         self.assertIn("CODEX_RUN_AS: codex-reviewer", workflow)
         self.assertIn("sudo useradd --system --no-create-home", workflow)
         self.assertIn("\npermissions: {}\n", workflow)
+        # pull_request_target takes this file from the PR's base: the key lives in an
+        # environment that only the default branch may use, so another base can't read it.
+        self.assertIn("environment: codex-review", workflow)
+        self.assertIn("github.event.pull_request.base.ref == github.event.repository.default_branch", workflow)
 
     def test_every_codex_attempt_fits_in_the_job_timeout(self):
         workflow = (Path(__file__).parents[1] / "workflows" / "codex-review.yml").read_text()
@@ -681,9 +692,14 @@ ENV = {
 }
 
 
-def report(verdict="Looks good", critical=0, warning=0):
-    """A complete reply: verdict, then the summary counts the script checks."""
-    return f"**{verdict}**\n\n### Summary\n- Critical: {critical}\n- Warning: {warning}\n- Info: 0\n"
+def report(verdict="Looks good", critical=0, warning=0, critical_text="None."):
+    """A complete reply: verdict, every section of the template, and the summary counts."""
+    return (
+        f"**{verdict}**\n\n### Critical\n{critical_text}\n\n### Warning\n"
+        + ("1. `a.py:1` slow\n" if warning else "None.\n")
+        + "\n### Info\nNone.\n\n### Acceptance criteria\n- [x] met\n\n"
+        f"### Summary\n- Critical: {critical}\n- Warning: {warning}\n- Info: 0\n"
+    )
 
 
 class Main(unittest.TestCase):
@@ -715,6 +731,15 @@ class Main(unittest.TestCase):
         self.assertEqual(self.run_main("**Looks good**\n\nI couldn't review the diff.")[0], 1)
         found = self.statuses(self.run_posting([], review="**Changes requested**\n1. nit"))
         self.assertEqual([s["state"] for s in found], ["pending", "failure"])
+
+    def test_a_positive_critical_count_fails_in_any_form(self):
+        complete = report()
+        for line in ("- **Critical**: 1", "* Critical: 1", "- **Critical:** 2"):
+            self.assertEqual(self.run_main(complete.replace("- Critical: 0", line))[0], 1, line)
+
+    def test_a_report_missing_a_section_fails(self):
+        for section in ("### Critical", "### Warning", "### Acceptance criteria"):
+            self.assertEqual(self.run_main(report().replace(section, "### Other"))[0], 1, section)
 
     def test_counts_that_contradict_the_verdict_fail(self):
         self.assertEqual(self.run_main(report("Looks good", warning=2))[0], 1)
@@ -775,7 +800,7 @@ class Main(unittest.TestCase):
         self.assertEqual(found[-1]["state"], "failure")
 
     def test_a_critical_finding_under_a_passing_verdict_fails(self):
-        review = "**Looks good**\n### Critical\n1. `a.py:1` bug\n### Summary\n- Critical: 1"
+        review = report(critical_text="1. `a.py:1` bug")  # counts say 0: only the section shows it
         found = self.statuses(self.run_posting([], review=review))
         self.assertEqual(self.code, 1)
         self.assertEqual(found[-1]["state"], "failure")

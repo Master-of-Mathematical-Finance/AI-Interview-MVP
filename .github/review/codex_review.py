@@ -13,7 +13,7 @@ can't read this process's environment, and the reply is scrubbed of the key and
 the GitHub token before it is printed or posted.
 
 Settings come from the environment:
-  CODEX_API_KEY   secret key for the API (a repository secret, never committed)
+  CODEX_API_KEY   secret key for the API (a secret of the codex-review environment, never committed)
   CODEX_BASE_URL  e.g. https://api.example.com/v1
   CODEX_MODEL     the model to review with
   CODEX_BIN           the Codex CLI to run (default `codex` on the PATH)
@@ -75,11 +75,20 @@ _LINKED = re.compile(
 )
 
 
+_NOT_PROSE = re.compile(r"(?ms)^\s*(```|~~~).*?^\s*\1[^\n]*$|<!--.*?-->|`[^`\n]*`")
+
+
+def _prose(body: str) -> str:
+    """The body without fenced code, inline code and HTML comments: examples
+    there close nothing, as GitHub and the linked-issue gate agree."""
+    return _NOT_PROSE.sub(" ", body)
+
+
 def linked_issue_numbers(body: str | None, repo: str = "") -> list[int]:
     """Issue numbers of this repo the PR body closes (`Closes #12`, `fixes o/r#3`,
     an issue URL, ...), sorted, no repeats."""
     found = set()
-    for url_repo, short_repo, number in _LINKED.findall(body or ""):
+    for url_repo, short_repo, number in _LINKED.findall(_prose(body or "")):
         other = url_repo or short_repo
         if not other or other.lower() == repo.lower():
             found.add(int(number))
@@ -202,7 +211,11 @@ def _canonical(verdict: str) -> str:
     return next(v for v in VERDICTS if v.lower() == verdict.lower())
 
 
-_CRITICAL_COUNT = re.compile(r"(?im)^\s*[-*]\s*Critical:\s*([1-9]\d*)\b")
+def _count_line(name: str) -> re.Pattern:
+    return re.compile(rf"(?im)^\s*[-*]\s*\**\s*{name}\s*\**\s*:\s*\**\s*(\d+)\b")
+
+
+_REQUIRED_SECTIONS = ("critical", "warning", "acceptance criteria", "summary")
 _SECTION = re.compile(r"(?m)^#{2,4}\s+(.+?)\s*$")
 
 
@@ -214,7 +227,7 @@ def summary_counts(review: str) -> dict[str, int] | None:
         return None
     counts = {}
     for name in ("Critical", "Warning"):
-        found = re.search(rf"(?im)^\s*[-*]\s*\**{name}\**:\s*(\d+)\b", review[match.end():])
+        found = _count_line(name).search(review, match.end())
         if not found:
             return None
         counts[name] = int(found.group(1))
@@ -225,7 +238,8 @@ def has_critical(review: str) -> bool:
     """Whether the reply lists a Critical finding (anything but "None." under its
     Critical heading, or a non-zero Critical count in the summary), whatever its
     verdict says: a Critical finding fails the review even under a passing verdict."""
-    if _CRITICAL_COUNT.search(review):
+    counts = summary_counts(review)
+    if counts and counts["Critical"] > 0:
         return True
     headings = list(_SECTION.finditer(review))
     for i, heading in enumerate(headings):
@@ -235,6 +249,23 @@ def has_critical(review: str) -> bool:
             if content and content != "none":
                 return True
     return False
+
+
+def report_problem(review: str, verdict: str) -> str | None:
+    """Why a reply with a passing verdict can't pass, or None: every section of
+    the template, the Summary counts, no Critical finding, counts that agree."""
+    headings = {h.group(1).strip("*: ").lower() for h in _SECTION.finditer(review)}
+    missing = [name for name in _REQUIRED_SECTIONS if name not in headings]
+    if missing:
+        return f"incomplete report (no {', '.join(missing)} section)"
+    counts = summary_counts(review)
+    if counts is None:
+        return "incomplete report (no Summary counts)"
+    if has_critical(review):
+        return "a Critical finding is listed"
+    if (verdict == "Looks good") != (counts["Warning"] == 0):
+        return "the verdict contradicts the Warning count"
+    return None
 
 
 def verdict_of(review: str) -> str | None:
@@ -620,8 +651,8 @@ def review(env: os._Environ | dict) -> tuple[int, str, str]:
     key = env.get("CODEX_API_KEY", "").strip()
     if not key:
         print(
-            "::error::Add the CODEX_API_KEY repository secret"
-            " (Settings > Secrets and variables > Actions) to enable the Codex review."
+            "::error::Add the CODEX_API_KEY secret to the codex-review environment"
+            " (Settings > Environments; deployment branches: the default branch only)."
         )
         return 1, "CODEX_API_KEY is not set", ""
     model, base_url = env["CODEX_MODEL"], env["CODEX_BASE_URL"]
@@ -659,18 +690,10 @@ def review(env: os._Environ | dict) -> tuple[int, str, str]:
     if verdict is None:
         print("::error::The reviewer gave no verdict; re-run the review.")
         return 1, "No verdict; re-run the review", url
-    counts = summary_counts(text)
-    if verdict not in FAILING_VERDICTS and counts is None:
-        print("::error::The reviewer's reply has no Summary with its counts; re-run the review.")
-        return 1, "Incomplete report; re-run the review", url
-    if verdict == "Looks good" and counts and counts["Warning"] > 0 or (
-        verdict == "Changes requested" and counts and counts["Warning"] == 0
-    ):
-        print("::error::The verdict contradicts the report's Warning count; re-run the review.")
-        return 1, "Verdict contradicts the report; re-run the review", url
-    if verdict not in FAILING_VERDICTS and has_critical(text):
-        print("::error::Codex review lists a Critical finding under a passing verdict.")
-        return 1, "Blocking issues (a Critical finding is listed)", url
+    problem = None if verdict in FAILING_VERDICTS else report_problem(text, verdict)
+    if problem:
+        print(f"::error::Codex review: {problem}; it can't pass.")
+        return 1, f"Failed: {problem}", url
     if verdict in FAILING_VERDICTS:
         print(f"::error::Codex review: {verdict}. Fix the blocking findings and push again.")
         return 1, verdict, url

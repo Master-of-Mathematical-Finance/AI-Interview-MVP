@@ -2,7 +2,8 @@ name: Codex review
 
 # Every PR is reviewed by Codex, a different model from the one that
 # writes the code, through an OpenAI-compatible API.
-# Needs the CODEX_API_KEY repository secret (never commit the key).
+# Needs the CODEX_API_KEY secret of the codex-review environment, whose deployment
+# branches are limited to the default branch (never commit the key).
 #
 # Security: this job holds the API key and a token that can comment, so it
 # never runs code from the pull request. pull_request_target runs this file
@@ -31,7 +32,14 @@ env:
 
 jobs:
   review:
-    if: github.event.pull_request.draft == false
+    # pull_request_target runs this file from the PR's base branch, so only a PR into
+    # the default branch is reviewed, and the key lives in the codex-review
+    # environment, which only the default branch may use: another base's copy of
+    # this file can't read it.
+    if: >-
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.base.ref == github.event.repository.default_branch
+    environment: codex-review
     runs-on: ubuntu-latest
     timeout-minutes: 40
     permissions:
