@@ -238,7 +238,10 @@ select is(
 -- * a comment, declaration or CDATA section: `<!--`, `<!` and a letter, or
 --   `<![`, up to a `>`;
 -- * a processing instruction: `<?` and a letter, up to a `>`.
--- Comparisons, spaced (a < b) or not (x<y and y<z), don't count.
+-- Comparisons, spaced (a < b) or not (x<y and y<z), don't count. An unspaced
+-- `<` then `>` reads as a tag, though: x<y and z>w is `<y and z>` to HTML too.
+-- The bank writes such inequalities spaced (x < y and z > w), which this check
+-- holds it to, rather than narrowing the pattern and letting real tags through.
 create function pg_temp.has_tag(t text) returns boolean language sql immutable as $f$
   select t ~ $re$</?[A-Za-z][^\s/<>]*(?:[\s/][^>]*)?>|<!(?:--|\[|[A-Za-z])[^>]*>|<\?[A-Za-z][^>]*>$re$
 $f$;
@@ -253,11 +256,13 @@ select is(
      (18, '<span data-label=a"b>text'), (19, '<p'), (20, 'x<y'),
      (21, 'Assume x<y and y<z.'), (22, 'If a<b, is a^2<b^2?'), (23, '<td  colspan=2 >'),
      (24, 'Before <!-- hidden --> after'), (25, '<!DOCTYPE html>'), (26, '<![CDATA[x]]>'),
-     (27, '<?xml version="1.0"?>'), (28, 'Is 3 < !p or p! > 3?'), (29, 'x<!y'), (30, 'n < ?')
+     (27, '<?xml version="1.0"?>'), (28, 'Is 3 < !p or p! > 3?'), (29, 'x<!y'), (30, 'n < ?'),
+     (31, 'x<y and z>w'), (32, 'x < y and z > w')
    ) as s(n, sample)),
   array[true, true, true, true, true, true, true, true, false, false, false, true, true, true, true, true, true,
         true, false, false, false, false, true,
-        true, true, true, true, false, false, false],
+        true, true, true, true, false, false, false,
+        true, false],
   'the tag pattern catches tags, comments and declarations, and spares comparisons'
 );
 select ok(
