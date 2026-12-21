@@ -56,6 +56,8 @@ class Settings(BaseSettings):
     # Each call can run, billed, for up to an hour: cap how many start per hour.
     realtime_calls_per_session_hour: int = Field(6, ge=1)
     realtime_calls_per_user_hour: int = Field(20, ge=1)
+    # Requests forwarded to OpenAI per student per hour, refused ones included (#91).
+    realtime_attempts_per_user_hour: int = Field(40, ge=1)
 
     @field_validator("database_url")
     @classmethod

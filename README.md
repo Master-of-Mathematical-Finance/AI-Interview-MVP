@@ -121,7 +121,7 @@ Backend integration tests run against local Supabase when you set `TEST_DATABASE
 
 ## Contributing
 
-Every change goes through the [workflow skill](.claude/skills/superday-workflow/SKILL.md): an issue first, a `claude/<fe|be|infra>-<issue>-<slug>` branch, unit tests for each acceptance criterion, then a PR. Frontend and backend changes go in separate PRs. Every PR gets CI and a CodeRabbit review before it is merged, and its branch is deleted after the merge by `.github/workflows/delete-merged-branch.yml`. Nothing is pushed straight to `main`.
+Every change goes through the [workflow skill](.claude/skills/superday-workflow/SKILL.md): an issue first, a `claude/<fe|be|infra>-<issue>-<slug>` branch, unit tests for each acceptance criterion, then a PR. Frontend and backend changes go in separate PRs. Every PR gets CI and a Codex review (`.github/workflows/codex-review.yml`) before it is merged, and its branch is deleted after the merge by `.github/workflows/delete-merged-branch.yml`. Nothing is pushed straight to `main`.
 
 ## Setup outside the code
 

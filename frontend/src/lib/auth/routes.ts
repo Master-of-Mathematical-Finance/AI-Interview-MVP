@@ -14,9 +14,23 @@ export function routeDecision(pathname: string, isSignedIn: boolean): RouteDecis
   return { type: "redirect", to: `/sign-in?next=${encodeURIComponent(pathname)}` };
 }
 
-/** Only same-site paths are allowed as post-sign-in destinations (no open redirects). */
+// Any origin works: a path is same-site when it resolves to the origin it was resolved against.
+const PROBE_ORIGIN = "https://superday.invalid";
+
+/**
+ * Only same-site paths are allowed as post-sign-in destinations (no open redirects). Browsers drop
+ * tabs and newlines before they parse a URL, so `/<TAB>/evil.com` would be `//evil.com`: a path
+ * with any control character is refused, and so is one that resolves to another origin.
+ */
 export function safeNextPath(next: string | null | undefined): string {
-  if (!next || !next.startsWith("/") || next.startsWith("//") || next.startsWith("/\\")) {
+  if (
+    !next ||
+    !next.startsWith("/") ||
+    next.startsWith("//") ||
+    next.startsWith("/\\") ||
+    /[\u0000-\u001f\u007f]/.test(next) ||
+    new URL(next, PROBE_ORIGIN).origin !== PROBE_ORIGIN
+  ) {
     return HOME_AFTER_SIGN_IN;
   }
   return next;

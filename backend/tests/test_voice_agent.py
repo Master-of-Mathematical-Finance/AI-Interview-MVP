@@ -5573,3 +5573,35 @@ def test_the_voice_endpoints_refuse_requests_without_a_valid_sign_in(
     assert voice_call.status_code == 401
     assert sent == []
     assert repo.voice_calls == {}
+
+
+# Forwarded attempts have a per-student hourly cap of their own, refusals included (#91).
+def test_repeated_upstream_refusals_hit_the_attempt_cap_before_reaching_openai(
+    repo: FakeRepository,
+) -> None:
+    sent: list[httpx.Request] = []
+    client = make_client(
+        repo,
+        recording(sent, lambda request: httpx.Response(400, json={"error": "refused"})),
+        realtime_attempts_per_user_hour=3,
+    )
+    session = start(client)
+
+    for _ in range(3):
+        assert call(client, session, OFFER).status_code == 502
+        assert repo.voice_calls == {}  # each refusal still gives its slot back
+    refused = call(client, session, OFFER)
+
+    assert refused.status_code == 429
+    assert int(refused.headers["Retry-After"]) > 0
+    assert len(sent) == 3  # the fourth never reached OpenAI
+    assert repo.voice_calls == {}
+
+
+def test_the_attempt_cap_is_per_student(repo: FakeRepository) -> None:
+    refusing = lambda request: httpx.Response(400)  # noqa: E731
+    alice = make_client(repo, refusing, realtime_attempts_per_user_hour=1)
+    bob = make_client(repo, refusing, user=BOB, realtime_attempts_per_user_hour=1)
+    assert call(alice, start(alice), OFFER).status_code == 502
+    assert call(alice, start(alice), OFFER).status_code == 429
+    assert call(bob, start(bob), OFFER).status_code == 502

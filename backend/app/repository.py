@@ -36,6 +36,7 @@ from app.schemas import (
     TurnIn,
     VoiceCallReservation,
 )
+from app.scoring import has_words
 
 logger = logging.getLogger(__name__)
 
@@ -142,7 +143,9 @@ class Repository(Protocol):
 
     async def track_exists(self, track_id: uuid.UUID) -> bool: ...
 
-    async def track_question_ids(self, track_id: uuid.UUID) -> list[uuid.UUID]: ...
+    async def askable_track_question_ids(self, track_id: uuid.UUID) -> list[uuid.UUID]:
+        """The track's questions that can be asked in a mock interview (#89)."""
+        ...
 
     async def questions_in_track(
         self, *, track_id: uuid.UUID, question_ids: list[uuid.UUID]
@@ -192,8 +195,10 @@ class Repository(Protocol):
         user_id: uuid.UUID,
         per_session: int,
         per_user: int,
+        attempts_per_user: int,
     ) -> VoiceCallReservation:
-        """Counts a call against the interview's and the student's hourly caps, or refuses
+        """Counts a call against the interview's and the student's hourly caps, and
+        the request it forwards against the student's hourly attempt cap, or refuses
         it. Raises `InterviewNotActiveError` if the interview has finished, checked
         atomically with the reservation."""
         ...
@@ -215,6 +220,32 @@ class Repository(Protocol):
         under the interview row's lock: a completion that commits after the
         reservation is seen here, and one still in progress is waited for."""
         ...
+
+
+def in_spoken_order(turns: list[TurnIn]) -> list[TurnIn]:
+    """Turns in save order, except that within each attempt the candidate's turns
+    that say when they began are put in that order (a speech start reported after
+    a later typed answer was saved reads back first, #110). They take the places
+    that attempt's timed candidate turns had, so every other turn stays where it
+    was saved. Markers never move: which attempt is a question's latest, and which
+    attempt a turn naming none belongs to, still follow save order. Blank turns
+    have no words to order and stay put too, so an answer never moves past
+    another attempt's. Equal times keep save order."""
+    slots: dict[tuple[uuid.UUID | None, uuid.UUID], list[int]] = {}
+    for i, turn in enumerate(turns):
+        if (
+            turn.speaker == "candidate"
+            and turn.attempt_id is not None
+            and turn.began_at is not None
+            and has_words(turn.content)
+        ):
+            slots.setdefault((turn.question_id, turn.attempt_id), []).append(i)
+    ordered = list(turns)
+    for places in slots.values():
+        timed = sorted((turns[i] for i in places), key=lambda turn: turn.began_at or 0)
+        for place, turn in zip(places, timed, strict=True):
+            ordered[place] = turn
+    return ordered
 
 
 # Questions in a session that chose none: the first ones of its track.
@@ -408,11 +439,13 @@ class SqlRepository:
         )
         return bool(result.scalar())
 
-    async def track_question_ids(self, track_id: uuid.UUID) -> list[uuid.UUID]:
+    async def askable_track_question_ids(self, track_id: uuid.UUID) -> list[uuid.UUID]:
         result = await self.db.execute(
             text("""
-                select question_id from public.track_questions
-                where track_id = :track_id order by position, question_id
+                select tq.question_id from public.track_questions tq
+                join public.questions q on q.id = tq.question_id
+                where tq.track_id = :track_id and q.askable
+                order by tq.position, tq.question_id
                 """),
             {"track_id": track_id},
         )
@@ -509,9 +542,9 @@ class SqlRepository:
         await self.db.execute(
             text("""
                 insert into public.session_turns
-                  (session_id, speaker, content, question_id, attempt_id)
+                  (session_id, speaker, content, question_id, attempt_id, began_at)
                 values (:session_id, cast(:speaker as public.turn_speaker), :content,
-                        :question_id, :attempt_id)
+                        :question_id, :attempt_id, :began_at)
                 """),
             [
                 {
@@ -520,6 +553,7 @@ class SqlRepository:
                     "content": turn.content,
                     "question_id": turn.question_id,
                     "attempt_id": turn.attempt_id,
+                    "began_at": turn.began_at,
                 }
                 for turn in turns
             ],
@@ -545,7 +579,8 @@ class SqlRepository:
         )
         # The interviewer and the scorer must see the same questions, in the same order:
         # the session's chosen (or randomly drawn) questions if it has any, otherwise
-        # the track's default set.
+        # the track's default set. New sessions store their default set when created
+        # (#89), so this fallback only serves sessions created before that.
         question_rows = await self.db.execute(
             text(f"""
                 with chosen as (
@@ -612,12 +647,12 @@ class SqlRepository:
     async def get_transcript(self, *, session_id: uuid.UUID) -> list[TurnIn]:
         rows = await self.db.execute(
             text("""
-                select speaker::text as speaker, content, question_id, attempt_id
+                select speaker::text as speaker, content, question_id, attempt_id, began_at
                 from public.session_turns where session_id = :id order by id
                 """),
             {"id": session_id},
         )
-        return [TurnIn.model_validate(row) for row in rows.mappings()]
+        return in_spoken_order([TurnIn.model_validate(row) for row in rows.mappings()])
 
     async def save_feedback(
         self, *, session_id: uuid.UUID, draft: FeedbackDraft, model: str
@@ -725,14 +760,22 @@ class SqlRepository:
         user_id: uuid.UUID,
         per_session: int,
         per_user: int,
+        attempts_per_user: int,
     ) -> VoiceCallReservation:
         # Checked and recorded in one statement under a per-student lock, so the
         # caps hold across every API process and survive restarts (#86). The
         # function holds the interview row, so it can't finish meanwhile.
+        # The request is counted as an attempt in the same transaction (#91):
+        # committed with the call it forwards, so a call OpenAI then refuses
+        # gives its slot back but its attempt stays.
         for function in _RESERVE_FUNCTIONS:
             try:
                 async with asyncio.timeout(_app_deadline()):
                     await _bounded(self.db)
+                    attempt_retry = await self._record_attempt(user_id, attempts_per_user)
+                    if attempt_retry is not None:
+                        await self.db.rollback()
+                        return VoiceCallReservation(retry_after=attempt_retry)
                     row = await self.db.execute(
                         text(f"""
                             select call_id, retry_after
@@ -746,7 +789,11 @@ class SqlRepository:
                             "per_user": per_user,
                         },
                     )
-                row = row.one()
+                    row = row.one()
+                    if row.call_id is None:
+                        # Refused by the call caps: nothing is forwarded, so no attempt counts.
+                        await self.db.rollback()
+                        return VoiceCallReservation(retry_after=row.retry_after)
             except TimeoutError as exc:
                 # Stalled before the commit (getting a connection, or the result):
                 # nothing was committed, so nothing is recorded.
@@ -787,6 +834,27 @@ class SqlRepository:
             retry_after=row.retry_after,
             held=row.call_id is not None and function != _RESERVE_FUNCTIONS[0],
         )
+
+    async def _record_attempt(self, user_id: uuid.UUID, per_hour: int) -> int | None:
+        """Records the request as an attempt in this transaction and returns None,
+        or returns the seconds until the student may try again. A database without
+        #148's migration yet has no attempt cap: the transaction starts over without
+        one (its limits set again)."""
+        try:
+            result = await self.db.execute(
+                text("select public.record_voice_call_attempt(:user_id, :per_hour)"),
+                {"user_id": user_id, "per_hour": per_hour},
+            )
+        except DBAPIError as exc:
+            if getattr(exc.orig, "sqlstate", None) != UNDEFINED_FUNCTION:
+                raise
+            await self.db.rollback()
+            logger.warning(
+                "record_voice_call_attempt is missing: voice-call attempts are not capped"
+            )
+            await _bounded(self.db)
+            return None
+        return result.scalar()
 
     async def _forget_call(self, call_id: int, *, user_id: uuid.UUID) -> None:
         """Deletes a call on a connection of its own, whatever state this one is in.
