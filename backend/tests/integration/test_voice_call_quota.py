@@ -645,6 +645,53 @@ async def test_refused_attempts_count_and_hit_their_own_cap(
     assert (calls, attempts) == (0, 2)
 
 
+async def test_two_processes_cannot_both_take_the_last_attempt(
+    engines: list[AsyncEngine], interview: tuple[uuid.UUID, uuid.UUID]
+) -> None:
+    user_id, first_session = interview
+    second_session = uuid.uuid4()
+    async with engines[0].begin() as conn:
+        await conn.execute(
+            text("""
+                insert into public.interview_sessions (id, user_id, track_id)
+                values (:id, :user_id, (select id from public.tracks order by position limit 1))
+                """),
+            {"id": second_session, "user_id": user_id},
+        )
+
+    async def attempt(db: AsyncSession, session_id: uuid.UUID):
+        return await SqlRepository(db).reserve_voice_call(
+            session_id=session_id, user_id=user_id, per_session=3, per_user=10, attempts_per_user=1
+        )
+
+    committing, may_commit = asyncio.Event(), asyncio.Event()
+    async with AsyncSession(engines[0]) as db, AsyncSession(engines[1]) as other:
+        commit = db.commit
+
+        async def commits_when_told() -> None:
+            committing.set()
+            await may_commit.wait()
+            await commit()
+
+        db.commit = commits_when_told  # type: ignore[method-assign]
+        first = asyncio.create_task(attempt(db, first_session))
+        await asyncio.wait_for(committing.wait(), 5)
+        second = asyncio.create_task(attempt(other, second_session))
+        await asyncio.sleep(0.3)
+        assert not second.done()  # it waits for the first, whose attempt isn't committed yet
+        may_commit.set()
+        granted, refused = await asyncio.gather(first, second)
+
+    assert granted.call_id is not None
+    assert refused.call_id is None and refused.retry_after > 0
+    async with engines[0].connect() as conn:
+        attempts = await conn.scalar(
+            text("select count(*) from public.voice_call_attempts where user_id = :id"),
+            {"id": user_id},
+        )
+    assert attempts == 1
+
+
 async def test_a_call_the_call_caps_refuse_is_not_an_attempt(
     engines: list[AsyncEngine], interview: tuple[uuid.UUID, uuid.UUID]
 ) -> None:
