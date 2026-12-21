@@ -181,7 +181,12 @@ def graded_transcript(questions: list[Question], transcript: list[TurnIn]) -> li
     for i, turn in enumerate(transcript):
         attempt = None
         if turn.question_id is not None:
-            if turn.speaker == "interviewer" and turn.content in asked.get(turn.question_id, ()):
+            # A marker says so (`kind`); one saved before turns had a kind is
+            # recognised by its text. A line said is never one, whatever its words.
+            if turn.speaker == "interviewer" and (
+                turn.kind == "marker"
+                or (turn.kind is None and turn.content in asked.get(turn.question_id, ()))
+            ):
                 if turn.attempt_id is None:
                     unnamed += 1
                 # Keyed by question too: an id reused on another question is

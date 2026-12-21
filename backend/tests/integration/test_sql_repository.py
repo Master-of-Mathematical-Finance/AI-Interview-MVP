@@ -348,6 +348,32 @@ async def test_a_batch_is_stored_once_and_turns_keep_their_attempt(
     ]
 
 
+async def test_turns_keep_their_kind_and_the_database_refuses_another(
+    db: AsyncSession, repo: SqlRepository
+) -> None:
+    alice = await make_user(db, "alice@mail.utoronto.ca")
+    track = (await repo.list_tracks())[0]
+    session = await repo.create_session(user_id=alice, track_id=track.id, mode="voice")
+    turns = [
+        TurnIn(speaker="interviewer", content="Q.", kind="marker"),
+        TurnIn(speaker="interviewer", content="Q.", kind="line"),
+        TurnIn(speaker="candidate", content="A."),
+    ]
+    assert await repo.add_turns(session_id=session.id, turns=turns) == 3
+    transcript = await repo.get_transcript(session_id=session.id)
+    assert [t.kind for t in transcript] == ["marker", "line", None]
+
+    with pytest.raises(IntegrityError):
+        await db.execute(
+            text(
+                "insert into public.session_turns (session_id, speaker, content, kind) "
+                "values (:id, 'interviewer', 'Q.', 'question')"
+            ),
+            {"id": session.id},
+        )
+    await db.rollback()
+
+
 async def test_a_failed_save_does_not_record_its_batch(
     db: AsyncSession, repo: SqlRepository
 ) -> None:
