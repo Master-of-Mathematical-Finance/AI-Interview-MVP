@@ -199,6 +199,15 @@ function readItem(item: HistoryItem): { speaker: Line["speaker"]; text: string; 
   return { speaker: "interviewer", text, pending: item.status === "in_progress" };
 }
 
+/**
+ * Whether a saved turn is its question's marker: its kind says so. One saved
+ * before turns had a kind is recognised by its text (`texts`: `markerTexts`).
+ */
+function isMarker(turn: TurnIn, texts?: Set<string>): boolean {
+  if (turn.speaker !== "interviewer") return false;
+  return turn.kind ? turn.kind === "marker" : !!texts?.has(turn.content);
+}
+
 /** The question as the app records it when it puts the question on screen. */
 export function askedText(question: BankQuestion): string {
   return plainText(question.title ? `${question.title}. ${question.prompt}` : question.prompt);
@@ -314,7 +323,7 @@ export class TranscriptLog {
       // A blank answer row is no answer (as `answersFromTurns` reads it): it replaces nothing.
       if (t.speaker === "candidate" && !t.content.trim()) continue;
       let attempt: string;
-      const marker = t.speaker === "interviewer" && !!asked.get(t.question_id!)?.has(t.content);
+      const marker = isMarker(t, asked.get(t.question_id!));
       if (marker) {
         attempt = t.attempt_id ?? `${LEGACY_ATTEMPT}${unnamed++}`;
         opened.set(question, attempt);
@@ -828,10 +837,6 @@ export class TranscriptLog {
     const keys: string[] = [];
     for (const line of this.ready(question, force)) {
       this.saved.add(line.key);
-      // Only the app's own marker may carry the exact question text: a saved
-      // transcript treats it as the start of a fresh attempt (`answersFromTurns`).
-      // The interviewer reading the question out word for word adds nothing to it.
-      if (this.isVerbatimReading(line, questions)) continue;
       keys.push(line.key);
       const began = this.beganAt.get(line.key);
       turns.push({
@@ -839,6 +844,8 @@ export class TranscriptLog {
         content: line.text,
         question_id: questions[line.question]?.id ?? null,
         attempt_id: line.attempt,
+        // The interviewer may read the question out word for word: only its kind tells that from the marker.
+        kind: line.marker ? "marker" : "line",
         ...(began === undefined ? {} : { began_at: Math.round(performance.timeOrigin + began) }),
       });
     }
@@ -851,8 +858,8 @@ export class TranscriptLog {
    * its question) don't count: saving can't take them until that changes, so
    * a save that took nothing isn't tried again until it does.
    */
-  hasUnsaved(questions: BankQuestion[], question?: number, { force = false }: { force?: boolean } = {}): boolean {
-    return this.ready(question, force).some((line) => !this.isVerbatimReading(line, questions));
+  hasUnsaved(question?: number, { force = false }: { force?: boolean } = {}): boolean {
+    return this.ready(question, force).length > 0;
   }
 
   /**
@@ -942,16 +949,6 @@ export class TranscriptLog {
     return this.ordered().filter((line) => line.question === index && line.attempt === attempt && !line.choices);
   }
 
-  private isVerbatimReading(line: Line, questions: BankQuestion[]): boolean {
-    const question = questions[line.question];
-    return (
-      line.speaker === "interviewer" &&
-      !line.key.startsWith("asked:") &&
-      !!question &&
-      markerTexts(question).has(line.text)
-    );
-  }
-
   private ordered(): Line[] {
     return [...this.lines.values()].sort((a, b) => a.seq - b.seq);
   }
@@ -990,8 +987,8 @@ export function inSpokenOrder(turns: TurnIn[]): TurnIn[] {
  * turn saved late, after a newer attempt's marker, stays with its own; its turns
  * read in the order they began (`inSpokenOrder`). A turn
  * without one (typed answers, older transcripts) belongs to the attempt open
- * where it was saved. The app's marker is the only saved interviewer turn that
- * is exactly the question's text (`TranscriptLog` drops word-for-word readings),
+ * where it was saved. The app's marker (`isMarker`) opens an
+ * attempt, and the interviewer reading the question out again doesn't,
  * so "Ask again" keeps the attempt, and leaving the question and coming back starts a fresh one.
  */
 export function answersFromTurns(turns: TurnIn[], questions: BankQuestion[]): Record<string, string> {
@@ -1007,7 +1004,7 @@ export function answersFromTurns(turns: TurnIn[], questions: BankQuestion[]): Re
   let unnamed = 0;
   inSpokenOrder(turns).forEach((t, i) => {
     if (!t.question_id) return;
-    if (t.speaker === "interviewer" && asked.get(t.question_id)?.has(t.content)) {
+    if (isMarker(t, asked.get(t.question_id))) {
       // Keyed by question too: an id reused on another question is another attempt.
       const attempt = `${t.question_id}:${t.attempt_id ?? `unnamed:${unnamed++}`}`;
       opened.set(t.question_id, attempt);

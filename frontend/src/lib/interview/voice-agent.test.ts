@@ -312,11 +312,11 @@ describe("provisional attempts", () => {
     ]);
     const passedOver = log.asked(0, Q[0], { provisional: true });
     expect(log.attemptOf(0)).toBe(passedOver);
-    expect(log.hasUnsaved(Q)).toBe(false); // held until it is on screen
+    expect(log.hasUnsaved()).toBe(false); // held until it is on screen
     log.retract(passedOver);
     expect(log.attemptOf(0)).not.toBe(passedOver);
     expect(log.candidateText(0)).toBe("Three point five."); // the earlier attempt is current again
-    expect(log.hasUnsaved(Q)).toBe(false);
+    expect(log.hasUnsaved()).toBe(false);
     const shown = log.asked(1, Q[1], { provisional: true });
     log.confirm(shown);
     expect(log.takeUnsaved(Q).turns.map((t) => t.content)).toEqual(["Tell me about a conflict you resolved."]);
@@ -329,7 +329,7 @@ describe("typed answers", () => {
     log.asked(0, Q[0]);
     log.typed("t1", 0, "Typed.", 1000);
     expect(log.takeUnsaved(Q).turns.map((t) => t.content)).toEqual(["What is E[X] for a fair die?"]);
-    expect(log.hasUnsaved(Q, undefined, { force: true })).toBe(true); // over: nothing more is waited for
+    expect(log.hasUnsaved(undefined, { force: true })).toBe(true); // over: nothing more is waited for
     log.connectionClosed();
     expect(log.takeUnsaved(Q).turns.map((t) => t.content)).toEqual(["Typed."]);
   });
@@ -645,11 +645,11 @@ describe("TranscriptLog: turns reserved when speech starts", () => {
     const log = new TranscriptLog();
     log.observe([user("u1", "One")], 0);
     log.observe([user("u1", "One"), user("u2", "Two")], 1);
-    expect(log.hasUnsaved(Q, 0)).toBe(true);
+    expect(log.hasUnsaved(0)).toBe(true);
     log.takeUnsaved(Q, 0);
-    expect(log.hasUnsaved(Q, 0)).toBe(false);
-    expect(log.hasUnsaved(Q, 1)).toBe(true);
-    expect(log.hasUnsaved(Q)).toBe(true);
+    expect(log.hasUnsaved(0)).toBe(false);
+    expect(log.hasUnsaved(1)).toBe(true);
+    expect(log.hasUnsaved()).toBe(true);
   });
 
   it("settles across all questions when no index is given", async () => {
@@ -757,7 +757,7 @@ describe("TranscriptLog: turns the candidate places", () => {
     const { turns } = log.takeUnsaved(Q);
     // Question 2's marker waited behind the unplaced turn; it follows it now.
     expect(turns).toEqual([
-      { speaker: "candidate", content: "And a six.", question_id: "a", attempt_id: first },
+      { speaker: "candidate", content: "And a six.", question_id: "a", attempt_id: first, kind: "line" },
       expect.objectContaining({ speaker: "interviewer", question_id: "b" }),
     ]);
     log.observe([user("u0", "About the die."), user("u1", "And a six.")], 1); // a later history read keeps it there
@@ -799,7 +799,7 @@ describe("TranscriptLog: turns the candidate places", () => {
 describe("attempt boundaries", () => {
   const asked0 = "What is E[X] for a fair die?";
 
-  it("Ask again: a word-for-word reading is not saved, so the reloaded answer keeps the earlier words", () => {
+  it("Ask again: a word-for-word reading is saved as a line in its attempt, so the reloaded answer keeps the earlier words", () => {
     const log = new TranscriptLog();
     log.asked(0, Q[0]);
     log.observe([user("u1", "It is three")], 0);
@@ -808,11 +808,38 @@ describe("attempt boundaries", () => {
 
     expect(log.candidateText(0)).toBe("It is three point five.");
     const { turns } = log.takeUnsaved(Q);
-    expect(withoutAttempts(turns).filter((t) => t.speaker === "interviewer")).toEqual([
-      { speaker: "interviewer", content: asked0, question_id: "a" },
+    expect(turns.map((t) => [t.kind, t.content])).toEqual([
+      ["marker", asked0],
+      ["line", "It is three"],
+      ["line", asked0],
+      ["line", "point five."],
     ]);
+    expect(new Set(turns.map((t) => t.attempt_id)).size).toBe(1);
     expect(answersFromTurns(turns, Q)).toEqual({ a: "It is three point five." });
-    expect(log.hasUnsaved(Q)).toBe(false);
+    const reloaded = new TranscriptLog();
+    reloaded.restore(turns, Q);
+    expect(reloaded.answerText(0)).toBe("It is three point five.");
+    expect(log.hasUnsaved()).toBe(false);
+  });
+
+  it("a saved turn's kind says whether it is a marker; without one, its text does", () => {
+    const put = (content: string, kind?: TurnIn["kind"]): TurnIn => ({
+      speaker: "interviewer",
+      content,
+      question_id: "a",
+      kind,
+    });
+    const said = (content: string): TurnIn => ({ speaker: "candidate", content, question_id: "a" });
+    const answer = (again: TurnIn) => {
+      const turns = [put(asked0, "marker"), said("One"), again, said("two.")];
+      const log = new TranscriptLog();
+      log.restore(turns, Q);
+      expect(log.answerText(0)).toBe(answersFromTurns(turns, Q).a); // a reload mid-interview reads the same
+      return answersFromTurns(turns, Q).a;
+    };
+    expect(answer(put(asked0, "line"))).toBe("One two.");
+    expect(answer(put("The question, as worded then.", "marker"))).toBe("two.");
+    expect(answer(put(asked0))).toBe("two."); // saved before turns had a kind
   });
 
   it("leaving the question and coming back starts a fresh attempt, live and reloaded", () => {

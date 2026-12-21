@@ -170,8 +170,14 @@ describe("InterviewCall", () => {
     expect(api.saveTurns).toHaveBeenCalledWith(
       "s1",
       [
-        { speaker: "interviewer", content: "Tell me about yourself.", question_id: "q1", attempt_id: attempt },
-        { speaker: "candidate", content: "I lead with results.", question_id: "q1", attempt_id: attempt },
+        {
+          speaker: "interviewer",
+          content: "Tell me about yourself.",
+          question_id: "q1",
+          attempt_id: attempt,
+          kind: "marker",
+        },
+        { speaker: "candidate", content: "I lead with results.", question_id: "q1", attempt_id: attempt, kind: "line" },
       ],
       expect.objectContaining({ batchId: expect.any(String) }),
     );

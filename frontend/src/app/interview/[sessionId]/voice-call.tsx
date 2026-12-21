@@ -418,7 +418,7 @@ export function VoiceCallScreen({
       .settled(question)
       .then(() => save(question))
       .then((ok) => {
-        if (ok && !log.hasPending(question) && log.hasUnsaved(questions, question)) saveLater(question);
+        if (ok && !log.hasPending(question) && log.hasUnsaved(question)) saveLater(question);
       })
       .finally(() => saves.current.delete(p));
     saves.current.add(p);
@@ -434,7 +434,7 @@ export function VoiceCallScreen({
     const current = callRef.current.current;
     questions.forEach((_, question) => {
       if (question === current || late.current.has(question)) return;
-      if (log.hasPending(question) || !log.hasUnsaved(questions, question)) return;
+      if (log.hasPending(question) || !log.hasUnsaved(question)) return;
       late.current.add(question);
       void saveLater(question).finally(() => late.current.delete(question));
     });
@@ -478,8 +478,8 @@ export function VoiceCallScreen({
     // Lines still waiting for a transcript never get one.
     await Promise.all(saves.current);
     await save(undefined, true);
-    if (unsent.current || log.hasUnsaved(questions, undefined, { force: true })) await save(undefined, true);
-    return !unsent.current && !log.hasUnsaved(questions, undefined, { force: true });
+    if (unsent.current || log.hasUnsaved(undefined, { force: true })) await save(undefined, true);
+    return !unsent.current && !log.hasUnsaved(undefined, { force: true });
   };
 
   // The screen went away while a failed final save waited for "Try again":

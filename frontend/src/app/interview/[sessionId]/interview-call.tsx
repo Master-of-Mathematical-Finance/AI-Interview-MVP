@@ -416,8 +416,9 @@ export function CallScreen({
               content: plainText(question.title ? `${question.title}. ${question.prompt}` : question.prompt),
               question_id: question.id,
               attempt_id: attempt,
+              kind: "marker",
             },
-            { speaker: "candidate", content: text, question_id: question.id, attempt_id: attempt },
+            { speaker: "candidate", content: text, question_id: question.id, attempt_id: attempt, kind: "line" },
           ],
         };
         unsentSubmit.current = batch;
