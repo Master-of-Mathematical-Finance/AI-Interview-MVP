@@ -5,6 +5,7 @@ import http.client
 import io
 import json
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -82,6 +83,13 @@ class TruncateDiff(unittest.TestCase):
 
 
 class Verdict(unittest.TestCase):
+    def test_counts_critical_findings_whatever_the_verdict(self):
+        listed = "**Looks good**\n\n### Critical\n1. `a.py:1` bug\n   - Fix: x\n\n### Warning\nNone.\n"
+        self.assertTrue(g.has_critical(listed))
+        self.assertTrue(g.has_critical("**Looks good**\n### Summary\n- Critical: 2\n- Warning: 0"))
+        self.assertFalse(g.has_critical("**Looks good**\n### Critical\nNone.\n### Summary\n- Critical: 0"))
+        self.assertFalse(g.has_critical("**Changes requested**\n### Warning\n1. `a.py:1` slow"))
+
     def test_reads_the_verdict_on_the_first_line(self):
         self.assertEqual(g.verdict_of("**Changes requested**\n1. nit; looks good otherwise"), "Changes requested")
         self.assertEqual(g.verdict_of("Verdict: **Blocking issues**\n1. bug"), "Blocking issues")
@@ -404,6 +412,22 @@ class CodexConfig(unittest.TestCase):
         self.assertIn("CODEX_API_KEY: ${{ secrets.CODEX_API_KEY }}", workflow)
         self.assertIn("context=codex-review", workflow)
 
+    def test_the_workflow_never_runs_pr_code_with_the_key(self):
+        workflow = (Path(__file__).parents[1] / "workflows" / "codex-review.yml").read_text()
+        self.assertIn("\n  pull_request_target:\n", workflow)
+        self.assertNotIn("\n  pull_request:\n", workflow)
+        self.assertIn("ref: ${{ github.event.repository.default_branch }}", workflow)
+        self.assertNotIn("ref: ${{ github.event.pull_request.head", workflow)
+        self.assertIn("CODEX_RUN_AS: codex-reviewer", workflow)
+        self.assertIn("sudo useradd --system --no-create-home", workflow)
+        self.assertIn("\npermissions: {}\n", workflow)
+
+    def test_every_codex_attempt_fits_in_the_job_timeout(self):
+        workflow = (Path(__file__).parents[1] / "workflows" / "codex-review.yml").read_text()
+        minutes = int(re.search(r"timeout-minutes: (\d+)", workflow).group(1))
+        budget = g.CODEX_TIMEOUT_S * g.CODEX_ATTEMPTS + 10 + 20 + 5 * 60  # sleeps, setup
+        self.assertLessEqual(budget, minutes * 60)
+
 
 class Chat(unittest.TestCase):
     def setUp(self):
@@ -685,6 +709,12 @@ class Main(unittest.TestCase):
         found = self.statuses(self.run_posting([], review="**Blocking issues**\n1. bug"))
         self.assertEqual(self.code, 1)
         self.assertEqual([s["state"] for s in found], ["pending", "failure"])
+
+    def test_a_critical_finding_under_a_passing_verdict_fails(self):
+        review = "**Looks good**\n### Critical\n1. `a.py:1` bug\n### Summary\n- Critical: 1"
+        found = self.statuses(self.run_posting([], review=review))
+        self.assertEqual(self.code, 1)
+        self.assertEqual(found[-1]["state"], "failure")
 
     def test_a_missing_key_publishes_failure(self):
         found = self.statuses(self.run_posting([], env_extra={"CODEX_API_KEY": ""}))

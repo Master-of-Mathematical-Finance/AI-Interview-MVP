@@ -57,7 +57,7 @@ VERDICTS = ("Blocking issues", "Changes requested", "Looks good")
 FAILING_VERDICTS = {"Blocking issues"}
 RULES_FILE = Path(__file__).with_name("review-prompt.md")
 # How long one Codex run may take, and how many runs to try.
-CODEX_TIMEOUT_S = 900
+CODEX_TIMEOUT_S = 600  # 3 runs plus the retry sleeps fit in the job's timeout-minutes
 CODEX_ATTEMPTS = 3
 # The environment variable Codex reads its (throwaway) token for the local forwarder from.
 TOKEN_VARIABLE = "REVIEW_PROXY_TOKEN"
@@ -189,6 +189,26 @@ def _review_lines(review: str) -> list[str]:
 
 def _canonical(verdict: str) -> str:
     return next(v for v in VERDICTS if v.lower() == verdict.lower())
+
+
+_CRITICAL_COUNT = re.compile(r"(?im)^\s*[-*]\s*Critical:\s*([1-9]\d*)\b")
+_SECTION = re.compile(r"(?m)^#{2,4}\s+(.+?)\s*$")
+_NUMBERED = re.compile(r"(?m)^\s*\d+[.)]\s+\S")
+
+
+def has_critical(review: str) -> bool:
+    """Whether the reply lists a Critical finding (a numbered item under its
+    Critical heading, or a non-zero Critical count in the summary), whatever its
+    verdict says: a Critical finding fails the review even under a passing verdict."""
+    if _CRITICAL_COUNT.search(review):
+        return True
+    headings = list(_SECTION.finditer(review))
+    for i, heading in enumerate(headings):
+        if heading.group(1).strip("*: ").lower().startswith("critical"):
+            end = headings[i + 1].start() if i + 1 < len(headings) else len(review)
+            if _NUMBERED.search(review, heading.end(), end):
+                return True
+    return False
 
 
 def verdict_of(review: str) -> str | None:
@@ -602,6 +622,9 @@ def review(env: os._Environ | dict) -> tuple[int, str, str]:
     if verdict is None:
         print("::error::The reviewer gave no verdict; re-run the review.")
         return 1, "No verdict; re-run the review", url
+    if verdict not in FAILING_VERDICTS and has_critical(text):
+        print("::error::Codex review lists a Critical finding under a passing verdict.")
+        return 1, "Blocking issues (a Critical finding is listed)", url
     if verdict in FAILING_VERDICTS:
         print(f"::error::Codex review: {verdict}. Fix the blocking findings and push again.")
         return 1, verdict, url

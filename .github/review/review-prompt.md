@@ -103,7 +103,7 @@ Code style, naming suggestions, documentation, small optimisations. At most thre
 
 **Project rules:**
 - **Linked issue**: check each acceptance criterion of the linked issue. Is it met by the code, and covered by a test that would fail if it broke?
-- **Scope**: a PR touches only one side: `frontend/**`, or `backend/**`, or only infra (`supabase/**`, `.github/**`, `.claude/**`, `docs/**`, and the root docs `README.md` and `CLAUDE.md`, which belong to neither side). Flag mixed PRs.
+- **Scope**: a PR touches only one side: `frontend/**`, or `backend/**`, or only infra (`supabase/**`, `.github/**`, `.claude/**`, `.githooks/**`, `docs/**`, and the root docs `README.md`, `AGENTS.md` and `CLAUDE.md`, which belong to neither side). Flag mixed PRs.
 
 ---
 

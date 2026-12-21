@@ -18,7 +18,7 @@ Repo: `master-of-mathematical-finance/ai-interview-mvp`. In cloud sessions only 
 - **Don't let PRs pile up.** Keep at most 3 open PRs, drafts included. Merge each one as soon as CI is green and its Codex review is addressed, before starting more work on top of it. Avoid long stacks: after a merge, branch the next issue from a fresh `main`. (The owner asked for this on 2026-12-11: "doing some merge pls. dont leave too many prs.")
 - **Every PR is reviewed by Codex.** (Owner's rule, 2026-12-21; it replaces the earlier third-party review app.) No PR is merged until its Codex review covers the PR's **latest head commit** and its current title, description and base, and every Critical and Warning finding is addressed (fixed, or answered in a PR comment with the reason it doesn't apply). Info findings are optional. Before merging, check all of these:
   0. The PR is not a draft: `gh api $R/pulls/<n> --jq .draft` prints `false`.
-  1. The `codex-review` commit status on the head you are about to merge is **success**, and its description (`Codex review passed · PR #<n> · inputs <fp>`) names this PR and the PR's current inputs. The review job sets it to pending on every push, edit (title, description, base) or ready-for-review, and to success or failure when it finishes, so an older review never counts. Recompute the fingerprint from the live PR and compare:
+  1. The `codex-review` commit status on the head you are about to merge is **success**, and its description (`<verdict> · PR #<n> · inputs <fp>`, the verdict being `Looks good` or `Changes requested`, perhaps with a truncation note) names this PR and the PR's current inputs. The review job sets it to pending on every push, edit (title, description, base) or ready-for-review, and to success or failure when it finishes, so an older review never counts. Recompute the fingerprint from the live PR and compare:
      ```bash
      gh api $R/commits/<head sha>/status --jq '.statuses[] | select(.context=="codex-review")'
      pr=$(gh api $R/pulls/<n>)
@@ -26,7 +26,7 @@ Repo: `master-of-mathematical-finance/ai-interview-mvp`. In cloud sessions only 
      BASE_SHA="$(jq -r .base.sha <<<"$pr")" HEAD_SHA="$(jq -r .head.sha <<<"$pr")" \
        python3 .github/review/codex_review.py fingerprint
      ```
-     If it differs, the review covered an older title, description or base: wait for the new run.
+     If it differs, the review covered an older title, description or base: wait for the new run. If none starts (the base moved without a PR event), merge `main` into the branch and push, which starts one.
   2. Its comment (by `github-actions[bot]`, first lines `<!-- codex-review -->` and `<!-- head: <full head sha> -->`) has every Critical and Warning finding fixed or answered, and has no truncation warning (or you reviewed the unreviewed part yourself).
   3. The `linked-issue-<n>` status on that head is **success**, from a run you start right before merging, and it was judged on the PR's current description and base. A success can go stale without any PR event (someone closes the issue), so re-run it and wait for **that exact run**:
      ```bash
