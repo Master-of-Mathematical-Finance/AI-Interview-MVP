@@ -16,6 +16,11 @@ class Cancelled(Exception):
     sqlstate = "57014"
 
 
+class NoRow:
+    def scalar(self) -> None:
+        return None
+
+
 class StallingRollback:
     """A database whose reservation times out and whose rollback never answers."""
 
@@ -23,9 +28,9 @@ class StallingRollback:
         self.invalidated = False
 
     async def execute(self, statement: object, params: object = None) -> object:
-        if "voice_call" in str(statement):
+        if "retry_after" in str(statement):  # the reservation itself
             raise DBAPIError(str(statement), None, Cancelled("canceling statement"))
-        return None
+        return NoRow()  # its limits, and the attempt it records
 
     async def rollback(self) -> None:
         await asyncio.Event().wait()  # the connection stalled
@@ -44,6 +49,10 @@ async def test_a_stalled_rollback_after_a_cancelled_reservation_is_bounded(
     async with asyncio.timeout(2):  # the route answers 503 well before this
         with pytest.raises(VoiceCallTimeoutError):
             await repo.reserve_voice_call(
-                session_id=uuid.uuid4(), user_id=uuid.uuid4(), per_session=6, per_user=20
+                session_id=uuid.uuid4(),
+                user_id=uuid.uuid4(),
+                per_session=6,
+                per_user=20,
+                attempts_per_user=60,
             )
     assert db.invalidated  # the stalled connection is dropped, not reused
