@@ -26,7 +26,6 @@ from app.routers.sessions import read_capped
 from app.schemas import InterviewMaterial, Question, ScoringQuestion
 from app.voice_agent import (
     FINANCE_TERMS,
-    INTERVIEWER_PROMPT,
     InvalidOfferError,
     VoiceAgentClient,
     check_answer,
@@ -5621,4 +5620,5 @@ def test_the_prompt_reads_the_same_when_the_default_encoding_is_not_utf8() -> No
         [sys.executable, *strict, "-c", code], env=env, capture_output=True, text=True
     )
     assert run.returncode == 0, run.stderr
-    assert run.stdout.strip() == ascii(INTERVIEWER_PROMPT)
+    prompt = Path(__file__).parents[1] / "app" / "prompts" / "voice_interviewer.md"
+    assert run.stdout.strip() == ascii(prompt.read_text(encoding="utf-8"))
