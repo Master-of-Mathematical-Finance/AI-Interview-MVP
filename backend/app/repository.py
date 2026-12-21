@@ -789,7 +789,11 @@ class SqlRepository:
                             "per_user": per_user,
                         },
                     )
-                row = row.one()
+                    row = row.one()
+                    if row.call_id is None:
+                        # Refused by the call caps: nothing is forwarded, so no attempt counts.
+                        await self.db.rollback()
+                        return VoiceCallReservation(retry_after=row.retry_after)
             except TimeoutError as exc:
                 # Stalled before the commit (getting a connection, or the result):
                 # nothing was committed, so nothing is recorded.
@@ -809,10 +813,6 @@ class SqlRepository:
                     raise VoiceCallTimeoutError from exc
                 raise
             break
-        if row.call_id is None:
-            # Refused by the call caps: nothing is forwarded, so no attempt counts.
-            await self.db.rollback()
-            return VoiceCallReservation(retry_after=row.retry_after)
         try:
             await _commit_in_time(self.db)
         except Exception as exc:

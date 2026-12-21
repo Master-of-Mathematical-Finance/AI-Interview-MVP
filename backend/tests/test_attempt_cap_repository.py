@@ -1,11 +1,14 @@
 """How SqlRepository.reserve_voice_call applies the attempt cap (#91), on a fake database."""
 
+import asyncio
 import uuid
 from types import SimpleNamespace
 
+import pytest
 from sqlalchemy.exc import DBAPIError
 
-from app.repository import SqlRepository
+from app import repository
+from app.repository import SqlRepository, VoiceCallTimeoutError
 
 
 class Missing(Exception):
@@ -84,6 +87,29 @@ async def test_a_call_the_call_caps_refuse_records_no_attempt() -> None:
     reservation = await reserve(db)
     assert (reservation.call_id, reservation.retry_after) == (None, 120)
     assert db.commits == 0 and db.rollbacks == 1
+
+
+@pytest.mark.parametrize("refusal", [{"call_id": None}, {"attempt_retry": 1800}])
+async def test_a_refusal_whose_rollback_stalls_gives_up_in_time(
+    monkeypatch: pytest.MonkeyPatch, refusal: dict[str, int | None]
+) -> None:
+    monkeypatch.setattr(repository, "VOICE_CALL_SECONDS", 0.05)
+    monkeypatch.setattr(repository, "_app_deadline", lambda: 0.05)
+    db = Database(**refusal)
+    invalidated = []
+
+    async def stalls() -> None:
+        await asyncio.sleep(60)
+
+    async def invalidate() -> None:
+        invalidated.append(True)
+
+    db.rollback = stalls  # type: ignore[method-assign]
+    db.invalidate = invalidate  # type: ignore[method-assign]
+    async with asyncio.timeout(2):  # the repository's own deadline, not this one, ends it
+        with pytest.raises(VoiceCallTimeoutError):
+            await reserve(db)
+    assert invalidated  # the connection is dropped, and its locks with it
 
 
 async def test_before_the_attempts_migration_calls_are_reserved_without_the_cap() -> None:
