@@ -53,7 +53,8 @@ export interface Dictation {
   listening: boolean;
   finalText: string;
   interim: string;
-  start(): void;
+  /** Starts, going on from `carried` (words already in the answer box), if any. */
+  start(carried?: string): void;
   /** Stops, keeps whatever was still being transcribed, and returns the whole text. */
   stop(): Promise<string>;
   reset(): void;
@@ -98,51 +99,56 @@ export function useDictation(
     setInterim("");
   }, []);
 
-  const start = useCallback(() => {
-    if (!Ctor || wanted.current) return;
-    const r = new Ctor();
-    r.continuous = true;
-    r.interimResults = true;
-    r.lang = "en-US";
-    r.onresult = (event) => {
-      let live = "";
-      let done = "";
-      for (let i = event.resultIndex; i < event.results.length; i++) {
-        const result = event.results[i];
-        if (result.isFinal) done += `${result[0].transcript.trim()} `;
-        else live += result[0].transcript;
-      }
-      if (done) appendFinal(done);
-      interimRef.current = live;
-      setInterim(live);
-    };
-    r.onerror = (event) => {
-      if (!FATAL.has(event.error)) return;
-      wanted.current = false;
-      setListening(false);
-      keepInterim();
-      const dictated = finalRef.current.trim();
-      reset();
-      onFatal.current(event.error, dictated);
-    };
-    // Browsers end recognition after a pause; keep going until muted.
-    r.onend = () => {
-      if (!wanted.current) return;
+  const start = useCallback(
+    (carried = "") => {
+      if (!Ctor || wanted.current) return;
+      if (carried.trim()) appendFinal(`${carried.trim()} `);
+      const r = new Ctor();
+      r.continuous = true;
+      r.interimResults = true;
+      r.lang = "en-US";
+      r.onresult = (event) => {
+        let live = "";
+        let done = "";
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const result = event.results[i];
+          if (result.isFinal) done += `${result[0].transcript.trim()} `;
+          else live += result[0].transcript;
+        }
+        if (done) appendFinal(done);
+        interimRef.current = live;
+        setInterim(live);
+      };
+      r.onerror = (event) => {
+        // Muted or submitted meanwhile: dictation is ending anyway, with its words kept (`stop`).
+        if (!FATAL.has(event.error) || !wanted.current || rec.current !== r) return;
+        wanted.current = false;
+        setListening(false);
+        keepInterim();
+        const dictated = finalRef.current.trim();
+        reset();
+        onFatal.current(event.error, dictated);
+      };
+      // Browsers end recognition after a pause; keep going until muted.
+      r.onend = () => {
+        if (!wanted.current) return;
+        try {
+          r.start();
+        } catch {
+          // Already started.
+        }
+      };
+      rec.current = r;
+      wanted.current = true;
+      setListening(true);
       try {
         r.start();
       } catch {
         // Already started.
       }
-    };
-    rec.current = r;
-    wanted.current = true;
-    setListening(true);
-    try {
-      r.start();
-    } catch {
-      // Already started.
-    }
-  }, [Ctor, appendFinal, keepInterim, reset]);
+    },
+    [Ctor, appendFinal, keepInterim, reset],
+  );
 
   const stop = useCallback(() => {
     const r = rec.current;

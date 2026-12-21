@@ -457,8 +457,10 @@ export function CallScreen({
     if (typed) {
       typedRef.current = false;
       setTyped(false);
+      // The words in the box are part of the answer: dictation goes on from them.
+      setTypedText("");
     }
-    dictation.start();
+    dictation.start(typed ? typedText : "");
     setMode("listening");
   };
 

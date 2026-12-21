@@ -598,7 +598,7 @@ describe("InterviewCall", () => {
 
   it("Unmute after a network error tries dictation again, and another one goes back to typing without a second toast", async () => {
     const toastText = "Voice answers aren't available in this browser. Switched to typing.";
-    await renderCall({ recognition: FakeRecognition });
+    const { api } = await renderCall({ recognition: FakeRecognition });
     await userEvent.click(screen.getByRole("button", { name: /Unmute/ }));
     act(() => FakeRecognition.last!.onerror?.({ error: "network" }));
     expect(await screen.findByText(toastText)).toBeInTheDocument();
@@ -610,9 +610,45 @@ describe("InterviewCall", () => {
     expect(screen.getByText(/Listening/)).toBeInTheDocument();
 
     FakeRecognition.last!.say("Second go.");
+    // One toast shows at a time: another takes the first one's place, so a repeat would be seen.
+    vi.mocked(api.saveTurns).mockRejectedValueOnce(new Error("offline"));
+    await userEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
+    expect(await screen.findByText(/Couldn't save that answer/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /Unmute/ }));
     act(() => FakeRecognition.last!.onerror?.({ error: "network" }));
     await waitFor(() => expect(answerBox()).toHaveValue("Second go."));
-    expect(screen.getAllByText(toastText)).toHaveLength(1);
+    expect(screen.queryByText(toastText)).not.toBeInTheDocument();
+    expect(screen.getByText(/Couldn't save that answer/)).toBeInTheDocument();
+  });
+
+  it("Unmute with words in the box goes on from them: a dictated answer keeps them", async () => {
+    const { api } = await renderCall({ recognition: FakeRecognition });
+    await userEvent.click(screen.getByRole("button", { name: /Unmute/ }));
+    FakeRecognition.last!.say("First part.");
+    act(() => FakeRecognition.last!.onerror?.({ error: "network" }));
+    await waitFor(() => expect(answerBox()).toHaveValue("First part."));
+    await userEvent.type(answerBox(), " Typed part.");
+
+    await userEvent.click(screen.getByRole("button", { name: /Unmute/ }));
+    FakeRecognition.last!.say("Last part.");
+    await userEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
+    await waitFor(() => expect(api.saveTurns).toHaveBeenCalled());
+    const [, turns] = vi.mocked(api.saveTurns).mock.lastCall!;
+    expect(turns.at(-1)!.content).toBe("First part. Typed part. Last part.");
+  });
+
+  it("a network error while dictation stops for Submit doesn't hold the answer back", async () => {
+    const { api } = await renderCall({ recognition: FakeRecognition });
+    await userEvent.click(screen.getByRole("button", { name: /Unmute/ }));
+    const recognition = FakeRecognition.last!;
+    recognition.say("My answer.");
+    recognition.stop.mockImplementation(() => {
+      recognition.onerror?.({ error: "network" });
+      recognition.onend?.();
+    });
+    await userEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
+    await waitFor(() => expect(api.saveTurns).toHaveBeenCalled());
+    expect(vi.mocked(api.saveTurns).mock.lastCall![1].at(-1)!.content).toBe("My answer.");
   });
 
   it.each(["no-speech", "aborted"])("a transient %s error keeps dictating", async (error) => {
