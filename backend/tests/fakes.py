@@ -3,7 +3,7 @@
 import uuid
 from datetime import UTC, datetime
 
-from app.repository import InterviewNotActiveError
+from app.repository import InterviewNotActiveError, in_spoken_order
 from app.schemas import (
     CatalogSummary,
     Feedback,
@@ -221,7 +221,7 @@ class FakeRepository:
         )
 
     async def get_transcript(self, *, session_id: uuid.UUID) -> list[TurnIn]:
-        return list(self.turns[session_id])
+        return in_spoken_order(self.turns[session_id])
 
     async def save_feedback(
         self, *, session_id: uuid.UUID, draft: FeedbackDraft, model: str
