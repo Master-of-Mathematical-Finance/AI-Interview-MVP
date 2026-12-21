@@ -36,6 +36,7 @@ from app.schemas import (
     TurnIn,
     VoiceCallReservation,
 )
+from app.scoring import has_words
 
 logger = logging.getLogger(__name__)
 
@@ -217,6 +218,32 @@ class Repository(Protocol):
         under the interview row's lock: a completion that commits after the
         reservation is seen here, and one still in progress is waited for."""
         ...
+
+
+def in_spoken_order(turns: list[TurnIn]) -> list[TurnIn]:
+    """Turns in save order, except that within each attempt the candidate's turns
+    that say when they began are put in that order (a speech start reported after
+    a later typed answer was saved reads back first, #110). They take the places
+    that attempt's timed candidate turns had, so every other turn stays where it
+    was saved. Markers never move: which attempt is a question's latest, and which
+    attempt a turn naming none belongs to, still follow save order. Blank turns
+    have no words to order and stay put too, so an answer never moves past
+    another attempt's. Equal times keep save order."""
+    slots: dict[tuple[uuid.UUID | None, uuid.UUID], list[int]] = {}
+    for i, turn in enumerate(turns):
+        if (
+            turn.speaker == "candidate"
+            and turn.attempt_id is not None
+            and turn.began_at is not None
+            and has_words(turn.content)
+        ):
+            slots.setdefault((turn.question_id, turn.attempt_id), []).append(i)
+    ordered = list(turns)
+    for places in slots.values():
+        timed = sorted((turns[i] for i in places), key=lambda turn: turn.began_at or 0)
+        for place, turn in zip(places, timed, strict=True):
+            ordered[place] = turn
+    return ordered
 
 
 # Questions in a session that chose none: the first ones of its track.
@@ -513,9 +540,9 @@ class SqlRepository:
         await self.db.execute(
             text("""
                 insert into public.session_turns
-                  (session_id, speaker, content, question_id, attempt_id)
+                  (session_id, speaker, content, question_id, attempt_id, began_at)
                 values (:session_id, cast(:speaker as public.turn_speaker), :content,
-                        :question_id, :attempt_id)
+                        :question_id, :attempt_id, :began_at)
                 """),
             [
                 {
@@ -524,6 +551,7 @@ class SqlRepository:
                     "content": turn.content,
                     "question_id": turn.question_id,
                     "attempt_id": turn.attempt_id,
+                    "began_at": turn.began_at,
                 }
                 for turn in turns
             ],
@@ -617,12 +645,12 @@ class SqlRepository:
     async def get_transcript(self, *, session_id: uuid.UUID) -> list[TurnIn]:
         rows = await self.db.execute(
             text("""
-                select speaker::text as speaker, content, question_id, attempt_id
+                select speaker::text as speaker, content, question_id, attempt_id, began_at
                 from public.session_turns where session_id = :id order by id
                 """),
             {"id": session_id},
         )
-        return [TurnIn.model_validate(row) for row in rows.mappings()]
+        return in_spoken_order([TurnIn.model_validate(row) for row in rows.mappings()])
 
     async def save_feedback(
         self, *, session_id: uuid.UUID, draft: FeedbackDraft, model: str
