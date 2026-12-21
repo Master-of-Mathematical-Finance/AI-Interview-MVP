@@ -5,11 +5,11 @@ import type { TurnIn } from "@/lib/interview/api";
 import { VOICE_SETUP } from "@/test/fake-interview";
 
 import {
-  TYPED_ORDER_MS,
   TranscriptLog,
   askedText,
   markerTexts,
   answersFromTurns,
+  inSpokenOrder,
   appMessages,
   sessionConfig,
   spokenQuestion,
@@ -615,34 +615,30 @@ describe("TranscriptLog: turns reserved when speech starts", () => {
     ]);
   });
 
-  it("holds an echoed typed answer until speech begun before its send would have been reported", () => {
-    vi.useFakeTimers();
-    try {
-      const log = new TranscriptLog();
-      const sentAt = performance.now();
-      log.typed("t1", 0, "Typed.", sentAt);
-      log.observe(
-        [
-          {
-            itemId: "t1",
-            type: "message",
-            role: "user",
-            status: "completed",
-            content: [{ type: "input_text", text: "Typed." }],
-          },
-        ],
-        0,
-      );
-      expect(log.hasPending(0)).toBe(true);
-      expect(log.hasUnsaved(Q, 0)).toBe(false);
-      vi.advanceTimersByTime(TYPED_ORDER_MS);
-      expect(log.hasPending(0)).toBe(false);
-      expect(withoutAttempts(log.takeUnsaved(Q, 0).turns)).toEqual([
-        { speaker: "candidate", content: "Typed.", question_id: "a" },
-      ]);
-    } finally {
-      vi.useRealTimers();
-    }
+  it("saves each of the candidate's turns with when it began; other lines have no time", () => {
+    const log = new TranscriptLog();
+    log.asked(0, Q[0]);
+    log.typed("t1", 0, "Typed.", 5000.4);
+    log.began("u1", 4000);
+    log.reserve("u1", 0, log.typedAfter(log.attemptOf(0), 4000));
+    log.observe([user("u1", "Spoken."), user("t1", "Typed."), agent("a1", "I see.")], 0);
+    expect(log.takeUnsaved(Q, 0).turns.map((t) => [t.content, t.began_at])).toEqual([
+      ["What is E[X] for a fair die?", undefined],
+      ["Spoken.", Math.round(performance.timeOrigin + 4000)],
+      ["Typed.", Math.round(performance.timeOrigin + 5000.4)],
+      ["I see.", undefined],
+    ]);
+  });
+
+  it("places speech reported late before a typed answer already saved", () => {
+    const log = new TranscriptLog();
+    const attempt = log.asked(0, Q[0]);
+    log.typed("t1", 0, "and more.", 5000);
+    log.observe([user("t1", "and more.")], 0);
+    expect(log.takeUnsaved(Q, 0).turns).toHaveLength(2); // the marker and the typed answer: no hold
+    log.reserve("u1", 0, log.typedAfter(attempt, 4250), attempt);
+    log.observe([user("u1", "Spoken first,")], 0);
+    expect(log.candidateText(0)).toBe("Spoken first, and more.");
   });
 
   it("tells whether one question still has lines to save", () => {
@@ -912,5 +908,53 @@ describe("TranscriptLog: interim captions", () => {
     log.observe([user("u1", null)], 0);
     expect(log.candidateText(0)).toBe("Half a");
     expect(log.hasPending()).toBe(false);
+  });
+});
+
+describe("inSpokenOrder", () => {
+  const said = (content: string, began_at: number | null, attempt_id: string | null = "a1"): TurnIn => ({
+    speaker: "candidate",
+    content,
+    question_id: "a",
+    attempt_id,
+    began_at,
+  });
+
+  it("orders an attempt's timed turns among their own places, and moves nothing else", () => {
+    const marker: TurnIn = {
+      speaker: "interviewer",
+      content: askedText(Q[0]),
+      question_id: "a",
+      attempt_id: "a1",
+      began_at: 1,
+    };
+    const turns = [
+      said("second", 20),
+      said("untimed", null),
+      marker,
+      said("other attempt", 5, "a2"),
+      said(" ", 1),
+      said("no attempt", 1, null),
+      said("first", 10),
+      said("tied with second", 20),
+    ];
+    expect(inSpokenOrder(turns).map((t) => t.content)).toEqual([
+      "first",
+      "untimed",
+      askedText(Q[0]),
+      "other attempt",
+      " ",
+      "no attempt",
+      "second",
+      "tied with second",
+    ]);
+  });
+
+  it("answersFromTurns reads a late-saved speech turn before the typed answer it came before", () => {
+    const saved = [said("and more.", 5000), said("Spoken first,", 4000)];
+    expect(answersFromTurns(saved, Q)).toEqual({ a: "Spoken first, and more." });
+    const log = new TranscriptLog();
+    log.restore(saved, Q); // and so does a reload mid-interview
+    expect(log.answerText(0)).toBe("Spoken first, and more.");
   });
 });

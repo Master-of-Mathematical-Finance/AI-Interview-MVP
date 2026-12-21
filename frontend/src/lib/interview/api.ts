@@ -124,6 +124,8 @@ export interface TurnIn {
   question_id: string | null;
   /** The attempt (one visit to the question) the turn belongs to; absent for typed answers. */
   attempt_id?: string | null;
+  /** When the turn began (ms since the epoch): an attempt's turns read back in this order. */
+  began_at?: number | null;
 }
 
 export interface SaveOptions {

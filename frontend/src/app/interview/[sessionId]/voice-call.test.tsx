@@ -3268,7 +3268,7 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     }
   });
 
-  it("speech begun before a typed follow-up stays before it when its start is reported after the echo and a jump", async () => {
+  it("speech begun before a typed follow-up reads back before it when its start is reported after the typed answer is saved", async () => {
     const clock = stubClock(850);
     try {
       const voice = new FakeVoice();
@@ -3283,17 +3283,19 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
       await userEvent.click(screen.getByRole("button", { name: /Send answer/ })); // sent at 5000, echoed at once
       clock.at(5050);
       await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2: question 1 is saved
-      await new Promise((r) => setTimeout(r, 20));
-      const saved = () => vi.mocked(api.saveTurns).mock.calls.flatMap(([, turns]) => turns.map((t) => t.content));
-      expect(saved()).not.toContain("and to add"); // held while earlier speech may still be reported
+      const saved = () => vi.mocked(api.saveTurns).mock.calls.flatMap(([, turns]) => turns);
+      const savedAt = (content: string) => saved().findIndex((t) => t.content === content);
+      await waitFor(() => expect(savedAt("and to add")).toBeGreaterThan(-1)); // committed at once
       clock.at(5300);
       let spoken = "";
       act(() => {
         spoken = voice.candidateStarts(3000); // began by 4250 (3870-4250), on question 1: reported only now
       });
       act(() => voice.transcribed(spoken, "The expected value is three and a half,"));
-      await waitFor(() => expect(saved()).toContain("and to add"), { timeout: 3000 });
-      expect(saved().indexOf("The expected value is three and a half,")).toBeLessThan(saved().indexOf("and to add"));
+      const speech = "The expected value is three and a half,";
+      await waitFor(() => expect(savedAt(speech)).toBeGreaterThan(savedAt("and to add"))); // in a later batch
+      expect(saved()[savedAt(speech)].began_at).toBeLessThan(saved()[savedAt("and to add")].began_at!);
+      expect(saved()[savedAt(speech)].attempt_id).toBe(saved()[savedAt("and to add")].attempt_id);
       await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
       await waitFor(() => expect(api.complete).toHaveBeenCalled());
       expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS).q1).toBe(
@@ -3304,39 +3306,21 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     }
   });
 
-  it.each([
-    ["echoed at once", false],
-    ["echoed after the move's save", true],
-  ])(
-    "a typed answer %s, left before its ordering hold ends, is saved when the hold ends, with no other event",
-    async (_, late) => {
-      const clock = stubClock(850);
-      try {
-        const voice = new FakeVoice();
-        voice.answerAt = 870;
-        voice.holdTyped = late;
-        const { api } = await connected({ voice });
-        clock.at(3000);
-        await userEvent.click(screen.getByRole("button", { name: /Type instead/ }));
-        await userEvent.type(screen.getByRole("textbox", { name: "Type your answer" }), "My typed answer.");
-        clock.at(5000);
-        await userEvent.click(screen.getByRole("button", { name: /Send answer/ })); // sent at 5000
-        clock.at(5050);
-        await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2: question 1 is saved
-        await new Promise((r) => setTimeout(r, 20));
-        const saved = () => vi.mocked(api.saveTurns).mock.calls.flatMap(([, turns]) => turns.map((t) => t.content));
-        expect(saved()).not.toContain("My typed answer."); // not echoed yet, or held for order
-        if (late) {
-          clock.at(5100);
-          act(() => voice.releaseTyped()); // the echo, inside the ordering hold
-        }
-        await waitFor(() => expect(saved()).toContain("My typed answer."), { timeout: 3000 });
-        expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS).q1).toBe("My typed answer.");
-      } finally {
-        clock.restore();
-      }
-    },
-  );
+  it("a typed answer echoed after its question is left is saved when the echo comes, with no other event", async () => {
+    const voice = new FakeVoice();
+    voice.holdTyped = true;
+    const { api } = await connected({ voice });
+    await userEvent.click(screen.getByRole("button", { name: /Type instead/ }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Type your answer" }), "My typed answer.");
+    await userEvent.click(screen.getByRole("button", { name: /Send answer/ }));
+    await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2: question 1 is saved
+    await new Promise((r) => setTimeout(r, 20));
+    const saved = () => vi.mocked(api.saveTurns).mock.calls.flatMap(([, turns]) => turns.map((t) => t.content));
+    expect(saved()).not.toContain("My typed answer."); // not echoed yet
+    act(() => voice.releaseTyped());
+    await waitFor(() => expect(saved()).toContain("My typed answer."));
+    expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS).q1).toBe("My typed answer.");
+  });
 
   it("speech begun once the move is on screen is filed under the new question", async () => {
     const clock = stubClock(850);
