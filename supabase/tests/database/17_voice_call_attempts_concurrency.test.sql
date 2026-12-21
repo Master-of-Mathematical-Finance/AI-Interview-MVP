@@ -34,7 +34,7 @@ create temporary table second_pid on commit drop as
 
 select extensions.dblink_exec('setup', $$
   delete from auth.users where id = 'acacacac-0000-0000-0000-000000000001';
-  insert into auth.users (id, email) values ('acacacac-0000-0000-0000-000000000001', 'cal@mail.utoronto.ca')
+  insert into auth.users (id, email) values ('acacacac-0000-0000-0000-000000000001', 'race-cal@mail.utoronto.ca')
 $$);
 
 select extensions.dblink_exec('first', 'begin');

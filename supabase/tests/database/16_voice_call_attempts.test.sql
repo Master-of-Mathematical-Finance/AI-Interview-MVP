@@ -59,8 +59,10 @@ select is(
   1, 'and is left for the scheduled job (no row locks a deletion of the student could wait on)'
 );
 
--- At the cap, an attempt about to leave the hour still waits at least a second.
-update public.voice_call_attempts set attempted_at = clock_timestamp() - interval '3599.9 seconds'
+-- At the cap, an attempt about to leave the hour still waits at least a second. The function reads
+-- clock_timestamp() itself, so the clock can't be pinned here: the row is left half a second, far
+-- more than the gap between this statement and the next.
+update public.voice_call_attempts set attempted_at = clock_timestamp() - interval '3599.5 seconds'
   where id = (select min(id) from public.voice_call_attempts
     where user_id = 'abababab-0000-0000-0000-000000000001' and attempted_at > clock_timestamp() - interval '1 hour');
 select is(
