@@ -3,7 +3,10 @@ import contextlib
 import email
 import hashlib
 import json
+import os
 import re
+import subprocess
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -5605,3 +5608,17 @@ def test_the_attempt_cap_is_per_student(repo: FakeRepository) -> None:
     assert call(alice, start(alice), OFFER).status_code == 502
     assert call(alice, start(alice), OFFER).status_code == 429
     assert call(bob, start(bob), OFFER).status_code == 502
+
+
+def test_the_prompt_reads_the_same_when_the_default_encoding_is_not_utf8() -> None:
+    # UTF-8 mode off in the C locale: Python's default is ASCII, as it is GBK on Chinese Windows.
+    # Where that changes nothing (Windows set to UTF-8), leaving the encoding out is still an error.
+    env = os.environ | {"LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}
+    code = "from app.voice_agent import INTERVIEWER_PROMPT; print(ascii(INTERVIEWER_PROMPT))"
+    strict = ["-X", "warn_default_encoding", "-W", "error::EncodingWarning:app.voice_agent"]
+    run = subprocess.run(
+        [sys.executable, *strict, "-c", code], env=env, capture_output=True, text=True
+    )
+    assert run.returncode == 0, run.stderr
+    prompt = Path(__file__).parents[1] / "app" / "prompts" / "voice_interviewer.md"
+    assert run.stdout.strip() == ascii(prompt.read_text(encoding="utf-8"))
