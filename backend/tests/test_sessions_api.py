@@ -184,6 +184,7 @@ def test_list_turns_in_order(client: TestClient) -> None:
             "question_id": None,
             "attempt_id": None,
             "kind": None,
+            "began_at": None,
         },
         {
             "speaker": "candidate",
@@ -191,6 +192,7 @@ def test_list_turns_in_order(client: TestClient) -> None:
             "question_id": None,
             "attempt_id": None,
             "kind": None,
+            "began_at": None,
         },
     ]
 
@@ -211,6 +213,7 @@ def test_turns_keep_their_attempt(client: TestClient) -> None:
             "question_id": None,
             "attempt_id": attempt,
             "kind": None,
+            "began_at": None,
         }
     ]
 
@@ -233,6 +236,56 @@ def test_an_unknown_turn_kind_is_422(client: TestClient, kind) -> None:
     turns = [{"speaker": "interviewer", "content": "Q1", "kind": kind}]
     response = client.post(f"/api/v1/sessions/{created['id']}/turns", json={"turns": turns})
     assert response.status_code == 422
+
+
+def test_turns_keep_when_they_began(client: TestClient) -> None:
+    created = client.post("/api/v1/sessions", json={"track_id": str(TRADING.id)}).json()
+    url = f"/api/v1/sessions/{created['id']}/turns"
+    turns = [
+        {"speaker": "candidate", "content": "timed", "began_at": 1_765_000_000_000},
+        {"speaker": "candidate", "content": "untimed"},
+    ]
+
+    assert client.post(url, json={"turns": turns}).status_code == 201
+
+    assert [(t["content"], t["began_at"]) for t in client.get(url).json()] == [
+        ("timed", 1_765_000_000_000),
+        ("untimed", None),
+    ]
+
+
+@pytest.mark.parametrize("began_at", [0, 2**53 - 1])
+def test_the_bounds_of_began_at_are_accepted(client: TestClient, began_at: int) -> None:
+    created = client.post("/api/v1/sessions", json={"track_id": str(TRADING.id)}).json()
+    url = f"/api/v1/sessions/{created['id']}/turns"
+    turns = [{"speaker": "candidate", "content": "x", "began_at": began_at}]
+
+    assert client.post(url, json={"turns": turns}).status_code == 201
+    assert [t["began_at"] for t in client.get(url).json()] == [began_at]
+
+
+def test_late_speech_reads_back_before_the_typed_answer(client: TestClient) -> None:
+    created = client.post("/api/v1/sessions", json={"track_id": str(TRADING.id)}).json()
+    url = f"/api/v1/sessions/{created['id']}/turns"
+    attempt = str(uuid.uuid4())
+    question = str(uuid.uuid4())
+
+    def turn(speaker: str, content: str, began_at: int | None) -> dict:
+        return {
+            "speaker": speaker,
+            "content": content,
+            "question_id": question,
+            "attempt_id": attempt,
+            "began_at": began_at,
+        }
+
+    # The typed answer is saved first; the speech that began before it comes later.
+    client.post(
+        url, json={"turns": [turn("interviewer", "Q", None), turn("candidate", "typed", 2000)]}
+    )
+    client.post(url, json={"turns": [turn("candidate", "spoken", 1000)]})
+
+    assert [t["content"] for t in client.get(url).json()] == ["Q", "spoken", "typed"]
 
 
 def test_a_batch_already_stored_is_stored_once(client: TestClient, repo: FakeRepository) -> None:
@@ -293,6 +346,13 @@ def test_add_turns_to_finished_session_is_409(client: TestClient, repo: FakeRepo
         {"turns": [{"speaker": "narrator", "content": "x"}]},
         {"turns": [{"speaker": "candidate", "content": "x"}], "batch_id": "not-a-uuid"},
         {"turns": [{"speaker": "candidate", "content": "x", "attempt_id": "nope"}]},
+        {"turns": [{"speaker": "candidate", "content": "x", "began_at": -1}]},
+        {"turns": [{"speaker": "candidate", "content": "x", "began_at": 2**53}]},
+        {"turns": [{"speaker": "candidate", "content": "x", "began_at": "soon"}]},
+        # Not coerced into a time (strict): a string of digits, a float, a boolean.
+        {"turns": [{"speaker": "candidate", "content": "x", "began_at": "1000"}]},
+        {"turns": [{"speaker": "candidate", "content": "x", "began_at": 1000.0}]},
+        {"turns": [{"speaker": "candidate", "content": "x", "began_at": True}]},
     ],
 )
 def test_add_turns_validates_payload(client: TestClient, payload: dict) -> None:
@@ -308,10 +368,13 @@ def trading_questions(repo: FakeRepository) -> list[str]:
     return [str(q.id) for q, slugs in repo.questions if "trading" in slugs]
 
 
-def test_full_interview_has_no_chosen_questions(client: TestClient) -> None:
+def test_full_interview_stores_the_tracks_default_set(
+    client: TestClient, repo: FakeRepository
+) -> None:
     body = client.post("/api/v1/sessions", json={"track_id": str(TRADING.id)}).json()
 
-    assert body["question_ids"] == []
+    # Stored when created, so the scorer reads the set the interviewer asked.
+    assert body["question_ids"] == trading_questions(repo)
 
 
 def test_drill_on_chosen_questions_keeps_their_order(
@@ -481,5 +544,87 @@ def test_get_session_lists_its_questions_in_order(client: TestClient, repo: Fake
 def test_default_session_lists_the_tracks_default_set(client: TestClient) -> None:
     body = client.post("/api/v1/sessions", json={"track_id": str(TRADING.id)}).json()
 
-    assert body["question_ids"] == []
+    assert body["question_ids"] == [q["id"] for q in body["questions"]]
     assert [q["prompt"] for q in body["questions"]] == ["Coin flips", "Put-call parity"]
+
+
+# Note-style rows (questions.askable = false, #88) are never drawn for a mock interview.
+def add_note_row(repo: FakeRepository) -> str:
+    note = Question(id=uuid.uuid4(), topic="behavioral", difficulty=None, prompt="Resume-based.")
+    repo.questions.insert(0, (note, {"trading"}))
+    repo.unaskable.add(note.id)
+    return str(note.id)
+
+
+def test_question_count_never_draws_a_note_row(client: TestClient, repo: FakeRepository) -> None:
+    note = add_note_row(repo)
+
+    for _ in range(10):
+        body = client.post(
+            "/api/v1/sessions", json={"track_id": str(TRADING.id), "question_count": 20}
+        ).json()
+        assert note not in body["question_ids"]
+        assert len(body["question_ids"]) == 2
+
+
+def test_default_session_skips_note_rows(client: TestClient, repo: FakeRepository) -> None:
+    note = add_note_row(repo)
+    add_trading_questions(repo, 10)
+
+    body = client.post("/api/v1/sessions", json={"track_id": str(TRADING.id)}).json()
+
+    assert note not in body["question_ids"]
+    assert [q["prompt"] for q in body["questions"]][:2] == ["Coin flips", "Put-call parity"]
+    assert len(body["questions"]) == 5
+
+
+@pytest.mark.parametrize("extra", [{"question_count": 3}, {}])
+def test_a_track_with_only_note_rows_gives_no_mock_set(
+    client: TestClient, repo: FakeRepository, extra: dict
+) -> None:
+    repo.questions = []
+    note = add_note_row(repo)
+    before = len(repo.sessions)
+
+    response = client.post("/api/v1/sessions", json={"track_id": str(TRADING.id), **extra})
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "This track has no questions to ask yet"
+    assert len(repo.sessions) == before
+    # A question the student chose is still asked.
+    chosen = client.post(
+        "/api/v1/sessions", json={"track_id": str(TRADING.id), "question_ids": [note]}
+    )
+    assert chosen.status_code == 201
+    assert chosen.json()["question_ids"] == [note]
+
+
+async def test_a_session_from_before_note_rows_keeps_the_set_it_was_shown(
+    make_client, repo: FakeRepository
+) -> None:
+    note = add_note_row(repo)
+    # Created before default sets were stored: nothing chosen, nothing stored.
+    old = await repo.create_session(user_id=ALICE.id, track_id=TRADING.id, mode="voice")
+
+    body = make_client().get(f"/api/v1/sessions/{old.id}").json()
+
+    assert [q["id"] for q in body["questions"]][0] == note
+
+
+def test_a_chosen_note_row_is_still_asked(client: TestClient, repo: FakeRepository) -> None:
+    note = add_note_row(repo)
+
+    response = client.post(
+        "/api/v1/sessions", json={"track_id": str(TRADING.id), "question_ids": [note]}
+    )
+
+    assert response.status_code == 201
+    assert [q["id"] for q in response.json()["questions"]] == [note]
+
+
+def test_question_bank_still_lists_note_rows(client: TestClient, repo: FakeRepository) -> None:
+    note = add_note_row(repo)
+
+    listed = client.get("/api/v1/questions", params={"track": "trading"}).json()
+
+    assert note in [q["id"] for q in listed]

@@ -3,7 +3,7 @@
 import uuid
 from datetime import UTC, datetime
 
-from app.repository import InterviewNotActiveError
+from app.repository import InterviewNotActiveError, in_spoken_order
 from app.schemas import (
     CatalogSummary,
     Feedback,
@@ -33,6 +33,7 @@ class FakeRepository:
     def __init__(self) -> None:
         self.tracks: list[Track] = []
         self.questions: list[tuple[Question, set[str]]] = []  # question, track slugs
+        self.unaskable: set[uuid.UUID] = set()  # note-style rows, never in a mock set (#89)
         self.sessions: dict[uuid.UUID, tuple[uuid.UUID, Session]] = {}  # id -> (owner, session)
         self.turns: dict[uuid.UUID, list[TurnIn]] = {}
         self.batches: set[tuple[uuid.UUID, uuid.UUID]] = set()
@@ -135,9 +136,13 @@ class FakeRepository:
     async def track_exists(self, track_id: uuid.UUID) -> bool:
         return any(t.id == track_id for t in self.tracks)
 
-    async def track_question_ids(self, track_id: uuid.UUID) -> list[uuid.UUID]:
+    async def askable_track_question_ids(self, track_id: uuid.UUID) -> list[uuid.UUID]:
         track = next(t for t in self.tracks if t.id == track_id)
-        return [q.id for q, slugs in self.questions if track.slug in slugs]
+        return [
+            q.id
+            for q, slugs in self.questions
+            if track.slug in slugs and q.id not in self.unaskable
+        ]
 
     async def questions_in_track(
         self, *, track_id: uuid.UUID, question_ids: list[uuid.UUID]
@@ -216,7 +221,7 @@ class FakeRepository:
         )
 
     async def get_transcript(self, *, session_id: uuid.UUID) -> list[TurnIn]:
-        return list(self.turns[session_id])
+        return in_spoken_order(self.turns[session_id])
 
     async def save_feedback(
         self, *, session_id: uuid.UUID, draft: FeedbackDraft, model: str

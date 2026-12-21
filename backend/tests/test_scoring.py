@@ -1,4 +1,5 @@
 import json
+import time
 import uuid
 
 import httpx
@@ -9,7 +10,7 @@ from pydantic import SecretStr
 from app.auth import current_user
 from app.config import Settings
 from app.main import create_app
-from app.repository import get_repository
+from app.repository import get_repository, in_spoken_order
 from app.schemas import (
     Feedback,
     Question,
@@ -25,6 +26,8 @@ from app.scoring import (
     asked_text,
     build_scoring_input,
     get_scoring_client,
+    graded_transcript,
+    has_words,
     marker_texts,
 )
 from tests.fakes import FakeRepository
@@ -849,3 +852,115 @@ def test_the_marker_text_follows_the_frontends_whitespace_rules(prompt: str, ask
         on("New.", question),
         on("More.", question),
     ]
+
+
+# Turns that say when they began read back in that order within their attempt (#110).
+def at(turn: TurnIn, began_at: int) -> TurnIn:
+    return turn.model_copy(update={"began_at": began_at})
+
+
+def test_the_scorer_reads_late_speech_before_the_typed_answer() -> None:
+    attempt = uuid.uuid4()
+    saved = [marker(attempt), at(said("Typed part.", attempt), 2000)]
+    saved += [at(said("Spoken part.", attempt), 1000)]  # reported after the typed batch
+
+    text = build_scoring_input(material(), in_spoken_order(saved))
+
+    assert candidate_lines(text) == [on("Spoken part."), on("Typed part.")]
+
+
+def test_spoken_order_keeps_untimed_turns_and_other_attempts_in_place() -> None:
+    first, second = uuid.uuid4(), uuid.uuid4()
+    saved = [
+        marker(first),
+        at(said("b", first), 20),
+        said("untimed", first),
+        marker(second),
+        at(said("x", second), 5),
+        at(said("a", first), 10),
+        said("no attempt"),
+        at(said("c", first), 10),  # the same time as "a": save order breaks the tie
+    ]
+
+    ordered = in_spoken_order(saved)
+
+    assert [t.content for t in ordered] == [
+        asked_text(Q1),
+        "a",
+        "untimed",
+        asked_text(Q1),
+        "x",
+        "c",
+        "no attempt",
+        "b",
+    ]
+    # Rows from before #110 have no times and keep their save order.
+    assert in_spoken_order([said("1", first), said("2", first)]) == [
+        said("1", first),
+        said("2", first),
+    ]
+
+
+def test_a_late_turn_of_an_older_attempt_never_makes_it_the_latest() -> None:
+    """Markers stay where they were saved: moving one past a later attempt's
+    marker would grade (and restore) the answer the student replaced."""
+    older, newer = uuid.uuid4(), uuid.uuid4()
+    saved = [
+        at(marker(older), 5000),
+        said("Old.", older),
+        marker(newer),
+        said("New.", newer),
+        at(said("Late part of old.", older), 1000),  # began before the marker, saved last
+    ]
+
+    graded = graded_transcript([Q1], in_spoken_order(saved))
+
+    assert [t.content for t in graded if t.speaker == "candidate"] == ["New."]
+    assert [t.speaker for t in in_spoken_order(saved)] == [t.speaker for t in saved]
+
+
+def test_a_timed_blank_turn_never_moves_an_older_answer_past_a_newer_one() -> None:
+    """With no markers the latest answer is the one saved last; a blank turn has
+    no words to order, so it keeps its place and the answers keep theirs."""
+    older, newer = uuid.uuid4(), uuid.uuid4()
+    for blank in (" ", "\ufeff"):  # blank to the browser's trim() too
+        saved = [at(said("Old.", older), 2000), said("New.", newer), at(said(blank, older), 1000)]
+
+        graded = graded_transcript([Q1], in_spoken_order(saved))
+
+        assert [t.content for t in graded if t.content != blank] == ["New."]
+        assert in_spoken_order(saved) == saved
+
+
+def test_an_answer_blank_to_the_browser_has_no_words() -> None:
+    """The scorer reads blanks as the browser does: a later answer of only a
+    byte-order mark doesn't replace the answer before it."""
+    older, newer = uuid.uuid4(), uuid.uuid4()
+    saved = [said("Old.", older), said("\ufeff", newer)]
+
+    assert [t.content for t in graded_transcript([Q1], saved)] == ["Old."]
+
+
+def test_a_long_run_of_spaces_is_read_in_linear_time() -> None:
+    """A turn of the longest allowed size, mostly spaces, is read at once: the
+    check doesn't backtrack over the run (it took over a second per turn)."""
+    started = time.perf_counter()
+    assert has_words("x" + " " * 19998 + "x")
+    assert not has_words(" " * 20000)
+    assert time.perf_counter() - started < 0.25
+
+
+def test_spoken_order_keeps_a_turn_of_no_attempt_graded_where_it_was_saved() -> None:
+    """A candidate turn that names no attempt belongs to the attempt open where it
+    was saved; reordering an attempt across it would move it into another one."""
+    attempt = uuid.uuid4()
+    saved = [
+        at(said("Typed.", attempt), 2000),
+        said("Untimed."),  # before the marker: a whole answer under no marker
+        at(marker(attempt), 1000),
+    ]
+
+    graded = graded_transcript([Q1], in_spoken_order(saved))
+
+    assert graded == graded_transcript([Q1], saved)
+    assert "Untimed." not in [t.content for t in graded]

@@ -36,6 +36,7 @@ from app.schemas import (
     TurnIn,
     VoiceCallReservation,
 )
+from app.scoring import has_words
 
 logger = logging.getLogger(__name__)
 
@@ -142,7 +143,9 @@ class Repository(Protocol):
 
     async def track_exists(self, track_id: uuid.UUID) -> bool: ...
 
-    async def track_question_ids(self, track_id: uuid.UUID) -> list[uuid.UUID]: ...
+    async def askable_track_question_ids(self, track_id: uuid.UUID) -> list[uuid.UUID]:
+        """The track's questions that can be asked in a mock interview (#89)."""
+        ...
 
     async def questions_in_track(
         self, *, track_id: uuid.UUID, question_ids: list[uuid.UUID]
@@ -215,6 +218,32 @@ class Repository(Protocol):
         under the interview row's lock: a completion that commits after the
         reservation is seen here, and one still in progress is waited for."""
         ...
+
+
+def in_spoken_order(turns: list[TurnIn]) -> list[TurnIn]:
+    """Turns in save order, except that within each attempt the candidate's turns
+    that say when they began are put in that order (a speech start reported after
+    a later typed answer was saved reads back first, #110). They take the places
+    that attempt's timed candidate turns had, so every other turn stays where it
+    was saved. Markers never move: which attempt is a question's latest, and which
+    attempt a turn naming none belongs to, still follow save order. Blank turns
+    have no words to order and stay put too, so an answer never moves past
+    another attempt's. Equal times keep save order."""
+    slots: dict[tuple[uuid.UUID | None, uuid.UUID], list[int]] = {}
+    for i, turn in enumerate(turns):
+        if (
+            turn.speaker == "candidate"
+            and turn.attempt_id is not None
+            and turn.began_at is not None
+            and has_words(turn.content)
+        ):
+            slots.setdefault((turn.question_id, turn.attempt_id), []).append(i)
+    ordered = list(turns)
+    for places in slots.values():
+        timed = sorted((turns[i] for i in places), key=lambda turn: turn.began_at or 0)
+        for place, turn in zip(places, timed, strict=True):
+            ordered[place] = turn
+    return ordered
 
 
 # Questions in a session that chose none: the first ones of its track.
@@ -408,11 +437,13 @@ class SqlRepository:
         )
         return bool(result.scalar())
 
-    async def track_question_ids(self, track_id: uuid.UUID) -> list[uuid.UUID]:
+    async def askable_track_question_ids(self, track_id: uuid.UUID) -> list[uuid.UUID]:
         result = await self.db.execute(
             text("""
-                select question_id from public.track_questions
-                where track_id = :track_id order by position, question_id
+                select tq.question_id from public.track_questions tq
+                join public.questions q on q.id = tq.question_id
+                where tq.track_id = :track_id and q.askable
+                order by tq.position, tq.question_id
                 """),
             {"track_id": track_id},
         )
@@ -509,9 +540,9 @@ class SqlRepository:
         await self.db.execute(
             text("""
                 insert into public.session_turns
-                  (session_id, speaker, content, question_id, attempt_id, kind)
+                  (session_id, speaker, content, question_id, attempt_id, kind, began_at)
                 values (:session_id, cast(:speaker as public.turn_speaker), :content,
-                        :question_id, :attempt_id, :kind)
+                        :question_id, :attempt_id, :kind, :began_at)
                 """),
             [
                 {
@@ -521,6 +552,7 @@ class SqlRepository:
                     "question_id": turn.question_id,
                     "attempt_id": turn.attempt_id,
                     "kind": turn.kind,
+                    "began_at": turn.began_at,
                 }
                 for turn in turns
             ],
@@ -546,7 +578,8 @@ class SqlRepository:
         )
         # The interviewer and the scorer must see the same questions, in the same order:
         # the session's chosen (or randomly drawn) questions if it has any, otherwise
-        # the track's default set.
+        # the track's default set. New sessions store their default set when created
+        # (#89), so this fallback only serves sessions created before that.
         question_rows = await self.db.execute(
             text(f"""
                 with chosen as (
@@ -613,12 +646,12 @@ class SqlRepository:
     async def get_transcript(self, *, session_id: uuid.UUID) -> list[TurnIn]:
         rows = await self.db.execute(
             text("""
-                select speaker::text as speaker, content, question_id, attempt_id, kind
+                select speaker::text as speaker, content, question_id, attempt_id, kind, began_at
                 from public.session_turns where session_id = :id order by id
                 """),
             {"id": session_id},
         )
-        return [TurnIn.model_validate(row) for row in rows.mappings()]
+        return in_spoken_order([TurnIn.model_validate(row) for row in rows.mappings()])
 
     async def save_feedback(
         self, *, session_id: uuid.UUID, draft: FeedbackDraft, model: str
