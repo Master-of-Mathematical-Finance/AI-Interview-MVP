@@ -49,6 +49,22 @@ describe("safeNextPath", async () => {
     expect(safeNextPath("https://evil.example")).toBe("/");
     expect(safeNextPath(null)).toBe("/");
   });
+
+  it("refuses a path a browser would read as another site once it drops tabs and newlines", () => {
+    for (const next of ["/\t/evil.com", "/\n/evil.com", "/\r/evil.com", "/\t\\evil.com", "/\\evil.com"]) {
+      expect(safeNextPath(next)).toBe("/");
+    }
+    expect(safeNextPath(decodeURIComponent("/%09/evil.com"))).toBe("/");
+  });
+
+  it("refuses any control character", () => {
+    expect(safeNextPath("/questions\u0000")).toBe("/");
+    expect(safeNextPath("/ques\u007ftions")).toBe("/");
+  });
+
+  it("keeps an ordinary path with a query string and a fragment", () => {
+    expect(safeNextPath("/interview?question=3&mode=voice#top")).toBe("/interview?question=3&mode=voice#top");
+  });
 });
 
 describe("emailLinkLanding", () => {
