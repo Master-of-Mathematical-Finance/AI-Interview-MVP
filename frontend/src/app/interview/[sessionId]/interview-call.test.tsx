@@ -582,6 +582,118 @@ describe("InterviewCall", () => {
     expect(answerBox()).toBeInTheDocument();
   });
 
+  it("switches to typing, with what was dictated, when speech recognition can't reach its service", async () => {
+    await renderCall({ recognition: FakeRecognition });
+    await userEvent.click(screen.getByRole("button", { name: /Unmute/ }));
+    FakeRecognition.last!.say("I would start with");
+    FakeRecognition.last!.say("the payoff", false);
+    act(() => FakeRecognition.last!.onerror?.({ error: "network" }));
+
+    expect(
+      await screen.findByText("Voice answers aren't available in this browser. Switched to typing."),
+    ).toBeInTheDocument();
+    expect(answerBox()).toHaveValue("I would start with the payoff");
+    expect(screen.getByRole("button", { name: /Unmute/ })).toBeEnabled();
+  });
+
+  it("Unmute after a network error tries dictation again, and another one goes back to typing without a second toast", async () => {
+    const toastText = "Voice answers aren't available in this browser. Switched to typing.";
+    const { api } = await renderCall({ recognition: FakeRecognition });
+    await userEvent.click(screen.getByRole("button", { name: /Unmute/ }));
+    act(() => FakeRecognition.last!.onerror?.({ error: "network" }));
+    expect(await screen.findByText(toastText)).toBeInTheDocument();
+    const first = FakeRecognition.last!;
+
+    await userEvent.click(screen.getByRole("button", { name: /Unmute/ }));
+    expect(FakeRecognition.last).not.toBe(first);
+    expect(FakeRecognition.last!.start).toHaveBeenCalled();
+    expect(screen.getByText(/Listening/)).toBeInTheDocument();
+
+    FakeRecognition.last!.say("Second go.");
+    // One toast shows at a time: another takes the first one's place, so a repeat would be seen.
+    vi.mocked(api.saveTurns).mockRejectedValueOnce(new Error("offline"));
+    await userEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
+    expect(await screen.findByText(/Couldn't save that answer/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /Unmute/ }));
+    act(() => FakeRecognition.last!.onerror?.({ error: "network" }));
+    await waitFor(() => expect(answerBox()).toHaveValue("Second go."));
+    expect(screen.queryByText(toastText)).not.toBeInTheDocument();
+    expect(screen.getByText(/Couldn't save that answer/)).toBeInTheDocument();
+  });
+
+  it("Unmute that fails again at once keeps the edited answer in the box, without a second toast", async () => {
+    await renderCall({ recognition: FakeRecognition });
+    await userEvent.click(screen.getByRole("button", { name: /Unmute/ }));
+    FakeRecognition.last!.say("First part.");
+    act(() => FakeRecognition.last!.onerror?.({ error: "network" }));
+    const toast = (await screen.findByText(/Voice answers aren't available/)).closest(".toast")!;
+    await waitFor(() => expect(toast).toHaveClass("is-on"));
+    await userEvent.type(answerBox(), " Typed part.");
+    await userEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(toast).not.toHaveClass("is-on");
+
+    await userEvent.click(screen.getByRole("button", { name: /Unmute/ }));
+    act(() => FakeRecognition.last!.onerror?.({ error: "network" }));
+    await waitFor(() => expect(answerBox()).toHaveValue("First part. Typed part."));
+    // A toast slides in on the next frame: give a second one the time to.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(toast).not.toHaveClass("is-on");
+  });
+
+  it("a recognizer that failed stays stopped when its end comes after Unmute", async () => {
+    await renderCall({ recognition: FakeRecognition });
+    await userEvent.click(screen.getByRole("button", { name: /Unmute/ }));
+    const failed = FakeRecognition.last!;
+    act(() => failed.onerror?.({ error: "network" }));
+    await userEvent.click(await screen.findByRole("button", { name: /Unmute/ }));
+    expect(FakeRecognition.last).not.toBe(failed);
+
+    act(() => failed.onend?.());
+    expect(failed.start).toHaveBeenCalledTimes(1);
+    failed.say("Heard twice.");
+    expect(screen.queryByText(/Heard twice/)).not.toBeInTheDocument();
+  });
+
+  it("Unmute with words in the box goes on from them: a dictated answer keeps them", async () => {
+    const { api } = await renderCall({ recognition: FakeRecognition });
+    await userEvent.click(screen.getByRole("button", { name: /Unmute/ }));
+    FakeRecognition.last!.say("First part.");
+    act(() => FakeRecognition.last!.onerror?.({ error: "network" }));
+    await waitFor(() => expect(answerBox()).toHaveValue("First part."));
+    await userEvent.type(answerBox(), " Typed part.");
+
+    await userEvent.click(screen.getByRole("button", { name: /Unmute/ }));
+    FakeRecognition.last!.say("Last part.");
+    await userEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
+    await waitFor(() => expect(api.saveTurns).toHaveBeenCalled());
+    const [, turns] = vi.mocked(api.saveTurns).mock.lastCall!;
+    expect(turns.at(-1)!.content).toBe("First part. Typed part. Last part.");
+  });
+
+  it("a network error while dictation stops for Submit doesn't hold the answer back", async () => {
+    const { api } = await renderCall({ recognition: FakeRecognition });
+    await userEvent.click(screen.getByRole("button", { name: /Unmute/ }));
+    const recognition = FakeRecognition.last!;
+    recognition.say("My answer.");
+    recognition.stop.mockImplementation(() => {
+      recognition.onerror?.({ error: "network" });
+      recognition.onend?.();
+    });
+    await userEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
+    await waitFor(() => expect(api.saveTurns).toHaveBeenCalled());
+    expect(vi.mocked(api.saveTurns).mock.lastCall![1].at(-1)!.content).toBe("My answer.");
+  });
+
+  it.each(["no-speech", "aborted"])("a transient %s error keeps dictating", async (error) => {
+    await renderCall({ recognition: FakeRecognition });
+    await userEvent.click(screen.getByRole("button", { name: /Unmute/ }));
+    act(() => FakeRecognition.last!.onerror?.({ error }));
+
+    expect(screen.queryByRole("textbox", { name: "Your answer" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Mute/ })).toBeInTheDocument();
+    expect(screen.getByText(/Listening/)).toBeInTheDocument();
+  });
+
   it("End interview scores the session and shows the summary", async () => {
     const { api } = await renderCall();
     await userEvent.type(answerBox(), "I lead with results.");
