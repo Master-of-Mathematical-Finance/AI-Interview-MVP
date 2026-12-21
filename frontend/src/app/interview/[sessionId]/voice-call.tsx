@@ -453,8 +453,6 @@ export function VoiceCallScreen({
     };
     saveLeftBehindRef.current = saveLeftBehind;
   });
-  // A typed answer held for order on a question left meanwhile has no other event to save it.
-  useEffect(() => log.whenOrdered(() => saveLeftBehindRef.current()), [log]);
 
   /**
    * Saves everything; while some of it can't be saved, shows "Try again" and
@@ -734,6 +732,7 @@ export function VoiceCallScreen({
       span = clock.span(audioStartMs, speechPadding.current, receivedAt);
     }
     lastTurnFrom.current = Math.max(lastTurnFrom.current, span.from);
+    log.began(itemId, span.from);
     const placed = placement(span);
     turnOrigin.current = { itemId, visits: placed.visits, from: span.from };
     if (placed.visits.some((k) => visits[k].shownBy === undefined)) {
@@ -742,11 +741,11 @@ export function VoiceCallScreen({
     // Nothing settles which visit the turn began in: the candidate says
     // (one choice per visit, so a question shown twice offers both attempts).
     // Where in visit k the turn goes: before the next visit's marker, and
-    // before a typed answer sent after the speech surely began (its start was
+    // before a typed answer sent after the speech began (its start was
     // reported late, after the typed answer was filed).
     const before = (k: number) => {
       const next = k === visits.length - 1 ? undefined : visits[k + 1].mark;
-      const typed = log.typedAfter(visits[k].attempt, span.to);
+      const typed = log.typedAfter(visits[k].attempt, span.from);
       return typed === undefined ? next : next === undefined ? typed : Math.min(typed, next);
     };
     if (placed.visits.length > 1) {

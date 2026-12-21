@@ -92,13 +92,6 @@ export function spokenQuestion(question: BankQuestion): string {
   return `«${text}»`;
 }
 
-/**
- * How long after a typed answer is sent the server may still report speech
- * that began before it (its voice detection lags the audio): the typed answer
- * isn't saved before then.
- */
-export const TYPED_ORDER_MS = 1000;
-
 const APP = "[Interview app]";
 const of = (index: number, count: number) => `question ${index + 1} of ${count}`;
 
@@ -263,11 +256,10 @@ export class TranscriptLog {
   // is ordered, so speech the server detected before it had the typed answer
   // is reported first, and placed before it (`typedAfter`).
   private unechoed = new Set<string>();
-  // Echoed typed answers still held: speech that began before one was sent may
-  // be detected (and reported) only after the server had it. Saved once that
-  // would have been reported (`TYPED_ORDER_MS` after the send), so such speech
-  // is placed before it, not saved after it.
-  private ordering = new Set<string>();
+  // When each of the candidate's turns began, on the browser's clock
+  // (`performance.now()`): saved with it (`began_at`), so an attempt reads back in
+  // that order however late a turn's start is reported.
+  private beganAt = new Map<string, number>();
   private saved = new Set<string>();
   // Attempts `restore` carried on from a legacy one, nothing new said in them
   // yet, by question: their copied lines (and marker) are saved only once a
@@ -276,8 +268,6 @@ export class TranscriptLog {
   private carried = new Map<string, number>();
   private failed = new Set<string>();
   private listeners = new Set<() => void>();
-  // Told when a typed answer's ordering hold ends: it can be saved now, wherever it was left.
-  private orderedListeners = new Set<() => void>();
 
   /**
    * Records the official question text when a question is put on screen: a new
@@ -318,7 +308,7 @@ export class TranscriptLog {
     const opened = new Map<number, string>();
     const answered = new Map<number, string>();
     let unnamed = 0;
-    for (const t of turns) {
+    for (const t of inSpokenOrder(turns)) {
       const question = t.question_id ? index.get(t.question_id) : undefined;
       if (question === undefined) continue;
       // A blank answer row is no answer (as `answersFromTurns` reads it): it replaces nothing.
@@ -378,10 +368,9 @@ export class TranscriptLog {
     this.notify();
   }
 
-  /** Calls `listener` each time a typed answer's ordering hold ends; returns the unsubscribe. */
-  whenOrdered(listener: () => void): () => void {
-    this.orderedListeners.add(listener);
-    return () => void this.orderedListeners.delete(listener);
+  /** The candidate's turn `itemId` began at `at` (`performance.now()`). */
+  began(itemId: string, at: number) {
+    this.beganAt.set(itemId, at);
   }
 
   /** Whether the question has an attempt under way (asked, or restored). */
@@ -484,6 +473,7 @@ export class TranscriptLog {
    */
   typed(itemId: string, question: number, text: string, sentAt?: number) {
     if (this.lines.has(itemId)) return;
+    if (sentAt !== undefined) this.began(itemId, sentAt);
     this.lines.set(itemId, {
       key: itemId,
       seq: this.seq++,
@@ -500,14 +490,13 @@ export class TranscriptLog {
   }
 
   /**
-   * The position of the first typed answer in `attempt`, not saved yet, that
-   * was sent after `t`: a spoken turn that surely began by `t` goes before it
-   * (its start is reported late, after the typed answer was filed).
+   * The position of the first typed answer in `attempt` that was sent after
+   * `t`: a spoken turn that began at `t` goes before it (its start is reported
+   * late, after the typed answer was filed, or even saved: it reads back in
+   * the same order, by `began_at`).
    */
   typedAfter(attempt: string, t: number): number | undefined {
-    const later = this.ordered().find(
-      (l) => l.attempt === attempt && l.sentAt !== undefined && l.sentAt > t && !this.saved.has(l.key),
-    );
+    const later = this.ordered().find((l) => l.attempt === attempt && l.sentAt !== undefined && l.sentAt > t);
     return later?.seq;
   }
 
@@ -670,9 +659,8 @@ export class TranscriptLog {
    * with nothing heard is let go (it holds no save back, and asks nothing).
    */
   connectionClosed() {
-    // No echo, and no report of earlier speech, will come: typed answers are saved as they are.
+    // No echo will come: typed answers are saved as they are.
     this.unechoed.clear();
-    this.ordering.clear();
     for (const line of this.lines.values()) {
       if (!line.pending) continue;
       const text = line.text || line.interim;
@@ -694,8 +682,7 @@ export class TranscriptLog {
       const read = readItem(item);
       if (!read) continue;
       const known = this.lines.get(item.itemId);
-      if (this.unechoed.delete(item.itemId) && known?.sentAt !== undefined)
-        this.holdForOrder(item.itemId, known.sentAt);
+      this.unechoed.delete(item.itemId);
       const failed = this.failed.has(item.itemId);
       const pending = read.pending && !failed;
       this.lines.set(item.itemId, {
@@ -803,21 +790,7 @@ export class TranscriptLog {
    * included) still await a transcript.
    */
   hasPending(index?: number): boolean {
-    return this.ordered().some(
-      (l) => (index === undefined || (l.question === index && !l.choices)) && (l.pending || this.ordering.has(l.key)),
-    );
-  }
-
-  /** Holds an echoed typed answer until speech begun before its send would have been reported. */
-  private holdForOrder(key: string, sentAt: number) {
-    const wait = sentAt + TYPED_ORDER_MS - performance.now();
-    if (wait <= 0) return;
-    this.ordering.add(key);
-    setTimeout(() => {
-      if (!this.ordering.delete(key)) return;
-      this.notify();
-      for (const listener of [...this.orderedListeners]) listener();
-    }, wait);
+    return this.ordered().some((l) => (index === undefined || (l.question === index && !l.choices)) && l.pending);
   }
 
   /** Waits until a question's lines (or, without `index`, all lines) are complete, or the timeout passes. */
@@ -860,11 +833,13 @@ export class TranscriptLog {
       // The interviewer reading the question out word for word adds nothing to it.
       if (this.isVerbatimReading(line, questions)) continue;
       keys.push(line.key);
+      const began = this.beganAt.get(line.key);
       turns.push({
         speaker: line.speaker,
         content: line.text,
         question_id: questions[line.question]?.id ?? null,
         attempt_id: line.attempt,
+        ...(began === undefined ? {} : { began_at: Math.round(performance.timeOrigin + began) }),
       });
     }
     return { turns, keys };
@@ -951,7 +926,7 @@ export class TranscriptLog {
           continue;
         }
       }
-      if (line.pending || this.unechoed.has(line.key) || this.ordering.has(line.key)) {
+      if (line.pending || this.unechoed.has(line.key)) {
         if (!force) blocked.add(line.question);
         if (line.pending || !force) continue;
       }
@@ -987,11 +962,33 @@ export class TranscriptLog {
 }
 
 /**
+ * A saved transcript with each attempt's candidate turns in the order they began
+ * (`began_at`), as the backend's `in_spoken_order` reads it: they take the places
+ * that attempt's timed turns had, and every other turn (a marker, a blank one, one
+ * with no time or no attempt) stays where it was saved. Equal times keep save order.
+ */
+export function inSpokenOrder(turns: TurnIn[]): TurnIn[] {
+  const slots = new Map<string, number[]>();
+  turns.forEach((t, i) => {
+    if (t.speaker !== "candidate" || !t.attempt_id || t.began_at == null || !t.content.trim()) return;
+    const attempt = `${t.question_id}:${t.attempt_id}`;
+    slots.set(attempt, [...(slots.get(attempt) ?? []), i]);
+  });
+  const ordered = [...turns];
+  for (const places of slots.values()) {
+    const timed = places.map((i) => turns[i]).sort((a, b) => a.began_at! - b.began_at!);
+    places.forEach((place, n) => (ordered[place] = timed[n]));
+  }
+  return ordered;
+}
+
+/**
  * Each question's answer from a saved transcript: the candidate's turns in its
  * latest attempt that has any (`currentAttempt`): a visit with nothing said
  * keeps the answer before it, and a new answer replaces it. A turn that names its
  * attempt (`attempt_id`) counts for that attempt wherever it was saved, so a
- * turn saved late, after a newer attempt's marker, stays with its own. A turn
+ * turn saved late, after a newer attempt's marker, stays with its own; its turns
+ * read in the order they began (`inSpokenOrder`). A turn
  * without one (typed answers, older transcripts) belongs to the attempt open
  * where it was saved. The app's marker is the only saved interviewer turn that
  * is exactly the question's text (`TranscriptLog` drops word-for-word readings),
@@ -1008,7 +1005,7 @@ export function answersFromTurns(turns: TurnIn[], questions: BankQuestion[]): Re
   // Each question's latest marker's attempt: turns that name none join it.
   const opened = new Map<string, string>();
   let unnamed = 0;
-  turns.forEach((t, i) => {
+  inSpokenOrder(turns).forEach((t, i) => {
     if (!t.question_id) return;
     if (t.speaker === "interviewer" && asked.get(t.question_id)?.has(t.content)) {
       // Keyed by question too: an id reused on another question is another attempt.
