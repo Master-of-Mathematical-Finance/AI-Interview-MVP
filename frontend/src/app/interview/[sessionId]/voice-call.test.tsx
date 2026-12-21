@@ -3383,19 +3383,25 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
   });
 
   it("a typed answer echoed after its question is left is saved when the echo comes, with no other event", async () => {
-    const voice = new FakeVoice();
-    voice.holdTyped = true;
-    const { api } = await connected({ voice });
-    await userEvent.click(screen.getByRole("button", { name: /Type instead/ }));
-    await userEvent.type(screen.getByRole("textbox", { name: "Type your answer" }), "My typed answer.");
-    await userEvent.click(screen.getByRole("button", { name: /Send answer/ }));
-    await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2: question 1 is saved
-    await new Promise((r) => setTimeout(r, 20));
-    const saved = () => vi.mocked(api.saveTurns).mock.calls.flatMap(([, turns]) => turns.map((t) => t.content));
-    expect(saved()).not.toContain("My typed answer."); // not echoed yet
-    act(() => voice.releaseTyped());
-    await waitFor(() => expect(saved()).toContain("My typed answer."));
-    expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS).q1).toBe("My typed answer.");
+    const clock = stubClock(850); // it stands still from the send on: a hold counted from there runs in full
+    try {
+      const voice = new FakeVoice();
+      voice.holdTyped = true;
+      const { api } = await connected({ voice });
+      await userEvent.click(screen.getByRole("button", { name: /Type instead/ }));
+      await userEvent.type(screen.getByRole("textbox", { name: "Type your answer" }), "My typed answer.");
+      clock.at(5000);
+      await userEvent.click(screen.getByRole("button", { name: /Send answer/ }));
+      await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2: question 1 is saved
+      await new Promise((r) => setTimeout(r, 20));
+      const stored = async () => (await api.turns("s1")).map((t) => t.content);
+      expect(await stored()).not.toContain("My typed answer."); // not echoed yet
+      act(() => voice.releaseTyped());
+      await waitFor(async () => expect(await stored()).toContain("My typed answer."), { timeout: 500 });
+      expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS).q1).toBe("My typed answer.");
+    } finally {
+      clock.restore();
+    }
   });
 
   it("speech begun once the move is on screen is filed under the new question", async () => {
