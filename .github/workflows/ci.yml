@@ -51,7 +51,8 @@ jobs:
               - '.claude/settings.json'
               - '.claude/agents/**'
               - '.gitignore'
-              - '.coderabbit.yaml'
+              - '.github/review/**'
+              - '.github/workflows/codex-review.yml'
               - 'README.md'
               - 'frontend/README.md'
               - 'docs/architecture.md'
@@ -86,6 +87,7 @@ jobs:
       - run: bash .githooks/test-pre-commit.sh
       - run: bash .claude/hooks/test-claude-hooks.sh
       - run: python -m unittest discover -s .github/pr-scope -v
+      - run: python -m unittest discover -s .github/review -v
       # macOS ships bash 3.2: no mapfile, and under set -u an empty array is "unbound". The hooks
       # run on developers' Macs, so their tests run on bash 3.2 too.
       - name: Hook tests on bash 3.2 (macOS's default bash)
