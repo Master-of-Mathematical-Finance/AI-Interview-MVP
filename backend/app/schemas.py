@@ -21,6 +21,8 @@ Topic = Literal[
 ]
 SessionStatus = Literal["active", "completed", "scored", "failed"]
 TurnSpeaker = Literal["interviewer", "candidate"]
+# A question's marker (the app's record that it was put) or a line said.
+TurnKind = Literal["marker", "line"]
 
 
 class Track(BaseModel):
@@ -178,6 +180,9 @@ class TurnIn(BaseModel):
     # back with that attempt whatever order it was saved in. Without one, the
     # transcript's order separates attempts.
     attempt_id: uuid.UUID | None = None
+    # Whether the turn is the question's marker or a line said. Without one (a
+    # turn saved before turns had a kind), a marker is recognised by its text.
+    kind: TurnKind | None = None
     # When the turn began, in client ms since the epoch: an attempt's turns read
     # back in this order, whichever batch saved them (#110). None keeps save order.
     began_at: Annotated[int, Field(strict=True, ge=0, le=2**53 - 1)] | None = None
@@ -188,6 +193,17 @@ class TurnsCreate(BaseModel):
     # Names the save: one whose batch the session already stored (a retry after a
     # timeout that had landed) stores nothing.
     batch_id: uuid.UUID | None = None
+
+    @model_validator(mode="after")
+    def _markers_put_a_question(self) -> "TurnsCreate":
+        """Refuses a marker grading would ignore. Checked on saving only: stored
+        rows are read back through `TurnIn` whatever they hold."""
+        for turn in self.turns:
+            if turn.kind == "marker" and (
+                turn.speaker != "interviewer" or turn.question_id is None
+            ):
+                raise ValueError("A marker is the interviewer's and names its question")
+        return self
 
 
 class TurnsCreated(BaseModel):
