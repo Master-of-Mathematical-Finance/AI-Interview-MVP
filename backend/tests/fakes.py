@@ -51,6 +51,8 @@ class FakeRepository:
         # Reservations whose pending window has lapsed: they can no longer be held.
         self.lapsed_calls: set[int] = set()
         self._next_call_id = 1
+        # Requests forwarded to OpenAI by student, refused ones included (#91).
+        self.attempts: dict[uuid.UUID, int] = {}
         self.marks: dict[tuple[uuid.UUID, uuid.UUID], QuestionMark] = {}  # (user, question)
         self.submissions: list[tuple[uuid.UUID, SubmissionCreate]] = []
 
@@ -284,16 +286,20 @@ class FakeRepository:
         user_id: uuid.UUID,
         per_session: int,
         per_user: int,
+        attempts_per_user: int = 40,
     ) -> VoiceCallReservation:
         _, session = self.sessions[session_id]
         if session.status != "active":
             raise InterviewNotActiveError
+        if self.attempts.get(user_id, 0) >= attempts_per_user:
+            return VoiceCallReservation(retry_after=3600)
         calls = self.voice_calls.values()
         if (
             sum(s == session_id for s, _ in calls) >= per_session
             or sum(u == user_id for _, u in calls) >= per_user
         ):
             return VoiceCallReservation(retry_after=3600)
+        self.attempts[user_id] = self.attempts.get(user_id, 0) + 1
         call_id = self._next_call_id
         self._next_call_id += 1
         self.voice_calls[call_id] = (session_id, user_id)
