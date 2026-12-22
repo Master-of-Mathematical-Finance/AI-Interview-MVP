@@ -32,21 +32,24 @@ export const keyHref = (sessionId: string, voice: Voice, pointsFrom?: string) =>
 
 export type KeyProblem = "rejected" | "missing" | null;
 
+/** The student waits this long (ms) to hear whether the key is what is wrong. */
+const ASK_FOR = 3_000;
+
 /**
  * Why OpenAI couldn't be used, when it is the key: our API answers 424 to a rejected one.
  * The server may have deleted the key it kept since we last heard, so `ask` finds out.
  */
 export async function keyProblem(error: unknown, ask: () => Promise<KeyStorage>): Promise<KeyProblem> {
   if (!(error instanceof ApiError) || (error.status !== 424 && error.status !== 503)) return null;
-  const asked = readOpenAIKey()
-    ? null
-    : askKeyStorage(ask).then(
-        () => true,
-        () => false,
-      );
+  if (readOpenAIKey()) return error.status === 424 ? "rejected" : null;
+  const answered = askKeyStorage(ask).then(
+    () => true,
+    () => false,
+  );
   if (error.status === 424) return "rejected";
   // 503 is also "busy" (it says when to retry): it is the key only once we know there is none.
-  return asked && (await asked) && !readKeyName() ? "missing" : null;
+  const late = new Promise<boolean>((resolve) => setTimeout(resolve, ASK_FOR, false));
+  return (await Promise.race([answered, late])) && !readKeyName() ? "missing" : null;
 }
 
 const listeners = new Set<() => void>();

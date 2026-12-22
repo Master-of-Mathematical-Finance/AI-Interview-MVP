@@ -1125,12 +1125,15 @@ describe("InterviewCall", () => {
         expect(keyLink()).toBeInTheDocument();
       });
 
-      it("a 503 is a passing failure while it isn't known whether a key is saved", async () => {
+      it.each([
+        ["can't be asked", async () => Promise.reject(new Error("offline"))],
+        ["doesn't answer", () => new Promise<never>(() => {})],
+      ])("a 503 is a passing failure while our server %s about the key", async (_, keyStorage) => {
         clearOpenAIKey();
-        renderFailed(async () => Promise.reject(new ApiError(503, "Busy")), {
-          keyStorage: async () => Promise.reject(new Error("offline")),
-        });
-        expect(await screen.findByRole("alert")).toHaveTextContent("couldn't score your interview just now");
+        renderFailed(async () => Promise.reject(new ApiError(503, "Busy")), { keyStorage });
+        expect(await screen.findByRole("alert", {}, { timeout: 4_500 })).toHaveTextContent(
+          "couldn't score your interview just now",
+        );
         expect(keyLink()).not.toBeInTheDocument();
         expect(screen.getByRole("button", { name: "Try scoring again" })).toBeInTheDocument();
       });

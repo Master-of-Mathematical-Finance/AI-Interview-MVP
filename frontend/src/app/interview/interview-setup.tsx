@@ -492,10 +492,10 @@ function Setup({
     startRef.current = start;
   });
   useEffect(() => {
-    if (practise && tracks && storage && hasKey && canRecord && !practiseTried) void startRef.current();
-  }, [practise, tracks, storage, hasKey, canRecord, practiseTried]);
+    if (practise && tracks && storage && hasKey && !editing && canRecord && !practiseTried) void startRef.current();
+  }, [practise, tracks, storage, hasKey, editing, canRecord, practiseTried]);
 
-  if (practise && (starting || ((hasKey || !storage) && canRecord && !practiseTried && !loadError))) {
+  if (practise && (starting || ((hasKey || !storage) && !editing && canRecord && !practiseTried && !loadError))) {
     return (
       <div className="card sum-wait">
         <div className="spinner" />

@@ -544,6 +544,24 @@ describe("InterviewSetup", () => {
       await waitFor(() => expect(api.saveKey).toHaveBeenCalledWith("sk-typed-5678"));
     });
 
+    it("a practise question doesn't start by itself with a key that is only typed", async () => {
+      search = new URLSearchParams("practise=q2");
+      setKeyStorage({ can_save: true, saved: null });
+      let answer!: (now: KeyStorage) => void;
+      const api = keepingApi(null, { keyStorage: () => new Promise((resolve) => (answer = resolve)) });
+      render(
+        <ToastProvider>
+          <InterviewSetup api={api} />
+        </ToastProvider>,
+      );
+      await userEvent.type(keyField(), "sk-typed-5678");
+      await act(async () => answer({ can_save: true, saved: SAVED }));
+      expect(keyField()).toHaveValue("sk-typed-5678");
+      expect(api.checkKey).not.toHaveBeenCalled();
+      expect(api.saveKey).not.toHaveBeenCalled();
+      expect(api.createSession).not.toHaveBeenCalled();
+    });
+
     it("still knows the saved key when asking about it again fails", async () => {
       setKeyStorage({ can_save: true, saved: SAVED });
       await renderSetup(keepingApi(SAVED, { keyStorage: vi.fn(async () => Promise.reject(new Error("offline"))) }));

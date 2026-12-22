@@ -1324,6 +1324,7 @@ describe("the voice-agent interview: when the live interviewer can't start or dr
   it.each([
     ["a rejected one leads to entering a new one, at once", 424, () => new Promise<never>(() => {}), true],
     ["a 503 is a passing failure while it isn't known", 503, async () => Promise.reject(new Error("offline")), false],
+    ["a 503 doesn't wait for long to know", 503, () => new Promise<never>(() => {}), false],
   ])("with a key our server keeps, %s", async (_, status, keyStorage, asksForKey) => {
     clearOpenAIKey();
     const saved = { last_four: "9xYz", saved_at: "2026-12-01T10:00:00Z", usable: true };
@@ -1331,7 +1332,7 @@ describe("the voice-agent interview: when the live interviewer can't start or dr
     try {
       const voiceAgent = vi.fn(async () => Promise.reject(new ApiError(status, "No")));
       await renderVoiceCall({ api: fakeInterviewApi({ voiceAgent, keyStorage }) });
-      expect(await screen.findByRole("alert")).toHaveTextContent(
+      expect(await screen.findByRole("alert", {}, { timeout: 4_500 })).toHaveTextContent(
         asksForKey ? "OpenAI didn't accept your key." : "The live interviewer is unavailable just now",
       );
       expect(Boolean(keyLink())).toBe(asksForKey);
