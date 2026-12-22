@@ -1,5 +1,6 @@
-import { ApiError, apiUrl } from "@/lib/api";
+import { ApiError, apiFetch, apiUrl } from "@/lib/api";
 import type { BankQuestion, BankTrack } from "@/lib/bank";
+import { keepOpenAIKeyFor, openAIKeyHeader, readSignIn, signInOf } from "@/lib/openai-key";
 import { authedApiFetch } from "@/lib/supabase/authed-fetch";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 
@@ -24,9 +25,10 @@ export const DEFAULT_VOICE: Voice = "marin";
 export const RECOMMENDED_VOICES: readonly Voice[] = ["marin", "cedar"];
 
 /**
- * What the live voice interviewer needs. The browser holds no OpenAI credential:
- * its WebRTC offer goes to `callUrl` on our API, which opens the call with the
- * server's key and this same `session` config (OpenAI's snake_case shape).
+ * What the live voice interviewer needs. The browser never calls OpenAI: its
+ * WebRTC offer goes to `callUrl` on our API with the student's OpenAI key, and
+ * our API opens the call with that and this same `session` config (OpenAI's
+ * snake_case shape).
  */
 export interface VoiceAgentSetup {
   session: RealtimeSessionPayload;
@@ -34,6 +36,8 @@ export interface VoiceAgentSetup {
   callUrl: string;
   /** The bearer for that request: the student's own sign-in token. */
   token: () => Promise<string>;
+  /** Sent with that request too: the student's OpenAI key. */
+  headers: () => Record<string, string>;
 }
 
 export interface RealtimeSessionPayload {
@@ -167,7 +171,12 @@ export interface NewSession {
   questionIds?: string[];
 }
 
+/** Whether OpenAI accepts a key; `unknown` when it couldn't say. */
+export type KeyStatus = "valid" | "rejected" | "unknown";
+
 export interface InterviewApi {
+  /** Rejects if the student's sign-in ends or changes meanwhile. */
+  checkKey(key: string): Promise<KeyStatus>;
   tracks(): Promise<BankTrack[]>;
   progress(): Promise<Progress>;
   question(id: string): Promise<BankQuestion | null>;
@@ -182,12 +191,22 @@ export interface InterviewApi {
   feedback(sessionId: string): Promise<Feedback>;
 }
 
-/** The signed-in student's access token for our API. */
+/**
+ * The signed-in student's access token for our API. A key kept during another
+ * sign-in goes first: this tab may have missed the sign-out.
+ */
 async function accessToken(): Promise<string> {
   const { data } = await getSupabaseBrowserClient().auth.getSession();
   const token = data.session?.access_token;
   if (!token) throw new ApiError(401, "You are signed out. Sign in again to continue.");
+  keepOpenAIKeyFor(signInOf(token));
   return token;
+}
+
+/** As the signed-in user, with the OpenAI key kept for them. */
+async function keyedApiFetch<T>(path: string, init: RequestInit): Promise<T> {
+  const token = await accessToken();
+  return apiFetch<T>(path, { ...init, accessToken: token, headers: openAIKeyHeader() });
 }
 
 /** POSTs as the signed-in user and returns the response body as a blob (audio). */
@@ -195,7 +214,7 @@ async function authedBlob(path: string, body: unknown): Promise<Blob> {
   const token = await accessToken();
   const response = await fetch(apiUrl(path), {
     method: "POST",
-    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", ...openAIKeyHeader() },
     body: JSON.stringify(body),
   });
   if (!response.ok) throw new ApiError(response.status, `Request failed with status ${response.status}`);
@@ -205,6 +224,24 @@ async function authedBlob(path: string, body: unknown): Promise<Blob> {
 const post = (body: unknown) => ({ method: "POST", body: JSON.stringify(body) });
 
 export const interviewApi: InterviewApi = {
+  async checkKey(key) {
+    // The key belongs to the sign-in it was typed or kept in. If that has ended, even
+    // in another tab or while OpenAI answers, the key isn't the present student's to use.
+    const signIn = readSignIn();
+    const sameSignIn = async () => {
+      const token = await accessToken();
+      if (readSignIn() !== signIn) throw new ApiError(401, "Your sign-in changed. Enter your key again.");
+      return token;
+    };
+    const token = await sameSignIn();
+    const { status } = await apiFetch<{ status: KeyStatus }>("/api/v1/openai-key/check", {
+      method: "POST",
+      accessToken: token,
+      headers: openAIKeyHeader(key),
+    });
+    await sameSignIn();
+    return status;
+  },
   tracks: () => authedApiFetch<BankTrack[]>("/api/v1/tracks"),
   progress: () => authedApiFetch<Progress>("/api/v1/me/progress"),
   async question(id) {
@@ -237,13 +274,18 @@ export const interviewApi: InterviewApi = {
     }),
   async voiceAgent(sessionId, voice) {
     const path = `/api/v1/sessions/${encodeURIComponent(sessionId)}`;
-    const { session } = await authedApiFetch<{ session: RealtimeSessionPayload }>(
+    const { session } = await keyedApiFetch<{ session: RealtimeSessionPayload }>(
       `${path}/voice-agent`,
       post({ voice }),
     );
-    return { session, callUrl: apiUrl(`${path}/voice-call?voice=${encodeURIComponent(voice)}`), token: accessToken };
+    return {
+      session,
+      callUrl: apiUrl(`${path}/voice-call?voice=${encodeURIComponent(voice)}`),
+      token: accessToken,
+      headers: () => openAIKeyHeader(),
+    };
   },
   complete: (sessionId) =>
-    authedApiFetch<Feedback>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/complete`, post({})),
+    keyedApiFetch<Feedback>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/complete`, post({})),
   feedback: (sessionId) => authedApiFetch<Feedback>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/feedback`),
 };

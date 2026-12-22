@@ -1,4 +1,7 @@
 import { createBrowserClient } from "@supabase/ssr";
+import type { AuthChangeEvent, Session } from "@supabase/supabase-js";
+
+import { keepOpenAIKeyFor, signInOf } from "@/lib/openai-key";
 
 import { supabaseEnv } from "./env";
 
@@ -9,6 +12,19 @@ export function getSupabaseBrowserClient() {
   if (!client) {
     const { url, key } = supabaseEnv();
     client = createBrowserClient(url, key, { global: { fetch: supabaseFetch } });
+    // Also told of a sign-out or sign-in in another tab, so no student is left with another's key.
+    const { auth } = client;
+    auth.onAuthStateChange((event: AuthChangeEvent, session: Session | null) => {
+      if (event === "SIGNED_OUT") keepOpenAIKeyFor(null);
+      else if (session) keepOpenAIKeyFor(signInOf(session.access_token));
+      // Either signed out while this tab was elsewhere, or the session couldn't be
+      // refreshed (offline), which is an error. Asked outside this callback, which holds the auth lock.
+      else
+        setTimeout(async () => {
+          const { data, error } = await auth.getSession();
+          if (!data.session && !error) keepOpenAIKeyFor(null);
+        });
+    });
   }
   return client;
 }

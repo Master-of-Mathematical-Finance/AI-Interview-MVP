@@ -6688,6 +6688,9 @@ a.card:hover,
   .iv-key__form {
     flex-direction: column;
   }
+  .iv-key__form .input {
+    flex: none;
+  }
 }
 
 /* =========================================================

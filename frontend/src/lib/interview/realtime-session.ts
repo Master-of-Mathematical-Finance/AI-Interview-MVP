@@ -219,17 +219,62 @@ export function voiceError(event: unknown): VoiceError {
   return { message: message(inner), fatal: !modelSlip };
 }
 
+/** The offers about to be posted, and the headers to add to each. */
+const offers = new Set<{ url: string; headers: VoiceAgentSetup["headers"] }>();
+
+/** Has `fetch` add the headers of any offer in `offers`; returns what puts it back. */
+function wrapFetch(): () => void {
+  const plain = globalThis.fetch;
+  const withHeaders: typeof fetch = (input, init) => {
+    const offer = init?.method === "POST" && [...offers].find(({ url }) => url === String(input));
+    return offer
+      ? plain(input, { ...init, headers: { ...(init?.headers as Record<string, string>), ...offer.headers() } })
+      : plain(input, init);
+  };
+  globalThis.fetch = withHeaders;
+  return () => {
+    if (globalThis.fetch === withHeaders) globalThis.fetch = plain;
+  };
+}
+let unwrapFetch = () => {};
+
+/**
+ * The SDK posts its offer with the global `fetch` and has no way to add a
+ * header, so while any call connects, `fetch` adds ours to that one request.
+ * Every other request goes through untouched.
+ */
+class OfferWithHeaders extends OpenAIRealtimeWebRTC {
+  constructor(
+    private setup: VoiceAgentSetup,
+    options: ConstructorParameters<typeof OpenAIRealtimeWebRTC>[0],
+  ) {
+    super(options);
+  }
+
+  async connect(options: Parameters<OpenAIRealtimeWebRTC["connect"]>[0]) {
+    const offer = { url: new URL(this.setup.callUrl).href, headers: this.setup.headers };
+    if (!offers.size) unwrapFetch = wrapFetch();
+    offers.add(offer);
+    try {
+      await super.connect(options);
+    } finally {
+      offers.delete(offer);
+      if (!offers.size) unwrapFetch();
+    }
+  }
+}
+
 /**
  * The SDK's WebRTC transport, pointed at our API instead of OpenAI: the offer
  * goes to `callUrl` with the student's own sign-in token, and our server opens
  * the call. `useInsecureApiKey` only lifts the SDK's check that the bearer is an
- * OpenAI ephemeral key (`ek_…`); no OpenAI key of any kind is in the browser.
+ * OpenAI ephemeral key (`ek_…`): it is not an OpenAI key.
  */
 function ourServerWebRtc(
   setup: VoiceAgentSetup,
   onConnection?: (pc: RTCPeerConnection) => void,
 ): RealtimeTransportLayer {
-  return new OpenAIRealtimeWebRTC({
+  return new OfferWithHeaders(setup, {
     baseUrl: setup.callUrl,
     useInsecureApiKey: true,
     // The SDK opens the microphone and adds it to the connection: hand the connection on

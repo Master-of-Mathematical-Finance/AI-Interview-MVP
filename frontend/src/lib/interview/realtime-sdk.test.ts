@@ -257,9 +257,14 @@ describe("the WebRTC call the browser opens", () => {
     });
 
     const nextQuestion = vi.fn(async () => "next");
-    const voice = realtimeVoiceSession(VOICE_SETUP, { nextQuestion, endInterview: vi.fn(async () => "ended") }, {});
+    // However the API's address is written (the SDK normalises it).
+    const setup = { ...VOICE_SETUP, callUrl: VOICE_SETUP.callUrl.replace("api.test", "API.test:80") };
+    const voice = realtimeVoiceSession(setup, { nextQuestion, endInterview: vi.fn(async () => "ended") }, {});
     const connecting = voice.connect();
     await vi.waitFor(() => expect(FakePeerConnection.last?.channel.sent.length).toBeGreaterThan(0));
+    await globalThis.fetch("http://api.test/other", { headers: { Accept: "text/plain" } }); // meanwhile
+    expect(fetch.mock.lastCall).toEqual(["http://api.test/other", { headers: { Accept: "text/plain" } }]);
+    fetch.mock.calls.pop();
     const peer = FakePeerConnection.last!;
     peer.channel.receive({ type: "session.updated", event_id: "e1", session: { type: "realtime" } });
     await connecting;
@@ -270,7 +275,13 @@ describe("the WebRTC call the browser opens", () => {
     expect(String(url)).not.toContain("openai.com");
     expect(init?.method).toBe("POST");
     expect(init?.body).toBe("v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\n(the browser's offer)");
-    expect(init?.headers).toMatchObject({ "Content-Type": "application/sdp", Authorization: "Bearer jwt-test" });
+    expect(init?.headers).toMatchObject({
+      "Content-Type": "application/sdp",
+      Authorization: "Bearer jwt-test",
+      "X-OpenAI-Key": "sk-student",
+    });
+    // The key goes with the offer only, and `fetch` is left as it was.
+    expect(globalThis.fetch).toBe(fetch);
     expect(peer.remote).toEqual({ type: "answer", sdp: "v=0\r\n(the answer)" });
     expect(peer.tracks).toEqual([track]);
     // Over the data channel, exactly the config the server opens the call with, once.
@@ -320,6 +331,37 @@ describe("the WebRTC call the browser opens", () => {
     expect(nextQuestion).toHaveBeenCalledWith("answered", { responseId: "r1" });
     expect(updates()).toHaveLength(1);
     voice.close();
+  });
+
+  it("adds each key only while its own call connects, however two of them overlap", async () => {
+    const refuse: (() => void)[] = [];
+    const getUserMedia = vi.fn(() => new Promise<never>((_, reject) => refuse.push(() => reject(new Error("no")))));
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response());
+    vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
+    vi.stubGlobal("fetch", fetch);
+    vi.stubGlobal("navigator", { ...navigator, mediaDevices: { getUserMedia } });
+    const call = (id: string) => {
+      const setup = { ...VOICE_SETUP, callUrl: `http://api.test/${id}`, headers: () => ({ "X-OpenAI-Key": id }) };
+      return realtimeVoiceSession(setup, { nextQuestion: vi.fn(), endInterview: vi.fn() }, {}).connect();
+    };
+    const keysSent = async () => {
+      fetch.mockClear();
+      await Promise.all(["a", "b"].map((id) => globalThis.fetch(`http://api.test/${id}`, { method: "POST" })));
+      return fetch.mock.calls.map(([, init]) => new Headers(init?.headers).get("X-OpenAI-Key"));
+    };
+    const a = call("a").catch(() => "refused");
+    await vi.waitFor(() => expect(refuse).toHaveLength(1));
+    const b = call("b").catch(() => "refused");
+    await vi.waitFor(() => expect(refuse).toHaveLength(2));
+    expect(await keysSent()).toEqual(["a", "b"]);
+    await globalThis.fetch("http://api.test/a"); // not the offer
+    expect(fetch.mock.lastCall).toEqual(["http://api.test/a", undefined]);
+    refuse[0](); // in the order they started
+    expect(await a).toBe("refused");
+    await vi.waitFor(async () => expect(await keysSent()).toEqual([null, "b"]));
+    refuse[1]();
+    expect(await b).toBe("refused");
+    await vi.waitFor(() => expect(globalThis.fetch).toBe(fetch));
   });
 
   it.each(["during the microphone prompt", "before the microphone is asked for"] as const)(
