@@ -97,6 +97,7 @@ function build() {
     nextQuestion: vi.fn(async () => "next"),
     endInterview: vi.fn(async () => "ended"),
     explainingAnswer: vi.fn(async () => "recorded"),
+    showPoint: vi.fn(async () => "shown"),
   };
   const events = {
     history: vi.fn(),
@@ -124,13 +125,18 @@ describe("realtimeVoiceSession", () => {
     sdk.sessions.length = 0;
   });
 
-  it("builds the agent from the server's prompt and voice, with the three interview tools", async () => {
+  it("builds the agent from the server's prompt and voice, with the interview tools", async () => {
     const { agent, handlers } = build();
     expect(agent.instructions).toBe(VOICE_SETUP.session.instructions);
     expect(agent.voice).toBe("marin");
-    expect(agent.tools.map((t) => t.name)).toEqual(["next_question", "end_interview", "explaining_answer"]);
+    expect(agent.tools.map((t) => t.name)).toEqual([
+      "next_question",
+      "end_interview",
+      "explaining_answer",
+      "show_point",
+    ]);
 
-    const [next, end, explaining] = agent.tools;
+    const [next, end, explaining, show] = agent.tools;
     const schema = next.parameters as { safeParse: (v: unknown) => { success: boolean } };
     expect(schema.safeParse({ reason: "answered" }).success).toBe(true);
     expect(schema.safeParse({ reason: "skipped" }).success).toBe(true);
@@ -149,6 +155,9 @@ describe("realtimeVoiceSession", () => {
       "recorded",
     );
     expect(handlers.explainingAnswer).toHaveBeenLastCalledWith({ responseId: "resp_9" });
+    const point = { kind: "point", text: "Condition on the first flip" };
+    await expect(show.execute(point, {}, { toolCall: { callId: "c4", responseId: "resp_10" } })).resolves.toBe("shown");
+    expect(handlers.showPoint).toHaveBeenLastCalledWith(point.kind, point.text, { responseId: "resp_10" });
   });
 
   it("opens the session with the server's model and config, tracing off, over WebRTC through our API", async () => {
@@ -931,6 +940,7 @@ describe("realtimeVoiceSession", () => {
         }),
         endInterview: vi.fn(async () => "ended"),
         explainingAnswer: vi.fn(async () => "recorded"),
+        showPoint: vi.fn(async () => "shown"),
         stamp: () => screen,
       },
       events,

@@ -6,8 +6,8 @@ import { Orb, type OrbMode } from "@/components/interview/orb";
 import { Icon } from "@/components/ui/icons";
 import { ApiError } from "@/lib/api";
 import { topicName } from "@/lib/bank";
-import type { InterviewApi, InterviewSession, TurnIn, Voice } from "@/lib/interview/api";
-import { goToQuestion, skipQuestion, startCall, submitAnswer, type CallState } from "@/lib/interview/call";
+import type { BoardKind, InterviewApi, InterviewSession, TurnIn, Voice } from "@/lib/interview/api";
+import { goToQuestion, starPart, skipQuestion, startCall, submitAnswer, type CallState } from "@/lib/interview/call";
 import type {
   ToolCall,
   VoiceEvents,
@@ -16,13 +16,13 @@ import type {
   VoiceSessionFactory,
 } from "@/lib/interview/realtime-session";
 import { AudioClock, placeTurn, speechPaddingMs, type Span } from "@/lib/interview/audio-clock";
-import { TranscriptLog, appMessages, toolResults, type MoveReason } from "@/lib/interview/voice-agent";
+import { TranscriptLog, appMessages, toolResults, type BoardPoint, type MoveReason } from "@/lib/interview/voice-agent";
 
 import { keyProblem, readOpenAIKey, type KeyProblem } from "@/lib/openai-key";
 
-import { PlaceAnswer, QuestionRail, QuestionText, StarBoard } from "./call-parts";
+import { Board } from "./board";
+import { PlaceAnswer, QuestionRail, QuestionText } from "./call-parts";
 import { SaveRetry } from "./save-retry";
-import { Hint, type Hints } from "./hint";
 import type { CallResult } from "./interview-call";
 
 type Phase = "connecting" | "live" | "closing" | "ending";
@@ -172,6 +172,8 @@ export interface Handoff {
   retrySave: () => Promise<boolean>;
   /** The candidate said something in the voice call, in any attempt (it is saved and scored). */
   spoke: boolean;
+  /** What the interviewer put on each question's board. */
+  boards: BoardPoint[][];
 }
 
 function statusMessage(
@@ -235,7 +237,6 @@ export function VoiceCallScreen({
   onFallback,
   saved,
   resume,
-  hints,
 }: {
   session: InterviewSession;
   label: string;
@@ -249,7 +250,6 @@ export function VoiceCallScreen({
   saved?: TurnIn[];
   /** The voice call before this one, when the candidate tries again: `saved` has what was said in it. */
   resume?: Handoff;
-  hints: Hints;
 }) {
   const questions = session.questions;
   const count = questions.length;
@@ -278,6 +278,8 @@ export function VoiceCallScreen({
   const [elapsed, setElapsed] = useState(0);
   // Some answers couldn't be saved: scoring waits for "Try again".
   const [unsaved, setUnsaved] = useState(false);
+  /** The reply that put up the latest point. */
+  const pointFrom = useRef<string>(undefined);
   const retrySave = useRef<(() => void) | null>(null);
 
   const stageRef = useRef<HTMLElement>(null);
@@ -758,6 +760,7 @@ export function VoiceCallScreen({
       saved: flush(),
       retrySave: flush,
       spoke: log.spoke(),
+      boards: questions.map((_, i) => log.board(i)),
     });
   };
 
@@ -1139,6 +1142,27 @@ export function VoiceCallScreen({
       unsavedExplanations.current.set(visit, failed);
       return failed < EXPLANATION_SAVES ? toolResults.notRecorded() : toolResults.cannotExplain();
     },
+    async showPoint(kind: BoardKind, text: string, call?: ToolCall) {
+      if (ended.current || closing.current) return toolResults.over();
+      const settling = responseSettled(call);
+      if (settling) {
+        await settling;
+        return handlersRef.current.showPoint(kind, text, call);
+      }
+      const at = callRef.current.current;
+      if (isStale(call)) return toolResults.stale(at, questions[at], count);
+      if (kind === "point" && !log.isExplained(at)) return toolResults.notExplaining();
+      if (kind === "point" && questions[at].topic === "behavioral" && !starPart(text).part)
+        return toolResults.noStarPart();
+      if (call && call.responseId === pointFrom.current) return toolResults.onePoint();
+      if (!log.putUp(at, kind, text)) return toolResults.badPoint();
+      if (call) pointFrom.current = call.responseId;
+      rerender();
+      // Now, whatever is still being transcribed: a reload in between keeps it. One
+      // retry here; after that it goes with the next save, as what is said does.
+      void save(at).then((saved) => saved || save(at));
+      return toolResults.shown();
+    },
   };
   const handlersRef = useRef(handlers);
   const eventsRef = useRef<Partial<VoiceEvents>>({});
@@ -1359,6 +1383,8 @@ export function VoiceCallScreen({
         cancelled ? toolResults.over() : handlersRef.current.nextQuestion(reason, call),
       endInterview: async (call) => (cancelled ? toolResults.ended() : handlersRef.current.endInterview(call)),
       explainingAnswer: async (call) => (cancelled ? toolResults.over() : handlersRef.current.explainingAnswer(call)),
+      showPoint: async (kind, text, call) =>
+        cancelled ? toolResults.over() : handlersRef.current.showPoint(kind, text, call),
       // The screen a tool's result leaves: the SDK's reply after it answers that.
       stamp: () => moves.current,
     };
@@ -1535,6 +1561,14 @@ export function VoiceCallScreen({
     tell(appMessages.repeat(at, questions[at], count));
   };
 
+  const askForHint = () => {
+    if (!voiceSession || !live) return;
+    voiceSession.interrupt();
+    // As for "Ask again": the interrupted reply must not move on or end meanwhile.
+    bump();
+    tell(appMessages.hint(callRef.current.current, count));
+  };
+
   const toggleMute = () => {
     // Between connections too: the next one starts muted (or not) as set.
     voiceRef.current?.mute(!muted);
@@ -1613,15 +1647,14 @@ export function VoiceCallScreen({
 
         <div className="call__screen">
           <QuestionText key={question.id} question={question} />
-          <Hint
-            key={`hint ${question.id}`}
-            hints={hints}
-            questionId={question.id}
-            speaking={candidateSpeaking && !muted}
-            answer={typedText}
-            disabled={!live}
+          <Board
+            key={`board ${question.id}`}
+            points={log.board(call.current)}
+            behavioral={question.topic === "behavioral"}
+            said={log.candidateText(call.current)}
+            onHint={askForHint}
+            hintDisabled={!live}
           />
-          {question.topic === "behavioral" ? <StarBoard text={log.candidateText(call.current)} /> : null}
         </div>
 
         <div className="call__bottom">

@@ -16,10 +16,11 @@ import { z } from "zod";
 
 import { ApiError } from "@/lib/api";
 
-import type { VoiceAgentSetup } from "./api";
+import type { BoardKind, VoiceAgentSetup } from "./api";
 import {
   END_INTERVIEW_TOOL,
   EXPLAINING_ANSWER_TOOL,
+  SHOW_POINT_TOOL,
   NEXT_QUESTION_TOOL,
   sessionConfig,
   type HistoryItem,
@@ -50,6 +51,7 @@ export interface VoiceHandlers {
   nextQuestion(reason: MoveReason, call?: ToolCall): Promise<string>;
   endInterview(call?: ToolCall): Promise<string>;
   explainingAnswer(call?: ToolCall): Promise<string>;
+  showPoint(kind: BoardKind, text: string, call?: ToolCall): Promise<string>;
   /**
    * The app's stamp (as for `say`) once a tool has run: the screen its result
    * leaves. The SDK's reply after the result comes back with it (`responseStarted`).
@@ -373,6 +375,12 @@ function openSession(
         ...EXPLAINING_ANSWER_TOOL,
         parameters: z.object({}),
         execute: async (_input, _context, details) => stamped(handlers.explainingAnswer(toolCall(details))),
+      }),
+      tool({
+        ...SHOW_POINT_TOOL,
+        parameters: z.object({ kind: z.enum(["hint", "point"]), text: z.string() }),
+        execute: async ({ kind, text }, _context, details) =>
+          stamped(handlers.showPoint(kind, text, toolCall(details))),
       }),
     ],
   });
