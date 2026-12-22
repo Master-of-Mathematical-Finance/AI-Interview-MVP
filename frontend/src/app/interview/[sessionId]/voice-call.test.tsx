@@ -450,6 +450,40 @@ describe("the voice-agent interview", () => {
     expect((await api.turns("s1")).filter((t) => t.kind === "explained")).toEqual([late![1][0]]);
   });
 
+  it("keeps an answer given while the record waits for an earlier save", async () => {
+    const api = fakeInterviewApi();
+    const { voice } = await connected({ api });
+    const store = api.saveTurns;
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    api.saveTurns = vi.fn(async (...args: Parameters<typeof store>) => {
+      await held;
+      return store(...args);
+    });
+    await act(async () => {
+      await voice.handlers.nextQuestion("skipped"); // the first question's save hangs
+    });
+    let result = "";
+    let asked: Promise<void> = Promise.resolve();
+    act(() => void (asked = voice.handlers.explainingAnswer().then((r) => void (result = r))));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    act(() => voice.candidateSays("Wait: I led the migration."));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await act(async () => {
+      release();
+      await asked;
+    });
+    expect(result).toBe(toolResults.explaining());
+    await act(async () => {
+      await voice.handlers.nextQuestion("answered");
+    });
+    await waitFor(async () =>
+      expect(Object.values(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS))).toEqual([
+        "Wait: I led the migration.",
+      ]),
+    );
+  });
+
   it("counts failed saves for each visit apart", async () => {
     const { api, voice } = await connected();
     const store = api.saveTurns;

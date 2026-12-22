@@ -459,7 +459,7 @@ export function VoiceCallScreen({
   };
 
   /**
-   * Has an explanation of a question's answer, starting now, recorded on the
+   * Has an explanation of a question's answer, starting as it is sent, recorded on the
    * server, ahead of lines still waiting for a transcript. Resolves whether it
    * is: only then does it count, and may the agent explain. `wanted` says, after
    * each wait, whether the candidate is still on the visit it is for: nothing is
@@ -471,11 +471,10 @@ export function VoiceCallScreen({
    * that counts is the one the server has.
    */
   const saveExplanation = (question: number, attempt: string, wanted: () => boolean): Promise<boolean> => {
-    const at = performance.now();
     const run = saveQueue.current.then(async () => {
       if (unsent.current && !(await send(unsent.current))) return false;
       if (!wanted() || log.isProvisional(question)) return false;
-      const explanation = log.explanation(question, at, questions);
+      const explanation = log.explanation(question, performance.now(), questions);
       if (!explanation) return true;
       const { marker, record } = explanation;
       if (marker && !(await send({ turns: [marker], batchId: crypto.randomUUID() }))) return false;
@@ -490,6 +489,7 @@ export function VoiceCallScreen({
         let found = tried ? await stored() : undefined;
         if (!found) {
           if (!wanted()) return false;
+          record.began_at = Math.round(performance.timeOrigin + performance.now()); // what was said while it waited counts
           const landed = await withDeadline((signal) => api.saveTurns(session.id, [record], { signal, batchId })).then(
             () => true,
             () => false,
