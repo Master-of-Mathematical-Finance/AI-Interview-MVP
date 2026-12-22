@@ -507,6 +507,17 @@ describe("the voice-agent interview", () => {
     expect((await read("s1")).filter((t) => t.kind === "explained")).toHaveLength(1);
   });
 
+  it("explains as soon as the first save is stored, without reading it back", async () => {
+    const { api, voice } = await connected();
+    api.turns = vi.fn(() => new Promise<never>(() => {})); // hangs
+    let result = "";
+    await act(async () => {
+      void voice.handlers.explainingAnswer().then((r) => (result = r));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(result).toBe(toolResults.explaining());
+  });
+
   it("stores one record when a save lands after a reload", async () => {
     const api = fakeInterviewApi();
     const { voice, unmount } = await connected({ api });

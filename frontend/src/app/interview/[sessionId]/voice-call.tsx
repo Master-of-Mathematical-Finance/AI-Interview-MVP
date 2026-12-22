@@ -499,7 +499,9 @@ export function VoiceCallScreen({
         () => true,
         () => false,
       );
-      const found = (await stored().catch(() => undefined)) ?? (landed ? record : undefined);
+      // An earlier try may have been stored in its place: only then is it read back.
+      const known = landed && !unsavedExplanations.current.has(`${question}:${attempt}`);
+      const found = known ? record : ((await stored().catch(() => undefined)) ?? (landed ? record : undefined));
       if (found) log.recorded(question, found);
       return !!found;
     });
