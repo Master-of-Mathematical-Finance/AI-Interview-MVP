@@ -5384,12 +5384,28 @@ def test_the_coach_sends_a_named_question_to_the_list_and_says_when_the_end_is_n
 def test_the_coach_explains_the_answer_when_the_candidate_does_not_know() -> None:
     explain = prompt_section("## 3) Explain")
     assert "short spoken steps" in explain
-    assert "check they followed" in explain
+    assert "ask if they followed" in explain
     assert "from your own knowledge" in explain  # stored solutions stay on the server
     rules = prompt_section("# Rules")
     assert "says they don't know, gives up or asks for the answer, explain it (step 3)" in rules
     prompt = interviewer_instructions(material(PRICE))
     assert "grade or teach" not in prompt
+
+
+def test_the_coach_says_one_short_thing_per_turn_explanations_included() -> None:
+    """In #215 one turn of an explanation ran to 320 words."""
+    length = prompt_section("## Length")
+    assert "One or two short sentences per turn, about 25 words at most" in length
+    assert "explaining included. Only the opening and reading a question may be longer" in length
+    assert "ONE idea per turn. Then stop and listen" in length
+    assert "Do not repeat or sum up what the candidate just said" in length
+    assert "do not announce what you are about to say" in length
+    assert "Only moving to another question gets one short transition" in length
+    explain = prompt_section("## 3) Explain")
+    assert "ONE step per turn" in explain
+    assert "After each step, stop with a short question that gives the turn back" in explain
+    # No sample phrase that only announces the explanation.
+    assert "let's work through it" not in explain
 
 
 def test_the_coach_reports_an_explanation_before_it_starts_and_never_a_hint() -> None:
@@ -5403,7 +5419,7 @@ def test_the_coach_reports_an_explanation_before_it_starts_and_never_a_hint() ->
 
 def test_the_coach_finishes_the_explanation_before_asking_again() -> None:
     explain = prompt_section("## 3) Explain")
-    assert "carry on with the next step until you have given the whole answer" in explain
+    assert "carry on with the next step, in your next turn, until you have given" in explain
     assert "you have explained the whole answer and they say they followed it" in explain
 
 
