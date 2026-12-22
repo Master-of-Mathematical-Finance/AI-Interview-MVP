@@ -6,6 +6,7 @@ from app.key_store import KeyStoreDep
 from app.openai_key import (
     KeyCheckClientDep,
     forget_rejected,
+    is_rejected,
     key_digest,
     key_rejected,
     open_saved,
@@ -27,7 +28,8 @@ async def read_saved_key(request: Request, user: CurrentUserDep, store: KeyStore
     saved = stored and SavedKey(
         last_four=stored.last_four,
         saved_at=stored.saved_at,
-        usable=open_saved(settings, stored, user) is not None,
+        usable=(key := open_saved(settings, stored, user)) is not None
+        and not is_rejected(request, key),
     )
     can_save = settings.openai_key_encryption_key is not None
     return KeyStorage(can_save=can_save, saved=saved)
@@ -47,15 +49,18 @@ async def save_key(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="No OpenAI API key")
     if client is None or len(key) < SHORTEST_KEY:
         raise key_rejected()
-    if await client.check() == "rejected":
+    answer = await client.check()
+    if answer == "rejected":
         await forget_rejected(request, user, store, key)
+    # Rejected before and not accepted since: OpenAI's last word on it stands.
+    if answer == "rejected" or (answer == "unknown" and is_rejected(request, key)):
         raise key_rejected()
-    request.app.state.rejected_keys.discard(key_digest(key))  # accepted since
     stored = await store.save(
         user_id=user.id,
         encrypted_key=encrypt_key(secret.get_secret_value(), key, user.id),
         last_four=key[-4:],
     )
+    request.app.state.rejected_keys.discard(key_digest(key))
     return SavedKey(last_four=stored.last_four, saved_at=stored.saved_at, usable=True)
 
 

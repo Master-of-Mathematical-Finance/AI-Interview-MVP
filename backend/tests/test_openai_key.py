@@ -567,12 +567,36 @@ def test_a_rejected_key_that_couldnt_be_deleted_is_not_used_again(
         assert speech(client, repo, start(client), {}).status_code == 424
         assert speech(client, repo, start(client), {}).status_code == 503
     assert store.rows and len(openai.requests) == 1
+    assert client.get(URL).json()["saved"]["usable"] is False
+    openai.status = 500  # OpenAI can't say: its earlier answer stands
+    assert save(client).status_code == 424
+    openai.status = 401
+    openai.requests.clear()
     assert speech(client, repo, start(client), {}).status_code == 503  # the database is back
-    assert not store.rows and len(openai.requests) == 1
+    assert not store.rows and not openai.requests
 
     openai.status = None
     assert save(client).is_success  # OpenAI accepts it again
     assert speech(client, repo, start(client), {}).status_code != 503
+
+
+def test_after_a_restart_a_rejected_key_that_couldnt_be_deleted_goes_at_its_next_use(
+    repo: FakeRepository, store: FakeKeyStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    save(make_client(repo, OpenAI(), store=store))
+
+    async def down(**_: object) -> None:
+        raise ConnectionError
+
+    with monkeypatch.context() as broken:
+        broken.setattr(store, "delete", down)
+        client = make_client(repo, OpenAI(401), store=store)
+        assert speech(client, repo, start(client), {}).status_code == 424
+    openai = OpenAI(401)
+    restarted = make_client(repo, openai, store=store)
+    assert speech(restarted, repo, start(restarted), {}).status_code == 424
+    assert speech(restarted, repo, start(restarted), {}).status_code == 503
+    assert not store.rows and len(openai.requests) == 1
 
 
 def test_a_key_replaced_while_the_earlier_one_is_rejected_stays(

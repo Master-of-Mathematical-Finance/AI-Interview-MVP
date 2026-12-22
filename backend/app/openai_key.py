@@ -73,7 +73,7 @@ async def find_key(request: Request, user: CurrentUser, store: KeyStore) -> Sett
                 # The encryption key was changed: as good as none, so the student enters
                 # theirs again. Kept, in case the change was a mistake.
                 logger.warning("A saved OpenAI key can't be decrypted")
-            elif key_digest(opened) in request.app.state.rejected_keys:
+            elif is_rejected(request, opened):
                 await forget_rejected(request, user, store, opened)  # couldn't be, last time
             else:
                 key = opened
@@ -88,12 +88,18 @@ def key_digest(key: str) -> bytes:
     return hashlib.sha256(key.encode()).digest()
 
 
+def is_rejected(request: Request, key: str) -> bool:
+    """Whether OpenAI rejected this saved key and it couldn't be deleted yet."""
+    return key_digest(key) in request.app.state.rejected_keys
+
+
 async def forget_rejected(
     request: Request, user: CurrentUser, store: KeyStore, rejected: str
 ) -> None:
     """Deletes the student's saved key if it is the one OpenAI rejected, however it was
-    sent. If that fails, they are still told it was rejected, and this server doesn't
-    use it again: it is deleted at its next use."""
+    sent. If that fails, they are still told it was rejected, and this server doesn't use
+    it again: it is deleted at its next use. That is kept in memory, as the database is
+    what failed: after a restart, OpenAI rejects it once more and it is deleted then."""
     pending: set[bytes] = request.app.state.rejected_keys
     try:
         stored = await store.get(user_id=user.id)
