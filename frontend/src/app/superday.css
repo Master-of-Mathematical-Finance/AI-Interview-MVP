@@ -7234,6 +7234,13 @@ a.card:hover,
   align-items: center;
   gap: 14px;
   padding: 56px 20px;
+  text-align: center;
+}
+.sum-wait .btns {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
 }
 .sum-wait p {
   margin: 0;

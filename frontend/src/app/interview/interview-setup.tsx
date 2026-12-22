@@ -111,6 +111,7 @@ function KeyField({
   inputRef,
   onChange,
   onSave,
+  saveLabel,
   onRemove,
 }: {
   value: string;
@@ -120,6 +121,7 @@ function KeyField({
   onChange: (value: string) => void;
   /** Checks and keeps what is typed; absent when it is already kept. */
   onSave?: () => void;
+  saveLabel: string;
   /** Absent when there is nothing to remove, typed or kept. */
   onRemove?: () => void;
 }) {
@@ -152,7 +154,7 @@ function KeyField({
           />
           {onSave ? (
             <button type="submit" className="btn btn--ghost" disabled={disabled}>
-              Save key
+              {saveLabel}
             </button>
           ) : null}
           {onRemove ? (
@@ -180,13 +182,14 @@ export function InterviewSetup({ api = interviewApi }: { api?: InterviewApi }) {
   const signIn = useKeySignIn();
   // `?practise=<question id>`, from the question pages: a one-question interview,
   // which starts by itself if there is a key already.
-  const practise = useSearchParams().get("practise");
-  // Practise interviews being created, by sign-in and question, until they are opened:
+  const params = useSearchParams();
+  const practise = params.get("practise");
+  // Practise interviews being created, by sign-in and link, until they are opened:
   // leaving a question and coming back to it uses its own instead of making another.
   const [unopened] = useState(() => new Map<string, Promise<InterviewSession>>());
-  // Another question, or a new sign-in (in another tab, say), starts afresh:
+  // Another question or interview to return to, or a new sign-in (in another tab, say), starts afresh:
   // nothing typed, agreed to or under way carries over.
-  const id = `${signIn} ${practise}`;
+  const id = `${signIn} ${params}`;
   return <Setup key={id} id={id} api={api} signIn={signIn} practise={practise} unopened={unopened} />;
 }
 
@@ -223,6 +226,9 @@ function Setup({
   const keyInput = useRef<HTMLInputElement>(null);
   const key = (typedKey ?? storedKey ?? "").trim();
   const [practiseTried, setPractiseTried] = useState(false);
+  const params = useSearchParams();
+  // The interview that sent the student here for a working key.
+  const returnTo = params.get("return");
   // Next.js keeps this route's state while another page is shown. Clear what
   // was in flight when the view is hidden, so Start (or the same practise
   // question again) works when the student returns, and a key typed but not
@@ -300,7 +306,11 @@ function Setup({
     setKeyError(null);
     setSavingKey(true);
     try {
-      if (await acceptKey(counts)) toast("Key saved for this tab");
+      if (await acceptKey(counts)) {
+        toast("Key saved for this tab");
+        const itsVoice = VOICES.find((v) => v === params.get("voice")) ?? voice;
+        if (returnTo) router.push(callHref(encodeURIComponent(returnTo), itsVoice));
+      }
     } catch {
       if (counts()) toast("Couldn't check the key. Check your connection and try again.", "error");
     }
@@ -379,7 +389,8 @@ function Setup({
             value={typedKey ?? storedKey ?? ""}
             error={keyError}
             disabled={starting || savingKey}
-            onSave={key && key !== storedKey ? () => void saveKey() : undefined}
+            saveLabel={returnTo ? "Save key and go back" : "Save key"}
+            onSave={key && (returnTo || key !== storedKey) ? () => void saveKey() : undefined}
             inputRef={keyInput}
             onChange={(value) => {
               setTypedKey(value);

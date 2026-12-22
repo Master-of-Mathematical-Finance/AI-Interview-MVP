@@ -1,5 +1,8 @@
 import { useSyncExternalStore } from "react";
 
+import { ApiError } from "@/lib/api";
+import type { Voice } from "@/lib/interview/api";
+
 /**
  * The student's own OpenAI key. It is kept for this browser tab only
  * (`sessionStorage`), sent only to our API, and cleared on sign-out.
@@ -7,8 +10,17 @@ import { useSyncExternalStore } from "react";
 
 const STORAGE = "superday.openai-key";
 const OWNER = "superday.openai-key-session";
-/** Where the key is entered. */
-export const KEY_HREF = "/interview#openai-key";
+/** Where the key is entered; saving one there goes back to this interview. */
+export const keyHref = (sessionId: string, voice: Voice) =>
+  `/interview?${new URLSearchParams({ return: sessionId, voice })}#openai-key`;
+
+/** Why OpenAI couldn't be used, when it is the key: our API answers 424 to a rejected one. */
+export function keyProblem(error: unknown): "rejected" | "missing" | null {
+  if (!(error instanceof ApiError)) return null;
+  if (error.status === 424) return "rejected";
+  // 503 is also "busy" (it says when to retry): without a key here, it is the key.
+  return error.status === 503 && !readOpenAIKey() ? "missing" : null;
+}
 
 const listeners = new Set<() => void>();
 const changed = () => listeners.forEach((listener) => listener());

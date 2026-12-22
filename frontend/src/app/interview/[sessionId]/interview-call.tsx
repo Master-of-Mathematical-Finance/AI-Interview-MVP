@@ -30,12 +30,14 @@ import {
   submitAnswer,
   type CallState,
 } from "@/lib/interview/call";
+import { keyHref, keyProblem, readOpenAIKey, useOpenAIKey } from "@/lib/openai-key";
 import { browserSpeaker, type Speaker } from "@/lib/interview/speaker";
 import { browserRecognition, useDictation, type RecognitionConstructor } from "@/lib/interview/use-dictation";
 
 import { callHref } from "../interview-setup";
 import { QuestionRail, QuestionText, StarBoard } from "./call-parts";
 import { SaveRetry } from "./save-retry";
+import { Unscored } from "./unscored";
 import { VoiceCallScreen, withDeadline } from "./voice-call";
 import { realtimeVoiceSession, voiceCallSupported, type VoiceSessionFactory } from "@/lib/interview/realtime-session";
 import { answersFromTurns } from "@/lib/interview/voice-agent";
@@ -619,7 +621,8 @@ type Phase =
   | { kind: "call" }
   | { kind: "scoring" }
   | { kind: "summary"; feedback: Feedback }
-  | { kind: "error"; message: string; canRetry: boolean; retryLoad?: boolean };
+  | { kind: "unscored"; problem: "rejected" | "missing" | null; key: string | null }
+  | { kind: "error"; message: string; canRetry: boolean };
 
 /** `/interview/[sessionId]`: the call while the interview is active, then its summary. */
 /** Where a reloaded interview picks up in the read-aloud call: its saved answers, on the first question with none. */
@@ -651,6 +654,7 @@ export function InterviewCall({
 }) {
   const router = useRouter();
   const toast = useToast();
+  const key = useOpenAIKey();
   const voiceOut = useMemo(() => speaker ?? browserSpeaker(), [speaker]);
   const [session, setSession] = useState<InterviewSession | null>(null);
   const [label, setLabel] = useState("Mock interview");
@@ -687,12 +691,8 @@ export function InterviewCall({
     setPhase({ kind: "scoring" });
     try {
       setPhase({ kind: "summary", feedback: await api.complete(sessionId) });
-    } catch {
-      setPhase({
-        kind: "error",
-        message: "We couldn't score your interview just now. Your answers are saved.",
-        canRetry: true,
-      });
+    } catch (error) {
+      setPhase({ kind: "unscored", problem: keyProblem(error), key: readOpenAIKey() });
     }
   }, [api, sessionId]);
 
@@ -719,7 +719,6 @@ export function InterviewCall({
               kind: "error",
               message: "We couldn't load your saved answers just now. Your interview is still open.",
               canRetry: true,
-              retryLoad: true,
             });
           return;
         }
@@ -822,6 +821,21 @@ export function InterviewCall({
       </div>
     );
   }
+  if (phase.kind === "unscored" && session) {
+    return (
+      <div className="iv-summary">
+        <Unscored
+          // Back with another key: what was wrong with the last one is past.
+          problem={key === null || key === phase.key ? phase.problem : null}
+          questions={session.questions}
+          answers={answers}
+          keyHref={keyHref(sessionId, voice)}
+          onRetry={() => void score()}
+          onNew={() => router.push("/interview")}
+        />
+      </div>
+    );
+  }
   if (phase.kind === "error") {
     return (
       <div className="iv-summary">
@@ -833,7 +847,6 @@ export function InterviewCall({
                 type="button"
                 className="btn btn--primary"
                 onClick={() => {
-                  if (!phase.retryLoad) return void score();
                   setPhase({ kind: "loading" });
                   setLoads((n) => n + 1);
                 }}
