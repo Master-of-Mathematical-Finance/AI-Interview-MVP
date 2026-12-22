@@ -1,10 +1,11 @@
 import { expect, it, vi } from "vitest";
 
 import { readOpenAIKey, saveOpenAIKey } from "@/lib/openai-key";
+import { fakeToken } from "@/test/fake-token";
 
 import { getSupabaseBrowserClient } from "./client";
 
-type AuthListener = (event: string, session: { user: { id: string } } | null) => void;
+type AuthListener = (event: string, session: { access_token: string } | null) => void;
 const auth = vi.hoisted(() => ({ tell: undefined as unknown }));
 
 vi.mock("./env", () => ({ supabaseEnv: () => ({ url: "https://example.org", key: "test" }) }));
@@ -34,19 +35,25 @@ it("adds a transport deadline to form requests and preserves caller cancellation
   }
 });
 
-it("removes the OpenAI key on a sign-out, in any tab, or when another student signs in", () => {
+it("removes the OpenAI key on a sign-out, in any tab, and on any new sign-in, the same student's too", () => {
   getSupabaseBrowserClient();
   const tell = auth.tell as AuthListener;
-  const as = (id: string) => ({ user: { id } });
-  tell("INITIAL_SESSION", as("ada"));
+  const as = (signIn: string, issued = 1) => ({ access_token: fakeToken(signIn, issued) });
+  tell("INITIAL_SESSION", as("ada-1"));
   saveOpenAIKey("sk-ada");
-  tell("TOKEN_REFRESHED", as("ada"));
+  tell("TOKEN_REFRESHED", as("ada-1", 2));
   tell("INITIAL_SESSION", null); // offline, say: not a sign-out
   expect(readOpenAIKey()).toBe("sk-ada");
   tell("SIGNED_OUT", null);
   expect(readOpenAIKey()).toBeNull();
 
+  tell("SIGNED_IN", as("ada-2"));
   saveOpenAIKey("sk-ada");
-  tell("SIGNED_IN", as("ben")); // ada's session ended without a sign-out
+  tell("SIGNED_IN", as("ben-1")); // ada's session ended without a sign-out
+  expect(readOpenAIKey()).toBeNull();
+
+  saveOpenAIKey("sk-ben");
+  // This tab was elsewhere while ben signed out and in again: it only finds the new session.
+  tell("INITIAL_SESSION", as("ben-2"));
   expect(readOpenAIKey()).toBeNull();
 });

@@ -1,10 +1,11 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Activity } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ToastProvider } from "@/components/ui/toast";
-import { clearOpenAIKey, readOpenAIKey, saveOpenAIKey } from "@/lib/openai-key";
+import { ApiError } from "@/lib/api";
+import { clearOpenAIKey, keepOpenAIKeyFor, readOpenAIKey, saveOpenAIKey } from "@/lib/openai-key";
 import { fakeInterviewApi } from "@/test/fake-interview";
 
 import { InterviewSetup } from "./interview-setup";
@@ -33,6 +34,7 @@ describe("InterviewSetup", () => {
   beforeEach(() => {
     search = new URLSearchParams();
     Object.values(router).forEach((fn) => fn.mockReset());
+    keepOpenAIKeyFor("ada-1");
     saveOpenAIKey("sk-saved");
   });
 
@@ -82,7 +84,7 @@ describe("InterviewSetup", () => {
     expect(api.checkKey).toHaveBeenCalledWith("sk-good");
     const order = (fn: unknown) => vi.mocked(fn as () => void).mock.invocationCallOrder[0];
     expect(order(api.checkKey)).toBeLessThan(order(api.createSession));
-    expect(Object.values({ ...sessionStorage })).toEqual(["sk-good"]);
+    expect(Object.values({ ...sessionStorage })).toContain("sk-good");
     expect(JSON.stringify({ ...localStorage }) + document.cookie).not.toContain("sk-good");
   });
 
@@ -95,8 +97,20 @@ describe("InterviewSetup", () => {
     expect(api.createSession).not.toHaveBeenCalled();
   });
 
-  it("goes ahead when the key couldn't be checked", async () => {
+  it("says when the key couldn't be checked, and starts only if the student tries again", async () => {
+    clearOpenAIKey();
     const api = await renderSetup(fakeInterviewApi({ checkKey: vi.fn(async () => "unknown" as const) }));
+    await userEvent.type(keyField(), "sk-restricted");
+    await pressStart();
+    expect(await screen.findByRole("alert")).toHaveTextContent("OpenAI couldn't check this key");
+    expect(api.createSession).not.toHaveBeenCalled();
+    expect(readOpenAIKey()).toBeNull();
+    // Another key is a new question.
+    await userEvent.type(keyField(), "-2");
+    await pressStart();
+    expect(await screen.findByRole("alert")).toHaveTextContent("OpenAI couldn't check this key");
+    expect(api.createSession).not.toHaveBeenCalled();
+
     await pressStart();
     await waitFor(() => expect(router.push).toHaveBeenCalled());
     expect(api.createSession).toHaveBeenCalled();
@@ -144,6 +158,24 @@ describe("InterviewSetup", () => {
     rerender(view("hidden"));
     rerender(view("visible"));
     expect(keyField()).toHaveValue("");
+  });
+
+  it("a sign-out in another tab empties the field, and a check under way starts and keeps nothing", async () => {
+    clearOpenAIKey();
+    let fail!: (error: Error) => void;
+    const checkKey = vi.fn(() => new Promise<never>((_, reject) => (fail = reject)));
+    const api = await renderSetup(fakeInterviewApi({ checkKey }));
+    await userEvent.type(keyField(), "sk-ada");
+    await pressStart();
+    act(() => {
+      keepOpenAIKeyFor(null);
+      keepOpenAIKeyFor("ben-1");
+    });
+    expect(keyField()).toHaveValue("");
+    await act(async () => fail(new ApiError(401, "Your sign-in changed.")));
+    expect(keyField()).toHaveValue("");
+    expect(readOpenAIKey()).toBeNull();
+    expect(api.createSession).not.toHaveBeenCalled();
   });
 
   it("removes the key", async () => {

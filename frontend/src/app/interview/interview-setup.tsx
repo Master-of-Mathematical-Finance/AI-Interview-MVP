@@ -18,7 +18,7 @@ import {
   type Voice,
 } from "@/lib/interview/api";
 import { estimateMinutes, scoreClass } from "@/lib/interview/call";
-import { clearOpenAIKey, saveOpenAIKey, useOpenAIKey } from "@/lib/openai-key";
+import { clearOpenAIKey, saveOpenAIKey, useKeySignIn, useOpenAIKey } from "@/lib/openai-key";
 import { voiceCallSupported } from "@/lib/interview/realtime-session";
 import { browserRecognition } from "@/lib/interview/use-dictation";
 
@@ -99,6 +99,7 @@ function RecentInterviews({ sessions }: { sessions: ProgressPoint[] }) {
 }
 
 const KEY_REJECTED = "OpenAI didn't accept this key";
+const KEY_UNCHECKED = "OpenAI couldn't check this key. Try again to use it anyway";
 const KEY_MISSING = "Enter your OpenAI key to start";
 
 /** The student's own OpenAI key: needed before an interview starts, kept for this tab only. */
@@ -185,8 +186,14 @@ export function InterviewSetup({ api = interviewApi }: { api?: InterviewApi }) {
   const [voice, setVoice] = useState<Voice>(DEFAULT_VOICE);
   const [starting, setStarting] = useState(false);
   const storedKey = useOpenAIKey();
-  // What is typed in the key field, until it is accepted (then it is the stored one).
-  const [typedKey, setTypedKey] = useState<string | null>(null);
+  const signIn = useKeySignIn();
+  // What is typed in the key field, until it is accepted (then it is the stored one),
+  // or until its sign-in ends (in another tab, say).
+  const [typed, setTyped] = useState<{ key: string; signIn: string | null } | null>(null);
+  const typedKey = typed && typed.signIn === signIn ? typed.key : null;
+  const setTypedKey = (key: string | null) => setTyped(key === null ? null : { key, signIn });
+  // A key OpenAI couldn't check, which the student has been told.
+  const [uncheckedKey, setUncheckedKey] = useState<string | null>(null);
   const [savingKey, setSavingKey] = useState(false);
   const [keyError, setKeyError] = useState<string | null>(null);
   const keyInput = useRef<HTMLInputElement>(null);
@@ -203,7 +210,7 @@ export function InterviewSetup({ api = interviewApi }: { api?: InterviewApi }) {
     () => () => {
       setStarting(false);
       setPractiseTried(null);
-      setTypedKey(null);
+      setTyped(null);
     },
     [],
   );
@@ -235,13 +242,19 @@ export function InterviewSetup({ api = interviewApi }: { api?: InterviewApi }) {
 
   /** Checks the key with OpenAI and keeps it for this tab, or says it was rejected. */
   const acceptKey = async (): Promise<boolean> => {
-    // `unknown` (OpenAI couldn't say) is kept: a restricted key can be good for
-    // interviews and not for the check, and the call says if it fails.
     // A character no key has (a curly quote, an invisible space) can't even be sent in a header.
-    if (!/^[\x21-\x7e]+$/.test(key) || (await api.checkKey(key)) === "rejected") {
+    const status = /^[\x21-\x7e]+$/.test(key) ? await api.checkKey(key) : "rejected";
+    if (status === "rejected") {
       if (storedKey === key) clearOpenAIKey();
       setTypedKey(key);
       setKeyError(KEY_REJECTED);
+      return false;
+    }
+    // OpenAI couldn't say. The student decides, knowing it: a restricted key can be
+    // good for interviews and never for the check, so refusing it would shut them out.
+    if (status === "unknown" && uncheckedKey !== key) {
+      setUncheckedKey(key);
+      setKeyError(KEY_UNCHECKED);
       return false;
     }
     saveOpenAIKey(key);

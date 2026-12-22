@@ -219,10 +219,29 @@ export function voiceError(event: unknown): VoiceError {
   return { message: message(inner), fatal: !modelSlip };
 }
 
+/** The offers about to be posted, and the headers to add to each. */
+const offers = new Set<{ url: string; headers: VoiceAgentSetup["headers"] }>();
+
+/** Has `fetch` add the headers of any offer in `offers`; returns what puts it back. */
+function wrapFetch(): () => void {
+  const plain = globalThis.fetch;
+  const withHeaders: typeof fetch = (input, init) => {
+    const offer = [...offers].find(({ url }) => url === String(input));
+    return offer
+      ? plain(input, { ...init, headers: { ...(init?.headers as Record<string, string>), ...offer.headers() } })
+      : plain(input, init);
+  };
+  globalThis.fetch = withHeaders;
+  return () => {
+    if (globalThis.fetch === withHeaders) globalThis.fetch = plain;
+  };
+}
+let unwrapFetch = () => {};
+
 /**
  * The SDK posts its offer with the global `fetch` and has no way to add a
- * header, so while it connects, `fetch` adds ours to that one request. Every
- * other request goes through untouched.
+ * header, so while any call connects, `fetch` adds ours to that one request.
+ * Every other request goes through untouched.
  */
 class OfferWithHeaders extends OpenAIRealtimeWebRTC {
   constructor(
@@ -233,18 +252,14 @@ class OfferWithHeaders extends OpenAIRealtimeWebRTC {
   }
 
   async connect(options: Parameters<OpenAIRealtimeWebRTC["connect"]>[0]) {
-    const { callUrl, headers } = this.setup;
-    const plain = globalThis.fetch;
-    const withHeaders: typeof fetch = (input, init) =>
-      String(input) === new URL(callUrl).href
-        ? plain(input, { ...init, headers: { ...(init?.headers as Record<string, string>), ...headers() } })
-        : plain(input, init);
-    globalThis.fetch = withHeaders;
+    const offer = { url: new URL(this.setup.callUrl).href, headers: this.setup.headers };
+    if (!offers.size) unwrapFetch = wrapFetch();
+    offers.add(offer);
     try {
       await super.connect(options);
     } finally {
-      // Unless another connection has wrapped it since (its own wrapper passes ours through).
-      if (globalThis.fetch === withHeaders) globalThis.fetch = plain;
+      offers.delete(offer);
+      if (!offers.size) unwrapFetch();
     }
   }
 }

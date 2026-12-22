@@ -6,7 +6,7 @@ import { useSyncExternalStore } from "react";
  */
 
 const STORAGE = "superday.openai-key";
-const OWNER = "superday.openai-key-user";
+const OWNER = "superday.openai-key-session";
 /** Where the key is entered. */
 export const KEY_HREF = "/interview#openai-key";
 
@@ -25,10 +25,22 @@ export function clearOpenAIKey(): void {
   changed();
 }
 
-/** Who is signed in: a key kept while someone else was is removed. */
-export function keepOpenAIKeyFor(userId: string): void {
-  if (sessionStorage.getItem(OWNER) !== userId) clearOpenAIKey();
-  sessionStorage.setItem(OWNER, userId);
+/** Which sign-in an access token belongs to (its `session_id`): the same until sign-out, however often it is refreshed. */
+export function signInOf(accessToken: string): string {
+  const claims = accessToken.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+  return JSON.parse(atob(claims)).session_id;
+}
+
+/** The sign-in the key is kept for. */
+export const readSignIn = (): string | null => sessionStorage.getItem(OWNER);
+
+/** The sign-in there is now, or null once signed out: a key kept during another one is removed. */
+export function keepOpenAIKeyFor(signIn: string | null): void {
+  if (readSignIn() === signIn) return;
+  sessionStorage.removeItem(STORAGE);
+  if (signIn) sessionStorage.setItem(OWNER, signIn);
+  else sessionStorage.removeItem(OWNER);
+  changed();
 }
 
 /** The header our API reads the key from; none without a key. */
@@ -42,3 +54,5 @@ function subscribe(listener: () => void) {
 }
 
 export const useOpenAIKey = () => useSyncExternalStore(subscribe, readOpenAIKey, () => null);
+/** The sign-in the key is for: what was typed during another one is stale. */
+export const useKeySignIn = () => useSyncExternalStore(subscribe, readSignIn, () => null);

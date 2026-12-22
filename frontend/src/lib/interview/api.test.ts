@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const auth = vi.hoisted(() => ({ token: "jwt-abc" as string | null }));
+const auth = vi.hoisted(() => ({ token: null as string | null }));
 vi.mock("@/lib/supabase/client", () => ({
   getSupabaseBrowserClient: () => ({
     auth: {
@@ -9,7 +9,8 @@ vi.mock("@/lib/supabase/client", () => ({
   }),
 }));
 
-import { clearOpenAIKey, readOpenAIKey, saveOpenAIKey } from "@/lib/openai-key";
+import { clearOpenAIKey, keepOpenAIKeyFor, readOpenAIKey, saveOpenAIKey } from "@/lib/openai-key";
+import { fakeToken } from "@/test/fake-token";
 
 import { interviewApi } from "./api";
 
@@ -18,7 +19,8 @@ describe("interviewApi and the student's OpenAI key", () => {
   const session = { type: "realtime", model: "gpt-realtime-2.1", instructions: "Be kind." };
 
   beforeEach(() => {
-    auth.token = "jwt-abc";
+    auth.token = fakeToken("ada-1");
+    keepOpenAIKeyFor("ada-1");
     saveOpenAIKey("sk-student");
     vi.stubGlobal("fetch", fetchMock);
     vi.stubEnv("NEXT_PUBLIC_API_URL", "http://api.test");
@@ -43,8 +45,9 @@ describe("interviewApi and the student's OpenAI key", () => {
     expect(setup.headers()).toEqual({ "X-OpenAI-Key": "sk-student" });
     expect(url + setup.callUrl + init.body).not.toContain("sk-student");
 
-    auth.token = "jwt-refreshed";
-    await expect(setup.token()).resolves.toBe("jwt-refreshed"); // read when the call starts
+    auth.token = fakeToken("ada-1", 2); // refreshed
+    await expect(setup.token()).resolves.toBe(auth.token); // read when the call starts
+    expect(setup.headers()).toEqual({ "X-OpenAI-Key": "sk-student" });
   });
 
   const sentKeys = () =>
@@ -71,6 +74,30 @@ describe("interviewApi and the student's OpenAI key", () => {
     expect(readOpenAIKey()).toBeNull();
     await interviewApi.complete("s1");
     expect(sentKeys()[1]).toEqual(["/api/v1/sessions/s1/complete", null]); // no key, no header
+  });
+
+  it("never sends a key kept during an earlier sign-in, the same student's too", async () => {
+    auth.token = fakeToken("ada-2"); // signed out and in again in another tab
+    await interviewApi.complete("s1");
+    expect(sentKeys()).toEqual([["/api/v1/sessions/s1/complete", null]]);
+    expect(readOpenAIKey()).toBeNull();
+  });
+
+  it("doesn't check a key read during an earlier sign-in", async () => {
+    auth.token = fakeToken("ada-2");
+    await expect(interviewApi.checkKey("sk-student")).rejects.toMatchObject({ status: 401 });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["the student signs out", () => null],
+    ["another one signs in", () => fakeToken("ben-1")],
+  ])("a check doesn't count once %s before OpenAI answers", async (_when, next) => {
+    fetchMock.mockImplementation(async () => {
+      auth.token = next();
+      return new Response(JSON.stringify({ status: "valid" }), { status: 200 });
+    });
+    await expect(interviewApi.checkKey("sk-student")).rejects.toMatchObject({ status: 401 });
   });
 
   it("the token refuses when the student has signed out", async () => {

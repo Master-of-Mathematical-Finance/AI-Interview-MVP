@@ -333,6 +333,35 @@ describe("the WebRTC call the browser opens", () => {
     voice.close();
   });
 
+  it("adds each key only while its own call connects, however two of them overlap", async () => {
+    const refuse: (() => void)[] = [];
+    const getUserMedia = vi.fn(() => new Promise<never>((_, reject) => refuse.push(() => reject(new Error("no")))));
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response());
+    vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
+    vi.stubGlobal("fetch", fetch);
+    vi.stubGlobal("navigator", { ...navigator, mediaDevices: { getUserMedia } });
+    const call = (id: string) => {
+      const setup = { ...VOICE_SETUP, callUrl: `http://api.test/${id}`, headers: () => ({ "X-OpenAI-Key": id }) };
+      return realtimeVoiceSession(setup, { nextQuestion: vi.fn(), endInterview: vi.fn() }, {}).connect();
+    };
+    const keysSent = async () => {
+      fetch.mockClear();
+      await Promise.all([globalThis.fetch("http://api.test/a"), globalThis.fetch("http://api.test/b")]);
+      return fetch.mock.calls.map(([, init]) => new Headers(init?.headers).get("X-OpenAI-Key"));
+    };
+    const a = call("a").catch(() => "refused");
+    await vi.waitFor(() => expect(refuse).toHaveLength(1));
+    const b = call("b").catch(() => "refused");
+    await vi.waitFor(() => expect(refuse).toHaveLength(2));
+    expect(await keysSent()).toEqual(["a", "b"]);
+    refuse[0](); // in the order they started
+    expect(await a).toBe("refused");
+    await vi.waitFor(async () => expect(await keysSent()).toEqual([null, "b"]));
+    refuse[1]();
+    expect(await b).toBe("refused");
+    await vi.waitFor(() => expect(globalThis.fetch).toBe(fetch));
+  });
+
   it.each(["during the microphone prompt", "before the microphone is asked for"] as const)(
     "a call closed %s never sends an offer, and stops a microphone granted after",
     async (when) => {
