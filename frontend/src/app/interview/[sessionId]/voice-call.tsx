@@ -162,6 +162,8 @@ export interface Handoff {
   started: boolean;
   /** What was said on the current question, to carry on from. */
   draft: string;
+  /** The candidate was still on that answer: they had not left the question since they said it. */
+  interrupted: boolean;
   /** Saving what was said; resolves `false` if some of it couldn't be saved. */
   saved: Promise<boolean>;
   /** Tries again to save what couldn't be; resolves `true` once everything is saved. */
@@ -741,6 +743,7 @@ export function VoiceCallScreen({
       muted: mutedRef.current,
       started: started.current,
       draft: log.answerText(state.current),
+      interrupted: Boolean(log.candidateText(state.current)),
       saved: flush(),
       retrySave: flush,
       spoke: log.spoke(),

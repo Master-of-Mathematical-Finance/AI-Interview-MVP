@@ -104,6 +104,7 @@ export function CallScreen({
   initial,
   startedAt: callStart,
   draft,
+  interrupted = false,
   pending,
   retrySave,
   spoke,
@@ -123,6 +124,8 @@ export function CallScreen({
   startedAt?: number;
   /** What was said in the voice call on the question it stopped at, to go on from. */
   draft?: string;
+  /** The voice call stopped in the middle of that answer, not on a later visit to the question. */
+  interrupted?: boolean;
   /** The voice call's saves still in flight; scoring waits for them. Resolves `false` if some failed. */
   pending?: Promise<boolean>;
   /** Tries the voice call's failed saves again; resolves `true` once everything is saved. */
@@ -310,14 +313,14 @@ export function CallScreen({
     speaker.stop();
     // What was said and not submitted counts too, here and on the questions left with
     // words (`drafts`), unless the question has a submitted answer: only Submit replaces
-    // that. What the live call heard before it dropped isn't one: going on from it counts.
+    // that. An answer the live call dropped in the middle of isn't one: going on from it counts.
     const said = await dictationRef.current.stop();
     if (said) draftsRef.current[call.current] = said;
     const heard = draft?.trim();
     const unsubmitted = Object.entries(draftsRef.current)
       .map(([i, text]) => ({ question: Number(i), text: text.slice(0, MAX_ANSWER_CHARS) }))
       .filter(({ question: i, text }) => {
-        const carried = i === (initial?.current ?? 0) && heard;
+        const carried = interrupted && i === (initial?.current ?? 0) && heard;
         return carried && (state.answers[i]?.text ?? heard) === heard ? text !== heard : !state.answers[i];
       });
     // Hidden or left while waiting: nothing is scored from a screen that is away.
@@ -814,6 +817,7 @@ export function InterviewCall({
           initial={classic?.state ?? (session ? resumedState(saved, session.questions) : undefined)}
           startedAt={classic?.startedAt}
           draft={classic?.draft}
+          interrupted={classic?.interrupted}
           pending={classic?.saved}
           retrySave={classic?.retrySave}
           // Reloaded straight into the read-aloud call: anything the candidate
