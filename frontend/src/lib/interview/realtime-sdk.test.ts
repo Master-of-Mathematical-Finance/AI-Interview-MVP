@@ -168,13 +168,12 @@ describe("the session the SDK opens", () => {
     expect(updates[0].session).toEqual(expectedSession());
   });
 
-  it("never sends the config again: a whole call (messages, typing, interrupting, a tool call) sends one session.update", async () => {
+  it("never sends the config again: a whole call (messages, interrupting, a tool call) sends one session.update", async () => {
     const socket = await connectedSession();
     const call = voice!;
     const fromServer = (event: Record<string, unknown>) =>
       socket.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(event) }));
     call.say("[Interview app] The candidate moved to question 2.", () => {});
-    call.sendText("3.5", "typed_1");
     call.interrupt();
     call.endTurn();
     const toolCall = {
@@ -342,7 +341,6 @@ describe("the WebRTC call the browser opens", () => {
 
     // A whole call's worth of traffic, a tool call included, never sends it again.
     voice.say("[Interview app] The candidate moved to question 2.", () => {});
-    voice.sendText("3.5", "typed_1");
     const toolCall = {
       id: "fc1",
       type: "function_call",

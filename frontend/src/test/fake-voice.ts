@@ -34,9 +34,6 @@ export class FakeVoice {
   whileConnecting: (() => void) | null = null;
   /** When the call's audio began, on the browser's clock (as the latest connect began). */
   private epoch = 0;
-  /** Hold typed answers' history items until `releaseTyped` (else they show up at once). */
-  holdTyped = false;
-  private heldTyped: HistoryItem[] = [];
   /** Hold the server's confirmation of app messages until `confirmAppMessages` (else it is immediate). */
   holdAppMessages = false;
   private unconfirmed: (() => void)[] = [];
@@ -59,17 +56,6 @@ export class FakeVoice {
       if (this.holdAppMessages) this.unconfirmed.push(received);
       else received();
       return message;
-    }),
-    sendText: vi.fn<VoiceSession["sendText"]>((text, itemId) => {
-      const item: HistoryItem = {
-        itemId,
-        type: "message",
-        role: "user",
-        status: "completed",
-        content: [{ type: "input_text", text }],
-      };
-      if (this.holdTyped) this.heldTyped.push(item);
-      else this.push(item);
     }),
     interrupt: vi.fn(),
     endTurn: vi.fn(),
@@ -99,13 +85,6 @@ export class FakeVoice {
 
   private from(call?: ToolCall): ToolCall {
     return call && (call.responseId || !("onlyAsked" in call)) ? call : { ...this.freshResponse(), ...call };
-  }
-
-  /** The held typed answers show up in the history now. */
-  releaseTyped() {
-    const held = this.heldTyped;
-    this.heldTyped = [];
-    held.forEach((item) => this.push(item));
   }
 
   /** The server confirms the app messages it was sent (in order). */
@@ -207,7 +186,7 @@ export class FakeVoice {
     this.audioDone(responseId);
   }
 
-  /** The interviewer says a whole reply the app asked for (a goodbye, an app message, a typed answer). */
+  /** The interviewer says a whole reply the app asked for (a goodbye, an app message). */
   appReplies(responseId: string, text: string, afterMessage = this.said) {
     this.respondsToApp(responseId, afterMessage);
     this.agentSays(text, responseId);
@@ -300,18 +279,16 @@ export class FakeVoice {
    * reply), stamped with the screen the latest tool's result left.
    */
   continues(responseId: string, stamp = this.toolStamp) {
-    this.events.responseStarted?.(responseId, false, undefined, stamp, false, true);
+    this.events.responseStarted?.(responseId, false, undefined, stamp, true);
   }
 
   /**
-   * The model starts a response the app asked for (an app message or a typed
-   * answer), asked for once `afterMessage` app messages had been said (by default, all so far),
-   * with the `stamp` the app gave the request (none by default); `mixed` when
-   * it answers requests from different screens, merged into one reply.
+   * The model starts a response the app asked for (an app message), asked for once
+   * `afterMessage` app messages had been said (by default, all so far), with the
+   * `stamp` the app gave the request (none by default).
    */
-  respondsToApp(responseId: string, afterMessage = this.said, stamp?: number, mixed?: boolean) {
-    if (mixed) this.events.responseStarted?.(responseId, true, afterMessage, stamp, true);
-    else this.events.responseStarted?.(responseId, true, afterMessage, stamp);
+  respondsToApp(responseId: string, afterMessage = this.said, stamp?: number) {
+    this.events.responseStarted?.(responseId, true, afterMessage, stamp);
   }
 
   /** The candidate says a whole line. */

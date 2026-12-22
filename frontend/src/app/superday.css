@@ -6588,25 +6588,7 @@ a.card:hover,
   line-height: 1.45;
 }
 
-/* ---------- Mock interview: LaTeX preview for typed answers ---------- */
-.iv-preview {
-  margin-top: 10px;
-  padding: 12px 14px;
-  border-radius: 12px;
-  background: var(--surface-2);
-  font-size: 15px;
-  line-height: 1.6;
-  overflow-x: auto;
-}
-.iv-preview__label {
-  display: block;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--ink-3);
-  margin-bottom: 4px;
-}
+/* ---------- Mock interview: the question's LaTeX ---------- */
 .iv-question .katex-display {
   margin: 0.6em 0;
   overflow-x: auto;
@@ -7135,23 +7117,6 @@ a.card:hover,
   color: var(--warn);
   border-radius: 3px;
   padding: 0 2px;
-}
-.call__typed {
-  width: 100%;
-  resize: vertical;
-  padding: 12px 14px;
-  border-radius: 14px;
-  background: var(--surface);
-  border: 1px solid var(--line-2);
-  color: var(--ink);
-  font: inherit;
-  font-size: 15px;
-  line-height: 1.6;
-}
-.call__typed:focus {
-  outline: none;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 .call__status {
   min-height: 20px;

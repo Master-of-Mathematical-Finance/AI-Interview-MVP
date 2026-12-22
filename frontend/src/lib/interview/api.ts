@@ -118,7 +118,7 @@ export interface TurnIn {
   speaker: "interviewer" | "candidate";
   content: string;
   question_id: string | null;
-  /** The attempt (one visit to the question) the turn belongs to; absent for typed answers. */
+  /** The attempt (one visit to the question) the turn belongs to; absent in older ones. */
   attempt_id?: string | null;
   /**
    * `marker`: the app's record that the question was put; `line`: anything said;

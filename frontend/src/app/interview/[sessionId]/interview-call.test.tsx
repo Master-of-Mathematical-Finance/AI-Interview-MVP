@@ -7,9 +7,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/components/ui/toast";
 import { ApiError } from "@/lib/api";
 import type { InterviewApi, SaveOptions, TurnIn } from "@/lib/interview/api";
-import type { Recognition, RecognitionEvent } from "@/lib/interview/use-dictation";
 import { answersFromTurns, askedText } from "@/lib/interview/voice-agent";
 import { clearOpenAIKey, saveOpenAIKey } from "@/lib/openai-key";
+import { answers, FakeRecognition, heard } from "@/test/fake-recognition";
 import { CALL_QUESTIONS, FEEDBACK, fakeInterviewApi, fakeSpeaker, session } from "@/test/fake-interview";
 
 import { InterviewCall } from "./interview-call";
@@ -18,31 +18,10 @@ import { SAVE_TIMEOUT_MS } from "./voice-call";
 const router = { push: vi.fn(), replace: vi.fn() };
 vi.mock("next/navigation", () => ({ useRouter: () => router }));
 
-/** A stand-in for the browser's SpeechRecognition that tests can speak into. */
-class FakeRecognition implements Recognition {
-  static last: FakeRecognition | null = null;
-  continuous = false;
-  interimResults = false;
-  lang = "";
-  onresult: ((event: RecognitionEvent) => void) | null = null;
-  onerror: ((event: { error: string }) => void) | null = null;
-  onend: (() => void) | null = null;
-  onspeechstart: (() => void) | null = null;
-  onspeechend: (() => void) | null = null;
-  start = vi.fn();
-  stop = vi.fn(() => this.onend?.());
-  constructor() {
-    FakeRecognition.last = this;
-  }
-  say(text: string, isFinal = true) {
-    act(() => this.onresult?.({ resultIndex: 0, results: [{ isFinal, 0: { transcript: text } }] }));
-  }
-}
-
 async function renderCall({
   api = fakeInterviewApi(),
   speaker = fakeSpeaker(),
-  recognition = null as typeof FakeRecognition | null,
+  recognition = FakeRecognition as typeof FakeRecognition | null,
 } = {}) {
   render(
     <ToastProvider>
@@ -54,7 +33,6 @@ async function renderCall({
 }
 
 const rail = () => screen.getByRole("list", { name: "Questions" });
-const answerBox = () => screen.getByRole("textbox", { name: "Your answer" });
 const progress = () => screen.getByText(/^Question \d of \d$/);
 
 describe("InterviewCall", () => {
@@ -98,7 +76,7 @@ describe("InterviewCall", () => {
       turns.mockImplementationOnce(() => new Promise(() => {})); // stalls, never settles
       render(
         <ToastProvider>
-          <InterviewCall sessionId="s1" voice="coral" api={api} speaker={fakeSpeaker()} recognition={null} />
+          <InterviewCall sessionId="s1" voice="coral" api={api} speaker={fakeSpeaker()} recognition={FakeRecognition} />
         </ToastProvider>,
       );
       await act(async () => {
@@ -148,18 +126,22 @@ describe("InterviewCall", () => {
     await waitFor(() => expect(api.speech).toHaveBeenLastCalledWith("s1", "q1", "coral", "none"));
   });
 
-  it("falls back to typing without speech recognition", async () => {
-    await renderCall();
-    expect(answerBox()).toBeInTheDocument();
+  it("never offers to type an answer, and says where to go on when the browser can't record one", async () => {
+    await renderCall({ recognition: null });
+    expect(
+      await screen.findByText(/can't record your answers. Open this page in Chrome, Edge or Safari/),
+    ).toBeVisible();
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Unmute/ })).toBeDisabled();
     expect(screen.getByRole("button", { name: /Submit answer/ })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /End interview/ })).toBeEnabled();
   });
 
   it("shows the STAR board for behavioural questions and lights the parts covered", async () => {
     await renderCall();
     await waitFor(() => expect(screen.getByRole("button", { name: /Submit answer/ })).toBeInTheDocument());
     expect(screen.getByRole("heading", { name: /Answer with STAR/ })).toBeInTheDocument();
-    await userEvent.type(answerBox(), "During my internship I built a model");
+    await answers("During my internship I built a model");
     const parts = document.querySelectorAll(".board__star > li");
     expect([...parts].map((p) => p.classList.contains("is-hit"))).toEqual([true, false, true, false]);
   });
@@ -176,12 +158,12 @@ describe("InterviewCall", () => {
     await renderCall({ api: fakeInterviewApi({ turns: vi.fn(async () => turns) }) });
     const items = screen.getByRole("region", { name: "Board" }).querySelectorAll(".board__item p");
     expect([...items].map((p) => p.textContent)).toEqual(["Key point 1: A number", "Hint 1: Lead with your role"]);
-    expect(answerBox()).toBeInTheDocument(); // none of it is an answer
+    expect(heard()).not.toBeInTheDocument(); // none of it is an answer
   });
 
-  it("saves the question and typed answer as turns, then moves to the next question", async () => {
+  it("saves the question and the answer as turns, then moves to the next question", async () => {
     const { api } = await renderCall();
-    await userEvent.type(answerBox(), "I lead with results.");
+    await answers("I lead with results.");
     await userEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
 
     await waitFor(() => expect(progress()).toHaveTextContent("Question 2 of 3"));
@@ -205,18 +187,18 @@ describe("InterviewCall", () => {
     expect(within(rail()).getAllByRole("button")[0]).toHaveTextContent("I lead with results.");
     expect(within(rail()).getByRole("img", { name: "Answered" })).toBeInTheDocument();
     expect(screen.getByText("1/3")).toBeInTheDocument();
-    expect(answerBox()).toHaveValue("");
+    expect(heard()).not.toBeInTheDocument();
     await waitFor(() => expect(api.speech).toHaveBeenLastCalledWith("s1", "q2", "coral", "next"));
   });
 
   it("keeps the answer on screen when saving fails", async () => {
     const api = fakeInterviewApi({ saveTurns: vi.fn(async () => Promise.reject(new Error("offline"))) });
     await renderCall({ api });
-    await userEvent.type(answerBox(), "My answer");
+    await answers("My answer");
     await userEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
     expect(await screen.findByText(/Couldn't save that answer/)).toBeInTheDocument();
     expect(progress()).toHaveTextContent("Question 1 of 3");
-    expect(answerBox()).toHaveValue("My answer");
+    expect(heard()).toHaveTextContent("My answer");
   });
 
   it.each([
@@ -238,7 +220,7 @@ describe("InterviewCall", () => {
           return save(id, turns, options);
         });
         await renderCall({ api });
-        await userEvent.type(answerBox(), "I lead with results.");
+        await answers("I lead with results.");
         await userEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
         await waitFor(() => expect(api.saveTurns).toHaveBeenCalledTimes(1));
         await act(async () => {
@@ -276,15 +258,14 @@ describe("InterviewCall", () => {
         return save(id, turns, options);
       });
       await renderCall({ api });
-      await userEvent.type(answerBox(), "First draft.");
+      await answers("First draft.");
       await userEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
       await act(async () => {
         await vi.advanceTimersByTimeAsync(SAVE_TIMEOUT_MS + 100);
       });
       expect(await screen.findByText(/Couldn't save that answer/)).toBeInTheDocument();
 
-      await userEvent.clear(answerBox());
-      await userEvent.type(answerBox(), "The correction.");
+      await answers("The correction.");
       await userEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
       await waitFor(() => expect(progress()).toHaveTextContent("Question 2 of 3"));
       await act(async () => {
@@ -292,7 +273,9 @@ describe("InterviewCall", () => {
       });
 
       const saved = await api.turns("s1");
-      expect(answersFromTurns(saved, CALL_QUESTIONS)).toEqual({ [CALL_QUESTIONS[0].id]: "The correction." });
+      expect(answersFromTurns(saved, CALL_QUESTIONS)).toEqual({
+        [CALL_QUESTIONS[0].id]: "First draft. The correction.",
+      });
       expect(saved.filter((t) => t.content === "First draft.")).toHaveLength(1); // stored once, before it
     } finally {
       vi.useRealTimers();
@@ -310,7 +293,7 @@ describe("InterviewCall", () => {
         return save(id, turns, options);
       });
       await renderCall({ api });
-      await userEvent.type(answerBox(), "Question one, recovered.");
+      await answers("Question one, recovered.");
       await userEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
       await act(async () => {
         await vi.advanceTimersByTimeAsync(SAVE_TIMEOUT_MS + 100);
@@ -319,8 +302,7 @@ describe("InterviewCall", () => {
       expect(within(rail()).queryByRole("img", { name: "Answered" })).not.toBeInTheDocument();
 
       await userEvent.click(within(rail()).getAllByRole("button")[1]); // on to question 2
-      await userEvent.clear(answerBox());
-      await userEvent.type(answerBox(), "Question two.");
+      await answers("Question two.");
       await userEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
       await waitFor(() => expect(progress()).toHaveTextContent("Question 3 of 3"));
       expect(within(rail()).getAllByRole("img", { name: "Answered" })).toHaveLength(2); // both stored
@@ -345,7 +327,7 @@ describe("InterviewCall", () => {
         return save(id, turns, options);
       });
       await renderCall({ api });
-      await userEvent.type(answerBox(), "Given up on.");
+      await answers("Given up on.");
       await userEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
       await act(async () => {
         await vi.advanceTimersByTimeAsync(SAVE_TIMEOUT_MS + 100);
@@ -376,14 +358,14 @@ describe("InterviewCall", () => {
     const ui = (mode: "visible" | "hidden") => (
       <ToastProvider>
         <Activity mode={mode}>
-          <InterviewCall sessionId="s1" voice="coral" api={api} speaker={speaker} recognition={null} />
+          <InterviewCall sessionId="s1" voice="coral" api={api} speaker={speaker} recognition={FakeRecognition} />
         </Activity>
       </ToastProvider>
     );
     const { rerender } = render(ui("visible"));
     await screen.findByRole("region", { name: "Mock interview" });
     await waitFor(() => expect(speaker.play).toHaveBeenCalledTimes(1)); // question 1
-    await userEvent.type(answerBox(), "My answer.");
+    await answers("My answer.");
     await userEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
     await waitFor(() => expect(api.saveTurns).toHaveBeenCalledTimes(1));
 
@@ -417,13 +399,19 @@ describe("InterviewCall", () => {
       const ui = (mode: "visible" | "hidden") => (
         <ToastProvider>
           <Activity mode={mode}>
-            <InterviewCall sessionId="s1" voice="coral" api={api} speaker={fakeSpeaker()} recognition={null} />
+            <InterviewCall
+              sessionId="s1"
+              voice="coral"
+              api={api}
+              speaker={fakeSpeaker()}
+              recognition={FakeRecognition}
+            />
           </Activity>
         </ToastProvider>
       );
       const { rerender } = render(ui("visible"));
       await screen.findByRole("region", { name: "Mock interview" });
-      await userEvent.type(answerBox(), "Recovered answer.");
+      await answers("Recovered answer.");
       await userEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
       await act(async () => {
         await vi.advanceTimersByTimeAsync(SAVE_TIMEOUT_MS + 100);
@@ -451,7 +439,13 @@ describe("InterviewCall", () => {
       const ui = (mode: "visible" | "hidden") => (
         <ToastProvider>
           <Activity mode={mode}>
-            <InterviewCall sessionId="s1" voice="coral" api={api} speaker={fakeSpeaker()} recognition={null} />
+            <InterviewCall
+              sessionId="s1"
+              voice="coral"
+              api={api}
+              speaker={fakeSpeaker()}
+              recognition={FakeRecognition}
+            />
           </Activity>
         </ToastProvider>
       );
@@ -478,13 +472,13 @@ describe("InterviewCall", () => {
     const ui = (mode: "visible" | "hidden") => (
       <ToastProvider>
         <Activity mode={mode}>
-          <InterviewCall sessionId="s1" voice="coral" api={api} speaker={fakeSpeaker()} recognition={null} />
+          <InterviewCall sessionId="s1" voice="coral" api={api} speaker={fakeSpeaker()} recognition={FakeRecognition} />
         </Activity>
       </ToastProvider>
     );
     const { rerender } = render(ui("visible"));
     await screen.findByRole("region", { name: "Mock interview" });
-    await userEvent.type(answerBox(), "An answer.");
+    await answers("An answer.");
     await userEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
     rerender(ui("hidden"));
     rerender(ui("visible"));
@@ -599,70 +593,79 @@ describe("InterviewCall", () => {
     expect(router.replace).not.toHaveBeenCalled();
   });
 
-  it("switches to typing when the microphone is blocked", async () => {
-    await renderCall({ recognition: FakeRecognition });
+  it("says so when the microphone is blocked, and Unmute tries again", async () => {
+    await renderCall();
     await userEvent.click(screen.getByRole("button", { name: /Unmute/ }));
     act(() => FakeRecognition.last!.onerror?.({ error: "not-allowed" }));
-    expect(await screen.findByText("Microphone unavailable. Switched to typing.")).toBeInTheDocument();
-    expect(answerBox()).toBeInTheDocument();
+    expect(await screen.findByText(/We can't use your microphone. Allow it for this site/)).toBeInTheDocument();
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    await answers("Now it works.");
+    expect(heard()).toHaveTextContent("Now it works.");
   });
 
-  it("switches to typing, with what was dictated, when speech recognition can't reach its service", async () => {
-    await renderCall({ recognition: FakeRecognition });
-    await userEvent.click(screen.getByRole("button", { name: /Unmute/ }));
-    FakeRecognition.last!.say("I would start with");
+  it("keeps what was heard when speech recognition can't reach its service, says where to go on, and Unmute tries again", async () => {
+    const { api } = await renderCall();
+    await answers("I would start with");
     FakeRecognition.last!.say("the payoff", false);
     act(() => FakeRecognition.last!.onerror?.({ error: "network" }));
+    expect(await screen.findByText(/can't reach its speech service. Unmute to try again/)).toBeInTheDocument();
+    expect(heard()).toHaveTextContent("I would start with the payoff");
 
-    expect(
-      await screen.findByText("Voice answers aren't available in this browser. Switched to typing."),
-    ).toBeInTheDocument();
-    expect(answerBox()).toHaveValue("I would start with the payoff");
-    expect(screen.getByRole("button", { name: /Unmute/ })).toBeEnabled();
-  });
-
-  it("Unmute after a network error tries dictation again, and another one goes back to typing without a second toast", async () => {
-    const toastText = "Voice answers aren't available in this browser. Switched to typing.";
-    const { api } = await renderCall({ recognition: FakeRecognition });
+    const failed = FakeRecognition.last!;
     await userEvent.click(screen.getByRole("button", { name: /Unmute/ }));
-    act(() => FakeRecognition.last!.onerror?.({ error: "network" }));
-    expect(await screen.findByText(toastText)).toBeInTheDocument();
-    const first = FakeRecognition.last!;
-
-    await userEvent.click(screen.getByRole("button", { name: /Unmute/ }));
-    expect(FakeRecognition.last).not.toBe(first);
-    expect(FakeRecognition.last!.start).toHaveBeenCalled();
+    expect(FakeRecognition.last).not.toBe(failed);
     expect(screen.getByText(/Listening/)).toBeInTheDocument();
-
-    FakeRecognition.last!.say("Second go.");
-    // One toast shows at a time: another takes the first one's place, so a repeat would be seen.
-    vi.mocked(api.saveTurns).mockRejectedValueOnce(new Error("offline"));
+    FakeRecognition.last!.say("then hedge.");
     await userEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
-    expect(await screen.findByText(/Couldn't save that answer/)).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: /Unmute/ }));
-    act(() => FakeRecognition.last!.onerror?.({ error: "network" }));
-    await waitFor(() => expect(answerBox()).toHaveValue("Second go."));
-    expect(screen.queryByText(toastText)).not.toBeInTheDocument();
-    expect(screen.getByText(/Couldn't save that answer/)).toBeInTheDocument();
+    await waitFor(() => expect(api.saveTurns).toHaveBeenCalled());
+    const [, turns] = vi.mocked(api.saveTurns).mock.lastCall!;
+    expect(turns.at(-1)!.content).toBe("I would start with the payoff then hedge.");
   });
 
-  it("Unmute that fails again at once keeps the edited answer in the box, without a second toast", async () => {
-    await renderCall({ recognition: FakeRecognition });
-    await userEvent.click(screen.getByRole("button", { name: /Unmute/ }));
-    FakeRecognition.last!.say("First part.");
-    act(() => FakeRecognition.last!.onerror?.({ error: "network" }));
-    const toast = (await screen.findByText(/Voice answers aren't available/)).closest(".toast")!;
-    await waitFor(() => expect(toast).toHaveClass("is-on"));
-    await userEvent.type(answerBox(), " Typed part.");
-    await userEvent.click(screen.getByRole("button", { name: "Dismiss" }));
-    expect(toast).not.toHaveClass("is-on");
+  it("End counts what was said and not submitted, here and on a question left with words", async () => {
+    const { api } = await renderCall();
+    await answers("Half an answer to one.");
+    await userEvent.click(screen.getByRole("button", { name: /Skip/ }));
+    await waitFor(() => expect(progress()).toHaveTextContent("Question 2 of 3"));
+    await answers("And to two.");
+    vi.mocked(api.saveTurns).mockRejectedValueOnce(new Error("offline"));
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    await userEvent.click(await screen.findByRole("button", { name: /Try again/ })); // its save failed: nothing is scored yet
+    await waitFor(() => expect(api.complete).toHaveBeenCalledWith("s1"));
+    expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({
+      q1: "Half an answer to one.",
+      q2: "And to two.",
+    });
+  });
 
-    await userEvent.click(screen.getByRole("button", { name: /Unmute/ }));
-    act(() => FakeRecognition.last!.onerror?.({ error: "network" }));
-    await waitFor(() => expect(answerBox()).toHaveValue("First part. Typed part."));
-    // A toast slides in on the next frame: give a second one the time to.
-    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
-    expect(toast).not.toHaveClass("is-on");
+  it("keeps what was heard when the page is hidden, and Unmute works on return", async () => {
+    const api = fakeInterviewApi();
+    const ui = (mode: "visible" | "hidden") => (
+      <ToastProvider>
+        <Activity mode={mode}>
+          <InterviewCall sessionId="s1" voice="alloy" api={api} speaker={fakeSpeaker()} recognition={FakeRecognition} />
+        </Activity>
+      </ToastProvider>
+    );
+    const { rerender } = render(ui("visible"));
+    await screen.findByRole("button", { name: /Unmute/ });
+    await answers("Before leaving,");
+    rerender(ui("hidden"));
+    rerender(ui("visible"));
+    await answers("and after.");
+    expect(heard()).toHaveTextContent("Before leaving, and after.");
+  });
+
+  it("words said and not submitted wait on their question for the candidate's return", async () => {
+    await renderCall();
+    await answers("Half an answer");
+    await userEvent.click(screen.getByRole("button", { name: /Skip/ }));
+    await waitFor(() => expect(progress()).toHaveTextContent("Question 2 of 3"));
+    expect(heard()).not.toBeInTheDocument();
+    await userEvent.click(within(rail()).getAllByRole("button")[0]);
+    expect(heard()).toHaveTextContent("Half an answer");
+    await answers("and the rest.");
+    expect(heard()).toHaveTextContent("Half an answer and the rest.");
   });
 
   it("a recognizer that failed stays stopped when its end comes after Unmute", async () => {
@@ -677,22 +680,6 @@ describe("InterviewCall", () => {
     expect(failed.start).toHaveBeenCalledTimes(1);
     failed.say("Heard twice.");
     expect(screen.queryByText(/Heard twice/)).not.toBeInTheDocument();
-  });
-
-  it("Unmute with words in the box goes on from them: a dictated answer keeps them", async () => {
-    const { api } = await renderCall({ recognition: FakeRecognition });
-    await userEvent.click(screen.getByRole("button", { name: /Unmute/ }));
-    FakeRecognition.last!.say("First part.");
-    act(() => FakeRecognition.last!.onerror?.({ error: "network" }));
-    await waitFor(() => expect(answerBox()).toHaveValue("First part."));
-    await userEvent.type(answerBox(), " Typed part.");
-
-    await userEvent.click(screen.getByRole("button", { name: /Unmute/ }));
-    FakeRecognition.last!.say("Last part.");
-    await userEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
-    await waitFor(() => expect(api.saveTurns).toHaveBeenCalled());
-    const [, turns] = vi.mocked(api.saveTurns).mock.lastCall!;
-    expect(turns.at(-1)!.content).toBe("First part. Typed part. Last part.");
   });
 
   it("a network error while dictation stops for Submit doesn't hold the answer back", async () => {
@@ -714,14 +701,13 @@ describe("InterviewCall", () => {
     await userEvent.click(screen.getByRole("button", { name: /Unmute/ }));
     act(() => FakeRecognition.last!.onerror?.({ error }));
 
-    expect(screen.queryByRole("textbox", { name: "Your answer" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Mute/ })).toBeInTheDocument();
     expect(screen.getByText(/Listening/)).toBeInTheDocument();
   });
 
   it("End interview scores the session and shows the summary", async () => {
     const { api } = await renderCall();
-    await userEvent.type(answerBox(), "I lead with results.");
+    await answers("I lead with results.");
     await userEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
     await waitFor(() => expect(progress()).toHaveTextContent("Question 2 of 3"));
     await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
@@ -741,14 +727,15 @@ describe("InterviewCall", () => {
     expect(api.complete).not.toHaveBeenCalled();
   });
 
-  it("offers a hint after 30 seconds without typing, and carries on when it can't be loaded", async () => {
+  it("offers a hint after 30 seconds without a word, and carries on when it can't be loaded", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       const api = fakeInterviewApi({ hint: vi.fn(async () => Promise.reject(new ApiError(502, "No hint"))) });
       await renderCall({ api });
       const wait = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
       await wait(20_000);
-      fireEvent.change(answerBox(), { target: { value: "I" } });
+      fireEvent.click(screen.getByRole("button", { name: /Unmute/ }));
+      FakeRecognition.last!.say("I");
       await wait(20_000);
       expect(screen.queryByRole("button", { name: "Show hint" })).not.toBeInTheDocument();
       await wait(11_000);
@@ -806,7 +793,7 @@ describe("InterviewCall", () => {
       });
       render(
         <ToastProvider>
-          <InterviewCall sessionId="s1" voice="alloy" api={api} speaker={fakeSpeaker()} recognition={null} />
+          <InterviewCall sessionId="s1" voice="alloy" api={api} speaker={fakeSpeaker()} recognition={FakeRecognition} />
         </ToastProvider>,
       );
       return api;
@@ -929,7 +916,7 @@ describe("InterviewCall", () => {
     });
     render(
       <ToastProvider>
-        <InterviewCall sessionId="s1" voice="alloy" api={api} speaker={fakeSpeaker()} recognition={null} />
+        <InterviewCall sessionId="s1" voice="alloy" api={api} speaker={fakeSpeaker()} recognition={FakeRecognition} />
       </ToastProvider>,
     );
     expect(await screen.findByText("Saved answer.")).toBeInTheDocument();
@@ -937,11 +924,23 @@ describe("InterviewCall", () => {
     expect(api.complete).not.toHaveBeenCalled();
   });
 
-  it("Same questions starts a new session with the same set", async () => {
+  it("Same questions goes to the setup page in a browser that can't record", async () => {
     const api = fakeInterviewApi({ session: vi.fn(async () => session({ status: "scored" })) });
     render(
       <ToastProvider>
         <InterviewCall sessionId="s1" voice="sage" api={api} speaker={fakeSpeaker()} recognition={null} />
+      </ToastProvider>,
+    );
+    await userEvent.click(await screen.findByRole("button", { name: /Same questions/ }));
+    expect(router.push).toHaveBeenCalledWith("/interview");
+    expect(api.createSession).not.toHaveBeenCalled();
+  });
+
+  it("Same questions starts a new session with the same set", async () => {
+    const api = fakeInterviewApi({ session: vi.fn(async () => session({ status: "scored" })) });
+    render(
+      <ToastProvider>
+        <InterviewCall sessionId="s1" voice="sage" api={api} speaker={fakeSpeaker()} recognition={FakeRecognition} />
       </ToastProvider>,
     );
     await userEvent.click(await screen.findByRole("button", { name: /Same questions/ }));

@@ -39,11 +39,8 @@ const APP_RESPONSE = { metadata: { [APP_RESPONSE_KEY]: "interview_app" } };
 const CONTINUATION = { metadata: { [APP_RESPONSE_KEY]: "tool_result" } };
 // The latest app message a reply the app asked for answers, one the server had by then (confirmed).
 const AFTER_MESSAGE_KEY = "after_message";
-// The app's stamp for the request (`say`, `sendText`): the screen it was asked from.
+// The app's stamp for the request (`say`): the screen it was asked from.
 const STAMP_KEY = "app_stamp";
-// Marks a reply owed for requests asked from different screens (a typed answer,
-// then a jump): it answers more than one screen, so it may not move this one.
-const MIXED_KEY = "app_mixed";
 export interface ToolCall {
   responseId?: string;
   /** The candidate's turn it answers only asked to move: it is no answer. */
@@ -104,16 +101,13 @@ export interface VoiceEvents {
    * The model began a response; tool calls name the response they came from.
    * One the app asked for reports the latest app message it answers (one the
    * server had confirmed when it was asked for), and the
-   * stamp the app gave the request (`say`, `sendText`), if it gave one, and
-   * (`mixed`, passed only when true) whether it answers requests asked from
-   * different screens, merged into one reply: its tool calls can't move the screen.
+   * stamp the app gave the request (`say`), if it gave one.
    */
   responseStarted(
     responseId: string,
     requested?: boolean,
     afterMessage?: number,
     stamp?: number,
-    mixed?: boolean,
     continuation?: boolean,
   ): void;
   /** A response added a message (a spoken line) to the conversation. */
@@ -145,19 +139,11 @@ export interface VoiceSession {
    * server has handled every older one: those still unconfirmed are told then,
    * once, and let go. Closing lets every unconfirmed message go.
    * Returns the message's number: a reply the app asks for reports, through
-   * `responseStarted`, the latest message it answers (a message's own reply
-   * reports that message; a typed answer's, the latest confirmed one), and
+   * `responseStarted`, the latest message it answers, and
    * `stamp` (a number that only grows: the app's own, such as the screen's
-   * move count when it asked). Requests that wait for a reply under way are
-   * answered by one reply, with the latest stamp.
+   * move count when it asked).
    */
   say(appMessage: string, received?: () => void, stamp?: number): number;
-  /**
-   * The candidate's typed answer, as their own turn, under `itemId` (so the app
-   * can file it before the server's copy shows up in the history). `stamp`, as
-   * for `say`, comes back with its reply.
-   */
-  sendText(text: string, itemId: string, stamp?: number): void;
   /** Stops the interviewer mid-sentence. */
   interrupt(): void;
   /** If the candidate is mid-sentence, ends their turn now so it gets transcribed. */
@@ -425,19 +411,11 @@ function openSession(
   // would be in the conversation but never answered.
   let responding = false;
   let owed = false;
-  // What a reply asked for answers: the app's stamp (`say`, `sendText`) and the
-  // latest app message the server has that it answers. A message awaiting its
-  // confirmation isn't one: a reply asked for meanwhile (to a typed answer)
-  // never claims it, however late it starts. For the reply owed, and for the
-  // latest asked for (asked again if the server refuses it). Requests merged
-  // into one reply take the latest of each: that reply answers them all. Merged
-  // from different screens' stamps, it is `mixed`: it may answer the earlier
-  // screen's input (a typed answer) while the later one is shown, so its tool
-  // calls are refused rather than applied to the screen it didn't answer.
-  // `typed` when it asks for a reply to a typed answer: an app message's ask is
-  // superseded once a newer message is said (its reply would read out a screen
-  // already gone), a typed answer's never is.
-  type Ask = { stamp?: number; message: number; mixed?: boolean; typed?: boolean };
+  // What a reply asked for answers: the app's stamp (`say`) and the app message.
+  // For the reply owed, and for the latest asked for (asked again if the server
+  // refuses it). Only the latest message is ever owed a reply: an older one's
+  // would read out a screen already gone.
+  type Ask = { stamp?: number; message: number };
   let owedAsk: Ask | undefined;
   // Requests sent and not yet answered by the server, oldest first: it takes or
   // refuses them in order, so a refusal is the oldest's, with its own stamp.
@@ -445,25 +423,12 @@ function openSession(
   const outstanding: (Ask | null)[] = [];
   // The latest app message the server has (confirmed, or sent without waiting).
   let heard = 0;
-  const later = (a?: number, b?: number) => (a === undefined ? b : b === undefined ? a : Math.max(a, b));
-  const merge = (a: Ask | undefined, b: Ask): Ask => {
-    if (!a) return b;
-    const mixed = a.mixed || b.mixed || (a.stamp !== undefined && b.stamp !== undefined && a.stamp !== b.stamp);
-    const typed = a.typed || b.typed;
-    return {
-      stamp: later(a.stamp, b.stamp),
-      message: Math.max(a.message, b.message),
-      ...(mixed ? { mixed } : {}),
-      ...(typed ? { typed } : {}),
-    };
-  };
   const requestReply = (ask: Ask) => {
     owed = false;
     owedAsk = undefined;
     outstanding.push(ask);
     const metadata: Record<string, string> = { ...APP_RESPONSE.metadata, [AFTER_MESSAGE_KEY]: String(ask.message) };
     if (ask.stamp !== undefined) metadata[STAMP_KEY] = String(ask.stamp);
-    if (ask.mixed) metadata[MIXED_KEY] = "1";
     const response = { metadata };
     if (session.transport.requestResponse) session.transport.requestResponse(response);
     else session.transport.sendEvent({ type: "response.create", response });
@@ -472,7 +437,7 @@ function openSession(
   const askReply = (ask: Ask) => {
     if (!responding) return requestReply(ask);
     owed = true;
-    owedAsk = merge(owedAsk, ask);
+    owedAsk = ask;
   };
   // The SDK's own requests for a reply (after a tool's result) pass no response:
   // tagged, with the stamp of the screen the result left, and queued with the app's.
@@ -515,7 +480,7 @@ function openSession(
         owed = true;
         // An app message's request refused after a newer message was said: the
         // newer one's reply covers it.
-        if (refused && (refused.typed || refused.message >= messages)) owedAsk = merge(owedAsk, refused);
+        if (refused && refused.message >= messages) owedAsk = refused;
         else if (refused && !owedAsk) owed = false;
       }
     }
@@ -586,7 +551,7 @@ function openSession(
     } else if (event.type === "response.created") {
       responding = true;
       const response = (event as { response?: { id?: string; metadata?: Record<string, unknown> | null } }).response;
-      // The app asked for it (an app message or a typed answer), or the server
+      // The app asked for it (an app message), or the server
       // began it on its own, in reply to the candidate's speech.
       const requested = response?.metadata?.[APP_RESPONSE_KEY] === APP_RESPONSE.metadata[APP_RESPONSE_KEY];
       const continuation = response?.metadata?.[APP_RESPONSE_KEY] === CONTINUATION.metadata[APP_RESPONSE_KEY];
@@ -595,23 +560,14 @@ function openSession(
       const after = Number(response?.metadata?.[AFTER_MESSAGE_KEY]);
       const stamp = response?.metadata?.[STAMP_KEY];
       const stamped = (requested || continuation) && typeof stamp === "string" && stamp !== "" ? Number(stamp) : NaN;
-      const mixed = requested && response?.metadata?.[MIXED_KEY] === "1";
       if (response?.id && continuation)
-        events.responseStarted?.(
-          response.id,
-          false,
-          undefined,
-          Number.isInteger(stamped) ? stamped : undefined,
-          false,
-          true,
-        );
+        events.responseStarted?.(response.id, false, undefined, Number.isInteger(stamped) ? stamped : undefined, true);
       else if (response?.id)
         events.responseStarted?.(
           response.id,
           requested,
           requested && Number.isInteger(after) ? after : undefined,
           Number.isInteger(stamped) ? stamped : undefined,
-          ...(mixed ? [true] : []),
         );
     } else if (event.type === "response.output_item.added") {
       const { response_id: responseId, item } = event as {
@@ -683,9 +639,8 @@ function openSession(
       let tries = 0;
       const message = ++messages;
       // A reply still owed to an earlier app message would read out a screen
-      // that is gone: this message's own reply replaces it. One owed to a
-      // typed answer stays.
-      if (owedAsk && !owedAsk.typed) {
+      // that is gone: this message's own reply replaces it.
+      if (owedAsk) {
         owedAsk = undefined;
         owed = false;
       }
@@ -751,13 +706,6 @@ function openSession(
       };
       send();
       return message;
-    },
-    sendText(text, itemId, stamp) {
-      session.transport.sendEvent({
-        type: "conversation.item.create",
-        item: { id: itemId, type: "message", role: "user", content: [{ type: "input_text", text }] },
-      });
-      askReply({ stamp, message: heard, typed: true });
     },
     interrupt() {
       session.interrupt();

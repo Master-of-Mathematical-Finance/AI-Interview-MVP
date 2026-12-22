@@ -221,8 +221,6 @@ interface Line {
   pending: boolean;
   /** What has been transcribed so far of a turn still pending. */
   interim: string;
-  /** A typed answer: when it was sent (performance.now()). */
-  sentAt?: number;
   /**
    * Where the turn may belong, while nothing settles it (`reserveUnplaced`):
    * the candidate picks one. Until then it is in no question's answer and
@@ -411,10 +409,6 @@ export class TranscriptLog {
   private replaced = new Map<string, string | undefined>();
   // Attempts whose question may never reach the screen: their markers aren't saved yet.
   private provisional = new Set<string>();
-  // Typed answers the server hasn't echoed yet: saved once it has. The channel
-  // is ordered, so speech the server detected before it had the typed answer
-  // is reported first, and placed before it (`typedAfter`).
-  private unechoed = new Set<string>();
   // When each of the candidate's turns (and each explanation) began, on the browser's clock
   // (`performance.now()`): saved with it (`began_at`), so an attempt reads back in
   // that order however late a turn's start is reported.
@@ -715,39 +709,6 @@ export class TranscriptLog {
   }
 
   /**
-   * The candidate sent a typed answer: it is theirs on `question` (its current
-   * attempt) from now, whenever the server's copy of it shows up in the history.
-   */
-  typed(itemId: string, question: number, text: string, sentAt?: number) {
-    if (this.lines.has(itemId)) return;
-    if (sentAt !== undefined) this.began(itemId, sentAt);
-    this.lines.set(itemId, {
-      key: itemId,
-      seq: this.seq++,
-      question,
-      attempt: this.attemptOf(question),
-      speaker: "candidate",
-      text,
-      pending: false,
-      interim: "",
-      sentAt,
-    });
-    this.unechoed.add(itemId);
-    this.notify();
-  }
-
-  /**
-   * The position of the first typed answer in `attempt` that was sent after
-   * `t`: a spoken turn that began at `t` goes before it (its start is reported
-   * late, after the typed answer was filed, or even saved: it reads back in
-   * the same order, by `began_at`).
-   */
-  typedAfter(attempt: string, t: number): number | undefined {
-    const later = this.ordered().find((l) => l.attempt === attempt && l.sentAt !== undefined && l.sentAt > t);
-    return later?.seq;
-  }
-
-  /**
    * A position for a line: now, or just before the line at `before` (a
    * `mark()`), after any placed there earlier.
    */
@@ -925,8 +886,6 @@ export class TranscriptLog {
    * with nothing heard is let go (it holds no save back, and asks nothing).
    */
   connectionClosed() {
-    // No echo will come: typed answers are saved as they are.
-    this.unechoed.clear();
     for (const line of this.lines.values()) {
       if (!line.pending) continue;
       const text = line.text || line.interim;
@@ -948,7 +907,6 @@ export class TranscriptLog {
       const read = readItem(item);
       if (!read) continue;
       const known = this.lines.get(item.itemId);
-      this.unechoed.delete(item.itemId);
       const failed = this.failed.has(item.itemId);
       const pending = read.pending && !failed;
       this.lines.set(item.itemId, {
@@ -969,7 +927,6 @@ export class TranscriptLog {
         pending,
         interim: pending ? (known?.interim ?? "") : "",
         choices: known?.choices,
-        sentAt: known?.sentAt,
       });
     }
     this.decide();
@@ -1237,9 +1194,9 @@ export class TranscriptLog {
           continue;
         }
       }
-      if (line.pending || this.unechoed.has(line.key)) {
+      if (line.pending) {
         if (!force) blocked.add(line.question);
-        if (line.pending || !force) continue;
+        continue;
       }
       if (!line.text || this.saved.has(line.key)) continue;
       ready.push(line);
@@ -1302,7 +1259,7 @@ export function inSpokenOrder(turns: TurnIn[]): TurnIn[] {
  * attempt (`attempt_id`) counts for that attempt wherever it was saved, so a
  * turn saved late, after a newer attempt's marker, stays with its own; its turns
  * read in the order they began (`inSpokenOrder`). A turn
- * without one (typed answers, older transcripts) belongs to the attempt open
+ * without one (older transcripts) belongs to the attempt open
  * where it was saved. The app's marker (`isMarker`) opens an
  * attempt, and the interviewer reading the question out again doesn't,
  * so "Ask again" keeps the attempt, and leaving the question and coming back starts a fresh one.
