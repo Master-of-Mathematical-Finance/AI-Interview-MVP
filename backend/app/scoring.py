@@ -255,7 +255,7 @@ def graded_transcript(questions: list[Question], transcript: list[TurnIn]) -> li
         turn
         for i, (turn, attempt) in enumerate(zip(transcript, attempts, strict=True))
         if attempt is None
-        or (i in agreed and i > start.get(turn.question_id, -1))
+        or (i in agreed and marked_at.get(attempt, i) > start.get(turn.question_id, -1))
         or (
             turn.question_id is not None
             and attempt == latest.get(turn.question_id)
@@ -404,6 +404,11 @@ _OPENS_WITH_ANSWER = re.compile(
 )
 _GIVES_ANSWER = re.compile(r"\b(?:answer|solution)(?:'s| is) \w")
 
+# The interviewer asking whether to do it for them: "yes" to that is never an answer.
+_ASKS_TO_HELP = re.compile(
+    r"^(?:\w+ )?(?:(?:(?:would you like|do you want|want) me to)|(?:shall|should) i)\b"
+)
+
 
 def _words(text: str) -> str:
     return " ".join(re.sub(r"[^\w']+", " ", text.lower().replace("’", "'")).split())
@@ -446,17 +451,23 @@ def _answers(questions: list[Question], transcript: list[TurnIn]) -> list[TurnIn
     agreeing) is not an answer. Nor is anything after it said "the answer is…",
     until they try the question again. After a nudge, what they say is an answer.
     Where the app recorded the explanation, that alone says when it started: what the
-    interviewer said before it was a hint, whatever its words."""
+    interviewer said before it was a hint, whatever its words. Only agreeing when asked
+    "shall I explain?" is no answer there either."""
     recorded = _explained_visits(transcript)
     asked = {q.id: _content(_words(asked_text(q)), _SAYS_NOTHING) for q in questions}
     answers: list[TurnIn] = []
     # Each visit the candidate gave up on, and the words of the explanation since.
     heard: dict[tuple, set[str]] = {}
     told: set[tuple] = set()
+    asked_to_help: dict[tuple, bool] = {}  # by the interviewer's last sentence
     for turn in _own_words(transcript):
         visit = (turn.question_id, turn.attempt_id)
         if turn.speaker == "interviewer":
-            if turn.kind == "marker" or visit in recorded:
+            if turn.kind == "marker":
+                continue
+            if visit in recorded:
+                sentences = [w for w in map(_words, re.split(r"[.!?]+", turn.content)) if w]
+                asked_to_help[visit] = bool(sentences and _ASKS_TO_HELP.search(sentences[-1]))
                 continue
             if any(_OPENS_WITH_ANSWER.search(words) for words in _statements(turn.content)):
                 told.add(visit)
@@ -471,7 +482,9 @@ def _answers(questions: list[Question], transcript: list[TurnIn]) -> list[TurnIn
                 heard.setdefault(visit, set())
         elif visit not in told:
             words = _words(turn.content)
-            if heard.get(visit):
+            if asked_to_help.get(visit):
+                said_back = not _content(words, _AGREES)
+            elif heard.get(visit):
                 known = heard[visit] | asked.get(turn.question_id, set())
                 said_back = _content(words, _AGREES) <= known
             else:  # "Yes" may answer a nudge, "okay" doesn't

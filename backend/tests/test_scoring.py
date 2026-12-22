@@ -645,7 +645,7 @@ def coached(content: str, visit: uuid.UUID) -> TurnIn:
         "Can the answer be fewer than ten flips?",
         "The flips share nothing.",
         "I can walk you through it.",
-        "Would you like me to solve it for you?",
+        "Would you like me to explain? First, is a flip independent of the last one?",
     ],
 )
 async def test_just_agreeing_before_the_explanation_is_the_scorers_to_judge(
@@ -666,6 +666,35 @@ async def test_just_agreeing_before_the_explanation_is_the_scorers_to_judge(
     sent = json.loads(upstream.requests[0].content)["input"]
     assert [r["content"] for r in transcript_records(sent)][:2] == [line, "Yes."]
     assert candidate_lines(sent) == [on("Yes.")]
+
+
+@pytest.mark.parametrize(
+    "offer",
+    [
+        "Would you like me to solve it for you?",
+        "No worries, that one is tough. Shall I explain it?",
+        "Okay, do you want me to go through it?",
+    ],
+)
+async def test_saying_yes_when_asked_to_hear_the_explanation_is_not_an_answer(
+    repo: FakeRepository, offer: str
+) -> None:
+    visit = uuid.uuid4()
+    turns = [
+        said("I don't know.", visit),
+        coached(offer, visit),
+        said("Yes please.", visit),
+        explained(visit),
+        said("So it's six.", visit),
+    ]
+    response, upstream = await completed(repo, turns, None)
+    assert upstream.requests == []
+    entry = response.json()["question_scores"][0]
+    assert (entry["answered"], entry["help_given"]) == (False, True)
+    # An answer in the same words is one.
+    turns[2] = said("Yes, and it is six.", visit)
+    response, _ = await completed(repo, turns, [scored(Q1, 2.0)])
+    assert response.json()["question_scores"][0]["answered"]
 
 
 @pytest.mark.parametrize("before", [[], ["I don't know."]])
@@ -723,8 +752,13 @@ def test_what_follows_an_explanation_does_not_replace_an_earlier_answer() -> Non
         assert lines == [on("First try."), on("Yes.")]
         # Until a later visit has an answer of its own.
         agreed += [marker(third), said("Six, from two states.", third)]
-        lines = candidate_lines(build_scoring_input(material(), agreed))
-        assert lines == [on("Six, from two states.")]
+        late = [t for t in agreed if t != offer[1]] + [offer[1]]  # also saved late
+        for ended in (agreed, [*late[:-1], late[-1].model_copy(update={"began_at": 1})]):
+            ended = [
+                t.model_copy(update={"began_at": 2}) if t.kind == "explained" else t for t in ended
+            ]
+            lines = candidate_lines(build_scoring_input(material(), ended))
+            assert lines == [on("Six, from two states.")]
     # A new answer there before the explanation does.
     tried = [*turns[:3], said("Four?", second), *turns[3:]]
     assert candidate_lines(build_scoring_input(material(), tried)) == [on("Four?")]
