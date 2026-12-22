@@ -19,7 +19,8 @@ export function Board({
   behavioral,
   said,
   onHint,
-  hintDisabled,
+  onExplain,
+  helpDisabled,
 }: {
   points: BoardPoint[];
   /** The points go under Situation, Task, Action and Result. */
@@ -28,7 +29,9 @@ export function Board({
   said: string;
   /** Asks the interviewer for a hint. Without it (no live interviewer) there is no button. */
   onHint?: () => void;
-  hintDisabled?: boolean;
+  /** Asks the interviewer to explain the answer. */
+  onExplain?: () => void;
+  helpDisabled?: boolean;
 }) {
   const [before] = useState(points.length);
   const latestRef = useRef<HTMLLIElement>(null);
@@ -63,9 +66,16 @@ export function Board({
       <div className="board__head">
         <h2>{behavioral ? "Answer with STAR, in about 90 seconds" : "Board"}</h2>
         {onHint ? (
-          <button type="button" className="btn btn--ghost btn--sm" disabled={hintDisabled} onClick={onHint}>
-            <Icon name="bulb" /> Show hint
-          </button>
+          <div className="board__asks">
+            <button type="button" className="btn btn--ghost btn--sm" disabled={helpDisabled} onClick={onHint}>
+              <Icon name="bulb" /> Show hint
+            </button>
+            {onExplain ? (
+              <button type="button" className="btn btn--ghost btn--sm" disabled={helpDisabled} onClick={onExplain}>
+                <Icon name="book" /> Explain it
+              </button>
+            ) : null}
+          </div>
         ) : null}
       </div>
       {behavioral ? (

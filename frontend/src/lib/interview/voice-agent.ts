@@ -157,6 +157,9 @@ export const appMessages = {
   /** The candidate pressed "Show hint". */
   hint: (index: number, count: number) =>
     `${APP} The candidate wants a hint on ${of(index, count)}. Give one now: put it on the board with show_point, then say it in one sentence.`,
+  /** The candidate pressed "Explain it". */
+  explain: (index: number, count: number) =>
+    `${APP} The candidate asks you to explain the answer to ${of(index, count)}. Do it now as in step 3: call explaining_answer first, then explain the first step.`,
   /** The candidate pressed "Ask again". */
   repeat: (index: number, question: BankQuestion, count: number) =>
     `${APP} The candidate asked to hear the question again. Read ${of(index, count)} again, word for word: ${spokenQuestion(question)}`,
