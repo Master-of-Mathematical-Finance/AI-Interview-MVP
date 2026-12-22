@@ -8371,6 +8371,61 @@ body.in-call .call {
   display: block;
   min-width: 200px;
 }
+.setup__voicehead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 14px;
+}
+.voices {
+  padding: 28px 32px;
+}
+.voices h2 {
+  margin: 0 0 12px;
+  font-size: 20px;
+  font-weight: 600;
+}
+.voices ul {
+  list-style: none;
+  margin: 0 0 16px;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 0 32px;
+}
+.voices li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.voices label {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 0;
+  font-size: 15px;
+  cursor: pointer;
+}
+.voices input {
+  accent-color: var(--accent);
+  width: 17px;
+  height: 17px;
+}
+.voices li .btn {
+  min-width: 78px;
+  justify-content: center;
+}
+.voices__failed {
+  margin: 0;
+  font-size: 14px;
+  color: var(--neg);
+}
+.voices__failed:not(:empty) {
+  margin-bottom: 16px;
+}
 .setup__voice .dd,
 .setup__voice .select {
   width: 100%;

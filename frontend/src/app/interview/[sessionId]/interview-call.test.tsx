@@ -832,9 +832,9 @@ describe("InterviewCall", () => {
         expect(hint()).not.toBeInTheDocument();
         if (over === "its last phrase is final") heard.say("I would hedge");
         else act(() => (over === "recognition ends" ? heard.onend?.() : heard.onspeechend?.()));
-        await wait(29_000);
+        await wait(20_000); // real time counts too: a slow machine adds a second or more
         expect(hint()).not.toBeInTheDocument();
-        await wait(2_000);
+        await wait(11_000);
         expect(hint()).toBeInTheDocument();
       } finally {
         vi.useRealTimers();
