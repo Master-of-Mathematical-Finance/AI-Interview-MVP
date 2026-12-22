@@ -1,12 +1,12 @@
 -- Hints given during an interview are remembered, one per question (issue #185).
 begin;
-select plan(22);
+select plan(24);
 
 select has_table('public', 'question_hints', 'hints have a table');
 select columns_are(
   'public', 'question_hints',
-  array['id', 'user_id', 'session_id', 'question_id', 'hint', 'requested_at'],
-  'with the student, the session, the question, the hint and when it was requested'
+  array['id', 'user_id', 'session_id', 'question_id', 'hint', 'requested_at', 'failed'],
+  'with the student, the session, the question, the hint, when it was requested and whether it failed'
 );
 select ok(
   (select relrowsecurity from pg_class where oid = 'public.question_hints'::regclass),
@@ -82,6 +82,13 @@ select lives_ok(
 select lives_ok(
   $$execute hint('acacacac-0000-0000-0000-000000000002', '5e5e5e5e-0000-0000-0000-000000000003', '9e9e9e9e-0000-0000-0000-000000000002', 'Draw it.')$$,
   'and so does another student'
+);
+select is(
+  (select count(*)::int from public.question_hints where failed), 0, 'a request has not failed until it is said to'
+);
+select throws_ok(
+  $$update public.question_hints set failed = true where hint is not null$$,
+  '23514', null, 'and one with a hint never has'
 );
 
 delete from public.interview_sessions where id = '5e5e5e5e-0000-0000-0000-000000000001';
