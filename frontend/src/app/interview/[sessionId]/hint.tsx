@@ -8,6 +8,8 @@ import type { InterviewApi } from "@/lib/interview/api";
 
 /** How long the student goes without speaking or typing before a hint is offered. */
 export const HINT_AFTER_MS = 30_000;
+/** A hint being restored waits this long: screen readers announce only what changes in a region they already know. */
+export const ANNOUNCE_AFTER_MS = 100;
 
 export interface Hints {
   /** The hints asked for so far, by question id: what became of each. */
@@ -57,6 +59,7 @@ export function Hint({
   disabled: boolean;
 }) {
   const [stuck, setStuck] = useState(false);
+  const [ready, setReady] = useState(false);
   const textId = useId();
   const asked = hints.asked[questionId];
   const hint = typeof asked === "object" ? asked : null;
@@ -67,10 +70,15 @@ export function Hint({
     return () => clearTimeout(timer);
   }, [speaking, disabled, answer]);
 
+  useEffect(() => {
+    const timer = setTimeout(() => setReady(true), ANNOUNCE_AFTER_MS);
+    return () => clearTimeout(timer);
+  }, []);
+
   // Always there, so that a screen reader announces what appears in it.
   return (
     <div className="call__hint" aria-live="polite">
-      {asked || stuck ? (
+      {ready && (asked || stuck) ? (
         <>
           {asked === "failed" ? <p>Couldn&apos;t load the hint. You can carry on without it.</p> : null}
           <button

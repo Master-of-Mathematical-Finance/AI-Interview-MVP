@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { InterviewApi } from "@/lib/interview/api";
 import { fakeInterviewApi } from "@/test/fake-interview";
 
-import { HINT_AFTER_MS, Hint, useHints } from "./hint";
+import { ANNOUNCE_AFTER_MS, HINT_AFTER_MS, Hint, useHints } from "./hint";
 
 function Question({ api, id, call = 1, ...props }: { api: InterviewApi; id: string; call?: number } & Partial<Props>) {
   const hints = useHints(api, "s1");
@@ -85,7 +85,11 @@ describe("Hint", () => {
     await wait(HINT_AFTER_MS);
     expect(button()).toHaveAccessibleName("Show hint"); // left unopened
     rerender(<Question api={api} id="q1" />);
-    expect(screen.getByText(TEXT)).toBeInTheDocument();
+    const live = document.querySelector("[aria-live=polite]")!;
+    expect(live).toBeEmptyDOMElement(); // there first, so that the hint coming back is announced
+    await wait(ANNOUNCE_AFTER_MS);
+    expect(document.querySelector("[aria-live=polite]")).toBe(live);
+    expect(live).toHaveTextContent(TEXT);
     rerender(<Question api={api} id="q2" />);
     expect(button()).not.toBeInTheDocument();
   });
@@ -111,6 +115,7 @@ describe("Hint", () => {
     await wait(HINT_AFTER_MS);
     await press();
     rerender(<Question api={api} id="q1" call={2} />);
+    await wait(ANNOUNCE_AFTER_MS);
     expect(button()).toHaveAccessibleName("Loading the hint…");
     await press();
     expect(api.hint).toHaveBeenCalledTimes(1);
@@ -121,20 +126,27 @@ describe("Hint", () => {
     expect(screen.queryByText("Try small cases.")).not.toBeInTheDocument();
   });
 
-  it("a hint that fails after the call reconnected still says so and offers a retry", async () => {
-    const api = fakeInterviewApi();
-    let fail!: () => void;
-    vi.mocked(api.hint).mockReturnValueOnce(new Promise((_, reject) => (fail = () => reject(new Error("offline")))));
-    const { rerender } = render(<Question api={api} id="q1" />);
-    await wait(HINT_AFTER_MS);
-    await press();
-    rerender(<Question api={api} id="q1" call={2} />);
-    await act(async () => fail());
-    expect(screen.getByText(/Couldn't load the hint/)).toBeInTheDocument();
-    expect(button()).toHaveAccessibleName("Try again");
-    await press();
-    expect(screen.getByText(TEXT)).toBeInTheDocument();
-  });
+  it.each(["after", "before"])(
+    "a hint that fails %s the call reconnected still says so and offers a retry",
+    async (when) => {
+      const api = fakeInterviewApi();
+      let fail!: () => void;
+      vi.mocked(api.hint).mockReturnValueOnce(new Promise((_, reject) => (fail = () => reject(new Error("offline")))));
+      const { rerender } = render(<Question api={api} id="q1" />);
+      await wait(HINT_AFTER_MS);
+      await press();
+      if (when === "before") await act(async () => fail());
+      rerender(<Question api={api} id="q1" call={2} />);
+      const live = document.querySelector("[aria-live=polite]")!;
+      expect(live).toBeEmptyDOMElement();
+      if (when === "after") await act(async () => fail());
+      await wait(ANNOUNCE_AFTER_MS);
+      expect(live).toHaveTextContent(/Couldn't load the hint/);
+      expect(button()).toHaveAccessibleName("Try again");
+      await press();
+      expect(screen.getByText(TEXT)).toBeInTheDocument();
+    },
+  );
 
   it("works with the keyboard, which keeps its place, and is announced", async () => {
     const api = fakeInterviewApi();
