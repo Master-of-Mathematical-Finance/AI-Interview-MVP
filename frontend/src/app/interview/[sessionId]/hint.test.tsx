@@ -111,15 +111,29 @@ describe("Hint", () => {
     await wait(HINT_AFTER_MS);
     await press();
     rerender(<Question api={api} id="q1" call={2} />);
-    await wait(HINT_AFTER_MS);
-    await press();
     expect(button()).toHaveAccessibleName("Loading the hint…");
+    await press();
     expect(api.hint).toHaveBeenCalledTimes(1);
     await act(async () => answers.at(-1)!("Try small cases."));
     expect(screen.getByText("Try small cases.")).toBeInTheDocument();
     await press();
     await act(async () => answers[0]("Try small cases."));
     expect(screen.queryByText("Try small cases.")).not.toBeInTheDocument();
+  });
+
+  it("a hint that fails after the call reconnected still says so and offers a retry", async () => {
+    const api = fakeInterviewApi();
+    let fail!: () => void;
+    vi.mocked(api.hint).mockReturnValueOnce(new Promise((_, reject) => (fail = () => reject(new Error("offline")))));
+    const { rerender } = render(<Question api={api} id="q1" />);
+    await wait(HINT_AFTER_MS);
+    await press();
+    rerender(<Question api={api} id="q1" call={2} />);
+    await act(async () => fail());
+    expect(screen.getByText(/Couldn't load the hint/)).toBeInTheDocument();
+    expect(button()).toHaveAccessibleName("Try again");
+    await press();
+    expect(screen.getByText(TEXT)).toBeInTheDocument();
   });
 
   it("works with the keyboard, which keeps its place, and is announced", async () => {

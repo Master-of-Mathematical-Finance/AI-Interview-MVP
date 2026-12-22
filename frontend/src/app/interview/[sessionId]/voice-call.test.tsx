@@ -2323,6 +2323,24 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     }
   });
 
+  it("typing in the live call starts the hint's 30 seconds again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await connected();
+      const wait = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+      const show = () => screen.queryByRole("button", { name: "Show hint" });
+      fireEvent.click(screen.getByRole("button", { name: /Type instead/ }));
+      await wait(20_000);
+      fireEvent.change(screen.getByRole("textbox", { name: "Type your answer" }), { target: { value: "I" } });
+      await wait(28_000);
+      expect(show()).not.toBeInTheDocument();
+      await wait(3_000);
+      expect(show()).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("falls back if the connection never opens (an unanswered microphone prompt)", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
