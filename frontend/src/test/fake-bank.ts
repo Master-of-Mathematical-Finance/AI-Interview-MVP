@@ -76,9 +76,10 @@ const mark = (id: string, solved: boolean, saved: boolean): QuestionMark => ({
 
 export function fakeBankApi({
   marks = [mark("q2", true, false), mark("q3", false, true)],
-}: { marks?: QuestionMark[] } = {}) {
+  interview = INTERVIEW,
+}: { marks?: QuestionMark[]; interview?: BankQuestion[] } = {}) {
   return {
-    questions: vi.fn(async (source: QuestionSource) => (source === "brainteaser" ? TEASERS : INTERVIEW)),
+    questions: vi.fn(async (source: QuestionSource) => (source === "brainteaser" ? TEASERS : interview)),
     marks: vi.fn(async () => marks),
     setMark: vi.fn(async (id: string, update: { solved?: boolean; saved?: boolean }) =>
       mark(id, Boolean(update.solved), Boolean(update.saved)),

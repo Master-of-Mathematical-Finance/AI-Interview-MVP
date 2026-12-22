@@ -1,9 +1,10 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ToastProvider } from "@/components/ui/toast";
-import { fakeBankApi } from "@/test/fake-bank";
+import { fakeBankApi, question } from "@/test/fake-bank";
 
 import { QuestionBank } from "./question-bank";
 
@@ -43,6 +44,76 @@ describe("QuestionBank", () => {
     expect(cards()).toHaveLength(4);
     expect(within(filters()).getByText(/\/ 4 solved/)).toBeInTheDocument();
     expect(within(filters()).getByText("25%")).toBeInTheDocument();
+  });
+
+  it("names each firm once, and only what differs on its questions", async () => {
+    const shared = { firm: "BMO", role: "Quant Analyst" };
+    const questions = [
+      question({ id: "a", ...shared, round: "Round 1", prompt: "One?" }),
+      question({ id: "b", ...shared, round: "Superday", prompt: "Two?" }),
+      question({ id: "c", firm: "TD", role: "Trader", round: "Superday", prompt: "Three?", topic: "markets" }),
+    ];
+    await renderBank(fakeBankApi({ interview: questions }));
+    const headings = screen.getAllByRole("heading", { level: 2 });
+    expect(headings.map((h) => h.textContent?.replace(/\s+/g, " ").trim())).toEqual([
+      expect.stringMatching(/BMO Quant Analyst$/),
+      expect.stringMatching(/TD Trader · Superday$/),
+    ]);
+    expect(screen.getAllByRole("article").map((card) => card.textContent)).toEqual([
+      "One?QuantRound 1",
+      "Two?QuantSuperday",
+      "Three?Markets",
+    ]);
+
+    // By topic the firms alternate: each question says its own.
+    await userEvent.click(screen.getByRole("combobox", { name: "Sort" }));
+    await userEvent.click(screen.getByRole("option", { name: "By topic" }));
+    expect(screen.queryAllByRole("heading", { level: 2 })).toEqual([]);
+    expect(screen.getByRole("article", { name: "Three?" })).toHaveTextContent("TD · Trader · Superday");
+  });
+
+  it("keeps the coloured topic tag on every question", async () => {
+    await renderBank();
+    const tags = [...document.querySelectorAll(".qcard .tag--topic")].map((t) => t.getAttribute("data-topic"));
+    expect(tags).toEqual(["behavioral", "quant", "markets", "quant"]);
+  });
+
+  it("cuts a long question to two light lines in the list, and shows all of it once opened", async () => {
+    const css = document.createElement("style");
+    css.textContent = readFileSync("src/app/superday.css", "utf8");
+    document.head.append(css);
+    const prompt = `${"A very long question. ".repeat(30)}The end?`;
+    const long = question({ id: "long", prompt });
+    const { api, rerender } = await renderBank(fakeBankApi({ interview: [long] }), "1 question");
+    const title = document.querySelector(".qcard__title")!;
+    const { fontWeight, overflow } = getComputedStyle(title);
+    expect({ fontWeight, overflow }).toEqual({ fontWeight: "400", overflow: "hidden" });
+    expect(css.textContent).toMatch(/\.qcard__title \{[^}]*-webkit-line-clamp: 2;/);
+    css.remove();
+
+    router.push.mockImplementation((url: string) => (params = { id: url.split("/").pop() }));
+    await userEvent.click(title);
+    rerender(
+      <ToastProvider>
+        <QuestionBank api={api} />
+      </ToastProvider>,
+    );
+    expect(within(screen.getByRole("dialog")).getByText(/The end\?$/)).toBeInTheDocument();
+  });
+
+  it("keeps the rows close together", async () => {
+    await renderBank();
+    const css = readFileSync("src/app/superday.css", "utf8");
+    // Rows of one panel, not cards with a gap.
+    expect(document.querySelectorAll(".q-group__list")).toHaveLength(3);
+    expect(css).toMatch(/\.qcard \{[^}]*padding: 12px /);
+    expect(css).toMatch(/\.qcard \+ \.qcard \{\s*border-top: 1px/);
+  });
+
+  it("nothing shows through the top bar", () => {
+    const nav = /\n\.nav \{[^}]*\}/.exec(readFileSync("src/app/superday.css", "utf8"))![0];
+    expect(nav).toContain("background: var(--bg);");
+    expect(nav).not.toMatch(/transparent\)|backdrop-filter/);
   });
 
   it("filters by topic and firm, shows chips, and resets", async () => {
