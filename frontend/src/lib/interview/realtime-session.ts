@@ -325,9 +325,6 @@ function openSession(
     }
     events.history?.(history as HistoryItem[]);
   });
-  session.on("audio_start", () => events.agentSpeaking?.(true));
-  session.on("audio_stopped", () => events.agentSpeaking?.(false));
-  session.on("audio_interrupted", () => events.agentSpeaking?.(false, true));
   // A reply under way (created, not yet done), and whether one is still owed:
   // a reply asked for while another was under way is refused by the server
   // (`conversation_already_has_active_response`), so it is asked for again once
@@ -521,7 +518,15 @@ function openSession(
         item?: { id?: string; type?: string };
       };
       if (responseId && item?.id && item.type === "message") events.responseItem?.(responseId, item.id);
+    } else if (event.type === "output_audio_buffer.started") {
+      // What the browser plays, as the server tells it: over WebRTC the SDK never
+      // reports audio starting, and its `audio_stopped` is when the reply was
+      // written, not heard.
+      events.agentSpeaking?.(true);
+    } else if (event.type === "output_audio_buffer.cleared") {
+      events.agentSpeaking?.(false, true);
     } else if (event.type === "output_audio_buffer.stopped") {
+      events.agentSpeaking?.(false);
       const responseId = (event as { response_id?: string }).response_id;
       if (responseId) events.responseAudioDone?.(responseId);
     } else if (event.type === "conversation.item.input_audio_transcription.failed") {

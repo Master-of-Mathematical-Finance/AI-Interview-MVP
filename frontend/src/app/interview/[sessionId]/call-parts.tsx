@@ -25,15 +25,24 @@ const STATUS_ARIA = { done: "Answered", skipped: "Skipped", now: "Current questi
  */
 export function PlaceAnswer({
   turn,
+  quote,
   onPlace,
 }: {
   turn: UnplacedTurn;
+  /** Shows what was said: not while the call is live, which has no transcript on screen. */
+  quote: boolean;
   onPlace: (itemId: string, choice: number | null) => void;
 }) {
   return (
     <div className="call__place" role="group" aria-label="Which question was this answer for?">
       <p>
-        You were moving between questions as you said this. Which question was it for? <q>{turn.text}</q>
+        {quote ? (
+          <>
+            You were moving between questions as you said this. Which question was it for? <q>{turn.text}</q>
+          </>
+        ) : (
+          "You were moving between questions as you spoke. Which question was that answer for?"
+        )}
       </p>
       <div className="call__place-choices">
         {turn.choices.map((c, i) => (
@@ -96,8 +105,8 @@ export function QuestionRail({
   call: CallState;
   elapsed: number;
   label: string;
-  /** What the candidate has said for a question so far. */
-  answerText: (index: number) => string;
+  /** What the candidate has said for a question so far, where the list shows it (the live call doesn't). */
+  answerText?: (index: number) => string;
   onPick: (index: number) => void;
   /** While an answer is being saved: the screen can't move until it is in. */
   disabled?: boolean;
@@ -115,7 +124,7 @@ export function QuestionRail({
       <ol className="qlist" aria-label="Questions">
         {questions.map((q, i) => {
           const status = questionStatus(call, i);
-          const answer = answerText(i).replace(/\s+/g, " ");
+          const answer = (answerText?.(i) ?? "").replace(/\s+/g, " ");
           const snippet = answer.length > 110 ? `${answer.slice(0, 110)}…` : answer;
           const now = i === call.current;
           const pick = () => {

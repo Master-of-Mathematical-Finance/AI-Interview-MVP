@@ -533,14 +533,14 @@ describe("realtimeVoiceSession", () => {
 
   it("reports speaking, drafts, history and errors", () => {
     const { session, events } = build();
-    session.listeners.audio_start();
+    // As the server reports what plays over WebRTC: the SDK's own audio events don't.
+    session.listeners.transport_event({ type: "output_audio_buffer.started", response_id: "resp_8" });
     expect(events.agentSpeaking).toHaveBeenLastCalledWith(true);
-    session.listeners.audio_stopped();
-    expect(events.agentSpeaking).toHaveBeenLastCalledWith(false);
-    session.listeners.audio_start();
-    session.listeners.audio_interrupted();
+    session.listeners.transport_event({ type: "output_audio_buffer.cleared", response_id: "resp_8" });
     expect(events.agentSpeaking).toHaveBeenLastCalledWith(false, true); // cut off, not finished
+    session.listeners.transport_event({ type: "output_audio_buffer.started", response_id: "resp_9" });
     session.listeners.transport_event({ type: "output_audio_buffer.stopped", response_id: "resp_9" });
+    expect(events.agentSpeaking).toHaveBeenLastCalledWith(false);
     expect(events.responseAudioDone).toHaveBeenLastCalledWith("resp_9");
 
     session.listeners.transport_event({ type: "input_audio_buffer.speech_started" });
