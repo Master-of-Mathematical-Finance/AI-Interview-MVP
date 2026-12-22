@@ -320,7 +320,8 @@ export function CallScreen({
       .map(([i, text]) => ({ question: Number(i), text: text.slice(0, MAX_ANSWER_CHARS) }))
       .filter(({ question: i, text }) => {
         const resumed = i === (initial?.current ?? 0);
-        if (resumed && text === draft?.trim()) return false; // nothing was added to it
+        // Nothing was added to it, or nothing the server would take.
+        if (resumed && text.length <= (draft?.trim().length ?? 0)) return false;
         return !state.answers[i] || (interrupted && resumed && state.answers[i] === initial?.answers[i]);
       });
     // Another tab may have answered since: what is saved stands, as a submitted answer does.

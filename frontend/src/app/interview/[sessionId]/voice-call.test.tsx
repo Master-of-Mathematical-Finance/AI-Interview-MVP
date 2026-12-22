@@ -2169,6 +2169,17 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "The whole answer." });
   });
 
+  it("after a drop, ending right away keeps an answer longer than one turn may be", async () => {
+    const { api, voice } = await connected();
+    const long = ["one ", "two "].map((word) => word.repeat(3_000).trim());
+    long.forEach((words) => act(() => voice.candidateSays(words)));
+    act(() => voice.events.disconnected?.());
+    await carryOn();
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+    expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: long.join(" ") });
+  });
+
   it("after a drop, End freezes the answers: nothing can be said, submitted or moved while it waits for the voice saves", async () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
