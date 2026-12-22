@@ -813,6 +813,17 @@ describe("InterviewCall", () => {
       expect(keyLink()).toBeInTheDocument();
     });
 
+    it("a key removed while scoring is asked for: trying again without one can't work", async () => {
+      saveOpenAIKey("sk-student");
+      let reject!: (error: Error) => void;
+      const api = renderFailed(() => new Promise((_, no) => (reject = no)));
+      await waitFor(() => expect(api.complete).toHaveBeenCalledTimes(1));
+      act(() => clearOpenAIKey());
+      await act(async () => reject(new ApiError(503, "Busy")));
+      expect(await screen.findByRole("alert")).toHaveTextContent("this tab has none");
+      expect(keyLink()).toBeInTheDocument();
+    });
+
     it("a 503 with a key is a passing failure", async () => {
       saveOpenAIKey("sk-student");
       renderFailed(async () => Promise.reject(new ApiError(503, "Busy")));
