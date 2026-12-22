@@ -3,7 +3,9 @@
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 
 import { Orb, type OrbMode } from "@/components/interview/orb";
+import { VoiceGuide } from "@/components/interview/voice-guide";
 import { Icon } from "@/components/ui/icons";
+import { Modal } from "@/components/ui/modal";
 import { ApiError } from "@/lib/api";
 import { topicName } from "@/lib/bank";
 import type { BoardKind, InterviewApi, InterviewSession, TurnIn, Voice } from "@/lib/interview/api";
@@ -274,6 +276,7 @@ export function VoiceCallScreen({
   // The call dropped: the read-aloud call takes over once every turn is placed.
   const [dropped, setDropped] = useState(false);
   const [elapsed, setElapsed] = useState(0);
+  const [guide, setGuide] = useState(false);
   // Some answers couldn't be saved: scoring waits for "Try again".
   const [unsaved, setUnsaved] = useState(false);
   /** The reply that put up the latest point. */
@@ -1624,9 +1627,14 @@ export function VoiceCallScreen({
             </span>
             <span>{meta.map((m) => ` · ${m}`).join("")}</span>
           </p>
-          <div className="call__ai">
-            <Orb mode={orbMode} onLevel={(l) => stageRef.current?.style.setProperty("--you", l.toFixed(3))} />
-            <span className="call__ainame">AI interviewer</span>
+          <div className="call__with">
+            <button type="button" className="btn btn--ghost btn--sm" onClick={() => setGuide(true)}>
+              What can I say?
+            </button>
+            <div className="call__ai">
+              <Orb mode={orbMode} onLevel={(l) => stageRef.current?.style.setProperty("--you", l.toFixed(3))} />
+              <span className="call__ainame">AI interviewer</span>
+            </div>
           </div>
         </div>
 
@@ -1694,6 +1702,13 @@ export function VoiceCallScreen({
           </div>
         </div>
       </div>
+      {guide ? (
+        <Modal onClose={() => setGuide(false)} labelledBy="call-guide-title">
+          <div className="guide-pop">
+            <VoiceGuide headingId="call-guide-title" />
+          </div>
+        </Modal>
+      ) : null}
     </section>
   );
 }

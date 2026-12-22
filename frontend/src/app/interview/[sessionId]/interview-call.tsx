@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { InterviewSummary } from "@/components/interview/interview-summary";
+import { guideSeen, markGuideSeen, VoiceGuide } from "@/components/interview/voice-guide";
 import { Orb, type OrbMode } from "@/components/interview/orb";
 import { Icon } from "@/components/ui/icons";
 import { useToast } from "@/components/ui/toast";
@@ -702,6 +703,8 @@ export function InterviewCall({
   /** Set when they chose to try the voice call again. */
   const [resume, setResume] = useState<Handoff>();
   const [reconnecting, setReconnecting] = useState(false);
+  // The guide shows once, before the student's first live interview in this browser.
+  const [guide, setGuide] = useState(false);
   const agent = useMemo(
     () => (voiceSession !== undefined ? voiceSession : voiceCallSupported() ? realtimeVoiceSession : null),
     [voiceSession],
@@ -753,6 +756,7 @@ export function InterviewCall({
         if (!live || scoring.current) return;
         loaded.current = loads;
         setSaved(turns);
+        setGuide(!turns.length && !guideSeen());
         setPhase({ kind: "call" });
         return;
       }
@@ -847,6 +851,26 @@ export function InterviewCall({
   }
   const lastPoints =
     pointsFrom && session ? <LastPoints api={api} from={pointsFrom} questionId={session.questions[0].id} /> : null;
+  if (phase.kind === "call" && session && agent && !classic && guide) {
+    return (
+      <div className="iv-summary">
+        <section className="card guide-card" aria-labelledby="guide-title">
+          <VoiceGuide headingId="guide-title" />
+          <button
+            type="button"
+            className="btn btn--primary"
+            onClick={() => {
+              markGuideSeen();
+              setGuide(false);
+            }}
+          >
+            Got it, start the interview
+          </button>
+          <p className="muted small">You can open this again during the interview, under “What can I say?”.</p>
+        </section>
+      </div>
+    );
+  }
   if (phase.kind === "call" && session && agent && !classic) {
     return (
       <div className="iv-session">

@@ -7065,6 +7065,67 @@ a.card:hover,
   gap: 10px;
   font-size: 17px;
 }
+/* What can be said, beside what can be clicked. */
+.guide h2 {
+  margin: 0;
+  font-size: 22px;
+}
+.guide > p {
+  margin: 8px 0 0;
+  color: var(--ink-2);
+}
+.guide table {
+  width: 100%;
+  margin-top: 18px;
+  border-collapse: collapse;
+  text-align: left;
+}
+.guide thead th {
+  padding: 0 12px 8px 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+.guide tbody th,
+.guide td {
+  padding: 10px 12px 10px 0;
+  border-top: 1px solid var(--line);
+  font-size: 15.5px;
+}
+.guide tbody th {
+  font-weight: 600;
+}
+.guide__click {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--ink-2);
+}
+.guide__click .i {
+  width: 16px;
+  height: 16px;
+}
+.guide-card {
+  max-width: 620px;
+  margin: 0 auto;
+  padding: 28px 30px;
+}
+.guide-card .btn {
+  margin-top: 20px;
+}
+.guide-card > .muted {
+  margin: 12px 0 0;
+}
+.guide-pop {
+  padding: 28px 30px;
+}
+.call__with {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
 /* The points read again: in the report, and from last time. */
 .points {
   position: relative;
