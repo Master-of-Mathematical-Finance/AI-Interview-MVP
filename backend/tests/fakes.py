@@ -8,6 +8,7 @@ from app.schemas import (
     CatalogSummary,
     Feedback,
     FeedbackDraft,
+    HintReservation,
     InterviewMaterial,
     Profile,
     Progress,
@@ -51,6 +52,10 @@ class FakeRepository:
         # Reservations whose pending window has lapsed: they can no longer be held.
         self.lapsed_calls: set[int] = set()
         self._next_call_id = 1
+        # Written hints, and every generation asked for (who, and for what).
+        self.hints: dict[tuple[uuid.UUID, uuid.UUID], str] = {}
+        self.pending_hints: set[tuple[uuid.UUID, uuid.UUID]] = set()
+        self.hint_requests: list[tuple[uuid.UUID, tuple[uuid.UUID, uuid.UUID]]] = []
         # Requests forwarded to OpenAI by student, refused ones included (#91).
         self.attempts: dict[uuid.UUID, int] = {}
         self.marks: dict[tuple[uuid.UUID, uuid.UUID], QuestionMark] = {}  # (user, question)
@@ -325,3 +330,31 @@ class FakeRepository:
 
     async def confirm_voice_call(self, *, session_id: uuid.UUID) -> bool:
         return session_id in self.sessions and self.sessions[session_id][1].status == "active"
+
+    async def get_hint(
+        self, *, user_id: uuid.UUID, session_id: uuid.UUID, question_id: uuid.UUID
+    ) -> str | None:
+        return self.hints.get((session_id, question_id))
+
+    async def reserve_hint(
+        self, *, user_id: uuid.UUID, session_id: uuid.UUID, question_id: uuid.UUID, per_hour: int
+    ) -> HintReservation:
+        place = (session_id, question_id)
+        if place in self.hints or place in self.pending_hints:
+            return HintReservation(pending=True)
+        if sum(owner == user_id for owner, _ in self.hint_requests) >= per_hour:
+            return HintReservation(retry_after=3600)
+        self.hint_requests.append((user_id, place))
+        self.pending_hints.add(place)
+        return HintReservation(id=len(self.hint_requests))
+
+    async def save_hint(self, *, user_id: uuid.UUID, hint_id: int, hint: str) -> bool:
+        owner, place = self.hint_requests[hint_id - 1]
+        assert owner == user_id
+        self.pending_hints.discard(place)
+        return self.hints.setdefault(place, hint) is hint
+
+    async def fail_hint(self, *, user_id: uuid.UUID, hint_id: int) -> None:
+        owner, place = self.hint_requests[hint_id - 1]
+        assert owner == user_id
+        self.pending_hints.discard(place)

@@ -3,6 +3,7 @@ import contextlib
 import logging
 import random
 import re
+import time
 import uuid
 from collections.abc import Coroutine
 from typing import Any
@@ -11,6 +12,7 @@ from fastapi import APIRouter, HTTPException, Request, Response, status
 from starlette.requests import ClientDisconnect
 
 from app.auth import CurrentUser, CurrentUserDep
+from app.hints import HINT_SECONDS, HintClientDep, HintError, HintUnavailableError
 from app.openai_key import KeyRejectedError, key_rejected
 from app.repository import (
     DEFAULT_INTERVIEW_QUESTIONS,
@@ -22,6 +24,7 @@ from app.repository import (
 from app.schemas import (
     DEFAULT_VOICE,
     Feedback,
+    Hint,
     Session,
     SessionCreate,
     SpeechRequest,
@@ -173,6 +176,72 @@ async def speak_question(
     return Response(
         content=audio, media_type="audio/mpeg", headers={"Cache-Control": "private, max-age=3600"}
     )
+
+
+HINT_POLL_SECONDS = 0.5
+HINT_WRITE_SECONDS = 20  # the least worth starting to write one with
+
+
+@router.post("/{session_id}/questions/{question_id}/hint")
+async def give_hint(
+    session_id: uuid.UUID,
+    question_id: uuid.UUID,
+    user: CurrentUserDep,
+    repo: RepositoryDep,
+    hints: HintClientDep,
+) -> Hint:
+    """A hint for one of the session's questions: the bank's, or one written by
+    OpenAI and kept, so asking again gives the same one."""
+    session = await owned_session(repo, user, session_id)
+    material = await repo.get_interview_material(session_id=session.id)
+    question = next((q for q in material.questions if q.id == question_id), None)
+    if question is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Question not in this session")
+    if question.hint and question.hint.strip():
+        return Hint(hint=question.hint)
+    place = {"user_id": user.id, "session_id": session.id, "question_id": question.id}
+    deadline = time.monotonic() + HINT_SECONDS
+    while True:
+        written = await repo.get_hint(**place)
+        if written is not None:
+            return Hint(hint=written)
+        try:
+            hints.require_key()
+        except HintUnavailableError as exc:
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE, detail="Hints are not configured"
+            ) from exc
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise HTTPException(status.HTTP_502_BAD_GATEWAY, detail="Could not write a hint")
+        if left > HINT_WRITE_SECONDS:
+            # Counted (and committed) before OpenAI is called, so a failed call counts too.
+            reservation = await repo.reserve_hint(
+                **place, per_hour=hints.settings.hints_per_user_hour
+            )
+            if not reservation.pending:
+                break
+        # Asked for twice at once (a double click): wait for the first one's hint. If it
+        # fails or lapses, this request writes it, unless too little time is left.
+        await repo.release()
+        await asyncio.sleep(HINT_POLL_SECONDS)
+    if reservation.id is None:
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many hints asked for. Try again later.",
+            headers={"Retry-After": str(reservation.retry_after or 60)},
+        )
+    try:
+        hint = await hints.write(question, seconds=deadline - time.monotonic())
+    except Exception as exc:
+        await repo.fail_hint(user_id=user.id, hint_id=reservation.id)
+        if not isinstance(exc, HintError):
+            raise
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, detail="Could not write a hint") from exc
+    if not await repo.save_hint(user_id=user.id, hint_id=reservation.id, hint=hint):
+        # Another request wrote it after this one lapsed: both get the one stored first.
+        hint = await repo.get_hint(**place) or hint
+    return Hint(hint=hint)
 
 
 NOT_ACTIVE = "Session is no longer active"
