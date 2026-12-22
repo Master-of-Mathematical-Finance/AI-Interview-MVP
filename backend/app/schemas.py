@@ -21,8 +21,9 @@ Topic = Literal[
 ]
 SessionStatus = Literal["active", "completed", "scored", "failed"]
 TurnSpeaker = Literal["interviewer", "candidate"]
-# A question's marker (the app's record that it was put) or a line said.
-TurnKind = Literal["marker", "line"]
+# A question's marker (the app's record that it was put), a line said, or the
+# app's record that the interviewer started explaining the answer.
+TurnKind = Literal["marker", "line", "explained"]
 
 
 class Track(BaseModel):
@@ -180,7 +181,7 @@ class TurnIn(BaseModel):
     # back with that attempt whatever order it was saved in. Without one, the
     # transcript's order separates attempts.
     attempt_id: uuid.UUID | None = None
-    # Whether the turn is the question's marker or a line said. Without one (a
+    # Whether the turn is one of the app's records or a line said. Without one (a
     # turn saved before turns had a kind), a marker is recognised by its text.
     kind: TurnKind | None = None
     # When the turn began, in client ms since the epoch: an attempt's turns read
@@ -195,14 +196,20 @@ class TurnsCreate(BaseModel):
     batch_id: uuid.UUID | None = None
 
     @model_validator(mode="after")
-    def _markers_put_a_question(self) -> "TurnsCreate":
-        """Refuses a marker grading would ignore. Checked on saving only: stored
+    def _records_name_what_they_record(self) -> "TurnsCreate":
+        """Refuses a marker or an explanation grading would ignore. Checked on saving only: stored
         rows are read back through `TurnIn` whatever they hold."""
         for turn in self.turns:
             if turn.kind == "marker" and (
                 turn.speaker != "interviewer" or turn.question_id is None
             ):
                 raise ValueError("A marker is the interviewer's and names its question")
+            if turn.kind == "explained" and (
+                turn.speaker != "interviewer" or turn.question_id is None or turn.attempt_id is None
+            ):
+                raise ValueError(
+                    "An explanation is the interviewer's and names its question and attempt"
+                )
         return self
 
 

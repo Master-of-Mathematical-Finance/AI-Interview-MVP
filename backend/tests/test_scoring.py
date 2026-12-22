@@ -617,11 +617,189 @@ async def test_an_explained_answer_is_scored_on_what_came_before_and_says_help_w
     )
 
 
+# The app's record that the interviewer started explaining (`kind` explained, #206).
+
+
+def explained(visit: uuid.UUID, **turn) -> TurnIn:
+    return TurnIn(
+        speaker="interviewer",
+        content="The interviewer started explaining the answer.",
+        question_id=Q1.id,
+        attempt_id=visit,
+        kind="explained",
+        **turn,
+    )
+
+
+def coached(content: str, visit: uuid.UUID) -> TurnIn:
+    return TurnIn(
+        speaker="interviewer", content=content, question_id=Q1.id, attempt_id=visit, kind="line"
+    )
+
+
+@pytest.mark.parametrize("answered", [True, False])
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Each flip has its own coin. Does that make the flips independent?",
+        "Can the answer be fewer than ten flips?",
+        "The flips share nothing.",
+        "I can walk you through it.",
+        "Should I count those two outcomes separately?",
+        "Would you like me to explain? First, is a flip independent of the last one?",
+    ],
+)
+async def test_just_agreeing_before_the_explanation_is_the_scorers_to_judge(
+    repo: FakeRepository, line: str, answered: bool
+) -> None:
+    """It may answer a hint or accept the explanation: the scorer sees which."""
+    visit = uuid.uuid4()
+    turns = [
+        said("I don't know.", visit),
+        coached(line, visit),
+        said("Yes.", visit),
+        explained(visit),
+        said("So it's six.", visit),
+    ]
+    response, upstream = await completed(repo, turns, [scored(Q1, 2.0, answered=answered)])
+    entry = response.json()["question_scores"][0]
+    assert (entry["answered"], entry["help_given"]) == (answered, True)
+    sent = json.loads(upstream.requests[0].content)["input"]
+    assert [r["content"] for r in transcript_records(sent)][:2] == [line, "Yes."]
+    assert candidate_lines(sent) == [on("Yes.")]
+
+
+@pytest.mark.parametrize(
+    "offer",
+    [
+        "Would you like me to solve it for you?",
+        "No worries, that one is tough. Shall I explain it?",
+        "Okay, do you want me to go through it?",
+        "Can I explain the answer?",
+    ],
+)
+async def test_saying_yes_when_asked_to_hear_the_explanation_is_not_an_answer(
+    repo: FakeRepository, offer: str
+) -> None:
+    visit = uuid.uuid4()
+    turns = [
+        said("I don't know.", visit),
+        coached(offer, visit),
+        said("Yes please.", visit),
+        explained(visit),
+        said("So it's six.", visit),
+    ]
+    response, upstream = await completed(repo, turns, None)
+    assert upstream.requests == []
+    entry = response.json()["question_scores"][0]
+    assert (entry["answered"], entry["help_given"]) == (False, True)
+    # An answer in the same words is one.
+    turns[2] = said("Yes, and it is six.", visit)
+    response, _ = await completed(repo, turns, [scored(Q1, 2.0)])
+    assert response.json()["question_scores"][0]["answered"]
+
+
+@pytest.mark.parametrize("before", [[], ["I don't know."]])
+async def test_a_recorded_explanation_is_help_and_nothing_after_it_is_an_answer(
+    repo: FakeRepository, before: list[str]
+) -> None:
+    visit = uuid.uuid4()
+    turns = [
+        *(said(words, visit) for words in before),
+        explained(visit),
+        coached("Picture a ladder, and climb it.", visit),  # none of the question's words
+        said("Right, so I set up a recursion over states and it comes to six.", visit),
+    ]
+    response, upstream = await completed(repo, turns, None)
+    assert upstream.requests == []
+    entry = response.json()["question_scores"][0]
+    assert (entry["answered"], entry["help_given"]) == (False, True)
+    assert entry["improvements"] == "Not answered. The interviewer explained the answer."
+
+
+async def test_an_answer_before_the_record_is_scored_alone_and_says_help_was_given(
+    repo: FakeRepository,
+) -> None:
+    visit = uuid.uuid4()
+    turns = [
+        said("I don't know.", visit),
+        # A hint said as a statement, and an answer that uses only its words.
+        coached("The answer is a number of flips below ten.", visit),
+        said("A number of flips below ten.", visit),
+        explained(visit),
+        said("So it's six.", visit),
+    ]
+    # Whatever the model says about help.
+    response, upstream = await completed(repo, turns, [scored(Q1, 3.0, help_given=False)])
+    entry = response.json()["question_scores"][0]
+    assert (entry["answered"], entry["help_given"], entry["score"]) == (True, True, 3.0)
+    sent = json.loads(upstream.requests[0].content)["input"]
+    assert candidate_lines(sent) == [on("I don't know."), on("A number of flips below ten.")]
+
+
+def test_what_follows_an_explanation_does_not_replace_an_earlier_answer() -> None:
+    first, second, third = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    turns = [marker(first), said("First try.", first), marker(second), explained(second)]
+    turns.append(said("So it's six.", second))
+    assert candidate_lines(build_scoring_input(material(), turns)) == [on("First try.")]
+    # Nor does giving up again, which is what asks for the explanation.
+    gave_up = [*turns[:3], said("I don't know.", second), *turns[3:]]
+    assert candidate_lines(build_scoring_input(material(), gave_up)) == [on("First try.")]
+    # Nor does just agreeing, to a hint or to hear it: the scorer gets both, in whatever
+    # order the offer was saved.
+    offer = [coached("I can walk you through it.", second), said("Yes.", second)]
+    for exchange in (offer, offer[::-1]):
+        agreed = [*gave_up[:4], *exchange, *gave_up[4:]]
+        lines = candidate_lines(build_scoring_input(material(), agreed))
+        assert lines == [on("First try."), on("Yes.")]
+        # Until a later visit has an answer of its own.
+        agreed += [marker(third), said("Six, from two states.", third)]
+        late = [t for t in agreed if t != offer[1]] + [offer[1]]  # also saved late
+        for ended in (agreed, [*late[:-1], late[-1].model_copy(update={"began_at": 1})]):
+            ended = [
+                t.model_copy(update={"began_at": 2}) if t.kind == "explained" else t for t in ended
+            ]
+            lines = candidate_lines(build_scoring_input(material(), ended))
+            assert lines == [on("Six, from two states.")]
+    # A new answer there before the explanation does.
+    tried = [*turns[:3], said("Four?", second), *turns[3:]]
+    assert candidate_lines(build_scoring_input(material(), tried)) == [on("Four?")]
+    # A new visit is the candidate's own again.
+    turns += [marker(third), said("Six, from two states.", third)]
+    assert candidate_lines(build_scoring_input(material(), turns)) == [on("Six, from two states.")]
+
+
+async def test_the_record_only_covers_its_own_visit_and_question(repo: FakeRepository) -> None:
+    visit = uuid.uuid4()
+    turns = [explained(visit), said("Six.", uuid.uuid4()), said("Ten.", visit, Q2)]
+    response, _ = await completed(repo, turns, [scored(Q1), scored(Q2)])
+    entries = response.json()["question_scores"]
+    assert [e["answered"] for e in entries] == [True, True, False]
+    assert [e["help_given"] for e in entries] == [True, False, False]
+
+
+@pytest.mark.parametrize(("began_at", "kept"), [(999, True), (1000, False), (1001, False)])
+def test_a_turn_saved_late_counts_by_when_it_began(began_at: int, kept: bool) -> None:
+    visit = uuid.uuid4()
+    late = said("Maybe six.", visit).model_copy(update={"began_at": began_at})
+    for turns in (
+        [marker(visit), explained(visit, began_at=1000), late],
+        [marker(visit), late, explained(visit, began_at=1000)],
+        [marker(visit), explained(visit, began_at=5000), explained(visit, began_at=1000), late],
+    ):
+        lines = candidate_lines(build_scoring_input(material(), turns))
+        assert lines == ([on("Maybe six.")] if kept else [])
+
+
 def test_the_summary_covers_strengths_weak_areas_and_communication() -> None:
     assert "about the session as a whole" in SCORING_INSTRUCTIONS
     for part in ("the main strengths", "the weak areas", "how the candidate communicated"):
         assert part in SCORING_INSTRUCTIONS
     assert "unanswered ones don't lower it" in SCORING_INSTRUCTIONS
+
+
+def test_the_scorer_is_told_that_agreeing_to_an_explanation_is_no_answer() -> None:
+    assert "nor is agreeing to have it explained" in SCORING_INSTRUCTIONS
 
 
 async def test_a_save_that_loses_to_the_end_of_the_interview_is_409(repo: FakeRepository) -> None:
