@@ -98,6 +98,7 @@ function build() {
     endInterview: vi.fn(async () => "ended"),
     explainingAnswer: vi.fn(async () => "recorded"),
     showPoint: vi.fn(async () => "shown"),
+    goToQuestion: vi.fn(async () => "gone"),
   };
   const events = {
     history: vi.fn(),
@@ -134,9 +135,10 @@ describe("realtimeVoiceSession", () => {
       "end_interview",
       "explaining_answer",
       "show_point",
+      "go_to_question",
     ]);
 
-    const [next, end, explaining, show] = agent.tools;
+    const [next, end, explaining, show, goTo] = agent.tools;
     const schema = next.parameters as { safeParse: (v: unknown) => { success: boolean } };
     expect(schema.safeParse({ reason: "answered" }).success).toBe(true);
     expect(schema.safeParse({ reason: "skipped" }).success).toBe(true);
@@ -158,6 +160,10 @@ describe("realtimeVoiceSession", () => {
     const point = { kind: "point", text: "Condition on the first flip" };
     await expect(show.execute(point, {}, { toolCall: { callId: "c4", responseId: "resp_10" } })).resolves.toBe("shown");
     expect(handlers.showPoint).toHaveBeenLastCalledWith(point.kind, point.text, { responseId: "resp_10" });
+    await expect(goTo.execute({ number: 2 }, {}, { toolCall: { callId: "c5", responseId: "resp_11" } })).resolves.toBe(
+      "gone",
+    );
+    expect(handlers.goToQuestion).toHaveBeenLastCalledWith(2, { responseId: "resp_11" });
   });
 
   it("opens the session with the server's model and config, tracing off, over WebRTC through our API", async () => {
@@ -941,6 +947,7 @@ describe("realtimeVoiceSession", () => {
         endInterview: vi.fn(async () => "ended"),
         explainingAnswer: vi.fn(async () => "recorded"),
         showPoint: vi.fn(async () => "shown"),
+        goToQuestion: vi.fn(async () => "gone"),
         stamp: () => screen,
       },
       events,

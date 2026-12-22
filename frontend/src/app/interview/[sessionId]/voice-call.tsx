@@ -1102,6 +1102,23 @@ export function VoiceCallScreen({
       }
       return toolResults.next(next.current, questions[next.current], count);
     },
+    async goToQuestion(number: number, call?: ToolCall) {
+      if (ended.current || closing.current) return toolResults.over();
+      const settling = responseSettled(call);
+      if (settling) {
+        await settling;
+        return handlersRef.current.goToQuestion(number, call);
+      }
+      const state = callRef.current;
+      if (isStale(call)) return toolResults.stale(state.current, questions[state.current], count);
+      const to = number - 1;
+      if (!questions[to]) return toolResults.noSuchQuestion(state.current, count);
+      if (to === state.current) return toolResults.alreadyThere(to, count);
+      const answered = Boolean(log.answerText(to));
+      show(goToQuestion(state, to));
+      known();
+      return toolResults.wentTo(to, questions[to], count, answered);
+    },
     async endInterview(call?: ToolCall) {
       if (ended.current || closing.current) return toolResults.ended();
       const settling = responseSettled(call);
@@ -1383,6 +1400,8 @@ export function VoiceCallScreen({
         cancelled ? toolResults.over() : handlersRef.current.nextQuestion(reason, call),
       endInterview: async (call) => (cancelled ? toolResults.ended() : handlersRef.current.endInterview(call)),
       explainingAnswer: async (call) => (cancelled ? toolResults.over() : handlersRef.current.explainingAnswer(call)),
+      goToQuestion: async (number, call) =>
+        cancelled ? toolResults.over() : handlersRef.current.goToQuestion(number, call),
       showPoint: async (kind, text, call) =>
         cancelled ? toolResults.over() : handlersRef.current.showPoint(kind, text, call),
       // The screen a tool's result leaves: the SDK's reply after it answers that.

@@ -66,6 +66,7 @@ export const TOOL_NAMES = {
   end: "end_interview",
   explaining: "explaining_answer",
   point: "show_point",
+  goTo: "go_to_question",
 } as const;
 
 export const NEXT_QUESTION_TOOL = {
@@ -98,6 +99,14 @@ export const SHOW_POINT_TOOL = {
     "Write one short bullet on the board beside the question, before you say it: a hint (kind " +
     "hint) or one step of an explanation (kind point). text: 12 words at most, maths as LaTeX " +
     "between dollar signs. Then say that same point in one sentence.",
+};
+
+export const GO_TO_QUESTION_TOOL = {
+  name: TOOL_NAMES.goTo,
+  description:
+    "Go to a question of this interview by its number, forward or back. Call it only when the candidate names " +
+    "a question or asks to go back (the question before the current one). Returns that question to read, or " +
+    "says that nothing changed.",
 };
 
 /** The longest text a point may have: far more than the 12 words asked for, LaTeX included. */
@@ -151,6 +160,13 @@ export const appMessages = {
 export const toolResults = {
   next: (index: number, question: BankQuestion, count: number) =>
     `Now on ${of(index, count)}${index === count - 1 ? " (the last one)" : ""}. Read it as written: ${spokenQuestion(question)}`,
+  /** The candidate asked for this question by voice. */
+  wentTo: (index: number, question: BankQuestion, count: number, answered: boolean) =>
+    `Now on ${of(index, count)}${answered ? ", which they have answered already (that answer stands unless they give a new one)" : ""}. Read it as written: ${spokenQuestion(question)}`,
+  noSuchQuestion: (index: number, count: number) =>
+    `Nothing changed: there is no such question. This interview has questions 1 to ${count}. Say so in one sentence and stay on ${of(index, count)}.`,
+  alreadyThere: (index: number, count: number) =>
+    `Nothing changed: ${of(index, count)} is the current one. Say so in a few words and carry on with it.`,
   over: () =>
     "That was the last question. The interview is over: close it now as in step 5 (thank the candidate, say their feedback is being prepared) and do not ask anything else.",
   ended: () =>
@@ -351,6 +367,25 @@ function labelled(choices: TurnChoice[]): { question: number; label: string }[] 
 
 /** The prefix of an attempt restored from rows saved with no attempt id. */
 const LEGACY_ATTEMPT = "legacy:";
+
+/** Whether these words only ask to go to another question ("go back", "can we go to question two, please?"). */
+export const asksToMove = (text: string) =>
+  MOVE.test(
+    text
+      .replace(/[.,!?…]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim(),
+  );
+const NUMBER = "(?:number )?(?:\\d+|one|two|three|four|five|six|seven|eight|nine|ten)";
+const MOVE = new RegExp(
+  "^(?:(?:ok|okay|um|uh|so|sorry|please|now|actually) )*" +
+    "(?:(?:can|could|may) (?:we|i|you) (?:please )?|(?:i want|i'd like|i would like) to |let's |let us )?" +
+    "(?:(?:go|move|jump|return|take me|get) (?:back|(?:back )?to (?:the )?" +
+    `(?:question ${NUMBER}|(?:next|previous|last|first) (?:question|one)))|` +
+    `question ${NUMBER}|(?:the )?(?:next|previous) question)` +
+    "(?: (?:again|now|please|thanks|thank you))*$",
+  "i",
+);
 
 export class TranscriptLog {
   private lines = new Map<string, Line>();
@@ -881,6 +916,7 @@ export class TranscriptLog {
       this.unechoed.delete(item.itemId);
       const failed = this.failed.has(item.itemId);
       const pending = read.pending && !failed;
+      const moves = read.speaker === "candidate" && !pending && asksToMove(read.text);
       this.lines.set(item.itemId, {
         key: item.itemId,
         seq: known?.seq ?? this.seq++,
@@ -889,13 +925,16 @@ export class TranscriptLog {
         ...read,
         // A failed transcript keeps what was heard of it, and so does a blank
         // one for the candidate: the words shown as they were heard stand.
+        // Asking the app to move is no answer: it must not replace the one before it.
         text:
-          read.text ||
-          (failed
-            ? (known?.text ?? "")
-            : read.speaker === "candidate" && !pending
-              ? known?.interim || known?.text || ""
-              : ""),
+          (moves ? "" : read.text) ||
+          (moves
+            ? ""
+            : failed
+              ? (known?.text ?? "")
+              : read.speaker === "candidate" && !pending
+                ? known?.interim || known?.text || ""
+                : ""),
         pending,
         interim: pending ? (known?.interim ?? "") : "",
         choices: known?.choices,

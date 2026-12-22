@@ -21,6 +21,7 @@ import {
   END_INTERVIEW_TOOL,
   EXPLAINING_ANSWER_TOOL,
   SHOW_POINT_TOOL,
+  GO_TO_QUESTION_TOOL,
   NEXT_QUESTION_TOOL,
   sessionConfig,
   type HistoryItem,
@@ -49,6 +50,8 @@ export interface ToolCall {
 /** What the agent's tools do; the call screen supplies them. */
 export interface VoiceHandlers {
   nextQuestion(reason: MoveReason, call?: ToolCall): Promise<string>;
+  /** `number` counts from 1, as the candidate does. */
+  goToQuestion(number: number, call?: ToolCall): Promise<string>;
   endInterview(call?: ToolCall): Promise<string>;
   explainingAnswer(call?: ToolCall): Promise<string>;
   showPoint(kind: BoardKind, text: string, call?: ToolCall): Promise<string>;
@@ -381,6 +384,11 @@ function openSession(
         parameters: z.object({ kind: z.enum(["hint", "point"]), text: z.string() }),
         execute: async ({ kind, text }, _context, details) =>
           stamped(handlers.showPoint(kind, text, toolCall(details))),
+      }),
+      tool({
+        ...GO_TO_QUESTION_TOOL,
+        parameters: z.object({ number: z.number().int() }),
+        execute: async ({ number }, _context, details) => stamped(handlers.goToQuestion(number, toolCall(details))),
       }),
     ],
   });

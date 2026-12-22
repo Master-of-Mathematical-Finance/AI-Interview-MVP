@@ -4,7 +4,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { VOICE_SETUP } from "@/test/fake-interview";
 
 import { createRealtimeVoiceSession, realtimeVoiceSession, type VoiceSession } from "./realtime-session";
-import { END_INTERVIEW_TOOL, EXPLAINING_ANSWER_TOOL, NEXT_QUESTION_TOOL, SHOW_POINT_TOOL } from "./voice-agent";
+import {
+  END_INTERVIEW_TOOL,
+  EXPLAINING_ANSWER_TOOL,
+  GO_TO_QUESTION_TOOL,
+  NEXT_QUESTION_TOOL,
+  SHOW_POINT_TOOL,
+} from "./voice-agent";
 
 /**
  * The pinned Agents SDK, unmocked: our session over the SDK's WebSocket transport
@@ -61,6 +67,7 @@ async function connectedSession() {
       endInterview: vi.fn(async () => "ended"),
       explainingAnswer: vi.fn(),
       showPoint: vi.fn(),
+      goToQuestion: vi.fn(),
     },
     {},
   );
@@ -116,6 +123,20 @@ function expectedSession() {
           type: "object",
           properties: { kind: { type: "string", enum: ["hint", "point"] }, text: { type: "string" } },
           required: ["kind", "text"],
+          additionalProperties: false,
+        },
+      },
+      {
+        type: "function",
+        name: GO_TO_QUESTION_TOOL.name,
+        description: GO_TO_QUESTION_TOOL.description,
+        parameters: {
+          $schema: "http://json-schema.org/draft-07/schema#",
+          type: "object",
+          properties: {
+            number: { type: "integer", minimum: Number.MIN_SAFE_INTEGER, maximum: Number.MAX_SAFE_INTEGER },
+          },
+          required: ["number"],
           additionalProperties: false,
         },
       },
@@ -278,7 +299,13 @@ describe("the WebRTC call the browser opens", () => {
     const setup = { ...VOICE_SETUP, callUrl: VOICE_SETUP.callUrl.replace("api.test", "API.test:80") };
     const voice = realtimeVoiceSession(
       setup,
-      { nextQuestion, endInterview: vi.fn(async () => "ended"), explainingAnswer: vi.fn(), showPoint: vi.fn() },
+      {
+        nextQuestion,
+        endInterview: vi.fn(async () => "ended"),
+        explainingAnswer: vi.fn(),
+        showPoint: vi.fn(),
+        goToQuestion: vi.fn(),
+      },
       {},
     );
     const connecting = voice.connect();
@@ -365,7 +392,13 @@ describe("the WebRTC call the browser opens", () => {
       const setup = { ...VOICE_SETUP, callUrl: `http://api.test/${id}`, headers: () => ({ "X-OpenAI-Key": id }) };
       return realtimeVoiceSession(
         setup,
-        { nextQuestion: vi.fn(), endInterview: vi.fn(), explainingAnswer: vi.fn(), showPoint: vi.fn() },
+        {
+          nextQuestion: vi.fn(),
+          endInterview: vi.fn(),
+          explainingAnswer: vi.fn(),
+          showPoint: vi.fn(),
+          goToQuestion: vi.fn(),
+        },
         {},
       ).connect();
     };
@@ -412,7 +445,13 @@ describe("the WebRTC call the browser opens", () => {
     const error = vi.fn();
     const voice = realtimeVoiceSession(
       VOICE_SETUP,
-      { nextQuestion: vi.fn(), endInterview: vi.fn(), explainingAnswer: vi.fn(), showPoint: vi.fn() },
+      {
+        nextQuestion: vi.fn(),
+        endInterview: vi.fn(),
+        explainingAnswer: vi.fn(),
+        showPoint: vi.fn(),
+        goToQuestion: vi.fn(),
+      },
       { error },
     );
     await expect(voice.connect()).rejects.toMatchObject(failure);
@@ -430,7 +469,13 @@ describe("the WebRTC call the browser opens", () => {
     const error = vi.fn();
     const voice = realtimeVoiceSession(
       VOICE_SETUP,
-      { nextQuestion: vi.fn(), endInterview: vi.fn(), explainingAnswer: vi.fn(), showPoint: vi.fn() },
+      {
+        nextQuestion: vi.fn(),
+        endInterview: vi.fn(),
+        explainingAnswer: vi.fn(),
+        showPoint: vi.fn(),
+        goToQuestion: vi.fn(),
+      },
       { error },
     );
     await expect(voice.connect()).rejects.toMatchObject({ name: "NotAllowedError" });
@@ -456,7 +501,13 @@ describe("the WebRTC call the browser opens", () => {
 
       const voice = realtimeVoiceSession(
         VOICE_SETUP,
-        { nextQuestion: vi.fn(), endInterview: vi.fn(), explainingAnswer: vi.fn(), showPoint: vi.fn() },
+        {
+          nextQuestion: vi.fn(),
+          endInterview: vi.fn(),
+          explainingAnswer: vi.fn(),
+          showPoint: vi.fn(),
+          goToQuestion: vi.fn(),
+        },
         {},
       );
       const connecting = voice.connect().then(
