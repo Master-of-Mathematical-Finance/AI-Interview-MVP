@@ -1,5 +1,6 @@
 """A hint for any interview question (#181)."""
 
+import asyncio
 import json
 import uuid
 
@@ -110,7 +111,45 @@ def test_asking_again_returns_the_same_hint_without_a_second_call(repo: FakeRepo
     assert ask(client, start(client)).json() != first.json()
 
 
-def test_two_requests_at_once_get_the_same_hint(repo: FakeRepository) -> None:
+@pytest.mark.parametrize("first_fails", [False, True])
+async def test_two_requests_at_once_make_one_call_unless_it_fails(
+    repo: FakeRepository, monkeypatch: pytest.MonkeyPatch, first_fails: bool
+) -> None:
+    monkeypatch.setattr("app.routers.sessions.HINT_POLL_SECONDS", 0)
+    calling, answer_now = asyncio.Event(), asyncio.Event()
+    calls = 0
+
+    async def openai(_request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            calling.set()
+            await answer_now.wait()
+            if first_fails:
+                return httpx.Response(500)
+        return responses_api_reply(f"Hint {calls}.")
+
+    # With one place left, the second isn't refused: it takes none.
+    client = make_client(repo, openai, hints_per_user_hour=2 if first_fails else 1)
+    url = f"/api/v1/sessions/{start(client)}/questions/{PLAIN.id}/hint"
+    transport = httpx.ASGITransport(app=client.app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
+        first = asyncio.create_task(http.post(url, headers=KEY))
+        await calling.wait()
+        second = asyncio.create_task(http.post(url, headers=KEY))
+        await asyncio.sleep(0.05)
+        assert calls == 1 and not second.done()
+        answer_now.set()
+        replies = await asyncio.wait_for(asyncio.gather(first, second), 5)
+    if first_fails:
+        assert [r.status_code for r in replies] == [502, 200]
+        assert calls == 2
+    else:
+        assert [r.json() for r in replies] == [{"hint": "Hint 1."}] * 2
+        assert calls == len(repo.hint_requests) == 1
+
+
+def test_a_request_that_lapsed_gives_the_hint_stored_first(repo: FakeRepository) -> None:
     client = make_client(repo, OpenAI())
     session_id = start(client)
 
@@ -171,17 +210,36 @@ def test_a_question_outside_the_session_is_404(repo: FakeRepository) -> None:
         (httpx.Response(429), 502),
         (httpx.Response(200, text="not json"), 502),
         (httpx.Response(200, json={"output": []}), 502),
+        (httpx.Response(200, json={"output": None}), 502),
+        (httpx.Response(200, json=["output"]), 502),
+        (httpx.Response(200, json={"output": ["text"]}), 502),
+        (
+            httpx.Response(
+                200, json={"output": [{"type": "message", "content": [{"type": "output_text"}]}]}
+            ),
+            502,
+        ),
+        (
+            httpx.Response(
+                200,
+                json={
+                    "output": [{"type": "message", "content": [{"type": "output_text", "text": 6}]}]
+                },
+            ),
+            502,
+        ),
         (responses_api_reply("  "), 502),
         (responses_api_reply("x" * 601), 502),
     ],
-    ids=["rejected key", "rate limited", "not json", "no text", "blank", "too long for a hint"],
+    ids=["rejected key", "rate limited", "not json", "no text", "null output", "a list"]
+    + ["not items", "no text field", "text not text", "blank", "too long for a hint"],
 )
 def test_an_openai_failure_stores_nothing(
     repo: FakeRepository, reply: httpx.Response, status: int
 ) -> None:
     client = make_client(repo, OpenAI(reply))
     assert ask(client, start(client)).status_code == status
-    assert not repo.hints
+    assert not repo.hints and not repo.pending_hints
 
 
 def test_without_a_key_is_503_and_not_counted(repo: FakeRepository) -> None:

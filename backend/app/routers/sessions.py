@@ -177,6 +177,9 @@ async def speak_question(
     )
 
 
+HINT_POLL_SECONDS = 0.5
+
+
 @router.post("/{session_id}/questions/{question_id}/hint")
 async def give_hint(
     session_id: uuid.UUID,
@@ -194,22 +197,24 @@ async def give_hint(
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Question not in this session")
     if question.hint and question.hint.strip():
         return Hint(hint=question.hint)
-    written = await repo.get_hint(user_id=user.id, session_id=session.id, question_id=question.id)
-    if written is not None:
-        return Hint(hint=written)
-    try:
-        hints.require_key()
-    except HintUnavailableError as exc:
-        raise HTTPException(
-            status.HTTP_503_SERVICE_UNAVAILABLE, detail="Hints are not configured"
-        ) from exc
-    # Counted (and committed) before OpenAI is called, so a failed call counts too.
-    reservation = await repo.reserve_hint(
-        user_id=user.id,
-        session_id=session.id,
-        question_id=question.id,
-        per_hour=hints.settings.hints_per_user_hour,
-    )
+    place = {"user_id": user.id, "session_id": session.id, "question_id": question.id}
+    while True:
+        written = await repo.get_hint(**place)
+        if written is not None:
+            return Hint(hint=written)
+        try:
+            hints.require_key()
+        except HintUnavailableError as exc:
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE, detail="Hints are not configured"
+            ) from exc
+        # Counted (and committed) before OpenAI is called, so a failed call counts too.
+        reservation = await repo.reserve_hint(**place, per_hour=hints.settings.hints_per_user_hour)
+        if not reservation.pending:
+            break
+        # Asked for twice at once (a double click): wait for the first one's hint.
+        # If it fails or lapses, this request writes it.
+        await asyncio.sleep(HINT_POLL_SECONDS)
     if reservation.id is None:
         raise HTTPException(
             status.HTTP_429_TOO_MANY_REQUESTS,
@@ -218,14 +223,14 @@ async def give_hint(
         )
     try:
         hint = await hints.write(question)
-    except HintError as exc:
+    except Exception as exc:
+        await repo.fail_hint(user_id=user.id, hint_id=reservation.id)
+        if not isinstance(exc, HintError):
+            raise
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, detail="Could not write a hint") from exc
     if not await repo.save_hint(user_id=user.id, hint_id=reservation.id, hint=hint):
-        # Asked for twice at once: both get the one stored first.
-        hint = (
-            await repo.get_hint(user_id=user.id, session_id=session.id, question_id=question.id)
-            or hint
-        )
+        # Another request wrote it after this one lapsed: both get the one stored first.
+        hint = await repo.get_hint(**place) or hint
     return Hint(hint=hint)
 
 

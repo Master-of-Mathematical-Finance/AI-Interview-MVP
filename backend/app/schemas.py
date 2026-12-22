@@ -304,10 +304,12 @@ class Hint(BaseModel):
 
 
 class HintReservation(BaseModel):
-    """A hint generation counted against the student's hourly cap (``id``), or a
-    refusal with the seconds until one frees up (``retry_after``)."""
+    """A hint generation counted against the student's hourly cap (``id``), a refusal
+    with the seconds until one frees up (``retry_after``), or neither: another
+    request is writing this hint, or just wrote it (``pending``)."""
 
     id: int | None = None
+    pending: bool = False
     retry_after: int | None = None
 
 

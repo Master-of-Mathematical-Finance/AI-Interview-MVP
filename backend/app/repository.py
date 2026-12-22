@@ -106,6 +106,10 @@ async def _commit_in_time(db: AsyncSession) -> None:
         await db.commit()
 
 
+# A hint not written by then never will be: OpenAI is given a minute.
+HINT_LAPSES_SECONDS = 70
+
+
 class Repository(Protocol):
     async def release(self) -> None:
         """End the current transaction so its connection returns to the pool.
@@ -236,7 +240,13 @@ class Repository(Protocol):
     async def reserve_hint(
         self, *, user_id: uuid.UUID, session_id: uuid.UUID, question_id: uuid.UUID, per_hour: int
     ) -> HintReservation:
-        """Counts a hint generation against the student's hourly cap, or refuses it."""
+        """Counts a hint generation against the student's hourly cap, or refuses it.
+        Only one at a time is given out for a question of a session: until it is
+        saved, fails or lapses (`HINT_LAPSES_SECONDS`), others find it pending."""
+        ...
+
+    async def fail_hint(self, *, user_id: uuid.UUID, hint_id: int) -> None:
+        """Lapses a reservation whose generation failed. It still counts."""
         ...
 
     async def save_hint(self, *, user_id: uuid.UUID, hint_id: int, hint: str) -> bool:
@@ -1003,6 +1013,25 @@ class SqlRepository:
                 """),
             {"user_id": str(user_id)},
         )
+        pending = await self.db.scalar(
+            text("""
+                select exists (
+                  select 1 from public.question_hints
+                  where user_id = :user_id and session_id = :session_id
+                    and question_id = :question_id
+                    and (hint is not null
+                      or requested_at > clock_timestamp() - :lapses * interval '1 second'))
+                """),
+            {
+                "user_id": user_id,
+                "session_id": session_id,
+                "question_id": question_id,
+                "lapses": HINT_LAPSES_SECONDS,
+            },
+        )
+        if pending:
+            await self.db.commit()
+            return HintReservation(pending=True)
         # With a cap of c, one is free when the c-th newest leaves the hour.
         retry_after = await self.db.scalar(
             text("""
@@ -1025,6 +1054,18 @@ class SqlRepository:
             )
         await self.db.commit()
         return HintReservation(id=hint_id, retry_after=retry_after)
+
+    async def fail_hint(self, *, user_id: uuid.UUID, hint_id: int) -> None:
+        # Dated back to where it has lapsed: it leaves the hour that much sooner.
+        await self.db.execute(
+            text("""
+                update public.question_hints
+                set requested_at = requested_at - :lapses * interval '1 second'
+                where id = :id and user_id = :user_id and hint is null
+                """),
+            {"id": hint_id, "user_id": user_id, "lapses": HINT_LAPSES_SECONDS},
+        )
+        await self.db.commit()
 
     async def save_hint(self, *, user_id: uuid.UUID, hint_id: int, hint: str) -> bool:
         try:

@@ -4,6 +4,7 @@ The model is given the question only, never its reference answer or rubric: the
 request runs on the student's own OpenAI account, where they could read it.
 """
 
+import asyncio
 import logging
 from typing import Annotated
 
@@ -55,19 +56,20 @@ class HintClient:
             "input": f"Topic: {question.topic}\nQuestion: {title}{question.prompt}",
         }
         try:
-            response = await post_to_openai(
-                self.settings, self.transport, "/responses", payload, seconds=60
-            )
-        except httpx.HTTPError as exc:
+            async with asyncio.timeout(60):  # in all: the reservation lapses soon after
+                response = await post_to_openai(
+                    self.settings, self.transport, "/responses", payload, seconds=60
+                )
+        except (httpx.HTTPError, TimeoutError) as exc:
             raise HintError("Could not reach OpenAI") from exc
         if response.status_code != 200:
             logger.warning("OpenAI hint call failed with status %s", response.status_code)
             raise HintError(f"OpenAI returned {response.status_code}")
         try:
-            hint = output_text(response.json())
-        except ValueError as exc:
+            hint = (output_text(response.json()) or "").strip()
+        except (ValueError, TypeError, AttributeError, KeyError) as exc:
+            # Not JSON, or not shaped as a reply.
             raise HintError("OpenAI returned no hint") from exc
-        hint = (hint or "").strip()
         if not hint or len(hint) > MAX_HINT_CHARS:
             raise HintError("OpenAI returned no usable hint")
         return hint

@@ -661,11 +661,18 @@ async def test_a_hint_is_kept_once_per_question_and_counted_per_hour(
     track = (await repo.list_tracks())[0]
     session = await repo.create_session(user_id=alice, track_id=track.id, mode="voice")
     question = (await repo.get_interview_material(session_id=session.id)).questions[0]
+    other_question = (await repo.get_interview_material(session_id=session.id)).questions[1]
     place = {"session_id": session.id, "question_id": question.id}
 
     first = await repo.reserve_hint(user_id=alice, per_hour=2, **place)
+    # Asked for again meanwhile: not counted, not refused.
+    again = await repo.reserve_hint(user_id=alice, per_hour=1, **place)
+    assert first.id and again.pending and again.id is None
+    await repo.fail_hint(user_id=bob, hint_id=first.id)  # not Bob's to fail
+    assert (await repo.reserve_hint(user_id=alice, per_hour=2, **place)).pending
+    await repo.fail_hint(user_id=alice, hint_id=first.id)
     second = await repo.reserve_hint(user_id=alice, per_hour=2, **place)
-    assert first.id and second.id
+    assert second.id
     assert await repo.get_hint(user_id=alice, **place) is None  # asked for, not written yet
     assert await repo.save_hint(user_id=alice, hint_id=second.id, hint="Name the states.")
     assert not await repo.save_hint(user_id=alice, hint_id=first.id, hint="Too late.")
@@ -673,8 +680,12 @@ async def test_a_hint_is_kept_once_per_question_and_counted_per_hour(
 
     assert await repo.get_hint(user_id=bob, **place) is None
 
+    assert (await repo.reserve_hint(user_id=alice, per_hour=9, **place)).pending  # it is there
+
+    place["question_id"] = other_question.id
     refused = await repo.reserve_hint(user_id=alice, per_hour=2, **place)
-    assert refused.id is None and 3590 <= refused.retry_after <= 3600
+    # The failed one is the older: it was dated back to where it had lapsed.
+    assert refused.id is None and 3520 <= refused.retry_after <= 3530
     theirs = await repo.create_session(user_id=bob, track_id=track.id, mode="voice")
     other = await repo.reserve_hint(
         user_id=bob, session_id=theirs.id, question_id=question.id, per_hour=2
@@ -692,4 +703,8 @@ async def test_a_hint_is_kept_once_per_question_and_counted_per_hour(
     assert 590 <= waits[0] <= 600 and 2390 <= waits[1] <= 2400
 
     await db.execute(text(aged), {"age": 61})
+    unfinished = await repo.reserve_hint(user_id=alice, per_hour=2, **place)
+    assert unfinished.id
+    # One whose server died before writing it is given out again once it has lapsed.
+    await db.execute(text(f"{aged} where id = :id"), {"age": 2, "id": unfinished.id})
     assert (await repo.reserve_hint(user_id=alice, per_hour=2, **place)).id
