@@ -355,14 +355,76 @@ describe("the voice-agent interview", () => {
     expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({});
   });
 
-  it("explains after three failed saves: the candidate isn't kept waiting for good", async () => {
-    const { api, voice } = await connected();
+  it("never has it explained unrecorded: after three failed saves the agent is told to move on", async () => {
+    const api = fakeInterviewApi();
+    const { voice, unmount } = await connected({ api });
+    const store = api.saveTurns;
     api.saveTurns = vi.fn(async () => {
       throw new Error("offline");
     });
     const results: string[] = [];
     for (let i = 0; i < 3; i++) await act(async () => void results.push(await voice.handlers.explainingAnswer()));
-    expect(results).toEqual([toolResults.notRecorded(), toolResults.notRecorded(), toolResults.explaining()]);
+    expect(results).toEqual([toolResults.notRecorded(), toolResults.notRecorded(), toolResults.cannotExplain()]);
+    expect(results.join()).not.toContain(toolResults.explaining());
+    unmount(); // reloaded with nothing explained: what they say is their own answer
+    api.saveTurns = store;
+    const again = await connected({ api });
+    act(() => again.voice.candidateSays("I led the migration."));
+    await act(async () => {
+      await again.voice.handlers.nextQuestion("answered");
+    });
+    await waitFor(async () =>
+      expect(Object.values(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS))).toEqual(["I led the migration."]),
+    );
+  });
+
+  it("keeps an answer given between a failed save and the one that worked", async () => {
+    const api = fakeInterviewApi();
+    const { voice } = await connected({ api });
+    const store = api.saveTurns;
+    api.saveTurns = vi.fn(async () => {
+      throw new Error("offline");
+    });
+    let result = "";
+    const call = () => act(async () => void (result = await voice.handlers.explainingAnswer()));
+    await call();
+    expect(result).toBe(toolResults.notRecorded());
+    act(() => voice.candidateSays("Wait: I led the migration."));
+    api.saveTurns = store;
+    await call();
+    expect(result).toBe(toolResults.explaining());
+    await act(async () => {
+      await voice.handlers.nextQuestion("answered");
+    });
+    await waitFor(async () =>
+      expect(Object.values(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS))).toEqual([
+        "Wait: I led the migration.",
+      ]),
+    );
+  });
+
+  it("takes a record that was stored though its save failed as it is, never a second one", async () => {
+    const api = fakeInterviewApi();
+    const { voice } = await connected({ api });
+    const store = api.saveTurns;
+    const read = api.turns;
+    api.saveTurns = vi.fn(async (...args: Parameters<typeof store>) => {
+      await store(...args);
+      if (args[1].some((t) => t.kind === "explained")) throw new Error("timed out");
+    });
+    let unreadable = true;
+    api.turns = vi.fn(async (...args: Parameters<typeof read>) => {
+      if (unreadable) throw new Error("offline");
+      return read(...args);
+    });
+    let result = "";
+    const call = () => act(async () => void (result = await voice.handlers.explainingAnswer()));
+    await call();
+    expect(result).toBe(toolResults.notRecorded()); // nothing says whether it landed
+    unreadable = false;
+    await call();
+    expect(result).toBe(toolResults.explaining());
+    expect((await read("s1")).filter((t) => t.kind === "explained")).toHaveLength(1);
   });
 
   it("records no explanation from a reply begun before the candidate moved, nor once the interview is over", async () => {

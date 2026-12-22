@@ -143,6 +143,8 @@ export const toolResults = {
   explaining: () => "Recorded. Now explain the answer as in step 3, without mentioning this.",
   notRecorded: () =>
     "Not recorded: the app couldn't save it. Don't explain yet. Say you need a moment, then call explaining_answer again.",
+  cannotExplain: () =>
+    "Not recorded: the app can't save it, so don't explain this answer in the interview. Tell the candidate you can't go through it now, and offer a hint or the next question.",
   /** A tool call from a reply that began before the candidate moved on screen. */
   stale: (index: number, question: BankQuestion, count: number) =>
     `Ignored: the candidate has since used the on-screen controls (now on ${of(index, count)}). Nothing changed. Carry on with ${of(index, count)}: ${spokenQuestion(question)}`,
@@ -363,8 +365,7 @@ export class TranscriptLog {
    * The interviewer started explaining `index`'s answer, at `at` (`performance.now()`):
    * nothing the candidate says after it in this attempt is their answer. Once per attempt.
    */
-  explained(index: number, at: number) {
-    const attempt = this.attemptOf(index);
+  explained(index: number, at: number, attempt = this.attemptOf(index)): string | undefined {
     const visit = visitOf({ question: index, attempt });
     if (this.explanations.has(visit)) return;
     const key = `explained:${this.seq}`;
@@ -382,6 +383,7 @@ export class TranscriptLog {
     });
     this.began(key, at);
     this.notify();
+    return key;
   }
 
   /**
@@ -950,18 +952,37 @@ export class TranscriptLog {
   }
 
   /**
-   * The explanations not yet saved, each with its visit's marker (a reload then
-   * carries on with that visit), as `takeUnsaved` gives them, but without
-   * waiting for a transcript before them: they say when they began, so the
-   * candidate's turns saved after them keep their side of it.
+   * What to save for an explanation of `index`'s answer starting at `at`: the
+   * record, after its visit's marker if that isn't saved yet (a reload then
+   * carries on with that visit). Null if the visit has a record. It counts only
+   * once stored (`recorded`): until then nothing is explained.
    */
-  takeExplained(questions: BankQuestion[]): TurnIn[] {
-    const waiting = (line: Line) => !this.saved.has(line.key) && !this.provisional.has(line.attempt);
-    const lines = this.ordered().filter(waiting);
-    const visits = new Set(lines.filter((line) => line.explained).map(visitOf));
-    return lines
-      .filter((line) => line.explained || (line.marker && visits.has(visitOf(line))))
-      .map((line) => this.take(line, questions));
+  explanation(index: number, at: number, questions: BankQuestion[]): { marker?: TurnIn; record: TurnIn } | null {
+    const attempt = this.attemptOf(index);
+    if (this.explanations.has(visitOf({ question: index, attempt }))) return null;
+    const marker = this.ordered().find((l) => l.marker && l.attempt === attempt && !this.saved.has(l.key));
+    return {
+      ...(marker ? { marker: this.take(marker, questions) } : {}),
+      record: {
+        speaker: "interviewer",
+        content: EXPLAINED_TEXT,
+        question_id: questions[index]?.id ?? null,
+        attempt_id: attempt,
+        kind: "explained",
+        began_at: Math.round(performance.timeOrigin + at),
+      },
+    };
+  }
+
+  /** The record of an explanation is stored: it counts from when it says it began. */
+  recorded(index: number, record: TurnIn) {
+    const key = this.explained(index, record.began_at! - performance.timeOrigin, record.attempt_id!);
+    if (key) this.saved.add(key);
+  }
+
+  /** Whether the question on screen may still turn out not to be (`asked`, provisional). */
+  isProvisional(index: number): boolean {
+    return this.provisional.has(this.attemptOf(index));
   }
 
   /** A line as a turn to save; marks it saved. */

@@ -1073,33 +1073,32 @@ describe("an explanation the interviewer reported", () => {
     expect(answersFromTurns([record(5000), record(1000), said], Q)).toEqual({});
   });
 
-  it("is saved ahead of speech still being transcribed, which keeps its place by when it began", () => {
+  it("is prepared without counting: only once saved does it end the candidate's answer", () => {
     const log = new TranscriptLog();
-    log.asked(0, Q[0]);
+    const attempt = log.asked(0, Q[0]);
     log.began("u1", 4000);
-    log.reserve("u1", 0);
-    log.explained(0, 5000);
-    expect(log.takeUnsaved(Q, 0).turns.map((t) => t.kind)).toEqual(["marker"]);
-    const first = log.takeExplained(Q);
-    expect(first.map((t) => t.kind)).toEqual(["explained"]);
-    expect(log.takeExplained(Q)).toEqual([]);
-    log.observe([user("u1", "Three.")], 0);
-    const { turns } = log.takeUnsaved(Q);
-    expect(turns.map((t) => t.content)).toEqual(["Three."]);
-    expect(answersFromTurns([...first, ...turns], Q)).toEqual({ a: "Three." });
-  });
-
-  it("is saved with its visit's marker, so a reload right then carries on with that visit", () => {
-    const log = new TranscriptLog();
-    log.asked(0, Q[0]);
     log.reserve("u1", 0); // still being transcribed
-    log.explained(0, 5000);
-    const saved = log.takeExplained(Q);
-    expect(saved.map((t) => t.kind)).toEqual(["marker", "explained"]);
+    const { marker, record } = log.explanation(0, 5000, Q)!;
+    expect([marker?.kind, record.kind, record.attempt_id]).toEqual(["marker", "explained", attempt]);
+    log.began("u2", 5500);
+    log.observe([user("u1", "Three."), user("u2", "No, three and a half.")], 0);
+    expect(log.answerText(0)).toBe("Three. No, three and a half.");
+    // Saved after another try, as of when that began.
+    const again = log.explanation(0, 6000, Q)!;
+    expect(again.marker).toBeUndefined();
+    log.recorded(0, again.record);
+    log.recorded(0, again.record);
+    expect(log.explanation(0, 7000, Q)).toBeNull();
+    log.began("u3", 6500);
+    log.observe([user("u3", "Ah, I see.")], 0);
+    expect(log.answerText(0)).toBe("Three. No, three and a half.");
+    const { turns } = log.takeUnsaved(Q);
+    expect(turns.map((t) => t.kind)).toEqual(["line", "line", "line"]); // the record isn't saved again
+    const saved = [marker!, again.record, ...turns];
+    expect(answersFromTurns(saved, Q)).toEqual({ a: "Three. No, three and a half." });
     const reloaded = new TranscriptLog();
-    reloaded.restore(saved, Q);
-    expect(reloaded.hasAttempt(0)).toBe(true);
-    reloaded.observe([user("u2", "So it's three and a half.")], 0);
+    reloaded.restore([marker!, again.record], Q);
+    reloaded.observe([user("u4", "So it's three and a half.")], 0);
     expect(reloaded.answerText(0)).toBe("");
   });
 
@@ -1115,9 +1114,8 @@ describe("an explanation the interviewer reported", () => {
     log.restore([put(0, "marker"), put(0, "explained"), put(1, "marker")], Q);
     log.observe([user("u1", "A conflict.")], 1);
     expect(log.answerText(1)).toBe("A conflict.");
-    log.explained(0, 5000);
-    log.explained(1, 6000);
-    expect(log.takeExplained(Q).map((t) => t.question_id)).toEqual(["b"]);
+    expect(log.explanation(0, 5000, Q)).toBeNull();
+    expect(log.explanation(1, 6000, Q)?.record.question_id).toBe("b");
   });
 
   it("goes with a visit that never reached the screen, and isn't the interviewer speaking", () => {

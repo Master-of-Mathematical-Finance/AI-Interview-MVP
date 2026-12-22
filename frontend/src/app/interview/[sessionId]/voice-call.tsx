@@ -90,7 +90,7 @@ const DRAIN_MS = 5_000;
 export const endTiming = { graceMs: 1000 };
 /** How long the final save may take before the line is closed anyway (it's retried after). */
 const FINAL_SAVE_MS = 5_000;
-/** How many times the agent tries to have an explanation recorded before it explains anyway. */
+/** How many times the agent tries to have an explanation recorded before it is told to move on. */
 const EXPLANATION_SAVES = 3;
 /** How long one save request may take before it is abandoned (and its batch sent again, under the same id). */
 export const SAVE_TIMEOUT_MS = 10_000;
@@ -377,8 +377,10 @@ export function VoiceCallScreen({
   // again, unchanged and under the same id, before anything newer, so the server
   // stores it once.
   const unsent = useRef<{ turns: TurnIn[]; batchId: string } | null>(null);
-  // How many saves of an explanation's record have failed in a row.
+  // How many saves of an explanation's record have failed in a row, and the
+  // attempts one of them may have reached the server for.
   const unsavedExplanations = useRef(0);
+  const maybeRecorded = useRef(new Set<string>());
   // The spoken lines each reply added (by response id), so the goodbye is known by its own words.
   const responseItems = useRef(new Map<string, string[]>());
   // The candidate turn under way, with the visits (indices into `shown`) it may
@@ -427,6 +429,18 @@ export function VoiceCallScreen({
     provisionalTurns.current.clear();
   }, [call, log]);
 
+  /** Sends a batch; one that fails is kept, to go first next time. */
+  const send = async (batch: { turns: TurnIn[]; batchId: string }) => {
+    try {
+      await withDeadline((signal) => api.saveTurns(session.id, batch.turns, { signal, batchId: batch.batchId }));
+      unsent.current = null;
+      return true;
+    } catch {
+      unsent.current = batch;
+      return false;
+    }
+  };
+
   /**
    * Saves complete lines, one request at a time and in order, each batch under
    * its own id. A batch whose request fails or times out is sent again, as it
@@ -434,28 +448,52 @@ export function VoiceCallScreen({
    * once, so one that had landed after all isn't stored twice. Resolves `false`
    * if a request failed.
    */
-  const save = (question?: number, force = false): Promise<boolean> =>
-    enqueue(() => log.takeUnsaved(questions, question, { force }).turns);
-
-  /** Saves the records of explanations now, ahead of lines still waiting for a transcript. */
-  const saveExplained = (): Promise<boolean> => enqueue(() => log.takeExplained(questions));
-
-  const enqueue = (take: () => TurnIn[]): Promise<boolean> => {
-    const send = async (batch: { turns: TurnIn[]; batchId: string }) => {
-      try {
-        await withDeadline((signal) => api.saveTurns(session.id, batch.turns, { signal, batchId: batch.batchId }));
-        unsent.current = null;
-        return true;
-      } catch {
-        unsent.current = batch;
-        return false;
-      }
-    };
+  const save = (question?: number, force = false): Promise<boolean> => {
     const run = saveQueue.current.then(async () => {
       if (unsent.current && !(await send(unsent.current))) return false;
-      const turns = take();
+      const { turns } = log.takeUnsaved(questions, question, { force });
       if (!turns.length) return true;
       return send({ turns, batchId: crypto.randomUUID() });
+    });
+    saveQueue.current = run;
+    return run;
+  };
+
+  /**
+   * Has an explanation of a question's answer, starting now, recorded on the
+   * server, ahead of lines still waiting for a transcript. Resolves whether it
+   * is: only then does it count, and may the agent explain. One that failed is
+   * dropped, not sent again: the candidate may answer meanwhile, and the next
+   * try starts later. If it may have been stored all the same, the server is asked.
+   */
+  const saveExplanation = (question: number): Promise<boolean> => {
+    const at = performance.now();
+    const run = saveQueue.current.then(async () => {
+      if (unsent.current && !(await send(unsent.current))) return false;
+      if (log.isProvisional(question)) return false;
+      const explanation = log.explanation(question, at, questions);
+      if (!explanation) return true;
+      const { marker, record } = explanation;
+      if (marker && !(await send({ turns: [marker], batchId: crypto.randomUUID() }))) return false;
+      const attempt = record.attempt_id!;
+      const find = (t: TurnIn) =>
+        t.kind === "explained" && t.attempt_id === attempt && t.question_id === record.question_id;
+      // The record on the server, null if there is none, undefined if it can't say.
+      const stored = () =>
+        withDeadline((signal) => api.turns(session.id, signal)).then(
+          (turns) => turns.find(find) ?? null,
+          () => undefined,
+        );
+      let found = maybeRecorded.current.has(attempt) ? await stored() : null;
+      if (found === null) {
+        found = await withDeadline((signal) =>
+          api.saveTurns(session.id, [record], { signal, batchId: crypto.randomUUID() }),
+        ).then(() => record, stored);
+      }
+      if (found === undefined) maybeRecorded.current.add(attempt);
+      else maybeRecorded.current.delete(attempt);
+      if (found) log.recorded(question, found);
+      return !!found;
     });
     saveQueue.current = run;
     return run;
@@ -1073,18 +1111,16 @@ export function VoiceCallScreen({
       }
       const at = callRef.current.current;
       if (isStale(call)) return toolResults.stale(at, questions[at], count);
-      log.explained(at, performance.now());
-      // Saved before the explanation starts: a reload in the middle of it keeps
-      // the record. Not for good, though: the candidate asked for help.
-      const saved = await saveExplained();
+      // Saved before the explanation starts: a reload in the middle of it keeps the record.
+      const saved = await saveExplanation(at);
       if (ended.current || closing.current) return toolResults.over();
       if (isStale(call)) {
         const now = callRef.current.current;
         return toolResults.stale(now, questions[now], count);
       }
       unsavedExplanations.current = saved ? 0 : unsavedExplanations.current + 1;
-      if (unsavedExplanations.current % EXPLANATION_SAVES) return toolResults.notRecorded();
-      return toolResults.explaining();
+      if (saved) return toolResults.explaining();
+      return unsavedExplanations.current < EXPLANATION_SAVES ? toolResults.notRecorded() : toolResults.cannotExplain();
     },
   };
   const handlersRef = useRef(handlers);
