@@ -374,37 +374,31 @@ function labelled(choices: TurnChoice[]): { question: number; label: string }[] 
 /** The prefix of an attempt restored from rows saved with no attempt id. */
 const LEGACY_ATTEMPT = "legacy:";
 
-const NUMBER = "(?:\\d+|one|two|three|four|five|six|seven|eight|nine|ten|first|second|third|fourth|fifth)";
-/** "Question 2", "question number two", "back two questions": a number here names a question, and isn't an answer. */
-const NAMED = new RegExp(`\\b(?:question (?:number )?${NUMBER}|back ${NUMBER} questions?)\\b`, "g");
-/** What is said around a request to move. Any other word may be part of an answer, so the turn is kept. */
-const MOVE_WORDS = new Set(
-  (
-    "named question next previous last earlier other one back again instead first " +
-    "straight directly go going move jump return skip switch take bring get do try " +
-    "ok okay um uh so sorry please now actually well alright then just quickly maybe thanks thank " +
-    "can could may would should will want wanna like let let's lets we i you me us i'd we'd " +
-    "to the a that this it on for and if"
-  ).split(" "),
+const NUMBER = "(?:number )?(?:\\d+|one|two|three|four|five|six|seven|eight|nine|ten)";
+const QUESTION = `(?:question ${NUMBER}|the (?:next|previous|last|first) question)`;
+const MOVE = new RegExp(
+  "^(?:(?:ok|okay|um|uh|so|sorry|please|now|actually|no|wait) )*" +
+    "(?:(?:can|could|may) (?:we|i|you) |(?:i want|i'd like|i would like) to |let's |let us )?(?:please |just )*" +
+    "(?:(?:go|move|jump|switch|return|get|take (?:me|us)) (?:straight |directly )?" +
+    `(?:(?:back )?to ${QUESTION}|back(?: ${NUMBER} questions?)?)|` +
+    `(?:do|try) ${QUESTION}|question ${NUMBER}|(?:the )?(?:next|previous) question)` +
+    "(?: (?:instead|first|again|now|please|thanks|thank you))*$",
+  "i",
 );
-// Only what can't be an answer: "I'd skip it" or "I'd go back to the first one" may be one.
-const MOVE =
-  /\b(?:(?:go|going|move|jump|return|switch|take (?:me|us)|bring (?:me|us)|get) (?:.* )?(?:named|question)|(?:next|previous|last|earlier) question)\b|^(?:.* )?(?:do|try) (?:.* )?named\b|^named\b|^(?!.*\b(?:i'd|would|should)\b).*\b(?:go|take (?:me|us)) back(?: (?:again|now|please|then|thanks|thank you))*$/;
 
 /**
  * Whether these words plainly do nothing but ask to go to another question ("go
  * back", "can we do question two instead?"). The interviewer says so itself; this
- * is only for when a click stopped it before it could.
+ * is only for when it was stopped before it could. Every sentence must be such a
+ * request, whole: anything else may be an answer.
  */
 export function asksToMove(text: string): boolean {
-  const words = text
-    .toLowerCase()
+  const sentences = text
     .replace(/\u2019/g, "'")
-    .replace(/[^a-z0-9' ]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .replace(NAMED, "named");
-  return MOVE.test(words) && words.split(" ").every((word) => MOVE_WORDS.has(word));
+    .split(/[.?!\u2026]+/)
+    .map((sentence) => sentence.replace(/[,;:\s]+/g, " ").trim())
+    .filter(Boolean);
+  return sentences.length > 0 && sentences.every((sentence) => MOVE.test(sentence));
 }
 
 export class TranscriptLog {

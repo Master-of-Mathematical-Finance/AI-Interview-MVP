@@ -1085,8 +1085,7 @@ export function VoiceCallScreen({
 
   /** The candidate moves on screen, which stops the reply that would tell what their last turn was. */
   const leaveUndecided = () => {
-    const turn = turnOrigin.current?.itemId ?? undecided.current;
-    if (turn) log.leftUndecided(turn);
+    for (const turn of [undecided.current, turnOrigin.current?.itemId]) if (turn) log.leftUndecided(turn);
     undecided.current = null;
   };
 

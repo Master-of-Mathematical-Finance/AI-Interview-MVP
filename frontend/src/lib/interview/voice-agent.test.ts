@@ -1193,11 +1193,14 @@ describe("asksToMove", () => {
     "Go back two questions, please.",
     "Actually, I\u2019d like to do question number 3 first.",
     "Please jump straight to question 2.",
+    "Go to question 2. No, wait, question 3.",
   ])("%s", (text) => expect(asksToMove(text)).toBe(true));
 
   it.each([
     "It's six. Go back to question 1.",
     "Six. Go back to question 1.",
+    "I'd take the other one. Go to question 2.",
+    "I'd take the other one, go to question 2.",
     "Yes. Next question.",
     "I would go first",
     "The first one",
