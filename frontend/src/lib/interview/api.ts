@@ -2,27 +2,12 @@ import { ApiError, apiFetch, apiUrl } from "@/lib/api";
 import type { BankQuestion, BankTrack } from "@/lib/bank";
 import { keepOpenAIKeyFor, openAIKeyHeader, readSignIn, signInOf } from "@/lib/openai-key";
 import { authedApiFetch } from "@/lib/supabase/authed-fetch";
+import type { Voice } from "@/lib/interview/voices";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 
-/** Shapes from the mock interview API (`/api/v1/sessions`, `/api/v1/me/progress`). */
+export * from "@/lib/interview/voices";
 
-/** OpenAI's built-in realtime voices (the read-aloud fallback takes the same list). */
-export const VOICES = [
-  "marin",
-  "cedar",
-  "alloy",
-  "ash",
-  "ballad",
-  "coral",
-  "echo",
-  "sage",
-  "shimmer",
-  "verse",
-] as const;
-export type Voice = (typeof VOICES)[number];
-/** OpenAI recommends marin and cedar for the best quality. */
-export const DEFAULT_VOICE: Voice = "marin";
-export const RECOMMENDED_VOICES: readonly Voice[] = ["marin", "cedar"];
+/** Shapes from the mock interview API (`/api/v1/sessions`, `/api/v1/me/progress`). */
 
 /**
  * What the live voice interviewer needs. The browser never calls OpenAI: its
