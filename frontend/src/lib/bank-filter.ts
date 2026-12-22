@@ -128,3 +128,25 @@ export function toggle(set: ReadonlySet<string>, value: string): Set<string> {
   else next.add(value);
   return next;
 }
+
+/** Questions listed under one heading, with the role and round they all share, if they do. */
+export interface FirmGroup {
+  firm: string | null;
+  role: string | null;
+  round: string | null;
+  questions: BankQuestion[];
+}
+
+/** Neighbouring questions of the same firm, together. */
+export function groupByFirm(questions: readonly BankQuestion[]): FirmGroup[] {
+  const runs: BankQuestion[][] = [];
+  for (const q of questions) {
+    const last = runs.at(-1);
+    if (last && last[0].firm === q.firm) last.push(q);
+    else runs.push([q]);
+  }
+  return runs.map((run) => {
+    const shared = (field: "role" | "round") => (run.every((q) => q[field] === run[0][field]) ? run[0][field] : null);
+    return { firm: run[0].firm, role: shared("role"), round: shared("round"), questions: run };
+  });
+}

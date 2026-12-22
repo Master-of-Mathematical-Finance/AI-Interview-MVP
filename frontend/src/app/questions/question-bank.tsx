@@ -21,6 +21,7 @@ import {
   activeChips,
   countBy,
   filterQuestions,
+  groupByFirm,
   firmsOf,
   matchesStatus,
   removeChip,
@@ -40,6 +41,7 @@ const SORTS = [
   { value: "topic", label: "By topic" },
 ] as const;
 const FIRMS_SHOWN = 5;
+const details = (...parts: (string | null | false)[]) => parts.filter((p): p is string => Boolean(p));
 
 /** Filters from the URL (?topic=, ?firm=, ?status=), e.g. links from Your prep. */
 function initialFilters(params: URLSearchParams | null): BankFilters {
@@ -55,13 +57,27 @@ function initialFilters(params: URLSearchParams | null): BankFilters {
   };
 }
 
+function FirmLogo({ firm }: { firm: string }) {
+  const logo = firmLogo(firm);
+  return logo ? (
+    <img className="firm-logo" src={logo.src} alt="" loading="lazy" />
+  ) : (
+    <span className="firm-logo firm-logo--text" aria-hidden="true">
+      {firmInitial(firm)}
+    </span>
+  );
+}
+
 function QuestionCard({
   q,
+  details,
   marks,
   onOpen,
   onMark,
 }: {
   q: BankQuestion;
+  /** Firm, role and round: those its heading doesn't say already. */
+  details: string[];
   marks: MarkSets;
   onOpen: () => void;
   onMark: (kind: MarkKind, button: Element) => void;
@@ -79,25 +95,13 @@ function QuestionCard({
       }}
     >
       <div className="qcard__main">
+        <h3 className="qcard__title">{q.prompt}</h3>
         <div className="qcard__meta">
           <span className="tag tag--topic" data-topic={q.topic}>
             {topicName(q.topic)}
           </span>
-          <span>{q.firm}</span>
-          {q.role ? (
-            <>
-              <span className="sep" />
-              <span>{q.role}</span>
-            </>
-          ) : null}
-          {q.round ? (
-            <>
-              <span className="sep" />
-              <span>{q.round}</span>
-            </>
-          ) : null}
+          {details.length ? <span>{details.join(" · ")}</span> : null}
         </div>
-        <h3 className="qcard__title">{q.prompt}</h3>
       </div>
       <div className="qcard__side">
         <div className="qcard__actions">
@@ -151,6 +155,12 @@ export function QuestionBank({ api = bankApi }: { api?: BankApi }) {
   const filtered = useMemo(
     () => filterQuestions(questions, { ...filters, query }, bank.marks),
     [questions, filters, query, bank.marks],
+  );
+  // By topic, firms alternate: one list, where each question names its own.
+  const groups = useMemo(
+    () =>
+      filters.sort === "firm" ? groupByFirm(filtered) : [{ firm: null, role: null, round: null, questions: filtered }],
+    [filtered, filters.sort],
   );
   const topicCounts = useMemo(() => countBy(questions, (q) => q.topic), [questions]);
   const firmCounts = useMemo(() => countBy(questions, (q) => q.firm), [questions]);
@@ -270,7 +280,6 @@ export function QuestionBank({ api = bankApi }: { api?: BankApi }) {
               >
                 <FluidMarks rowSelector=".check" />
                 {visibleFirms.map((firm) => {
-                  const logo = firmLogo(firm);
                   return (
                     <label className="check" key={firm}>
                       <input
@@ -281,11 +290,7 @@ export function QuestionBank({ api = bankApi }: { api?: BankApi }) {
                       <span className="check__box">
                         <Icon name="check" />
                       </span>
-                      {logo ? (
-                        <img className="firm-logo" src={logo.src} alt="" loading="lazy" />
-                      ) : (
-                        <span className="firm-logo firm-logo--text">{firmInitial(firm)}</span>
-                      )}
+                      <FirmLogo firm={firm} />
                       <span className="check__name">{firm}</span>
                       <span className="check__count">{firmCounts.get(firm)}</span>
                     </label>
@@ -422,14 +427,33 @@ export function QuestionBank({ api = bankApi }: { api?: BankApi }) {
                   </button>
                 </div>
               ) : (
-                filtered.map((q) => (
-                  <QuestionCard
-                    key={q.id}
-                    q={q}
-                    marks={bank.marks}
-                    onOpen={() => openQuestion(q.id)}
-                    onMark={(kind, button) => mark(q.id, kind, originOf(button))}
-                  />
+                groups.map((group) => (
+                  <section key={group.questions[0].id} className="q-group">
+                    {group.firm ? (
+                      <h2 className="q-group__head">
+                        <FirmLogo firm={group.firm} />
+                        <span>
+                          {group.firm} <small>{details(group.role, group.round).join(" · ")}</small>
+                        </span>
+                      </h2>
+                    ) : null}
+                    <div className="q-group__list">
+                      {group.questions.map((q) => (
+                        <QuestionCard
+                          key={q.id}
+                          q={q}
+                          details={details(
+                            q.firm !== group.firm && q.firm,
+                            q.role !== group.role && q.role,
+                            q.round !== group.round && q.round,
+                          )}
+                          marks={bank.marks}
+                          onOpen={() => openQuestion(q.id)}
+                          onMark={(kind, button) => mark(q.id, kind, originOf(button))}
+                        />
+                      ))}
+                    </div>
+                  </section>
                 ))
               )}
             </div>
