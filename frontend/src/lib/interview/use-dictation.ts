@@ -142,6 +142,8 @@ export function useDictation(
     };
     // Browsers end recognition after a pause; keep going until muted.
     r.onend = () => {
+      // The page was hidden and shown again, and Unmute has started another.
+      if (rec.current !== r) return;
       setSpeaking(false);
       if (!wanted.current) return;
       try {

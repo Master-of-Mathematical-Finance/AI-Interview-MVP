@@ -638,6 +638,22 @@ describe("InterviewCall", () => {
     });
   });
 
+  it.each(["skipped", "on screen"])("a draft %s at the end doesn't replace a submitted answer", async (left) => {
+    const { api } = await renderCall();
+    await answers("The whole answer.");
+    await userEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
+    await waitFor(() => expect(progress()).toHaveTextContent("Question 2 of 3"));
+    await userEvent.click(within(rail()).getAllByRole("button")[0]);
+    await answers("Hm, or");
+    if (left === "skipped") {
+      await userEvent.click(screen.getByRole("button", { name: /^Skip/ }));
+      await waitFor(() => expect(progress()).toHaveTextContent("Question 2 of 3"));
+    }
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    await waitFor(() => expect(api.complete).toHaveBeenCalledWith("s1"));
+    expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "The whole answer." });
+  });
+
   it("keeps what was heard when the page is hidden, and Unmute works on return", async () => {
     const api = fakeInterviewApi();
     const ui = (mode: "visible" | "hidden") => (
@@ -650,9 +666,13 @@ describe("InterviewCall", () => {
     const { rerender } = render(ui("visible"));
     await screen.findByRole("button", { name: /Unmute/ });
     await answers("Before leaving,");
+    const old = FakeRecognition.last!;
+    old.stop.mockImplementation(() => {}); // it ends later
     rerender(ui("hidden"));
     rerender(ui("visible"));
     await answers("and after.");
+    act(() => old.onend?.());
+    expect(old.start).toHaveBeenCalledTimes(1); // not again, beside the new one
     expect(heard()).toHaveTextContent("Before leaving, and after.");
   });
 

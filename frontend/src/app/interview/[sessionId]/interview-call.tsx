@@ -306,14 +306,13 @@ export function CallScreen({
     token.current++;
     speaker.stop();
     // What was said and not submitted counts too, here and on the questions left with
-    // words (`drafts`), as in the live call.
+    // words (`drafts`), unless the question has a submitted answer: only Submit replaces that.
     const said = await dictationRef.current.stop();
     if (said) draftsRef.current[call.current] = said;
     const unsubmitted = Object.entries(draftsRef.current)
       .map(([i, text]) => ({ question: Number(i), text }))
       .filter(
-        ({ question: i, text }) =>
-          text !== state.answers[i]?.text && !(i === (initial?.current ?? 0) && text === draft?.trim()),
+        ({ question: i, text }) => !state.answers[i] && !(i === (initial?.current ?? 0) && text === draft?.trim()),
       );
     // Hidden or left while waiting: nothing is scored from a screen that is away.
     // If it is shown again, the ending resumes there.
