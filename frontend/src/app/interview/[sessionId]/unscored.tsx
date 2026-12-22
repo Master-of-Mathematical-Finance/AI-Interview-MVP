@@ -38,7 +38,7 @@ export function Unscored({
             </Link>
           ) : null}
           <button type="button" className={`btn btn--${problem ? "ghost" : "primary"}`} onClick={onRetry}>
-            <Icon name="repeat" /> Try again
+            <Icon name="repeat" /> Try scoring again
           </button>
           <button type="button" className="btn btn--ghost" onClick={onNew}>
             <Icon name="mic" /> New interview

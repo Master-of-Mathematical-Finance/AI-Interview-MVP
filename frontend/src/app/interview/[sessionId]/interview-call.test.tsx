@@ -913,6 +913,7 @@ describe("InterviewCall", () => {
         "Report written (done)",
         "Report ready (done)",
       ]);
+      expect(screen.getByText("Your report is ready.").closest("[role=status]")).toBeInTheDocument();
       expect(await screen.findByRole("heading", { name: "Strong answer" })).toBeInTheDocument();
       expect(screen.queryByText("That's the end of your interview")).not.toBeInTheDocument();
       expect(screen.getByRole("region", { name: "Your report" })).toHaveFocus();
@@ -951,7 +952,7 @@ describe("InterviewCall", () => {
       expect(screen.getByRole("alert").closest(".iv-unscored")).toHaveFocus();
       expect(scrollTo).toHaveBeenCalledWith({ top: 0, behavior: "instant" });
       expect(screen.getByText("Lead with the outcome")).toBeVisible();
-      await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await userEvent.click(screen.getByRole("button", { name: "Try scoring again" }));
       expect(await over()).toBeInTheDocument();
       await ready();
       expect(await screen.findByRole("heading", { name: "Strong answer" })).toBeInTheDocument();
@@ -979,7 +980,7 @@ describe("InterviewCall", () => {
     }
     const keyLink = () => screen.queryByRole("link", { name: "Enter your OpenAI key" });
 
-    it("a passing failure offers Try again, and a retry that works shows the report", async () => {
+    it("a passing failure offers to score it again, and a retry that works shows the report", async () => {
       const failures = [new ApiError(502, "Scoring failed")];
       const api = renderFailed(async () => {
         const failure = failures.pop();
@@ -990,7 +991,7 @@ describe("InterviewCall", () => {
         "We couldn't score your interview just now. Try again in a moment. Your answers are saved.",
       );
       expect(keyLink()).not.toBeInTheDocument();
-      await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await userEvent.click(screen.getByRole("button", { name: "Try scoring again" }));
       expect(await screen.findByRole("heading", { name: "Strong answer" })).toBeInTheDocument();
       expect(api.complete).toHaveBeenCalledTimes(2);
     });
@@ -1022,10 +1023,10 @@ describe("InterviewCall", () => {
       expect(keyLink()).toHaveAttribute("href", "/interview?return=s1&voice=alloy#openai-key");
       act(() => clearOpenAIKey()); // removed there, not replaced
       expect(keyLink()).toBeInTheDocument();
-      // Back here with another key: only Try again is left to do.
+      // Back here with another key: only scoring it again is left to do.
       act(() => saveOpenAIKey("sk-replaced"));
       expect(keyLink()).not.toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Try scoring again" })).toBeInTheDocument();
     });
 
     it("a key replaced while scoring isn't the one that was rejected", async () => {
@@ -1037,7 +1038,7 @@ describe("InterviewCall", () => {
       await act(async () => reject(new ApiError(424, "OpenAI didn't accept this API key")));
       expect(await screen.findByRole("alert")).toHaveTextContent("couldn't score your interview just now");
       expect(keyLink()).not.toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Try scoring again" })).toBeInTheDocument();
     });
 
     it("so does a missing key", async () => {
@@ -1165,14 +1166,14 @@ describe("InterviewCall", () => {
     expect(await screen.findByText(/points from the board couldn't be loaded/)).toBeInTheDocument();
     expect(screen.queryByText("From the board")).not.toBeInTheDocument();
     online = true;
-    await userEvent.click(screen.getByRole("button", { name: "Load them again" }));
+    await userEvent.click(screen.getByRole("button", { name: "Reload the points" }));
     expect(await screen.findByText("From the board")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Practise again/ })).toBeInTheDocument();
     expect(screen.queryByText(/couldn't be loaded/)).not.toBeInTheDocument();
   });
 
   it("says so on the way to the report too, and when it can't be scored", async () => {
-    let fail = (_: Error) => {};
+    let fail: (error: Error) => void = () => {};
     const api = fakeInterviewApi({ complete: vi.fn(() => new Promise<never>((_, reject) => (fail = reject))) });
     await renderCall({ api });
     await answers("My answer");
@@ -1186,13 +1187,13 @@ describe("InterviewCall", () => {
     });
     await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
     expect(await screen.findByText(/points from the board couldn't be loaded/)).toBeInTheDocument();
-    const reload = () => screen.getByRole("button", { name: "Load them again" });
+    const reload = () => screen.getByRole("button", { name: "Reload the points" });
     await act(async () => fail(new Error("offline")));
     expect(screen.getByRole("heading", { name: "Not scored yet" })).toBeInTheDocument();
     expect(reload()).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument(); // to score
+    expect(screen.getByRole("button", { name: "Try scoring again" })).toBeInTheDocument(); // to score
     // And while it is scored again.
-    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await userEvent.click(screen.getByRole("button", { name: "Try scoring again" }));
     expect(await screen.findByRole("heading", { name: "That's the end of your interview" })).toBeInTheDocument();
     online = true;
     await userEvent.click(reload());

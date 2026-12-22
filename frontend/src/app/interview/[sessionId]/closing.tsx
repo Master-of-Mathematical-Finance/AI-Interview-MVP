@@ -56,7 +56,11 @@ export function Closing({ ready, ...saved }: { ready: boolean } & React.Componen
         )}
       </ol>
       <p className="closing__slow" role="status">
-        {slow && !ready ? "This is taking longer than usual. Your answers are safe; keep this page open." : ""}
+        {ready ? (
+          <span className="sr-only">Your report is ready.</span>
+        ) : slow ? (
+          "This is taking longer than usual. Your answers are safe; keep this page open."
+        ) : null}
       </p>
       <h3 className="sum-sub">Your questions</h3>
       <SavedAnswers {...saved} />
