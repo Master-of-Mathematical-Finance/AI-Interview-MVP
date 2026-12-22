@@ -5253,14 +5253,14 @@ SECTIONS = [
     "# Reading Maths",
     "# Silence and Unclear Audio",
     "# Tools",
-    "## next_question(reason) — PROACTIVE",
+    "## next_question(reason) — ONLY WHEN THE CANDIDATE WANTS TO MOVE ON",
     "## end_interview() — CONFIRMATION FIRST",
     "# Messages From the Interview App",
     "# Rules",
     "# Conversation Flow",
     "## 1) Opening",
-    "## 2) Listen",
-    "## 3) Probe (optional)",
+    "## 2) Keep the Conversation Going",
+    "## 3) Explain",
     "## 4) Move On",
     "## 5) Close",
     "# Interview Plan",
@@ -5334,6 +5334,92 @@ def test_the_prompt_keeps_the_interviewer_neutral_and_in_english() -> None:
     assert "NEVER praise an answer" in prompt
     assert "ONLY in English" in prompt
     assert "Do not repeat the same sentence twice" in prompt
+
+
+# The interviewer is a practice coach (#176).
+
+
+def prompt_section(heading: str) -> str:
+    """One section of the prompt, up to the next heading of any level."""
+    prompt = interviewer_instructions(material(PRICE))
+    return prompt.split(f"\n{heading}")[1].split("\n#")[0]
+
+
+def test_the_coach_opens_a_practice_session_and_encourages_thinking_aloud() -> None:
+    opening = prompt_section("## 1) Opening")
+    assert "say this is a practice session" in opening
+    assert "think aloud and speak as much as they can" in opening
+    assert "Then read question 1" in opening
+
+
+def test_the_coach_keeps_asking_with_no_limit_on_follow_ups() -> None:
+    going = prompt_section("## 2) Keep the Conversation Going")
+    assert "Repeat for as long as they stay on the question" in going
+    rules = prompt_section("# Rules")
+    assert "for as long as the candidate stays on the question" in rules
+    prompt = interviewer_instructions(material(PRICE))
+    assert "at most TWO" not in prompt and "at most two" not in prompt
+
+
+def test_the_coach_moves_on_only_when_the_candidate_wants_to() -> None:
+    tool = prompt_section("## next_question(reason)")
+    assert "ONLY when the candidate asks to move on, or agrees when you offer to" in tool
+    assert "A finished answer is NOT a reason to call it" in tool
+    assert "only when the candidate asks or agrees to" in prompt_section("## 4) Move On")
+
+
+def test_the_coach_sends_a_named_question_to_the_list_and_says_when_the_end_is_next() -> None:
+    """`next_question` only goes forward, and past the last question it ends the interview."""
+    tool = prompt_section("## next_question(reason)")
+    assert "If they name a question to go to" in tool
+    assert "ask them to pick that question in the list on screen" in tool
+    going = prompt_section("## 2) Keep the Conversation Going")
+    assert "On the last question, offer to finish the interview instead" in going
+
+
+def test_the_coach_explains_the_answer_when_the_candidate_does_not_know() -> None:
+    explain = prompt_section("## 3) Explain")
+    assert "short spoken steps" in explain
+    assert "check they followed" in explain
+    assert "from your own knowledge" in explain  # stored solutions stay on the server
+    rules = prompt_section("# Rules")
+    assert "says they don't know, gives up or asks for the answer, explain it (step 3)" in rules
+    prompt = interviewer_instructions(material(PRICE))
+    assert "grade or teach" not in prompt
+
+
+def test_the_coach_finishes_the_explanation_before_asking_again() -> None:
+    explain = prompt_section("## 3) Explain")
+    assert "carry on with the next step until you have given the whole answer" in explain
+    assert "you have explained the whole answer and they say they followed it" in explain
+
+
+def test_the_coach_moves_on_when_asked_even_if_the_candidate_does_not_know() -> None:
+    rules = prompt_section("# Rules")
+    assert "A request to move on or skip always comes first" in rules
+    assert "stop explaining and move on (step 4)" in rules
+    explain = prompt_section("## 3) Explain")
+    assert "at any point they ask to move on (step 4)" in explain
+
+
+def test_the_coach_acknowledges_a_jump_and_remembers_the_session() -> None:
+    move = prompt_section("## 4) Move On")
+    assert "picked another question: acknowledge the move" in move
+    assert "refer back to what the candidate said earlier" in move
+
+
+def test_the_coach_does_not_talk_over_the_candidate() -> None:
+    going = prompt_section("## 2) Keep the Conversation Going")
+    assert "Stay quiet while they think and talk" in going
+    assert "When they have clearly finished" in going
+
+
+def test_the_steps_the_prompt_refers_to_are_the_ones_it_means() -> None:
+    """The browser's messages close the interview "as in step 5"."""
+    prompt = interviewer_instructions(material(PRICE))
+    assert "## 5) Close" in prompt
+    assert "greet the candidate, do it as in step 1" in prompt
+    assert "picked another question, do it as in step 4" in prompt
 
 
 def test_placeholders_inside_session_data_stay_literal() -> None:
