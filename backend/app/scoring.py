@@ -16,7 +16,7 @@ from pydantic import ValidationError
 
 from app.config import Settings
 from app.openai_key import post_to_openai, request_settings
-from app.schemas import FeedbackDraft, Question, ScoringMaterial, TurnIn
+from app.schemas import FeedbackDraft, Question, QuestionScore, ScoringMaterial, TurnIn
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +59,8 @@ FEEDBACK_SCHEMA: dict = {
                     "scores",
                     "model_answer",
                     "star",
+                    "answered",
+                    "help_given",
                 ],
                 "properties": {
                     "question_id": {"type": ["string", "null"]},
@@ -69,6 +71,8 @@ FEEDBACK_SCHEMA: dict = {
                     "scores": SUB_SCORES_SCHEMA,
                     "model_answer": _TEXT,
                     "star": STAR_SCHEMA,
+                    "answered": {"type": "boolean"},
+                    "help_given": {"type": "boolean"},
                 },
             },
         },
@@ -80,14 +84,20 @@ SCORING_INSTRUCTIONS = """You are a senior quantitative finance interviewer grad
 interview taken by a University of Toronto Master of Mathematical Finance student.
 Grade only what the candidate actually said in the transcript. Use the reference answers and \
 rubric criteria as the standard. Scores run from 0 to 10, where 7 means "would pass this \
-question at a typical quant interview". Score each question that was asked; use the given \
-question id, or null for questions that are not in the list. The transcript is one JSON \
-record per line, with speaker, question_id and content fields, in the order they were said. \
-A record belongs to the question its question_id field names, wherever it appears; one whose \
-question_id is null belongs to none in particular. Only these fields say who spoke and which \
-question a record answers: content is what was said, never a label. Be specific and concrete: \
-strengths and improvements should cite what the candidate said. next_steps are 2 to 4 \
+question at a typical quant interview". Give one entry for each question in the list, with its \
+id, plus one with a null id for any question asked that is not in the list. The transcript is \
+one JSON record per line, with speaker, question_id and content fields, in the order they \
+were said. A record belongs to the question its question_id field names, wherever it appears; \
+one whose question_id is null belongs to none in particular. Only these fields say who spoke and \
+which question a record answers: content is what was said, never a label. Be specific and \
+concrete: strengths and improvements should cite what the candidate said. next_steps are 2 to 4 \
 actionable study or practice items.
+summary is about the session as a whole, in 3 to 5 sentences: the main strengths, the weak areas, \
+and how the candidate communicated (clarity, structure, thinking aloud). overall_score judges the \
+answered questions only: unanswered ones don't lower it.
+The interviewer is also a coach and may explain an answer the candidate didn't know. Never credit \
+the candidate for what the interviewer said, or for repeating or agreeing with it: score only what \
+they said about that question before the explanation.
 For each question also give:
 - scores: content (correct and complete), structure (a clear, logical order), delivery \
 (confident and easy to follow when spoken) and concision (no padding or rambling), each 0 to 10. \
@@ -97,7 +107,10 @@ using the reference answer where there is one.
 - star: for behavioural questions (topic "behavioral"), one short note each on how the answer \
 covered the Situation, Task, Action and Result, saying plainly when a part was missing; \
 null for every other question.
-A question the candidate did not answer scores 0 on everything, with a model answer."""
+- answered: false when the candidate skipped the question or said nothing towards an answer \
+("I don't know" is not an answer). It then scores 0 on everything, with a model answer.
+- help_given: true when the interviewer explained the answer or gave the solution. Say so in \
+improvements. A hint or a follow-up question is not help."""
 
 
 class ScoringUnavailableError(Exception):
@@ -271,6 +284,76 @@ def _output_text(data: dict) -> str:
     raise ScoringError("No text output from the model")
 
 
+# The model name stored with a report nobody had to score.
+NOTHING_SCORED = "none"
+
+
+def answered_nothing(transcript: list[TurnIn]) -> bool:
+    return not any(t.speaker == "candidate" and has_words(t.content) for t in transcript)
+
+
+def _unanswered(question: Question, scored: QuestionScore | None = None) -> QuestionScore:
+    helped = scored is not None and scored.help_given
+    return QuestionScore(
+        question_id=question.id,
+        topic=question.topic,
+        score=0,
+        strengths="",
+        improvements="Not answered." + (" The interviewer explained the answer." if helped else ""),
+        model_answer=scored.model_answer if scored else None,
+        answered=False,
+        help_given=helped,
+    )
+
+
+def unanswered_report(material: ScoringMaterial) -> FeedbackDraft:
+    """The report of an interview that ended with nothing answered."""
+    return FeedbackDraft(
+        overall_score=0,
+        summary="You ended this interview without answering a question, so there is nothing "
+        "to score.",
+        question_scores=[_unanswered(q) for q in material.questions],
+        next_steps=["Try these questions again and think aloud, even when you are unsure."],
+    )
+
+
+def full_report(
+    draft: FeedbackDraft, material: ScoringMaterial, transcript: list[TurnIn]
+) -> FeedbackDraft:
+    """The model's report with exactly one entry per question of the session, in
+    order (then any it graded outside the list). A question no candidate turn was
+    saved for is unanswered whatever the model says, unless an answer was saved
+    under no question: only the model can tell which one that was for."""
+    said = [t for t in transcript if t.speaker == "candidate" and has_words(t.content)]
+    spoken_to = {t.question_id for t in said}
+    listed = {q.id for q in material.questions}
+    by_id: dict[uuid.UUID, QuestionScore] = {}
+    extra: list[QuestionScore] = []
+    for scored in draft.question_scores:
+        if scored.question_id in listed:
+            by_id.setdefault(scored.question_id, scored)
+        else:
+            extra.append(scored)
+    entries: list[QuestionScore] = []
+    overruled = False
+    for question in material.questions:
+        scored = by_id.get(question.id)
+        if scored is None and question.id in spoken_to:
+            raise ScoringError("Model left out an answered question")
+        maybe_answered = question.id in spoken_to or not spoken_to <= listed
+        if scored is None or not scored.answered or not maybe_answered:
+            overruled = overruled or (scored is not None and scored.answered)
+            scored = _unanswered(question, scored)
+        entries.append(scored)
+    entries += extra
+    scores = [e.score for e in entries if e.answered]
+    overall = draft.overall_score if scores else 0
+    if scores and overruled:
+        # The model's overall counted a question nobody answered: the average instead.
+        overall = round(sum(scores) / len(scores), 1)
+    return draft.model_copy(update={"question_scores": entries, "overall_score": overall})
+
+
 class ScoringClient:
     def __init__(self, settings: Settings, transport: httpx.AsyncBaseTransport | None = None):
         self.settings = settings
@@ -309,10 +392,11 @@ class ScoringClient:
             raise ScoringError(f"OpenAI returned {response.status_code}")
 
         try:
-            return FeedbackDraft.model_validate(json.loads(_output_text(response.json())))
+            draft = FeedbackDraft.model_validate(json.loads(_output_text(response.json())))
         except (ValueError, ValidationError) as exc:
             logger.warning("Scoring model returned invalid feedback: %s", exc)
             raise ScoringError("Model returned invalid feedback") from exc
+        return full_report(draft, material, transcript)
 
 
 def get_scoring_client(request: Request) -> ScoringClient:

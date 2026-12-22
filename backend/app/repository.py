@@ -42,7 +42,7 @@ logger = logging.getLogger(__name__)
 
 
 class InterviewNotActiveError(Exception):
-    """The interview finished (or was scored) before a voice call could be recorded."""
+    """The interview finished (or was scored) before a voice call or turns could be recorded."""
 
 
 # Postgres' object_not_in_prerequisite_state: the reservation's "not active".
@@ -525,7 +525,8 @@ class SqlRepository:
         """Stores turns in order and returns how many. A named batch is recorded in
         the same transaction: one the session already stored is stored again as
         nothing (0). A concurrent save of the same batch waits on the first, then
-        finds it stored; if the first failed, its batch wasn't recorded either."""
+        finds it stored; if the first failed, its batch wasn't recorded either.
+        Raises `InterviewNotActiveError` if the interview has ended."""
         if batch_id is not None:
             recorded = await self.db.execute(
                 text("""
@@ -539,6 +540,15 @@ class SqlRepository:
             if recorded.first() is None:
                 await self.db.commit()
                 return 0
+        # Under the interview row's lock: a completion waits for this save, or this
+        # sees it ended. A saved answer is never missed by the report.
+        status = await self.db.execute(
+            text("select status::text from public.interview_sessions where id = :id for share"),
+            {"id": session_id},
+        )
+        if status.scalar_one() != "active":
+            await self.db.rollback()
+            raise InterviewNotActiveError
         await self.db.execute(
             text("""
                 insert into public.session_turns
@@ -714,6 +724,7 @@ class SqlRepository:
                             select qs ->> 'topic' as topic,
                                    round(avg((qs ->> 'score')::numeric), 2)::float as avg_score
                             from jsonb_array_elements(f.question_scores) qs
+                            where coalesce((qs ->> 'answered')::boolean, true)
                             group by qs ->> 'topic'
                           ) per_topic),
                          '{}'::jsonb
@@ -731,6 +742,10 @@ class SqlRepository:
                 join public.tracks t on t.id = s.track_id
                 join public.feedback f on f.session_id = s.id
                 where s.user_id = :user_id and f.overall_score is not null
+                  -- An interview with nothing answered has no score to track.
+                  and (f.question_scores = '[]'::jsonb or exists (
+                    select 1 from jsonb_array_elements(f.question_scores) qs
+                    where coalesce((qs ->> 'answered')::boolean, true)))
                 order by s.started_at
                 """),
             {"user_id": user_id, "default_size": DEFAULT_INTERVIEW_QUESTIONS},
@@ -744,6 +759,7 @@ class SqlRepository:
                 join public.feedback f on f.session_id = s.id
                 cross join lateral jsonb_array_elements(f.question_scores) qs
                 where s.user_id = :user_id
+                  and coalesce((qs ->> 'answered')::boolean, true)
                 group by qs ->> 'topic'
                 order by topic
                 """),

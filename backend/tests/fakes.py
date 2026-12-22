@@ -245,9 +245,12 @@ class FakeRepository:
             feedback = self.feedback.get(session_id)
             if owner != user_id or feedback is None:
                 continue
+            answered = [qs for qs in feedback.question_scores if qs.answered]
+            if feedback.question_scores and not answered:
+                continue
             track = next(t for t in self.tracks if t.id == session.track_id)
             per_topic: dict[str, list[float]] = {}
-            for qs in feedback.question_scores:
+            for qs in answered:
                 per_topic.setdefault(qs.topic, []).append(qs.score)
             points.append(
                 ProgressPoint(
@@ -268,7 +271,7 @@ class FakeRepository:
                     ),
                 )
             )
-            for qs in feedback.question_scores:
+            for qs in answered:
                 topics.setdefault(qs.topic, []).append(qs.score)
         points.sort(key=lambda p: p.started_at)
         return Progress(

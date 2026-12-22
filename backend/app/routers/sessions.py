@@ -32,7 +32,14 @@ from app.schemas import (
     VoiceAgentRequest,
     VoiceAgentSetup,
 )
-from app.scoring import ScoringClientDep, ScoringError, ScoringUnavailableError
+from app.scoring import (
+    NOTHING_SCORED,
+    ScoringClientDep,
+    ScoringError,
+    ScoringUnavailableError,
+    answered_nothing,
+    unanswered_report,
+)
 from app.speech import SpeechClientDep, SpeechError, SpeechUnavailableError, spoken_text
 from app.voice_agent import (
     MAX_OFFER_BYTES,
@@ -115,7 +122,13 @@ async def add_turns(
         ):
             return TurnsCreated(count=0)
         raise HTTPException(status.HTTP_409_CONFLICT, detail=NOT_ACTIVE)
-    count = await repo.add_turns(session_id=session.id, turns=body.turns, batch_id=body.batch_id)
+    try:
+        count = await repo.add_turns(
+            session_id=session.id, turns=body.turns, batch_id=body.batch_id
+        )
+    except InterviewNotActiveError as exc:
+        # It ended after the session was read.
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=NOT_ACTIVE) from exc
     return TurnsCreated(count=count)
 
 
@@ -736,7 +749,8 @@ async def complete_session(
     scorer: ScoringClientDep,
 ) -> Feedback:
     """Ends the session and scores it. Safe to call again: a scored session
-    returns its feedback; a failed one is re-scored."""
+    returns its feedback; a failed one is re-scored. With nothing answered, the
+    report says so without calling OpenAI."""
     session = await owned_session(repo, user, session_id)
 
     if session.status == "scored":
@@ -744,16 +758,16 @@ async def complete_session(
         if feedback is not None:
             return feedback
 
-    transcript = await repo.get_transcript(session_id=session.id)
-    if not any(turn.speaker == "candidate" for turn in transcript):
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_CONTENT, detail="There is no answer to score yet"
-        )
-
+    # Ended first: `add_turns` saves nothing more, so the transcript is whole.
     if session.status == "active":
         await repo.set_session_status(session_id=session.id, status="completed")
 
+    transcript = await repo.get_transcript(session_id=session.id)
     material = await repo.get_scoring_material(session_id=session.id)
+    if answered_nothing(transcript):
+        return await repo.save_feedback(
+            session_id=session.id, draft=unanswered_report(material), model=NOTHING_SCORED
+        )
     await repo.release()
     try:
         draft = await scorer.score(material, transcript)

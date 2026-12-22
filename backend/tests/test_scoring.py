@@ -10,7 +10,7 @@ from pydantic import SecretStr
 from app.auth import current_user
 from app.config import Settings
 from app.main import create_app
-from app.repository import get_repository, in_spoken_order
+from app.repository import InterviewNotActiveError, get_repository, in_spoken_order
 from app.schemas import (
     Feedback,
     Question,
@@ -254,14 +254,191 @@ async def test_missing_api_key_is_503_and_session_still_ends(repo: FakeRepositor
     assert repo.sessions[session_id][1].status == "completed"
 
 
-async def test_empty_transcript_is_422(repo: FakeRepository) -> None:
-    upstream = Upstream()
+# Every ended interview gets a report on every question (#180).
+
+Q2 = Question(id=uuid.uuid4(), topic="markets", difficulty=None, prompt="What moves bonds?")
+Q3 = Question(id=uuid.uuid4(), topic="quant", difficulty=None, prompt="Define a martingale.")
+
+
+def scored(question: Question | None, score: float = 7.0, **fields) -> dict:
+    return {
+        "question_id": str(question.id) if question else None,
+        "topic": question.topic if question else "other",
+        "score": score,
+        "strengths": "Clear.",
+        "improvements": "Slow down.",
+        "scores": {"content": 7.0, "structure": 7.0, "delivery": 7.0, "concision": 7.0},
+        "model_answer": "A model answer.",
+        "star": None,
+        "answered": True,
+        "help_given": False,
+        **fields,
+    }
+
+
+async def completed(
+    repo: FakeRepository, turns: list[TurnIn], scores: list[dict] | None
+) -> tuple[httpx.Response, Upstream]:
+    """Ends a session of Q1, Q2 and Q3 with `turns`; the model answers with `scores`."""
+    repo.questions = [(q, {"trading"}) for q in (Q1, Q2, Q3)]
+    session = await repo.create_session(
+        user_id=ALICE.id, track_id=TRACK.id, mode="voice", question_ids=[Q1.id, Q2.id, Q3.id]
+    )
+    if turns:
+        await repo.add_turns(session_id=session.id, turns=turns)
+    upstream = Upstream(
+        *([] if scores is None else [responses_api_reply(model_output(question_scores=scores))])
+    )
+    response = client_for(repo, upstream).post(f"/api/v1/sessions/{session.id}/complete")
+    return response, upstream
+
+
+def answer(question: Question, content: str = "My answer.") -> TurnIn:
+    return TurnIn(speaker="candidate", content=content, question_id=question.id)
+
+
+async def test_a_full_session_reports_every_question_in_order(repo: FakeRepository) -> None:
+    turns = [answer(q) for q in (Q1, Q2, Q3)]
+    response, _ = await completed(repo, turns, [scored(q) for q in (Q3, Q1, Q2)])
+    entries = response.json()["question_scores"]
+    assert [e["question_id"] for e in entries] == [str(q.id) for q in (Q1, Q2, Q3)]
+    assert all(e["answered"] and not e["help_given"] for e in entries)
+
+
+async def test_a_partly_answered_session_marks_the_rest_as_not_answered(
+    repo: FakeRepository,
+) -> None:
+    turns = [
+        answer(Q1),
+        TurnIn(speaker="interviewer", content="What moves bonds?", question_id=Q2.id),
+        answer(Q2, "Let's skip this one."),
+    ]
+    # The model says Q2 was skipped, and scores Q3, which nobody answered.
+    response, _ = await completed(repo, turns, [scored(Q1), scored(Q2, answered=False), scored(Q3)])
+    body = response.json()
+    first, second, third = body["question_scores"]
+    assert (first["answered"], first["score"]) == (True, 7.0)
+    for entry in (second, third):
+        assert (entry["answered"], entry["score"], entry["scores"]) == (False, 0, None)
+        assert entry["improvements"] == "Not answered."
+        assert entry["model_answer"] == "A model answer."
+    # The model's own overall (7.5) counted Q3 as answered: not used.
+    assert body["overall_score"] == 7.0
+
+
+async def test_the_models_overall_stands_when_it_judged_only_answered_questions(
+    repo: FakeRepository,
+) -> None:
+    scores = [scored(Q1), scored(Q2, 0, answered=False), scored(Q3, 0, answered=False)]
+    response, _ = await completed(repo, [answer(Q1)], scores)
+    assert response.json()["overall_score"] == 7.5
+
+
+async def test_a_question_only_the_interviewer_answered_says_so(repo: FakeRepository) -> None:
+    turns = [answer(Q1), answer(Q2, "I don't know.")]
+    scores = [scored(Q1), scored(Q2, 0, answered=False, help_given=True)]
+    response, _ = await completed(repo, turns, scores)
+    entry = response.json()["question_scores"][1]
+    assert (entry["answered"], entry["help_given"]) == (False, True)
+    assert entry["improvements"] == "Not answered. The interviewer explained the answer."
+
+
+async def test_a_question_the_model_leaves_out_is_reported_or_scored_again(
+    repo: FakeRepository,
+) -> None:
+    response, _ = await completed(repo, [answer(Q1)], [scored(Q1), scored(None)])
+    entries = response.json()["question_scores"]
+    assert [e["question_id"] for e in entries] == [str(Q1.id), str(Q2.id), str(Q3.id), None]
+    assert [e["answered"] for e in entries] == [True, False, False, True]
+    # An answered one can't be reported without a score: a failure to retry.
+    response, _ = await completed(repo, [answer(Q1), answer(Q2)], [scored(Q1)])
+    assert response.status_code == 502
+
+
+@pytest.mark.parametrize(
+    "turns",
+    [
+        [],
+        [TurnIn(speaker="interviewer", content="Two heads in a row?", question_id=Q1.id)],
+        [TurnIn(speaker="candidate", content="  ", question_id=Q1.id)],
+    ],
+    ids=["nothing said", "only the interviewer spoke", "a blank answer"],
+)
+async def test_ending_with_nothing_answered_reports_it_without_openai(
+    repo: FakeRepository, turns: list[TurnIn]
+) -> None:
+    response, upstream = await completed(repo, turns, None)
+    assert response.status_code == 200
+    assert upstream.requests == []
+    body = response.json()
+    assert "without answering" in body["summary"]
+    assert (body["overall_score"], body["model"]) == (0, "none")
+    entries = body["question_scores"]
+    assert [e["question_id"] for e in entries] == [str(q.id) for q in (Q1, Q2, Q3)]
+    assert not any(e["answered"] for e in entries)
+    [(_, session)] = repo.sessions.values()
+    assert session.status == "scored"
+
+
+async def test_an_interview_with_nothing_said_is_reported_without_a_key(
+    repo: FakeRepository,
+) -> None:
+    session = await repo.create_session(user_id=ALICE.id, track_id=TRACK.id, mode="voice")
+    client = client_for(repo, Upstream(), api_key=None)
+    assert client.post(f"/api/v1/sessions/{session.id}/complete").status_code == 200
+
+
+async def test_an_explained_answer_is_scored_on_what_came_before_and_says_help_was_given(
+    repo: FakeRepository,
+) -> None:
+    said = [
+        ("candidate", "I'd set up states, but I don't know the rest."),
+        ("interviewer", "The answer is six, because"),
+        ("candidate", "So it's six."),
+    ]
+    visit = uuid.uuid4()
+    turns = [
+        TurnIn(speaker=who, content=words, question_id=Q1.id, attempt_id=visit)
+        for who, words in said
+    ]
+    response, upstream = await completed(repo, turns, [scored(Q1, 3.0, help_given=True)])
+    entry = response.json()["question_scores"][0]
+    assert (entry["help_given"], entry["answered"], entry["score"]) == (True, True, 3.0)
+    sent = json.loads(upstream.requests[0].content)
+    # The scorer sees who said what, in order, and is told how to treat an explanation.
+    assert [(r["speaker"], r["content"]) for r in transcript_records(sent["input"])] == said
+    assert "score only what they said about that question before the explanation" in (
+        sent["instructions"]
+    )
+
+
+def test_the_summary_covers_strengths_weak_areas_and_communication() -> None:
+    assert "about the session as a whole" in SCORING_INSTRUCTIONS
+    for part in ("the main strengths", "the weak areas", "how the candidate communicated"):
+        assert part in SCORING_INSTRUCTIONS
+    assert "unanswered ones don't lower it" in SCORING_INSTRUCTIONS
+
+
+async def test_a_save_that_loses_to_the_end_of_the_interview_is_409(repo: FakeRepository) -> None:
     session = await repo.create_session(user_id=ALICE.id, track_id=TRACK.id, mode="voice")
 
-    response = client_for(repo, upstream).post(f"/api/v1/sessions/{session.id}/complete")
+    async def ended_meanwhile(**_kwargs) -> int:
+        raise InterviewNotActiveError
 
-    assert response.status_code == 422
-    assert upstream.requests == []
+    repo.add_turns = ended_meanwhile  # type: ignore[method-assign]
+    response = client_for(repo, Upstream()).post(
+        f"/api/v1/sessions/{session.id}/turns",
+        json={"turns": [{"speaker": "candidate", "content": "Six."}]},
+    )
+    assert response.status_code == 409
+
+
+async def test_unanswered_questions_dont_lower_progress(repo: FakeRepository) -> None:
+    await completed(repo, [answer(Q1)], [scored(Q1, 8.0)])
+    await completed(repo, [], None)
+    progress = await repo.get_progress(user_id=ALICE.id)
+    assert [p.topic_scores for p in progress.sessions] == [{"probability": 8.0}]
+    assert [(t.topic, t.average_score) for t in progress.topics] == [("probability", 8.0)]
 
 
 async def test_other_users_session_is_404(repo: FakeRepository) -> None:
@@ -652,7 +829,7 @@ async def test_an_answer_saved_after_the_next_question_is_graded_as_its_own(
     where it sits in the transcript."""
     q2 = Question(id=uuid.uuid4(), topic="probability", difficulty=2, prompt="Three heads?")
     repo.questions.append((q2, {"trading"}))
-    upstream = Upstream(responses_api_reply(model_output()))
+    upstream = Upstream(responses_api_reply(model_output(question_scores=[scored(Q1), scored(q2)])))
     session = await repo.create_session(user_id=ALICE.id, track_id=TRACK.id, mode="voice")
     first, older, second = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
     await repo.add_turns(

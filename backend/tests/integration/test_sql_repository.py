@@ -6,7 +6,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from app.repository import DEFAULT_INTERVIEW_QUESTIONS, SqlRepository
+from app.repository import DEFAULT_INTERVIEW_QUESTIONS, InterviewNotActiveError, SqlRepository
 from app.schemas import TurnIn
 from tests.integration.conftest import DATABASE_URL, make_user
 
@@ -134,6 +134,64 @@ async def test_scoring_flow_persists_feedback_and_progress(
         (len(material.questions), 0)
     ]
     assert (await repo.get_progress(user_id=bob)).sessions == []
+
+
+async def test_no_turn_is_saved_once_the_interview_has_ended(
+    db: AsyncSession, repo: SqlRepository
+) -> None:
+    alice = await make_user(db, "alice@mail.utoronto.ca")
+    track = (await repo.list_tracks())[0]
+    session = await repo.create_session(user_id=alice, track_id=track.id, mode="voice")
+    turns = [TurnIn(speaker="candidate", content="Six.")]
+    first, late = uuid.uuid4(), uuid.uuid4()
+    assert await repo.add_turns(session_id=session.id, turns=turns, batch_id=first) == 1
+    await repo.set_session_status(session_id=session.id, status="completed")
+
+    with pytest.raises(InterviewNotActiveError):
+        await repo.add_turns(session_id=session.id, turns=turns, batch_id=late)
+    assert not await repo.has_batch(session_id=session.id, batch_id=late)
+    # A retry of the one that landed still reads as stored.
+    assert await repo.add_turns(session_id=session.id, turns=turns, batch_id=first) == 0
+    assert len(await repo.get_transcript(session_id=session.id)) == 1
+
+
+async def test_unanswered_questions_dont_lower_progress(
+    db: AsyncSession, repo: SqlRepository
+) -> None:
+    from app.schemas import FeedbackDraft, QuestionScore
+
+    alice = await make_user(db, "alice@mail.utoronto.ca")
+    track = next(t for t in await repo.list_tracks() if t.slug == "brainteasers")
+
+    async def report(*scores: tuple[str, float, bool]) -> None:
+        session = await repo.create_session(user_id=alice, track_id=track.id, mode="voice")
+        await repo.save_feedback(
+            session_id=session.id,
+            draft=FeedbackDraft(
+                overall_score=max((score for _, score, _ in scores), default=0),
+                summary="Fine",
+                question_scores=[
+                    QuestionScore(
+                        question_id=None,
+                        topic=topic,
+                        score=score,
+                        strengths="",
+                        improvements="",
+                        answered=answered,
+                    )
+                    for topic, score, answered in scores
+                ],
+                next_steps=[],
+            ),
+            model="m",
+        )
+
+    await report(("quant", 8.0, True), ("quant", 0, False), ("markets", 0, False))
+    await report(("quant", 0, False))  # nothing answered: no score to track
+
+    progress = await repo.get_progress(user_id=alice)
+    assert [(p.overall_score, p.topic_scores) for p in progress.sessions] == [(8.0, {"quant": 8.0})]
+    assert [(t.topic, t.average_score, t.attempts) for t in progress.topics] == [("quant", 8.0, 1)]
 
 
 async def test_drill_session_uses_chosen_questions_in_order(

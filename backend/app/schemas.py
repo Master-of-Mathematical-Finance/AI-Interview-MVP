@@ -258,6 +258,10 @@ class QuestionScore(BaseModel):
     scores: SubScores | None = None
     model_answer: str | None = None
     star: StarNotes | None = None
+    # False for a question skipped or left unanswered: its score is 0 and counts nowhere.
+    answered: bool = True
+    # The interviewer explained the answer: only what was said before that is scored.
+    help_given: bool = False
 
 
 class FeedbackDraft(BaseModel):
