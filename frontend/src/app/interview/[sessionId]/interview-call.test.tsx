@@ -814,8 +814,16 @@ describe("InterviewCall", () => {
       document.head.append(style);
       renderFailed(async () => Promise.reject(new ApiError(502, "Scoring failed")));
       const alert = await screen.findByRole("alert");
-      const { display, gap, flexWrap } = getComputedStyle(alert.querySelector(".btns")!);
+      const row = alert.querySelector(".btns")!;
+      const { display, gap, flexWrap } = getComputedStyle(row);
       expect({ display, gap, flexWrap }).toEqual({ display: "flex", gap: "10px", flexWrap: "wrap" });
+      // The same at every width: no breakpoint changes the row.
+      const breakpoints = [...style.sheet!.cssRules].filter((rule) => rule instanceof CSSMediaRule);
+      expect(breakpoints.length).toBeGreaterThan(0);
+      const inside = breakpoints.flatMap((rule) => [...rule.cssRules] as CSSStyleRule[]);
+      const forRow = inside.filter((rule) => rule.selectorText && row.matches(rule.selectorText));
+      const layout = /display|gap|flex|margin|width/;
+      expect(forRow.map((rule) => rule.cssText).filter((text) => layout.test(text))).toEqual([]);
       style.remove();
     });
   });
