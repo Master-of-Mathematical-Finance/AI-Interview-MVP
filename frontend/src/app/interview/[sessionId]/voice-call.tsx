@@ -90,6 +90,8 @@ const DRAIN_MS = 5_000;
 export const endTiming = { graceMs: 1000 };
 /** How long the final save may take before the line is closed anyway (it's retried after). */
 const FINAL_SAVE_MS = 5_000;
+/** How many times the agent tries to have an explanation recorded before it is told to move on. */
+const EXPLANATION_SAVES = 3;
 /** How long one save request may take before it is abandoned (and its batch sent again, under the same id). */
 export const SAVE_TIMEOUT_MS = 10_000;
 
@@ -113,6 +115,17 @@ function startFailure(error: unknown, problem: KeyProblem): string {
   if (status === 401) return SIGNED_OUT;
   if (status >= 500) return "The live interviewer is unavailable just now. Try again in a moment.";
   return CAUSES[(error as Error | null)?.name ?? ""] ?? "The voice interviewer couldn't start.";
+}
+
+/**
+ * The id a visit's explanation is saved under: always the same one, also after a
+ * reload, so the server stores one record however often it is sent.
+ */
+export async function explanationBatchId(questionId: string, attempt: string): Promise<string> {
+  const bytes = new TextEncoder().encode(`explained:${questionId}:${attempt}`);
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  const hex = [...hash.slice(0, 16)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return hex.replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-");
 }
 
 /** Runs a request with a deadline: past it, the request is aborted and this rejects. */
@@ -375,6 +388,8 @@ export function VoiceCallScreen({
   // again, unchanged and under the same id, before anything newer, so the server
   // stores it once.
   const unsent = useRef<{ turns: TurnIn[]; batchId: string } | null>(null);
+  // How many tries to record an explanation failed, by question and attempt.
+  const unsavedExplanations = useRef(new Map<string, number>());
   // The spoken lines each reply added (by response id), so the goodbye is known by its own words.
   const responseItems = useRef(new Map<string, string[]>());
   // The candidate turn under way, with the visits (indices into `shown`) it may
@@ -423,6 +438,18 @@ export function VoiceCallScreen({
     provisionalTurns.current.clear();
   }, [call, log]);
 
+  /** Sends a batch; one that fails is kept, to go first next time. */
+  const send = async (batch: { turns: TurnIn[]; batchId: string }) => {
+    try {
+      await withDeadline((signal) => api.saveTurns(session.id, batch.turns, { signal, batchId: batch.batchId }));
+      unsent.current = null;
+      return true;
+    } catch {
+      unsent.current = batch;
+      return false;
+    }
+  };
+
   /**
    * Saves complete lines, one request at a time and in order, each batch under
    * its own id. A batch whose request fails or times out is sent again, as it
@@ -431,21 +458,52 @@ export function VoiceCallScreen({
    * if a request failed.
    */
   const save = (question?: number, force = false): Promise<boolean> => {
-    const send = async (batch: { turns: TurnIn[]; batchId: string }) => {
-      try {
-        await withDeadline((signal) => api.saveTurns(session.id, batch.turns, { signal, batchId: batch.batchId }));
-        unsent.current = null;
-        return true;
-      } catch {
-        unsent.current = batch;
-        return false;
-      }
-    };
     const run = saveQueue.current.then(async () => {
       if (unsent.current && !(await send(unsent.current))) return false;
       const { turns } = log.takeUnsaved(questions, question, { force });
       if (!turns.length) return true;
       return send({ turns, batchId: crypto.randomUUID() });
+    });
+    saveQueue.current = run;
+    return run;
+  };
+
+  /**
+   * Has an explanation of a question's answer, starting as it is sent, recorded on the
+   * server, ahead of lines still waiting for a transcript. Resolves whether it
+   * is: only then does it count, and may the agent explain. `wanted` says, after
+   * each wait, whether the candidate is still on the visit it is for: nothing is
+   * recorded once they aren't.
+   *
+   * A try that failed is dropped (the candidate may answer meanwhile): the next
+   * one starts later. It may still have been stored, or yet be, so every try for
+   * a visit goes under one id, of which the server stores one, and the record
+   * that counts is the one the server has.
+   */
+  const saveExplanation = (question: number, attempt: string, wanted: () => boolean): Promise<boolean> => {
+    const run = saveQueue.current.then(async () => {
+      if (unsent.current && !(await send(unsent.current))) return false;
+      if (!wanted() || log.isProvisional(question)) return false;
+      const explanation = log.explanation(question, performance.now(), questions);
+      if (!explanation) return true;
+      const { marker, record } = explanation;
+      if (marker && !(await send({ turns: [marker], batchId: crypto.randomUUID() }))) return false;
+      const stored = () =>
+        withDeadline((signal) => api.turns(session.id, signal)).then((turns) =>
+          turns.find((t) => t.kind === "explained" && t.attempt_id === attempt && t.question_id === record.question_id),
+        );
+      const batchId = await explanationBatchId(record.question_id!, attempt);
+      if (!wanted()) return false;
+      record.began_at = Math.round(performance.timeOrigin + performance.now()); // what was said while it waited counts
+      const landed = await withDeadline((signal) => api.saveTurns(session.id, [record], { signal, batchId })).then(
+        () => true,
+        () => false,
+      );
+      // An earlier try may have been stored in its place: only then is it read back.
+      const known = landed && !unsavedExplanations.current.has(`${question}:${attempt}`);
+      const found = known ? record : ((await stored().catch(() => undefined)) ?? (landed ? record : undefined));
+      if (found) log.recorded(question, found);
+      return !!found;
     });
     saveQueue.current = run;
     return run;
@@ -793,7 +851,7 @@ export function VoiceCallScreen({
     // Its place among the attempt's turns: the start of its span. Without a place
     // in the audio nothing dates it but its report: it comes after what was sent before.
     const began = audioStartMs === undefined ? receivedAt : span.from;
-    log.began(itemId, began);
+    log.began(itemId, began, audioStartMs === undefined ? receivedAt : span.to);
     const placed = placement(span);
     turnOrigin.current = { itemId, visits: placed.visits, from: span.from };
     if (placed.visits.some((k) => visits[k].shownBy === undefined)) {
@@ -1054,6 +1112,33 @@ export function VoiceCallScreen({
       startClosing();
       return toolResults.ended();
     },
+    async explainingAnswer(call?: ToolCall) {
+      if (ended.current || closing.current) return toolResults.over();
+      const settling = responseSettled(call);
+      if (settling) {
+        await settling;
+        return handlersRef.current.explainingAnswer(call);
+      }
+      const at = callRef.current.current;
+      if (isStale(call)) return toolResults.stale(at, questions[at], count);
+      // Saved before the explanation starts: a reload in the middle of it keeps the record.
+      const attempt = log.attemptOf(at);
+      const saved = await saveExplanation(
+        at,
+        attempt,
+        () => !ended.current && !closing.current && !isStale(call) && log.attemptOf(at) === attempt,
+      );
+      if (ended.current || closing.current) return toolResults.over();
+      if (isStale(call)) {
+        const now = callRef.current.current;
+        return toolResults.stale(now, questions[now], count);
+      }
+      if (saved) return toolResults.explaining();
+      const visit = `${at}:${attempt}`;
+      const failed = (unsavedExplanations.current.get(visit) ?? 0) + 1;
+      unsavedExplanations.current.set(visit, failed);
+      return failed < EXPLANATION_SAVES ? toolResults.notRecorded() : toolResults.cannotExplain();
+    },
   };
   const handlersRef = useRef(handlers);
   const eventsRef = useRef<Partial<VoiceEvents>>({});
@@ -1273,6 +1358,7 @@ export function VoiceCallScreen({
       nextQuestion: async (reason, call) =>
         cancelled ? toolResults.over() : handlersRef.current.nextQuestion(reason, call),
       endInterview: async (call) => (cancelled ? toolResults.ended() : handlersRef.current.endInterview(call)),
+      explainingAnswer: async (call) => (cancelled ? toolResults.over() : handlersRef.current.explainingAnswer(call)),
       // The screen a tool's result leaves: the SDK's reply after it answers that.
       stamp: () => moves.current,
     };

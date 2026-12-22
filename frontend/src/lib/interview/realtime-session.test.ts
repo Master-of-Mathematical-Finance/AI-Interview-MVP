@@ -93,7 +93,11 @@ import {
 import { sessionConfig } from "./voice-agent";
 
 function build() {
-  const handlers = { nextQuestion: vi.fn(async () => "next"), endInterview: vi.fn(async () => "ended") };
+  const handlers = {
+    nextQuestion: vi.fn(async () => "next"),
+    endInterview: vi.fn(async () => "ended"),
+    explainingAnswer: vi.fn(async () => "recorded"),
+  };
   const events = {
     history: vi.fn(),
     agentSpeaking: vi.fn(),
@@ -120,13 +124,13 @@ describe("realtimeVoiceSession", () => {
     sdk.sessions.length = 0;
   });
 
-  it("builds the agent from the server's prompt and voice, with the two interview tools", async () => {
+  it("builds the agent from the server's prompt and voice, with the three interview tools", async () => {
     const { agent, handlers } = build();
     expect(agent.instructions).toBe(VOICE_SETUP.session.instructions);
     expect(agent.voice).toBe("marin");
-    expect(agent.tools.map((t) => t.name)).toEqual(["next_question", "end_interview"]);
+    expect(agent.tools.map((t) => t.name)).toEqual(["next_question", "end_interview", "explaining_answer"]);
 
-    const [next, end] = agent.tools;
+    const [next, end, explaining] = agent.tools;
     const schema = next.parameters as { safeParse: (v: unknown) => { success: boolean } };
     expect(schema.safeParse({ reason: "answered" }).success).toBe(true);
     expect(schema.safeParse({ reason: "skipped" }).success).toBe(true);
@@ -141,6 +145,10 @@ describe("realtimeVoiceSession", () => {
     expect(handlers.nextQuestion).toHaveBeenLastCalledWith("answered", { responseId: "resp_7" });
     await end.execute({}, {}, { toolCall: { callId: "c2", responseId: "resp_8" } });
     expect(handlers.endInterview).toHaveBeenLastCalledWith({ responseId: "resp_8" });
+    await expect(explaining.execute({}, {}, { toolCall: { callId: "c3", responseId: "resp_9" } })).resolves.toBe(
+      "recorded",
+    );
+    expect(handlers.explainingAnswer).toHaveBeenLastCalledWith({ responseId: "resp_9" });
   });
 
   it("opens the session with the server's model and config, tracing off, over WebRTC through our API", async () => {
@@ -922,6 +930,7 @@ describe("realtimeVoiceSession", () => {
           return "next";
         }),
         endInterview: vi.fn(async () => "ended"),
+        explainingAnswer: vi.fn(async () => "recorded"),
         stamp: () => screen,
       },
       events,

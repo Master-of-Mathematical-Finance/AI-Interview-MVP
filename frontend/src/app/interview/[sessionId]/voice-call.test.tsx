@@ -12,7 +12,7 @@ import { clearOpenAIKey, saveOpenAIKey } from "@/lib/openai-key";
 import { FakeVoice } from "@/test/fake-voice";
 
 import { InterviewCall } from "./interview-call";
-import { SAVE_TIMEOUT_MS, endTiming } from "./voice-call";
+import { explanationBatchId, SAVE_TIMEOUT_MS, endTiming } from "./voice-call";
 
 /** A saved turn, with the attempt it belongs to. */
 const turn = (speaker: TurnIn["speaker"], content: string, question_id: string) =>
@@ -298,6 +298,328 @@ describe("the voice-agent interview", () => {
     await waitFor(async () =>
       expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "Answer one." }),
     );
+  });
+
+  it("records that the agent is explaining: what the candidate says next is no answer", async () => {
+    const { api, voice } = await connected();
+    act(() => voice.candidateSays("I'd need a hint."));
+    act(() => voice.agentSays("Think about who disagreed with you.")); // a hint: no call, nothing recorded
+    act(() => voice.candidateSays("My manager did."));
+    let result = "";
+    await act(async () => {
+      result = await voice.handlers.explainingAnswer();
+    });
+    expect(result).toBe(toolResults.explaining());
+    expect(progress()).toHaveTextContent("Question 1 of 3");
+    // Saved at once: a reload before the question is left keeps it.
+    await waitFor(async () => expect((await api.turns("s1")).map((t) => t.kind)).toContain("explained"));
+    act(() => voice.agentSays("A strong answer covers the situation, then what you did."));
+    act(() => voice.candidateSays("Right, the situation, then what I did."));
+    await act(async () => {
+      await voice.handlers.nextQuestion("answered");
+    });
+    await waitFor(async () =>
+      expect((await api.turns("s1")).map((t) => t.content)).toContain("Right, the situation, then what I did."),
+    );
+    const saved = await api.turns("s1");
+    const [record, ...more] = saved.filter((t) => t.kind === "explained");
+    expect(more).toEqual([]);
+    expect(record).toMatchObject({ speaker: "interviewer", question_id: "q1", attempt_id: saved[0].attempt_id });
+    expect(answersFromTurns(saved, CALL_QUESTIONS)).toEqual({ q1: "I'd need a hint. My manager did." });
+  });
+
+  it("lets the agent explain only once the record is saved, so a reload after a failed save still has it", async () => {
+    const api = fakeInterviewApi();
+    const { voice, unmount } = await connected({ api });
+    const store = api.saveTurns;
+    let down = true;
+    api.saveTurns = vi.fn(async (...args: Parameters<typeof store>) => {
+      if (down) throw new Error("offline");
+      return store(...args);
+    });
+    let result = "";
+    const call = () => act(async () => void (result = await voice.handlers.explainingAnswer()));
+    await call();
+    expect(result).toBe(toolResults.notRecorded());
+    down = false;
+    await call();
+    expect(result).toBe(toolResults.explaining());
+    expect((await api.turns("s1")).filter((t) => t.kind === "explained")).toHaveLength(1);
+    unmount(); // reloaded while the agent explains
+    const again = await connected({ api });
+    act(() => again.voice.candidateSays("So I say what I did."));
+    await act(async () => {
+      await again.voice.handlers.nextQuestion("answered");
+    });
+    await waitFor(async () => expect((await api.turns("s1")).map((t) => t.content)).toContain("So I say what I did."));
+    expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({});
+  });
+
+  it("never has it explained unrecorded: after three failed saves the agent is told to move on", async () => {
+    const api = fakeInterviewApi();
+    const { voice, unmount } = await connected({ api });
+    const store = api.saveTurns;
+    api.saveTurns = vi.fn(async () => {
+      throw new Error("offline");
+    });
+    const results: string[] = [];
+    for (let i = 0; i < 3; i++) await act(async () => void results.push(await voice.handlers.explainingAnswer()));
+    expect(results).toEqual([toolResults.notRecorded(), toolResults.notRecorded(), toolResults.cannotExplain()]);
+    expect(results.join()).not.toContain(toolResults.explaining());
+    unmount(); // reloaded with nothing explained: what they say is their own answer
+    api.saveTurns = store;
+    const again = await connected({ api });
+    act(() => again.voice.candidateSays("I led the migration."));
+    await act(async () => {
+      await again.voice.handlers.nextQuestion("answered");
+    });
+    await waitFor(async () =>
+      expect(Object.values(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS))).toEqual(["I led the migration."]),
+    );
+  });
+
+  it("keeps an answer given between a failed save and the one that worked", async () => {
+    const api = fakeInterviewApi();
+    const { voice } = await connected({ api });
+    const store = api.saveTurns;
+    api.saveTurns = vi.fn(async () => {
+      throw new Error("offline");
+    });
+    let result = "";
+    const call = () => act(async () => void (result = await voice.handlers.explainingAnswer()));
+    await call();
+    expect(result).toBe(toolResults.notRecorded());
+    act(() => voice.candidateSays("Wait: I led the migration."));
+    api.saveTurns = store;
+    await call();
+    expect(result).toBe(toolResults.explaining());
+    await act(async () => {
+      await voice.handlers.nextQuestion("answered");
+    });
+    await waitFor(async () =>
+      expect(Object.values(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS))).toEqual([
+        "Wait: I led the migration.",
+      ]),
+    );
+  });
+
+  it("takes a record that was stored though its save failed as it is, never a second one", async () => {
+    const api = fakeInterviewApi();
+    const { voice } = await connected({ api });
+    const store = api.saveTurns;
+    const read = api.turns;
+    api.saveTurns = vi.fn(async (...args: Parameters<typeof store>) => {
+      await store(...args);
+      if (args[1].some((t) => t.kind === "explained")) throw new Error("timed out");
+    });
+    let unreadable = true;
+    api.turns = vi.fn(async (...args: Parameters<typeof read>) => {
+      if (unreadable) throw new Error("offline");
+      return read(...args);
+    });
+    let result = "";
+    const call = () => act(async () => void (result = await voice.handlers.explainingAnswer()));
+    await call();
+    expect(result).toBe(toolResults.notRecorded()); // nothing says whether it landed
+    unreadable = false;
+    await call();
+    expect(result).toBe(toolResults.explaining());
+    expect((await read("s1")).filter((t) => t.kind === "explained")).toHaveLength(1);
+  });
+
+  it("stores one record when a save that timed out lands after all, during the next try", async () => {
+    const api = fakeInterviewApi();
+    const { voice } = await connected({ api });
+    const store = api.saveTurns;
+    let late: Parameters<typeof store> | undefined;
+    api.saveTurns = vi.fn(async (...args: Parameters<typeof store>) => {
+      if (!args[1].some((t) => t.kind === "explained")) return store(...args);
+      if (!late) {
+        late = args;
+        throw new Error("timed out");
+      }
+      await store(...late);
+      return store(...args);
+    });
+    let result = "";
+    const call = () => act(async () => void (result = await voice.handlers.explainingAnswer()));
+    await call();
+    expect(result).toBe(toolResults.notRecorded()); // the server has nothing yet
+    await call();
+    expect(result).toBe(toolResults.explaining());
+    expect((await api.turns("s1")).filter((t) => t.kind === "explained")).toEqual([late![1][0]]);
+  });
+
+  it("keeps an answer given while the record waits for an earlier save", async () => {
+    const api = fakeInterviewApi();
+    const { voice } = await connected({ api });
+    const store = api.saveTurns;
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    api.saveTurns = vi.fn(async (...args: Parameters<typeof store>) => {
+      await held;
+      return store(...args);
+    });
+    await act(async () => {
+      await voice.handlers.nextQuestion("skipped"); // the first question's save hangs
+    });
+    let result = "";
+    let asked: Promise<void> = Promise.resolve();
+    act(() => void (asked = voice.handlers.explainingAnswer().then((r) => void (result = r))));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    act(() => voice.candidateSays("Wait: I led the migration."));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await act(async () => {
+      release();
+      await asked;
+    });
+    expect(result).toBe(toolResults.explaining());
+    await act(async () => {
+      await voice.handlers.nextQuestion("answered");
+    });
+    await waitFor(async () =>
+      expect(Object.values(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS))).toEqual([
+        "Wait: I led the migration.",
+      ]),
+    );
+  });
+
+  it("explains once a retry is stored, though the server can't be read back", async () => {
+    const api = fakeInterviewApi();
+    const { voice } = await connected({ api });
+    const store = api.saveTurns;
+    let down = true;
+    api.saveTurns = vi.fn(async (...args: Parameters<typeof store>) => {
+      if (down && args[1].some((t) => t.kind === "explained")) throw new Error("offline");
+      return store(...args);
+    });
+    let result = "";
+    const call = () => act(async () => void (result = await voice.handlers.explainingAnswer()));
+    await call();
+    expect(result).toBe(toolResults.notRecorded());
+    down = false;
+    const read = api.turns;
+    api.turns = vi.fn(async () => {
+      throw new Error("offline");
+    });
+    await call();
+    expect(result).toBe(toolResults.explaining());
+    expect((await read("s1")).filter((t) => t.kind === "explained")).toHaveLength(1);
+  });
+
+  it("explains as soon as the first save is stored, without reading it back", async () => {
+    const { api, voice } = await connected();
+    api.turns = vi.fn(() => new Promise<never>(() => {})); // hangs
+    let result = "";
+    await act(async () => {
+      void voice.handlers.explainingAnswer().then((r) => (result = r));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(result).toBe(toolResults.explaining());
+  });
+
+  it("stores one record when a save lands after a reload", async () => {
+    const api = fakeInterviewApi();
+    const { voice, unmount } = await connected({ api });
+    const store = api.saveTurns;
+    let late: Parameters<typeof store> | undefined;
+    api.saveTurns = vi.fn(async (...args: Parameters<typeof store>) => {
+      if (!args[1].some((t) => t.kind === "explained")) return store(...args);
+      late = args;
+      throw new Error("timed out");
+    });
+    await act(async () => void (await voice.handlers.explainingAnswer()));
+    unmount();
+    api.saveTurns = store;
+    const again = await connected({ api });
+    await act(async () => void (await again.voice.handlers.explainingAnswer()));
+    await store(...late!);
+    expect((await api.turns("s1")).filter((t) => t.kind === "explained")).toHaveLength(1);
+  });
+
+  it("sends a visit's record under the same id every time, and another question's under its own", async () => {
+    const attempt = crypto.randomUUID();
+    const id = await explanationBatchId("q1", attempt);
+    expect(id).toMatch(/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
+    expect(await explanationBatchId("q1", attempt)).toBe(id);
+    expect(await explanationBatchId("q2", attempt)).not.toBe(id);
+    expect(await explanationBatchId("q1", crypto.randomUUID())).not.toBe(id);
+  });
+
+  it("counts failed saves for each visit apart", async () => {
+    const { api, voice } = await connected();
+    const store = api.saveTurns;
+    api.saveTurns = vi.fn(async (...args: Parameters<typeof store>) => {
+      if (args[1].some((t) => t.kind === "explained")) throw new Error("offline");
+      return store(...args);
+    });
+    let result = "";
+    const call = () => act(async () => void (result = await voice.handlers.explainingAnswer()));
+    for (let i = 0; i < 3; i++) await call();
+    expect(result).toBe(toolResults.cannotExplain());
+    await act(async () => {
+      await voice.handlers.nextQuestion("skipped");
+    });
+    await call();
+    expect(result).toBe(toolResults.notRecorded());
+  });
+
+  it.each(["moves on", "moves on and comes back", "ends the interview"])(
+    "records nothing if the candidate %s while the record waits for an earlier save",
+    async (does) => {
+      const api = fakeInterviewApi();
+      const { voice } = await connected({ api });
+      const store = api.saveTurns;
+      let release = () => {};
+      const held = new Promise<void>((resolve) => (release = resolve));
+      api.saveTurns = vi.fn(async (...args: Parameters<typeof store>) => {
+        await held;
+        return store(...args);
+      });
+      act(() => voice.candidateSays("My answer to one."));
+      const go = (i: number) => userEvent.click(within(rail()).getAllByRole("button")[i]);
+      await act(async () => {
+        await voice.handlers.nextQuestion("answered"); // the first question's save hangs
+      });
+      let result = "";
+      let asked: Promise<void> = Promise.resolve();
+      act(() => void (asked = voice.handlers.explainingAnswer().then((r) => void (result = r))));
+      await act(async () => {}); // accepted: it waits for the save
+      expect(result).toBe("");
+      if (does === "ends the interview") {
+        await act(async () => void (await voice.handlers.endInterview()));
+      } else {
+        await go(2);
+        if (does !== "moves on") await go(1);
+      }
+      await act(async () => {
+        release();
+        await asked;
+      });
+      expect(result).not.toBe(toolResults.explaining());
+      expect((await api.turns("s1")).map((t) => t.content)).toContain("My answer to one.");
+      expect((await api.turns("s1")).map((t) => t.kind)).not.toContain("explained");
+    },
+  );
+
+  it("records no explanation from a reply begun before the candidate moved, nor once the interview is over", async () => {
+    const { api, voice } = await connected();
+    act(() => voice.candidateSays("My answer to one."));
+    act(() => voice.responds("resp_old"));
+    await userEvent.click(within(rail()).getAllByRole("button")[1]);
+    let result = "";
+    await act(async () => {
+      result = await voice.handlers.explainingAnswer({ responseId: "resp_old" });
+    });
+    expect(result).toBe(toolResults.stale(1, CALL_QUESTIONS[1], 3));
+    await act(async () => {
+      await voice.handlers.endInterview();
+      result = await voice.handlers.explainingAnswer({ responseId: "resp_old" });
+    });
+    expect(result).toBe(toolResults.over());
+    act(() => voice.agentReplies("resp_bye", "Thanks for your time."));
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+    expect((await api.turns("s1")).map((t) => t.kind)).not.toContain("explained");
   });
 
   it("ends early when the agent calls end_interview after the candidate confirms", async () => {
@@ -2881,6 +3203,37 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
   }
 
   const placeChooser = () => screen.getByRole("group", { name: "Which question was this answer for?" });
+
+  it("a reply just after the agent starts explaining is no answer, though its earliest start is before", async () => {
+    const clock = stubClock(850);
+    try {
+      const voice = new FakeVoice();
+      voice.answerAt = 870; // long before the audio began, so speech seems to begin early
+      voice.whileConnecting = () => clock.at(1400);
+      const { api } = await connected({ voice });
+      act(() => voice.candidateSays("My answer to one."));
+      clock.at(5000);
+      await act(async () => {
+        await voice.handlers.explainingAnswer();
+      });
+      clock.at(5600);
+      let reply = "";
+      act(() => {
+        reply = voice.candidateStarts(4000);
+      });
+      act(() => voice.transcribed(reply, "Okay, go on."));
+      await act(async () => {
+        await voice.handlers.nextQuestion("answered");
+      });
+      await waitFor(async () => expect((await api.turns("s1")).map((t) => t.content)).toContain("Okay, go on."));
+      const saved = await api.turns("s1");
+      expect(answersFromTurns(saved, CALL_QUESTIONS)).toEqual({ q1: "My answer to one." });
+      const at = (content: string) => saved.find((t) => t.content === content)!.began_at!;
+      expect(at("Okay, go on.")).toBeGreaterThanOrEqual(at("The interviewer started explaining the answer."));
+    } finally {
+      clock.restore();
+    }
+  });
 
   it("speech that began just after a jump, whose bounds cross it, is the candidate's to place, and scoring waits", async () => {
     const clock = stubClock(850); // connecting began at 850; the audio in fact began at 900

@@ -19,6 +19,7 @@ import { ApiError } from "@/lib/api";
 import type { VoiceAgentSetup } from "./api";
 import {
   END_INTERVIEW_TOOL,
+  EXPLAINING_ANSWER_TOOL,
   NEXT_QUESTION_TOOL,
   sessionConfig,
   type HistoryItem,
@@ -48,6 +49,7 @@ export interface ToolCall {
 export interface VoiceHandlers {
   nextQuestion(reason: MoveReason, call?: ToolCall): Promise<string>;
   endInterview(call?: ToolCall): Promise<string>;
+  explainingAnswer(call?: ToolCall): Promise<string>;
   /**
    * The app's stamp (as for `say`) once a tool has run: the screen its result
    * leaves. The SDK's reply after the result comes back with it (`responseStarted`).
@@ -366,6 +368,11 @@ function openSession(
         ...END_INTERVIEW_TOOL,
         parameters: z.object({}),
         execute: async (_input, _context, details) => stamped(handlers.endInterview(toolCall(details))),
+      }),
+      tool({
+        ...EXPLAINING_ANSWER_TOOL,
+        parameters: z.object({}),
+        execute: async (_input, _context, details) => stamped(handlers.explainingAnswer(toolCall(details))),
       }),
     ],
   });

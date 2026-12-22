@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { VOICE_SETUP } from "@/test/fake-interview";
 
 import { createRealtimeVoiceSession, realtimeVoiceSession, type VoiceSession } from "./realtime-session";
-import { END_INTERVIEW_TOOL, NEXT_QUESTION_TOOL } from "./voice-agent";
+import { END_INTERVIEW_TOOL, EXPLAINING_ANSWER_TOOL, NEXT_QUESTION_TOOL } from "./voice-agent";
 
 /**
  * The pinned Agents SDK, unmocked: our session over the SDK's WebSocket transport
@@ -56,7 +56,7 @@ async function connectedSession() {
   );
   voice = factory(
     VOICE_SETUP,
-    { nextQuestion: vi.fn(async () => "next"), endInterview: vi.fn(async () => "ended") },
+    { nextQuestion: vi.fn(async () => "next"), endInterview: vi.fn(async () => "ended"), explainingAnswer: vi.fn() },
     {},
   );
   await voice.connect();
@@ -90,10 +90,10 @@ function expectedSession() {
           additionalProperties: false,
         },
       },
-      {
+      ...[END_INTERVIEW_TOOL, EXPLAINING_ANSWER_TOOL].map(({ name, description }) => ({
         type: "function",
-        name: END_INTERVIEW_TOOL.name,
-        description: END_INTERVIEW_TOOL.description,
+        name,
+        description,
         parameters: {
           $schema: "http://json-schema.org/draft-07/schema#",
           type: "object",
@@ -101,7 +101,7 @@ function expectedSession() {
           required: [],
           additionalProperties: false,
         },
-      },
+      })),
     ],
   };
 }
@@ -259,7 +259,11 @@ describe("the WebRTC call the browser opens", () => {
     const nextQuestion = vi.fn(async () => "next");
     // However the API's address is written (the SDK normalises it).
     const setup = { ...VOICE_SETUP, callUrl: VOICE_SETUP.callUrl.replace("api.test", "API.test:80") };
-    const voice = realtimeVoiceSession(setup, { nextQuestion, endInterview: vi.fn(async () => "ended") }, {});
+    const voice = realtimeVoiceSession(
+      setup,
+      { nextQuestion, endInterview: vi.fn(async () => "ended"), explainingAnswer: vi.fn() },
+      {},
+    );
     const connecting = voice.connect();
     await vi.waitFor(() => expect(FakePeerConnection.last?.channel.sent.length).toBeGreaterThan(0));
     await globalThis.fetch("http://api.test/other", { headers: { Accept: "text/plain" } }); // meanwhile
@@ -342,7 +346,11 @@ describe("the WebRTC call the browser opens", () => {
     vi.stubGlobal("navigator", { ...navigator, mediaDevices: { getUserMedia } });
     const call = (id: string) => {
       const setup = { ...VOICE_SETUP, callUrl: `http://api.test/${id}`, headers: () => ({ "X-OpenAI-Key": id }) };
-      return realtimeVoiceSession(setup, { nextQuestion: vi.fn(), endInterview: vi.fn() }, {}).connect();
+      return realtimeVoiceSession(
+        setup,
+        { nextQuestion: vi.fn(), endInterview: vi.fn(), explainingAnswer: vi.fn() },
+        {},
+      ).connect();
     };
     const keysSent = async () => {
       fetch.mockClear();
@@ -385,7 +393,11 @@ describe("the WebRTC call the browser opens", () => {
       mediaDevices: { getUserMedia: vi.fn(async () => ({ getAudioTracks: () => [track] })) },
     });
     const error = vi.fn();
-    const voice = realtimeVoiceSession(VOICE_SETUP, { nextQuestion: vi.fn(), endInterview: vi.fn() }, { error });
+    const voice = realtimeVoiceSession(
+      VOICE_SETUP,
+      { nextQuestion: vi.fn(), endInterview: vi.fn(), explainingAnswer: vi.fn() },
+      { error },
+    );
     await expect(voice.connect()).rejects.toMatchObject(failure);
     expect(error).not.toHaveBeenCalled(); // it would end the call before the reason is known
     expect(globalThis.fetch).toBe(refuse); // left as it was
@@ -399,7 +411,11 @@ describe("the WebRTC call the browser opens", () => {
       mediaDevices: { getUserMedia: vi.fn(async () => Promise.reject(denied)) },
     });
     const error = vi.fn();
-    const voice = realtimeVoiceSession(VOICE_SETUP, { nextQuestion: vi.fn(), endInterview: vi.fn() }, { error });
+    const voice = realtimeVoiceSession(
+      VOICE_SETUP,
+      { nextQuestion: vi.fn(), endInterview: vi.fn(), explainingAnswer: vi.fn() },
+      { error },
+    );
     await expect(voice.connect()).rejects.toMatchObject({ name: "NotAllowedError" });
     expect(error).not.toHaveBeenCalled();
   });
@@ -421,7 +437,11 @@ describe("the WebRTC call the browser opens", () => {
       vi.stubGlobal("fetch", fetch);
       vi.stubGlobal("navigator", { ...navigator, mediaDevices: { getUserMedia } });
 
-      const voice = realtimeVoiceSession(VOICE_SETUP, { nextQuestion: vi.fn(), endInterview: vi.fn() }, {});
+      const voice = realtimeVoiceSession(
+        VOICE_SETUP,
+        { nextQuestion: vi.fn(), endInterview: vi.fn(), explainingAnswer: vi.fn() },
+        {},
+      );
       const connecting = voice.connect().then(
         () => "settled",
         () => "settled",
