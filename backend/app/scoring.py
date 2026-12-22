@@ -186,9 +186,10 @@ def graded_transcript(questions: list[Question], transcript: list[TurnIn]) -> li
     open where it was saved; rows with no attempt under no marker we recognise
     (an earlier format) are whole answers, the latest replacing the others.
     Interviewer lines and turns under no question are kept as they are. What the
-    candidate said after a recorded explanation goes first (`_own_words`), and only
-    giving up before one replaces no earlier answer."""
+    candidate said after a recorded explanation goes first (`_own_words`), and a
+    visit with one replaces an earlier answer only with an answer (`_answers`)."""
     explained = _explained_visits(transcript)
+    answers = {id(turn) for turn in _answers(questions, transcript)}
     transcript = _own_words(transcript)
     asked = {q.id: marker_texts(q) for q in questions}
     # Each question's latest marker's attempt: turns that name none join it.
@@ -227,10 +228,8 @@ def graded_transcript(questions: list[Question], transcript: list[TurnIn]) -> li
                     if turn.attempt_id
                     else opened.get(turn.question_id, f"before:{turn.question_id}")
                 )
-                given_up = (turn.question_id, turn.attempt_id) in explained and not is_answer(
-                    turn.content
-                )
-                if has_words(turn.content) and not given_up:
+                visit = (turn.question_id, turn.attempt_id)
+                if id(turn) in answers if visit in explained else has_words(turn.content):
                     answered_at[attempt] = i
                     last_of[attempt] = i
                     with_words.setdefault(turn.question_id, set()).add(attempt)
@@ -431,7 +430,7 @@ def _statements(text: str) -> list[str]:
     ]
 
 
-def _answers(material: ScoringMaterial, transcript: list[TurnIn]) -> list[TurnIn]:
+def _answers(questions: list[Question], transcript: list[TurnIn]) -> list[TurnIn]:
     """The candidate's turns that answer something. Once they gave up and the
     interviewer explained, saying it back (with the question's own words, or just
     agreeing) is not an answer. Nor is anything after it said "the answer is…",
@@ -440,7 +439,7 @@ def _answers(material: ScoringMaterial, transcript: list[TurnIn]) -> list[TurnIn
     interviewer said before it was a hint or an offer, whatever its words, and only
     agreeing to it is no answer."""
     recorded = _explained_visits(transcript)
-    asked = {q.id: _content(_words(asked_text(q)), _SAYS_NOTHING) for q in material.questions}
+    asked = {q.id: _content(_words(asked_text(q)), _SAYS_NOTHING) for q in questions}
     answers: list[TurnIn] = []
     # Each visit the candidate gave up on, and the words of the explanation since.
     heard: dict[tuple, set[str]] = {}
@@ -478,7 +477,7 @@ def _answers(material: ScoringMaterial, transcript: list[TurnIn]) -> list[TurnIn
 
 
 def answered_nothing(material: ScoringMaterial, transcript: list[TurnIn]) -> bool:
-    return not _answers(material, transcript)
+    return not _answers(list(material.questions), transcript)
 
 
 def _explained(question: ScoringQuestion, transcript: list[TurnIn]) -> bool:
@@ -551,7 +550,7 @@ def full_report(
     only the model can tell. An entry outside the list needs an exchange of its own:
     turns under no question, up to the next that names one."""
     listed = {q.id for q in material.questions}
-    answers = _answers(material, transcript)
+    answers = _answers(list(material.questions), transcript)
     answered = {t.question_id for t in answers}
     named = any(t.question_id for t in transcript)
     exchanges = 0

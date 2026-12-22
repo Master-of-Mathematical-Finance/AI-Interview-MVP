@@ -697,6 +697,10 @@ def test_what_follows_an_explanation_does_not_replace_an_earlier_answer() -> Non
     # Nor does giving up again, which is what asks for the explanation.
     gave_up = [*turns[:3], said("I don't know.", second), *turns[3:]]
     assert candidate_lines(build_scoring_input(material(), gave_up)) == [on("First try.")]
+    # Nor does agreeing to hear it.
+    offer = [coached("I can walk you through it.", second), said("Yes.", second)]
+    agreed = [*gave_up[:4], *offer, *gave_up[4:]]
+    assert candidate_lines(build_scoring_input(material(), agreed)) == [on("First try.")]
     # A new answer there before the explanation does.
     tried = [*turns[:3], said("Four?", second), *turns[3:]]
     assert candidate_lines(build_scoring_input(material(), tried)) == [on("Four?")]
