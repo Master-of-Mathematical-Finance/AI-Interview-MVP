@@ -40,6 +40,7 @@ import { Board } from "./board";
 import { QuestionRail, QuestionText } from "./call-parts";
 import { Hint, useHints, type Hints } from "./hint";
 import { LastPoints } from "./last-points";
+import { Closing, READY_FOR } from "./closing";
 import { SaveRetry } from "./save-retry";
 import { Unscored } from "./unscored";
 import { VoiceStopped } from "./voice-stopped";
@@ -636,7 +637,7 @@ export function CallScreen({
 type Phase =
   | { kind: "loading" }
   | { kind: "call" }
-  | { kind: "scoring" }
+  | { kind: "scoring"; ready?: boolean }
   | { kind: "summary"; feedback: Feedback }
   | { kind: "unscored"; problem: KeyProblem; key: string | null }
   | { kind: "error"; message: string; canRetry: boolean };
@@ -688,6 +689,9 @@ export function InterviewCall({
   // Set once the interview is being scored: a load still in flight can't take
   // the page back to the call.
   const scoring = useRef(false);
+  // The report was waited for here, so it (or why there is none) is brought to the student's attention.
+  const awaited = useRef(false);
+  const outcome = useRef<HTMLDivElement>(null);
   const [answers, setAnswers] = useState<Record<string, string>>({});
   /** What was on the board for each question, by its id, once the interview is over. */
   const [boards, setBoards] = useState<Record<string, BoardPoint[]>>({});
@@ -718,10 +722,14 @@ export function InterviewCall({
 
   const score = useCallback(async () => {
     scoring.current = true;
+    awaited.current = true;
     setPhase({ kind: "scoring" });
     const sent = readOpenAIKey(); // the one a rejection is about, if it is replaced meanwhile
     try {
-      setPhase({ kind: "summary", feedback: await api.complete(sessionId) });
+      const feedback = await api.complete(sessionId);
+      setPhase({ kind: "scoring", ready: true });
+      await new Promise((resolve) => setTimeout(resolve, READY_FOR));
+      setPhase({ kind: "summary", feedback });
     } catch (error) {
       setPhase({ kind: "unscored", problem: keyProblem(error), key: sent });
     }
@@ -785,6 +793,13 @@ export function InterviewCall({
       setBoardsFailed(true);
     }
   };
+
+  useEffect(() => {
+    if (!awaited.current || (phase.kind !== "summary" && phase.kind !== "unscored")) return;
+    awaited.current = false;
+    window.scrollTo({ top: 0, behavior: "instant" });
+    outcome.current?.focus({ preventScroll: true });
+  }, [phase]);
 
   const onFinish = (result: CallResult) => {
     if (!Object.keys(result.answers).length && !result.spoke) {
@@ -918,7 +933,7 @@ export function InterviewCall({
   }
   if (phase.kind === "summary" && session) {
     return (
-      <div className="iv-summary">
+      <div className="iv-summary iv-report" ref={outcome} tabIndex={-1} role="region" aria-label="Your report">
         <InterviewSummary
           feedback={phase.feedback}
           questions={session.questions}
@@ -935,14 +950,29 @@ export function InterviewCall({
       </div>
     );
   }
-  if (phase.kind === "unscored" && session) {
+  if (phase.kind === "scoring" && session) {
     return (
       <div className="iv-summary">
+        <Closing
+          ready={phase.ready ?? false}
+          questions={session.questions}
+          answers={answers}
+          boards={boards}
+          onLoadBoards={boardsFailed ? () => void loadBoards() : undefined}
+        />
+      </div>
+    );
+  }
+  if (phase.kind === "unscored" && session) {
+    return (
+      <div className="iv-summary iv-unscored" ref={outcome} tabIndex={-1}>
         <Unscored
           // Back with another key: what was wrong with the last one is past.
           problem={key === null || key === phase.key ? phase.problem : null}
           questions={session.questions}
           answers={answers}
+          boards={boards}
+          onLoadBoards={boardsFailed ? () => void loadBoards() : undefined}
           keyHref={keyHref(sessionId, voice, pointsFrom)}
           onRetry={() => void score()}
           onNew={() => router.push("/interview")}
@@ -980,7 +1010,7 @@ export function InterviewCall({
     <div className="iv-summary">
       <div className="card sum-wait">
         <div className="spinner" />
-        <p className="sweep-shimmer">{phase.kind === "scoring" ? "Scoring your answers…" : "Getting ready…"}</p>
+        <p className="sweep-shimmer">Getting ready…</p>
       </div>
     </div>
   );
