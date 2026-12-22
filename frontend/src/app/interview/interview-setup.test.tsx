@@ -507,6 +507,28 @@ describe("InterviewSetup", () => {
       expect(api.saveKey).not.toHaveBeenCalled();
     });
 
+    it("a copy left in the tab is never used in place of the saved key, though the page was left meanwhile", async () => {
+      saveOpenAIKey("sk-old-0000");
+      let answer!: (now: KeyStorage) => void;
+      const api = keepingApi(SAVED, { keyStorage: vi.fn(() => new Promise<KeyStorage>((go) => (answer = go))) });
+      const page = (
+        <ToastProvider>
+          <InterviewSetup api={api} />
+        </ToastProvider>
+      );
+      const { unmount } = render(page);
+      unmount();
+      await act(async () => answer({ can_save: true, saved: SAVED }));
+      expect(readOpenAIKey()).toBeNull();
+      render(page); // its own question isn't answered yet
+      expect(await screen.findByText(/ending in/)).toHaveTextContent("9xYz");
+      await screen.findByText(/About/);
+      await pressStart();
+      await waitFor(() => expect(router.push).toHaveBeenCalled());
+      expect(api.checkKey).toHaveBeenCalledWith();
+      expect(api.saveKey).not.toHaveBeenCalled();
+    });
+
     it("still knows the saved key when asking about it again fails", async () => {
       setKeyStorage({ can_save: true, saved: SAVED });
       await renderSetup(keepingApi(SAVED, { keyStorage: vi.fn(async () => Promise.reject(new Error("offline"))) }));

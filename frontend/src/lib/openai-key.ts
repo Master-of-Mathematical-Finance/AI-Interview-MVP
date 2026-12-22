@@ -53,14 +53,17 @@ let storage: KeyStorage | null = null;
 export const readKeyStorage = () => storage;
 export function setKeyStorage(next: KeyStorage | null): void {
   storage = next;
+  // The key it keeps is the one used: none in the tab goes ahead of it, or stays behind.
+  if (next?.saved?.usable) sessionStorage.removeItem(STORAGE);
   changed();
 }
 
-/** Counts the saves and deletions: what the server was asked before one is out of date after it. */
-let changes = 0;
+/** Orders what is asked, saved and deleted: an answer older than what is known is out of date. */
+let clock = 0;
+let known = 0;
 /** The server keeps this key for the student now, or none any more. */
 export function savedKeyIs(saved: SavedKey | null): void {
-  changes += 1;
+  known = ++clock;
   if (saved || storage) setKeyStorage({ can_save: true, ...storage, saved });
 }
 
@@ -69,9 +72,10 @@ export async function askKeyStorage(
   ask: () => Promise<KeyStorage>,
   first: (now: KeyStorage) => void = () => {},
 ): Promise<void> {
-  const before = changes;
+  const asked = ++clock;
   const now = await ask();
-  if (changes !== before) return;
+  if (asked < known) return;
+  known = asked;
   first(now);
   setKeyStorage(now);
 }

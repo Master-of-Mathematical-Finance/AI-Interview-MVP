@@ -1102,6 +1102,19 @@ describe("InterviewCall", () => {
         expect(readKeyStorage()).toEqual(NONE);
       });
 
+      it("an answer doesn't replace that of a later question", async () => {
+        clearOpenAIKey();
+        const answers: ((now: KeyStorage) => void)[] = [];
+        renderFailed(async () => Promise.reject(new ApiError(424, "OpenAI didn't accept this API key")), {
+          keyStorage: () => new Promise((resolve) => answers.push(resolve)),
+        });
+        await waitFor(() => expect(answers).toHaveLength(2)); // on opening, and once it was rejected
+        await act(async () => answers[1](NONE));
+        await act(async () => answers[0](OLD));
+        expect(readKeyStorage()).toEqual(NONE);
+        expect(keyLink()).toBeInTheDocument();
+      });
+
       it("one deleted since is asked for again", async () => {
         clearOpenAIKey();
         setKeyStorage(OLD);

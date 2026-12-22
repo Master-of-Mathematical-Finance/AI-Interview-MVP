@@ -323,11 +323,11 @@ function Setup({
       .catch(() => live && setLoadError(true));
     askKeyStorage(api.keyStorage, (now) => {
       const inTab = readOpenAIKey();
-      if (!live || !now.can_save || !inTab) return;
+      if (!live || !now.can_save || !inTab || now.saved?.usable) return;
       // Kept in the tab by the earlier version. It goes from there; the student sees
       // it in the field, and it is saved when they start or press Save.
       clearOpenAIKey();
-      if (!now.saved?.usable) setTypedKey(inTab);
+      setTypedKey(inTab);
     }).catch(
       // Not known: a key is kept for this tab only, as where the server can't keep one.
       () => live && !readKeyStorage() && setKeyStorage({ can_save: false, saved: null }),
