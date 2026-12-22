@@ -31,10 +31,10 @@ from typing import Annotated, Any
 from urllib.parse import urlsplit
 
 import httpx
-from fastapi import Depends, Request
+from fastapi import Depends
 
 from app.config import Settings
-from app.openai_key import KeyRejectedError, request_settings
+from app.openai_key import KeyRejectedError, RequestSettingsDep
 from app.schemas import BOARD_KINDS, InterviewMaterial, Question, TurnIn, Voice
 from app.scoring import has_words, marker_texts
 
@@ -1879,8 +1879,8 @@ class VoiceAgentClient:
             )
 
 
-def get_voice_agent_client(request: Request) -> VoiceAgentClient:
-    return VoiceAgentClient(request_settings(request))
+def get_voice_agent_client(settings: RequestSettingsDep) -> VoiceAgentClient:
+    return VoiceAgentClient(settings)
 
 
 VoiceAgentClientDep = Annotated[VoiceAgentClient, Depends(get_voice_agent_client)]

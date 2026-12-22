@@ -24,6 +24,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title="Superday API", version="0.1.0", lifespan=lifespan)
     app.state.settings = settings
+    app.state.rejected_keys = set()  # digests of saved keys OpenAI rejected, still to delete
     app.state.sessionmaker = async_sessionmaker(engine, expire_on_commit=False)
 
     app.add_middleware(

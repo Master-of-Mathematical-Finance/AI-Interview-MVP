@@ -1,4 +1,7 @@
+import base64
+
 import pytest
+from pydantic import ValidationError
 
 from app.config import Settings
 
@@ -143,3 +146,20 @@ def test_blank_allowed_email_domains_means_any_email(monkeypatch: pytest.MonkeyP
     monkeypatch.setenv("ALLOWED_EMAIL_DOMAINS", "")
 
     assert Settings(_env_file=None).allowed_email_domains == []
+
+
+def test_the_encryption_key_is_32_bytes_and_never_shown(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENAI_KEY_ENCRYPTION_KEY", " ")
+    assert Settings(_env_file=None).openai_key_encryption_key is None
+
+    good = base64.b64encode(bytes(range(32))).decode()
+    monkeypatch.setenv("OPENAI_KEY_ENCRYPTION_KEY", good)
+    settings = Settings(_env_file=None)
+    assert settings.openai_key_encryption_key.get_secret_value() == good
+    assert good not in repr(settings)
+
+    for bad in ("not base64, but secret", base64.b64encode(b"too short").decode()):
+        monkeypatch.setenv("OPENAI_KEY_ENCRYPTION_KEY", bad)
+        with pytest.raises(ValidationError) as refused:
+            Settings(_env_file=None)
+        assert "openssl rand -base64 32" in str(refused.value) and bad not in str(refused.value)

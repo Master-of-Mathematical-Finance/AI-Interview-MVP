@@ -316,6 +316,19 @@ class KeyCheck(BaseModel):
     status: KeyStatus
 
 
+class SavedKey(BaseModel):
+    """What the browser learns about a saved key: never the key itself."""
+
+    last_four: str
+    saved_at: datetime
+    usable: bool  # False if this server can't open it: the student enters it again
+
+
+class KeyStorage(BaseModel):
+    can_save: bool  # whether this server is set up to keep keys
+    saved: SavedKey | None
+
+
 class Hint(BaseModel):
     hint: str
 

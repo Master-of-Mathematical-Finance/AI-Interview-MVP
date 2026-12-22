@@ -11,11 +11,11 @@ import uuid
 from typing import Annotated
 
 import httpx
-from fastapi import Depends, Request
+from fastapi import Depends
 from pydantic import ValidationError
 
 from app.config import Settings
-from app.openai_key import post_to_openai, request_settings
+from app.openai_key import RequestSettingsDep, post_to_openai
 from app.schemas import (
     FeedbackDraft,
     Question,
@@ -664,8 +664,8 @@ class ScoringClient:
         return full_report(draft, material, transcript)
 
 
-def get_scoring_client(request: Request) -> ScoringClient:
-    return ScoringClient(request_settings(request))
+def get_scoring_client(settings: RequestSettingsDep) -> ScoringClient:
+    return ScoringClient(settings)
 
 
 ScoringClientDep = Annotated[ScoringClient, Depends(get_scoring_client)]

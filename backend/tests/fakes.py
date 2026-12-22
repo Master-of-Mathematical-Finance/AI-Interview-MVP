@@ -3,6 +3,7 @@
 import uuid
 from datetime import UTC, datetime
 
+from app.key_store import StoredKey
 from app.repository import InterviewNotActiveError, in_spoken_order
 from app.schemas import (
     CatalogSummary,
@@ -358,3 +359,21 @@ class FakeRepository:
         owner, place = self.hint_requests[hint_id - 1]
         assert owner == user_id
         self.pending_hints.discard(place)
+
+
+class FakeKeyStore:
+    """The keys as the database has them: encrypted."""
+
+    def __init__(self) -> None:
+        self.rows: dict[uuid.UUID, StoredKey] = {}
+
+    async def get(self, *, user_id: uuid.UUID) -> StoredKey | None:
+        return self.rows.get(user_id)
+
+    async def save(self, *, user_id: uuid.UUID, encrypted_key: str, last_four: str) -> StoredKey:
+        self.rows[user_id] = StoredKey(encrypted_key, last_four, datetime.now(UTC))
+        return self.rows[user_id]
+
+    async def delete(self, *, user_id: uuid.UUID, encrypted_key: str | None = None) -> None:
+        if user_id in self.rows and encrypted_key in (None, self.rows[user_id].encrypted_key):
+            del self.rows[user_id]
