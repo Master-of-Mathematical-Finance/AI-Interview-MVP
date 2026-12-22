@@ -182,16 +182,29 @@ def test_a_hint_refused_twice_is_not_given(repo: FakeRepository) -> None:
 
 
 async def test_the_second_hint_shares_the_time_left() -> None:
-    async def slow(request: httpx.Request) -> httpx.Response:
-        await asyncio.sleep(0.06)
-        refused = {"gives_answer": True, "points_to_first_step": True}
-        return responses_api_reply(refused if is_check(request) else "The answer is 6.")
+    """The first is refused at once; the second never comes."""
+    writes: list[str] = []
+
+    async def stalls_on_the_second(request: httpx.Request) -> httpx.Response:
+        if is_check(request):
+            return responses_api_reply({"gives_answer": True, "points_to_first_step": True})
+        writes.append("started")
+        if len(writes) == 2:
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                writes.append("cancelled")
+                raise
+        return responses_api_reply("The answer is 6.")
 
     hints = HintClient(
-        Settings(environment="test", openai_api_key="sk-x"), httpx.MockTransport(slow)
+        Settings(environment="test", openai_api_key="sk-x"),
+        httpx.MockTransport(stalls_on_the_second),
     )
-    with pytest.raises(HintError, match="reach OpenAI"):
-        await hints.write(PLAIN, seconds=0.16)
+    async with asyncio.timeout(10):  # so a retry with no limit fails here instead of hanging
+        with pytest.raises(HintError, match="reach OpenAI"):
+            await hints.write(PLAIN, seconds=1)
+    assert writes == ["started", "started", "cancelled"]
 
 
 def test_the_check_lets_a_hint_name_the_idea_to_start_from(repo: FakeRepository) -> None:
