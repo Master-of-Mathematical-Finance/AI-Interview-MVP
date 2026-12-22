@@ -428,7 +428,7 @@ export function QuestionBank({ api = bankApi }: { api?: BankApi }) {
                 </div>
               ) : (
                 groups.map((group) => (
-                  <section key={group.questions[0].id} className="q-group">
+                  <section key={group.firm ?? "all"} className="q-group">
                     {group.firm ? (
                       <h2 className="q-group__head">
                         <FirmLogo firm={group.firm} />

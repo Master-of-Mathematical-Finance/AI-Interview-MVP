@@ -84,14 +84,21 @@ describe("QuestionBank", () => {
     document.head.append(css);
     const prompt = `${"A very long question. ".repeat(30)}The end?`;
     const long = question({ id: "long", prompt });
-    params = { id: "long" };
-    await renderBank(fakeBankApi({ interview: [long] }), "1 question");
+    const { api, rerender } = await renderBank(fakeBankApi({ interview: [long] }), "1 question");
     const title = document.querySelector(".qcard__title")!;
     const { fontWeight, overflow } = getComputedStyle(title);
     expect({ fontWeight, overflow }).toEqual({ fontWeight: "400", overflow: "hidden" });
     expect(css.textContent).toMatch(/\.qcard__title \{[^}]*-webkit-line-clamp: 2;/);
-    expect(within(screen.getByRole("dialog")).getByText(/The end\?$/)).toBeInTheDocument();
     css.remove();
+
+    router.push.mockImplementation((url: string) => (params = { id: url.split("/").pop() }));
+    await userEvent.click(title);
+    rerender(
+      <ToastProvider>
+        <QuestionBank api={api} />
+      </ToastProvider>,
+    );
+    expect(within(screen.getByRole("dialog")).getByText(/The end\?$/)).toBeInTheDocument();
   });
 
   it("keeps the rows close together", async () => {
