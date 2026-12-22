@@ -25,9 +25,10 @@ export const DEFAULT_VOICE: Voice = "marin";
 export const RECOMMENDED_VOICES: readonly Voice[] = ["marin", "cedar"];
 
 /**
- * What the live voice interviewer needs. The browser holds no OpenAI credential:
- * its WebRTC offer goes to `callUrl` on our API, which opens the call with the
- * student's key and this same `session` config (OpenAI's snake_case shape).
+ * What the live voice interviewer needs. The browser never calls OpenAI: its
+ * WebRTC offer goes to `callUrl` on our API with the student's OpenAI key, and
+ * our API opens the call with that and this same `session` config (OpenAI's
+ * snake_case shape).
  */
 export interface VoiceAgentSetup {
   session: RealtimeSessionPayload;

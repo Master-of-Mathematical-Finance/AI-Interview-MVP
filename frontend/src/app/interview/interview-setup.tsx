@@ -120,7 +120,8 @@ function KeyField({
   onChange: (value: string) => void;
   /** Checks and keeps what is typed; absent when it is already kept. */
   onSave?: () => void;
-  onRemove: () => void;
+  /** Absent when there is nothing to remove, typed or kept. */
+  onRemove?: () => void;
 }) {
   return (
     <section className="setup__sec" id="openai-key">
@@ -154,7 +155,7 @@ function KeyField({
               Save key
             </button>
           ) : null}
-          {value ? (
+          {onRemove ? (
             <button type="button" className="btn btn--ghost" disabled={disabled} onClick={onRemove}>
               Remove key
             </button>
@@ -209,7 +210,8 @@ export function InterviewSetup({ api = interviewApi }: { api?: InterviewApi }) {
   // Next.js keeps this route's state while another page is shown. Clear what
   // was in flight when the view is hidden, so Start (or the same practise
   // question again) works when the student returns, and a key typed but not
-  // saved, which would outlive a sign-out.
+  // saved, which would outlive a sign-out. So does a new sign-in (in another tab, say):
+  // nobody waits for what the last student started.
   useEffect(
     () => () => {
       attempt.current += 1;
@@ -219,7 +221,7 @@ export function InterviewSetup({ api = interviewApi }: { api?: InterviewApi }) {
       setPractiseTried(null);
       setTyped(null);
     },
-    [],
+    [signIn],
   );
 
   useEffect(() => {
@@ -371,12 +373,16 @@ export function InterviewSetup({ api = interviewApi }: { api?: InterviewApi }) {
               setTypedKey(value);
               setKeyError(null);
             }}
-            onRemove={() => {
-              clearOpenAIKey();
-              setTypedKey(null);
-              setKeyError(null);
-              keyInput.current?.focus();
-            }}
+            onRemove={
+              typedKey || storedKey
+                ? () => {
+                    clearOpenAIKey();
+                    setTypedKey(null);
+                    setKeyError(null);
+                    keyInput.current?.focus();
+                  }
+                : undefined
+            }
           />
 
           {practise ? null : (

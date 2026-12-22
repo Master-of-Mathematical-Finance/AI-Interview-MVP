@@ -255,7 +255,8 @@ describe("InterviewSetup", () => {
   it("a sign-out in another tab empties the field, and a check under way starts and keeps nothing", async () => {
     clearOpenAIKey();
     let fail!: (error: Error) => void;
-    const checkKey = vi.fn(() => new Promise<never>((_, reject) => (fail = reject)));
+    const checkKey = vi.fn<() => Promise<KeyStatus>>(async () => "valid");
+    checkKey.mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)));
     const api = await renderSetup(fakeInterviewApi({ checkKey }));
     await userEvent.type(keyField(), "sk-ada");
     await pressStart();
@@ -264,10 +265,23 @@ describe("InterviewSetup", () => {
       keepOpenAIKeyFor("ben-1");
     });
     expect(keyField()).toHaveValue("");
+    // The next student doesn't wait for the old check.
+    await userEvent.type(keyField(), "sk-ben");
+    await userEvent.click(screen.getByRole("button", { name: "Save key" }));
+    expect(await screen.findByText("Key saved for this tab")).toBeInTheDocument();
     await act(async () => fail(new ApiError(401, "Your sign-in changed.")));
-    expect(keyField()).toHaveValue("");
-    expect(readOpenAIKey()).toBeNull();
+    expect(keyField()).toHaveValue("sk-ben");
+    expect(readOpenAIKey()).toBe("sk-ben");
     expect(api.createSession).not.toHaveBeenCalled();
+  });
+
+  it("a saved key can be removed after its field is emptied", async () => {
+    await renderSetup();
+    await userEvent.clear(keyField());
+    expect(readOpenAIKey()).toBe("sk-saved");
+    await userEvent.click(screen.getByRole("button", { name: "Remove key" }));
+    expect(readOpenAIKey()).toBeNull();
+    expect(screen.queryByRole("button", { name: "Remove key" })).not.toBeInTheDocument();
   });
 
   it("removes the key", async () => {
