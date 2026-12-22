@@ -6,7 +6,7 @@ import type { KeyProblem } from "@/lib/openai-key";
 
 const REASON = {
   rejected: "OpenAI didn't accept your key, so your interview couldn't be scored. Enter a working key to score it.",
-  missing: "Scoring needs your OpenAI key, and this tab has none. Enter it to score your interview.",
+  missing: "Scoring needs your OpenAI key, and there is none. Enter it to score your interview.",
 };
 
 /** The end of an interview that couldn't be scored: why, what to do next, and the answers that are saved. */

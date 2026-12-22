@@ -31,7 +31,7 @@ import {
   submitAnswer,
   type CallState,
 } from "@/lib/interview/call";
-import { keyHref, keyProblem, readOpenAIKey, useOpenAIKey, type KeyProblem } from "@/lib/openai-key";
+import { keyHref, keyProblem, readKeyName, setKeyStorage, useKeyName, type KeyProblem } from "@/lib/openai-key";
 import { browserSpeaker, type Speaker } from "@/lib/interview/speaker";
 import { browserRecognition, useDictation, type RecognitionConstructor } from "@/lib/interview/use-dictation";
 
@@ -675,7 +675,7 @@ export function InterviewCall({
 }) {
   const router = useRouter();
   const toast = useToast();
-  const key = useOpenAIKey();
+  const key = useKeyName();
   const hints = useHints(api, sessionId);
   const voiceOut = useMemo(() => speaker ?? browserSpeaker(), [speaker]);
   const [session, setSession] = useState<InterviewSession | null>(null);
@@ -724,16 +724,21 @@ export function InterviewCall({
     scoring.current = true;
     awaited.current = true;
     setPhase({ kind: "scoring" });
-    const sent = readOpenAIKey(); // the one a rejection is about, if it is replaced meanwhile
+    const sent = readKeyName(); // the one a rejection is about, if it is replaced meanwhile
     try {
       const feedback = await api.complete(sessionId);
       setPhase({ kind: "scoring", ready: true });
       await new Promise((resolve) => setTimeout(resolve, READY_FOR));
       setPhase({ kind: "summary", feedback });
     } catch (error) {
-      setPhase({ kind: "unscored", problem: keyProblem(error), key: sent });
+      setPhase({ kind: "unscored", problem: await keyProblem(error, api.keyStorage), key: sent });
     }
   }, [api, sessionId]);
+
+  // Opened here directly, this tab doesn't know yet whether a key is saved.
+  useEffect(() => {
+    if (!readKeyName()) api.keyStorage().then(setKeyStorage, () => {});
+  }, [api]);
 
   useEffect(() => {
     if (loaded.current === loads) return;

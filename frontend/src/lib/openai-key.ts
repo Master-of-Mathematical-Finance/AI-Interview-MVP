@@ -4,9 +4,25 @@ import { ApiError } from "@/lib/api";
 import type { Voice } from "@/lib/interview/api";
 
 /**
- * The student's own OpenAI key. It is kept for this browser tab only
- * (`sessionStorage`), sent only to our API, and cleared on sign-out.
+ * The student's own OpenAI key. Our server keeps it, encrypted, and the browser
+ * knows only its last four characters. Where the server isn't set up for that,
+ * the key is kept for this browser tab only (`sessionStorage`), sent only to our
+ * API, and cleared on sign-out.
  */
+
+/** A key kept by our server. */
+export interface SavedKey {
+  last_four: string;
+  saved_at: string;
+  /** False when the server can't use it any more: the student enters it again. */
+  usable: boolean;
+}
+
+export interface KeyStorage {
+  /** Whether the server is set up to keep keys. */
+  can_save: boolean;
+  saved: SavedKey | null;
+}
 
 const STORAGE = "superday.openai-key";
 const OWNER = "superday.openai-key-session";
@@ -16,17 +32,38 @@ export const keyHref = (sessionId: string, voice: Voice, pointsFrom?: string) =>
 
 export type KeyProblem = "rejected" | "missing" | null;
 
-/** Why OpenAI couldn't be used, when it is the key: our API answers 424 to a rejected one. */
-export function keyProblem(error: unknown): KeyProblem {
-  if (!(error instanceof ApiError)) return null;
+/**
+ * Why OpenAI couldn't be used, when it is the key: our API answers 424 to a rejected one.
+ * The server may have deleted the key it kept since we last heard, so `ask` finds out.
+ */
+export async function keyProblem(error: unknown, ask: () => Promise<KeyStorage>): Promise<KeyProblem> {
+  if (!(error instanceof ApiError) || (error.status !== 424 && error.status !== 503)) return null;
+  if (!readOpenAIKey()) await ask().then(setKeyStorage, () => {});
   if (error.status === 424) return "rejected";
-  // 503 is also "busy" (it says when to retry): without a key here, it is the key.
-  return error.status === 503 && !readOpenAIKey() ? "missing" : null;
+  // 503 is also "busy" (it says when to retry): without a key, it is the key.
+  return readKeyName() ? null : "missing";
 }
 
 const listeners = new Set<() => void>();
 const changed = () => listeners.forEach((listener) => listener());
 
+/** What the server said last about the key it keeps, during this sign-in; null until it has. */
+let storage: KeyStorage | null = null;
+
+export const readKeyStorage = () => storage;
+export function setKeyStorage(next: KeyStorage | null): void {
+  storage = next;
+  changed();
+}
+
+/** The server keeps no key for the student any more. */
+export const noSavedKey = () => storage && setKeyStorage({ ...storage, saved: null });
+
+/** Tells the key our requests run on from any other, null when there is none. */
+export const readKeyName = (): string | null =>
+  readOpenAIKey() ?? (storage?.saved?.usable ? `saved ${storage.saved.saved_at}` : null);
+
+/** The key kept for this tab. */
 export const readOpenAIKey = (): string | null => sessionStorage.getItem(STORAGE);
 
 export function saveOpenAIKey(key: string): void {
@@ -52,6 +89,7 @@ export const readSignIn = (): string | null => sessionStorage.getItem(OWNER);
 export function keepOpenAIKeyFor(signIn: string | null): void {
   if (readSignIn() === signIn) return;
   sessionStorage.removeItem(STORAGE);
+  storage = null;
   if (signIn) sessionStorage.setItem(OWNER, signIn);
   else sessionStorage.removeItem(OWNER);
   changed();
@@ -67,6 +105,8 @@ function subscribe(listener: () => void) {
   return () => void listeners.delete(listener);
 }
 
+export const useKeyStorage = () => useSyncExternalStore(subscribe, readKeyStorage, () => null);
+export const useKeyName = () => useSyncExternalStore(subscribe, readKeyName, () => null);
 export const useOpenAIKey = () => useSyncExternalStore(subscribe, readOpenAIKey, () => null);
 /** The sign-in the key is for: what was typed during another one is stale. */
 export const useKeySignIn = () => useSyncExternalStore(subscribe, readSignIn, () => null);

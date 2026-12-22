@@ -5,7 +5,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ToastProvider } from "@/components/ui/toast";
 import { ApiError } from "@/lib/api";
-import { clearOpenAIKey, keepOpenAIKeyFor, readOpenAIKey, saveOpenAIKey } from "@/lib/openai-key";
+import {
+  clearOpenAIKey,
+  keepOpenAIKeyFor,
+  readOpenAIKey,
+  saveOpenAIKey,
+  setKeyStorage,
+  type KeyStorage,
+  type SavedKey,
+} from "@/lib/openai-key";
 import type { InterviewApi, KeyStatus } from "@/lib/interview/api";
 import { fakeInterviewApi } from "@/test/fake-interview";
 
@@ -363,6 +371,7 @@ describe("InterviewSetup", () => {
       keepOpenAIKeyFor(null);
       keepOpenAIKeyFor("ben-1");
     });
+    await waitFor(() => expect(keyField()).toBeEnabled());
     expect(keyField()).toHaveValue("");
     // The next student doesn't wait for the old check.
     await userEvent.type(keyField(), "sk-ben");
@@ -402,6 +411,216 @@ describe("InterviewSetup", () => {
     expect(screen.queryByRole("button", { name: "Remove key" })).not.toBeInTheDocument();
     await pressStart();
     expect(api.createSession).not.toHaveBeenCalled();
+  });
+
+  describe("where our server keeps keys", () => {
+    const SAVED = { last_four: "9xYz", saved_at: "2026-12-01T10:00:00Z", usable: true };
+
+    /** A server that keeps one key, as ours does. */
+    function keepingApi(first: SavedKey | null = SAVED, overrides: Partial<InterviewApi> = {}) {
+      let saved = first;
+      return fakeInterviewApi({
+        keyStorage: vi.fn(async () => ({ can_save: true, saved })),
+        saveKey: vi.fn(async (key: string) => {
+          saved = { last_four: key.slice(-4), saved_at: "2026-12-22T10:00:00Z", usable: true };
+          return saved;
+        }),
+        deleteKey: vi.fn(async () => {
+          saved = null;
+        }),
+        ...overrides,
+      });
+    }
+    const button = (name: string) => screen.getByRole("button", { name });
+
+    beforeEach(() => clearOpenAIKey());
+    afterEach(() => setKeyStorage(null));
+
+    it("says which key is saved, never shows it, and starts with it", async () => {
+      const api = await renderSetup(keepingApi());
+      const field = await screen.findByRole("region", { name: "Your OpenAI key" });
+      expect(field).toHaveTextContent("Saved, ending in 9xYz");
+      expect(field.querySelector("input")).toBeNull();
+      await pressStart();
+      await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s-new?voice=marin"));
+      expect(api.checkKey).toHaveBeenCalledWith(); // the server's own copy
+      expect(api.saveKey).not.toHaveBeenCalled();
+    });
+
+    it("says where the key is kept and how to delete it", async () => {
+      await renderSetup(keepingApi(null));
+      const kept = /encrypted in our database, only for your account, until you delete it here/;
+      expect(keyField()).toHaveAccessibleDescription(kept);
+      await userEvent.type(keyField(), "sk-new-1234{Enter}");
+      expect(await screen.findByText(/ending in/)).toHaveTextContent("1234");
+      expect(screen.getByText(kept)).toBeInTheDocument();
+    });
+
+    it("focus follows between the saved key and the field", async () => {
+      await renderSetup(keepingApi());
+      await userEvent.click(button("Replace key"));
+      expect(keyField()).toHaveFocus();
+      await userEvent.click(button("Keep the saved key"));
+      expect(button("Replace key")).toHaveFocus();
+      await userEvent.click(button("Delete key"));
+      await waitFor(() => expect(keyField()).toHaveFocus());
+      await userEvent.type(keyField(), "sk-new-1234{Enter}");
+      await waitFor(() => expect(button("Replace key")).toHaveFocus());
+    });
+
+    it("asks for a key when the saved one was deleted elsewhere", async () => {
+      const gone = vi.fn(async () => Promise.reject(new ApiError(503, "No OpenAI API key")));
+      const api = await renderSetup(keepingApi(SAVED, { checkKey: gone }));
+      await pressStart();
+      expect(await screen.findByRole("alert")).toHaveTextContent("Enter your OpenAI key to start");
+      expect(keyField()).toHaveValue("");
+      await waitFor(() => expect(keyField()).toHaveFocus());
+      expect(api.createSession).not.toHaveBeenCalled();
+    });
+
+    it("still knows the saved key when asking about it again fails", async () => {
+      setKeyStorage({ can_save: true, saved: SAVED });
+      await renderSetup(keepingApi(SAVED, { keyStorage: vi.fn(async () => Promise.reject(new Error("offline"))) }));
+      expect(screen.getByText(/ending in/)).toHaveTextContent("9xYz");
+    });
+
+    it("an answer from before a deletion doesn't bring the key back", async () => {
+      setKeyStorage({ can_save: true, saved: SAVED });
+      let answer!: (now: KeyStorage) => void;
+      await renderSetup(keepingApi(SAVED, { keyStorage: () => new Promise((resolve) => (answer = resolve)) }));
+      await userEvent.click(button("Delete key"));
+      await act(async () => answer({ can_save: true, saved: SAVED }));
+      expect(screen.queryByText(/ending in/)).not.toBeInTheDocument();
+    });
+
+    it("the next student doesn't see it", async () => {
+      const mine = vi.fn(async () => ({ can_save: true, saved: SAVED as SavedKey | null }));
+      await renderSetup(keepingApi(SAVED, { keyStorage: mine }));
+      expect(screen.getByText(/ending in/)).toBeInTheDocument();
+      mine.mockImplementation(() => new Promise(() => {})); // not answered yet
+      act(() => keepOpenAIKeyFor("ben-1"));
+      expect(screen.queryByText(/ending in/)).not.toBeInTheDocument();
+    });
+
+    it("a new key is saved by the server, and the browser keeps no copy", async () => {
+      const api = await renderSetup(keepingApi(null));
+      await userEvent.type(keyField(), "sk-new-1234");
+      await pressStart();
+      await waitFor(() => expect(router.push).toHaveBeenCalled());
+      expect(api.saveKey).toHaveBeenCalledWith("sk-new-1234");
+      expect(JSON.stringify({ ...sessionStorage, ...localStorage })).not.toContain("sk-new-1234");
+    });
+
+    it("removes the copy the earlier version kept, and saves it once the student goes on", async () => {
+      saveOpenAIKey("sk-tab-5678");
+      const api = await renderSetup(keepingApi(null));
+      await waitFor(() => expect(readOpenAIKey()).toBeNull());
+      expect(keyField()).toHaveValue("sk-tab-5678");
+      expect(api.saveKey).not.toHaveBeenCalled(); // not without the student
+      await userEvent.click(button("Save key"));
+      expect(await screen.findByText(/ending in/)).toHaveTextContent("5678");
+      expect(readOpenAIKey()).toBeNull();
+    });
+
+    it("removes that copy when a key is saved already, and uses the saved one", async () => {
+      saveOpenAIKey("sk-tab-5678");
+      await renderSetup(keepingApi());
+      expect(await screen.findByText(/ending in/)).toHaveTextContent("9xYz");
+      expect(readOpenAIKey()).toBeNull();
+    });
+
+    it("the saved key can be replaced", async () => {
+      const api = await renderSetup(keepingApi());
+      await userEvent.click(button("Replace key"));
+      expect(keyField()).toHaveValue("");
+      await userEvent.click(button("Keep the saved key"));
+      expect(screen.getByText(/ending in/)).toHaveTextContent("9xYz");
+      await userEvent.click(button("Replace key"));
+      await userEvent.type(keyField(), "sk-new-1234{Enter}");
+      expect(await screen.findByText(/ending in/)).toHaveTextContent("1234");
+      expect(api.createSession).not.toHaveBeenCalled();
+    });
+
+    it("a rejected replacement leaves the saved key", async () => {
+      const api = await renderSetup(keepingApi(SAVED, { checkKey: vi.fn(async () => "rejected" as const) }));
+      await userEvent.click(button("Replace key"));
+      await userEvent.type(keyField(), "sk-bad{Enter}");
+      expect(await screen.findByRole("alert")).toHaveTextContent("OpenAI didn't accept this key");
+      expect(api.saveKey).not.toHaveBeenCalled();
+      await userEvent.click(button("Keep the saved key"));
+      expect(screen.getByText(/ending in/)).toHaveTextContent("9xYz");
+    });
+
+    it("the saved key can be deleted", async () => {
+      const api = await renderSetup(keepingApi());
+      await userEvent.click(button("Delete key"));
+      expect(await screen.findByText("Key deleted")).toBeInTheDocument();
+      expect(api.deleteKey).toHaveBeenCalled();
+      expect(keyField()).toHaveValue("");
+      await pressStart();
+      expect(screen.getByRole("alert")).toHaveTextContent("Enter your OpenAI key to start");
+    });
+
+    it("says when the key couldn't be deleted, and still shows it", async () => {
+      await renderSetup(keepingApi(SAVED, { deleteKey: vi.fn(async () => Promise.reject(new Error("offline"))) }));
+      await userEvent.click(button("Delete key"));
+      expect(await screen.findByText(/Couldn't delete the key/)).toBeInTheDocument();
+      expect(screen.getByText(/ending in/)).toBeInTheDocument();
+    });
+
+    it("a saved key OpenAI rejects leads to entering a new one", async () => {
+      const api = await renderSetup(keepingApi(SAVED, { checkKey: vi.fn(async () => "rejected" as const) }));
+      await pressStart();
+      expect(await screen.findByRole("alert")).toHaveTextContent("OpenAI didn't accept this key");
+      expect(keyField()).toHaveValue("");
+      expect(api.createSession).not.toHaveBeenCalled();
+    });
+
+    it("so does a new key the server refuses to save", async () => {
+      const refused = vi.fn(async () => Promise.reject(new ApiError(424, "OpenAI didn't accept this API key")));
+      const api = await renderSetup(keepingApi(null, { saveKey: refused }));
+      await userEvent.type(keyField(), "sk-new-1234");
+      await pressStart();
+      expect(await screen.findByRole("alert")).toHaveTextContent("OpenAI didn't accept this key");
+      expect(api.createSession).not.toHaveBeenCalled();
+    });
+
+    it("asks again for a saved key the server can't use any more", async () => {
+      const api = await renderSetup(keepingApi({ ...SAVED, usable: false }));
+      expect(await screen.findByRole("alert")).toHaveTextContent("Your saved key can't be used any more");
+      expect(keyField()).toHaveValue("");
+      await userEvent.click(button("Delete key"));
+      await waitFor(() => expect(api.deleteKey).toHaveBeenCalled());
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
+
+    it("a practise question starts by itself with the saved key", async () => {
+      search = new URLSearchParams("practise=q2");
+      render(
+        <ToastProvider>
+          <InterviewSetup api={keepingApi()} />
+        </ToastProvider>,
+      );
+      await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/interview/s-new?voice=marin"));
+    });
+
+    it("saving a key goes back to the interview that needed it, and so does the saved one", async () => {
+      search = new URLSearchParams("return=s7&voice=coral");
+      await renderSetup(keepingApi());
+      await userEvent.click(button("Go back to your interview"));
+      await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s7?voice=coral"));
+    });
+
+    it("keeps the key for this tab when the server can't say", async () => {
+      const api = keepingApi(null, { keyStorage: vi.fn(async () => Promise.reject(new Error("offline"))) });
+      await renderSetup(api);
+      await waitFor(() => expect(keyField()).toBeEnabled());
+      expect(keyField()).toHaveAccessibleDescription(/forgotten when you close this tab/);
+      await userEvent.type(keyField(), "sk-new-1234{Enter}");
+      expect(await screen.findByText("Key saved for this tab")).toBeInTheDocument();
+      expect(readOpenAIKey()).toBe("sk-new-1234");
+      expect(api.saveKey).not.toHaveBeenCalled();
+    });
   });
 
   it("a practise question waits for a key, then starts", async () => {

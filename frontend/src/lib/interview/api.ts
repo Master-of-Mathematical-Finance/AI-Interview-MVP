@@ -1,6 +1,13 @@
 import { ApiError, apiFetch, apiUrl } from "@/lib/api";
 import type { BankQuestion, BankTrack } from "@/lib/bank";
-import { keepOpenAIKeyFor, openAIKeyHeader, readSignIn, signInOf } from "@/lib/openai-key";
+import {
+  keepOpenAIKeyFor,
+  openAIKeyHeader,
+  readSignIn,
+  signInOf,
+  type KeyStorage,
+  type SavedKey,
+} from "@/lib/openai-key";
 import { authedApiFetch } from "@/lib/supabase/authed-fetch";
 import type { Voice } from "@/lib/interview/voices";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
@@ -164,8 +171,14 @@ export interface NewSession {
 export type KeyStatus = "valid" | "rejected" | "unknown";
 
 export interface InterviewApi {
-  /** Rejects if the student's sign-in ends or changes meanwhile. */
-  checkKey(key: string): Promise<KeyStatus>;
+  // These four reject if the student's sign-in ends or changes meanwhile.
+  /** Whether the server keeps a key for the student, and could. */
+  keyStorage(): Promise<KeyStorage>;
+  /** Asks OpenAI about this key, or without one about the key the server keeps. */
+  checkKey(key?: string): Promise<KeyStatus>;
+  /** Has the server keep this key in place of any earlier one; 424 if OpenAI rejects it. */
+  saveKey(key: string): Promise<SavedKey>;
+  deleteKey(): Promise<void>;
   tracks(): Promise<BankTrack[]>;
   question(id: string): Promise<BankQuestion | null>;
   createSession(input: NewSession): Promise<InterviewSession>;
@@ -211,27 +224,38 @@ async function authedBlob(path: string, body: unknown): Promise<Blob> {
   return response.blob();
 }
 
+/**
+ * A request about the student's key. It belongs to the sign-in it was typed or kept
+ * in: if that has ended, even in another tab or while our API answers, neither the
+ * key nor the answer is the present student's.
+ */
+async function keyFetch<T>(path: string, init: RequestInit, key?: string): Promise<T> {
+  const signIn = readSignIn();
+  const sameSignIn = async () => {
+    const token = await accessToken();
+    if (readSignIn() !== signIn) throw new ApiError(401, "Your sign-in changed. Enter your key again.");
+    return token;
+  };
+  const token = await sameSignIn();
+  const answer = await apiFetch<T>(`/api/v1/openai-key${path}`, {
+    ...init,
+    accessToken: token,
+    headers: openAIKeyHeader(key ?? null),
+  });
+  await sameSignIn();
+  return answer;
+}
+
 const post = (body: unknown) => ({ method: "POST", body: JSON.stringify(body) });
 
 export const interviewApi: InterviewApi = {
-  async checkKey(key) {
-    // The key belongs to the sign-in it was typed or kept in. If that has ended, even
-    // in another tab or while OpenAI answers, the key isn't the present student's to use.
-    const signIn = readSignIn();
-    const sameSignIn = async () => {
-      const token = await accessToken();
-      if (readSignIn() !== signIn) throw new ApiError(401, "Your sign-in changed. Enter your key again.");
-      return token;
-    };
-    const token = await sameSignIn();
-    const { status } = await apiFetch<{ status: KeyStatus }>("/api/v1/openai-key/check", {
-      method: "POST",
-      accessToken: token,
-      headers: openAIKeyHeader(key),
-    });
-    await sameSignIn();
-    return status;
+  async keyStorage() {
+    await accessToken(); // in a new tab, this is what says which sign-in it is
+    return keyFetch<KeyStorage>("", { method: "GET" });
   },
+  checkKey: async (key) => (await keyFetch<{ status: KeyStatus }>("/check", { method: "POST" }, key)).status,
+  saveKey: (key) => keyFetch<SavedKey>("", { method: "PUT" }, key),
+  deleteKey: () => keyFetch<void>("", { method: "DELETE" }),
   tracks: () => authedApiFetch<BankTrack[]>("/api/v1/tracks"),
   async question(id) {
     const all = await authedApiFetch<BankQuestion[]>("/api/v1/questions");

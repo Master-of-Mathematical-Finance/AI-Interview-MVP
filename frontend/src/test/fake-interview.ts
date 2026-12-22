@@ -108,6 +108,13 @@ export function fakeInterviewApi(overrides: Partial<InterviewApi> = {}) {
   const turns: TurnIn[] = [];
   const batches = new Set<string>();
   const api = {
+    keyStorage: vi.fn<InterviewApi["keyStorage"]>(async () => ({ can_save: false, saved: null })),
+    saveKey: vi.fn(async (key: string) => ({
+      last_four: key.slice(-4),
+      saved_at: "2026-12-22T10:00:00Z",
+      usable: true,
+    })),
+    deleteKey: vi.fn(async () => {}),
     checkKey: vi.fn<InterviewApi["checkKey"]>(async () => "valid"),
     tracks: vi.fn(async () => TRACKS),
     question: vi.fn(async (id: string) => [...INTERVIEW, ...CALL_QUESTIONS].find((q) => q.id === id) ?? null),
