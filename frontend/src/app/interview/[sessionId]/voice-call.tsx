@@ -793,7 +793,7 @@ export function VoiceCallScreen({
     // Its place among the attempt's turns: the start of its span. Without a place
     // in the audio nothing dates it but its report: it comes after what was sent before.
     const began = audioStartMs === undefined ? receivedAt : span.from;
-    log.began(itemId, began);
+    log.began(itemId, began, audioStartMs === undefined ? receivedAt : span.to);
     const placed = placement(span);
     turnOrigin.current = { itemId, visits: placed.visits, from: span.from };
     if (placed.visits.some((k) => visits[k].shownBy === undefined)) {
@@ -1054,6 +1054,19 @@ export function VoiceCallScreen({
       startClosing();
       return toolResults.ended();
     },
+    async explainingAnswer(call?: ToolCall) {
+      if (ended.current || closing.current) return toolResults.over();
+      const settling = responseSettled(call);
+      if (settling) {
+        await settling;
+        return handlersRef.current.explainingAnswer(call);
+      }
+      const at = callRef.current.current;
+      if (isStale(call)) return toolResults.stale(at, questions[at], count);
+      log.explained(at, performance.now());
+      void saveLater(at); // now: a reload before the question is left keeps it
+      return toolResults.explaining();
+    },
   };
   const handlersRef = useRef(handlers);
   const eventsRef = useRef<Partial<VoiceEvents>>({});
@@ -1273,6 +1286,7 @@ export function VoiceCallScreen({
       nextQuestion: async (reason, call) =>
         cancelled ? toolResults.over() : handlersRef.current.nextQuestion(reason, call),
       endInterview: async (call) => (cancelled ? toolResults.ended() : handlersRef.current.endInterview(call)),
+      explainingAnswer: async (call) => (cancelled ? toolResults.over() : handlersRef.current.explainingAnswer(call)),
       // The screen a tool's result leaves: the SDK's reply after it answers that.
       stamp: () => moves.current,
     };

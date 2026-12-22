@@ -5,6 +5,7 @@ import type { TurnIn } from "@/lib/interview/api";
 import { VOICE_SETUP } from "@/test/fake-interview";
 
 import {
+  EXPLAINING_ANSWER_TOOL,
   NEXT_QUESTION_TOOL,
   TranscriptLog,
   askedText,
@@ -947,6 +948,139 @@ describe("TranscriptLog: interim captions", () => {
     log.observe([user("u1", null)], 0);
     expect(log.candidateText(0)).toBe("Half a");
     expect(log.hasPending()).toBe(false);
+  });
+});
+
+describe("an explanation the interviewer reported", () => {
+  const answers = (log: TranscriptLog) => answersFromTurns(log.takeUnsaved(Q).turns, Q);
+
+  it("the tool is for explanations, never a hint", () => {
+    expect(EXPLAINING_ANSWER_TOOL.description).toMatch(/first, before you say any of the explanation/);
+    expect(EXPLAINING_ANSWER_TOOL.description).toMatch(/Never call it for a hint/);
+  });
+
+  it("is saved once per attempt, where and when it started", () => {
+    const log = new TranscriptLog();
+    const attempt = log.asked(0, Q[0]);
+    log.observe([user("u1", "I don't know.")], 0);
+    log.explained(0, 5000.4);
+    log.explained(0, 6000);
+    log.observe([user("u1", "I don't know."), agent("a1", "It is three and a half.")], 0);
+    const { turns } = log.takeUnsaved(Q, 0);
+    expect(turns.map((t) => t.kind)).toEqual(["marker", "line", "explained", "line"]);
+    expect(turns[2]).toEqual({
+      speaker: "interviewer",
+      content: "The interviewer started explaining the answer.",
+      question_id: "a",
+      attempt_id: attempt,
+      kind: "explained",
+      began_at: Math.round(performance.timeOrigin + 5000.4),
+    });
+    // Nor is it again once the interview is reloaded; another visit has its own.
+    const reloaded = new TranscriptLog();
+    reloaded.restore(turns, Q);
+    reloaded.explained(0, 7000);
+    expect(reloaded.takeUnsaved(Q).turns).toEqual([]);
+    reloaded.asked(0, Q[0]);
+    reloaded.explained(0, 8000);
+    expect(reloaded.takeUnsaved(Q).turns.map((t) => t.kind)).toEqual(["marker", "explained"]);
+  });
+
+  it("what the candidate says after it is no answer, live or reloaded; what they said before stands", () => {
+    const log = new TranscriptLog();
+    log.asked(0, Q[0]);
+    log.observe([user("u1", "Maybe three?")], 0);
+    log.explained(0, 5000);
+    log.observe([user("u1", "Maybe three?"), user("u2", "So it's three and a half.")], 0);
+    expect(log.answerText(0)).toBe("Maybe three?");
+    expect(log.candidateText(0)).toBe("Maybe three?");
+    const { turns } = log.takeUnsaved(Q);
+    expect(answersFromTurns(turns, Q)).toEqual({ a: "Maybe three?" });
+    const reloaded = new TranscriptLog();
+    reloaded.restore(turns, Q);
+    reloaded.observe([user("u3", "Three and a half, right.")], 0);
+    expect(reloaded.answerText(0)).toBe("Maybe three?");
+  });
+
+  it("alone on a visit, it leaves the answer of an earlier one, and the next visit is the candidate's again", () => {
+    const log = new TranscriptLog();
+    log.asked(0, Q[0]);
+    log.observe([user("u1", "Three.")], 0);
+    log.asked(0, Q[0]);
+    log.explained(0, 5000);
+    log.observe([user("u1", "Three."), user("u2", "Ah, three and a half.")], 0);
+    expect(log.answerText(0)).toBe("Three.");
+    log.asked(0, Q[0]);
+    expect(log.answeredBefore(0)).toBe(true);
+    log.observe([user("u3", "Three and a half.")], 0);
+    expect(log.answerText(0)).toBe("Three and a half.");
+    expect(answers(log)).toEqual({ a: "Three and a half." });
+  });
+
+  it("a question only explained counts as not answered", () => {
+    const log = new TranscriptLog();
+    log.asked(0, Q[0]);
+    log.explained(0, 5000);
+    log.observe([user("u1", "Okay, three and a half.")], 0);
+    log.asked(0, Q[0]);
+    expect(log.answeredBefore(0)).toBe(false);
+    expect(log.answerText(0)).toBe("");
+    expect(answers(log)).toEqual({});
+  });
+
+  it("speech that began before it, however late it is reported, is still the candidate's", () => {
+    const log = new TranscriptLog();
+    log.asked(0, Q[0]);
+    log.explained(0, 5000);
+    log.began("u1", 4000);
+    log.reserve("u1", 0);
+    log.observe([user("u1", "Three.")], 0);
+    expect(log.answerText(0)).toBe("Three.");
+    const { turns } = log.takeUnsaved(Q);
+    expect(answersFromTurns(turns, Q)).toEqual({ a: "Three." });
+    const reloaded = new TranscriptLog();
+    reloaded.restore(turns, Q);
+    expect(reloaded.answerText(0)).toBe("Three.");
+  });
+
+  it("speech that may have begun after it is not, though its earliest start is before", () => {
+    const log = new TranscriptLog();
+    log.asked(0, Q[0]);
+    log.explained(0, 5000);
+    log.began("u1", 4000, 6000); // began some time between
+    log.reserve("u1", 0);
+    log.observe([user("u1", "Okay, go on.")], 0);
+    expect(log.answerText(0)).toBe("");
+    expect(answers(log)).toEqual({});
+  });
+
+  it("saved twice, the earlier of the two counts (as the scorer reads it)", () => {
+    const record = (began_at: number): TurnIn => ({
+      speaker: "interviewer",
+      content: "Explained.",
+      question_id: "a",
+      attempt_id: "t1",
+      kind: "explained",
+      began_at,
+    });
+    const said: TurnIn = {
+      speaker: "candidate",
+      content: "Three.",
+      question_id: "a",
+      attempt_id: "t1",
+      began_at: 3000,
+    };
+    expect(answersFromTurns([record(5000), record(1000), said], Q)).toEqual({});
+  });
+
+  it("goes with a visit that never reached the screen, and isn't the interviewer speaking", () => {
+    const log = new TranscriptLog();
+    const mark = log.mark();
+    const attempt = log.asked(0, Q[0], { provisional: true });
+    log.explained(0, 5000);
+    expect(log.spokeSince(mark)).toBe(false);
+    log.retract(attempt);
+    expect(log.takeUnsaved(Q, undefined, { force: true }).turns).toEqual([]);
   });
 });
 

@@ -61,7 +61,11 @@ export function sessionConfig(payload: RealtimeSessionPayload) {
 // ---------------------------------------------------------------------------
 // What the app tells the agent
 
-export const TOOL_NAMES = { next: "next_question", end: "end_interview" } as const;
+export const TOOL_NAMES = {
+  next: "next_question",
+  end: "end_interview",
+  explaining: "explaining_answer",
+} as const;
 
 export const NEXT_QUESTION_TOOL = {
   name: TOOL_NAMES.next,
@@ -77,6 +81,14 @@ export const END_INTERVIEW_TOOL = {
   description:
     "End the interview early. Use only after the candidate has confirmed they want to stop. " +
     "Do not use it after the last question.",
+};
+
+export const EXPLAINING_ANSWER_TOOL = {
+  name: TOOL_NAMES.explaining,
+  description:
+    "Record that you are about to explain the answer to the current question. Call it first, " +
+    "before you say any of the explanation, then explain. Never call it for a hint, a nudge, a " +
+    "follow-up question or a clarification: those are not explanations.",
 };
 
 export type MoveReason = "answered" | "skipped";
@@ -128,6 +140,7 @@ export const toolResults = {
     "That was the last question. The interview is over: close it now as in step 5 (thank the candidate, say their feedback is being prepared) and do not ask anything else.",
   ended: () =>
     "The interview has ended at the candidate's request. Close it now as in step 5 and do not ask anything else.",
+  explaining: () => "Recorded. Now explain the answer as in step 3, without mentioning this.",
   /** A tool call from a reply that began before the candidate moved on screen. */
   stale: (index: number, question: BankQuestion, count: number) =>
     `Ignored: the candidate has since used the on-screen controls (now on ${of(index, count)}). Nothing changed. Carry on with ${of(index, count)}: ${spokenQuestion(question)}`,
@@ -166,6 +179,8 @@ interface Line {
   choices?: TurnChoice[];
   /** The app's marker that opened its attempt (the question put on screen). */
   marker?: boolean;
+  /** The app's record that the interviewer started explaining the answer. */
+  explained?: boolean;
 }
 
 /** A place an unplaced turn may go: a visit to a question (its attempt), and the turn's position there. */
@@ -207,6 +222,36 @@ function readItem(item: HistoryItem): { speaker: Line["speaker"]; text: string; 
 function isMarker(turn: TurnIn, texts?: Set<string>): boolean {
   if (turn.speaker !== "interviewer") return false;
   return turn.kind ? turn.kind === "marker" : !!texts?.has(turn.content);
+}
+
+/** What the app records when the interviewer starts explaining an answer. */
+const EXPLAINED_TEXT = "The interviewer started explaining the answer.";
+
+/** One turn or line, as `ownWords` reads it. `at`: when it began, if known. */
+interface Said {
+  candidate: boolean;
+  explained: boolean;
+  /** The visit it belongs to: its question and attempt. */
+  visit: string;
+  at?: number | null;
+}
+
+/**
+ * The transcript without what the candidate said on a visit once the app recorded
+ * that the interviewer started explaining: it is no answer, as the backend reads
+ * it (`_own_words`). When each began decides, if both say, as a turn may be saved late.
+ */
+function ownWords<T>(turns: T[], read: (turn: T) => Said): T[] {
+  const starts = new Map<string, { i: number; at?: number | null }[]>();
+  const said = turns.map(read);
+  said.forEach(({ explained, visit, at }, i) => {
+    if (explained) starts.set(visit, [...(starts.get(visit) ?? []), { i, at }]);
+  });
+  return turns.filter((_, i) => {
+    const { candidate, visit, at } = said[i];
+    if (!candidate) return true;
+    return (starts.get(visit) ?? []).every((start) => (at != null && start.at != null ? at < start.at : i < start.i));
+  });
 }
 
 /** The question as the app records it when it puts the question on screen. */
@@ -266,10 +311,12 @@ export class TranscriptLog {
   // is ordered, so speech the server detected before it had the typed answer
   // is reported first, and placed before it (`typedAfter`).
   private unechoed = new Set<string>();
-  // When each of the candidate's turns began, on the browser's clock
+  // When each of the candidate's turns (and each explanation) began, on the browser's clock
   // (`performance.now()`): saved with it (`began_at`), so an attempt reads back in
   // that order however late a turn's start is reported.
   private beganAt = new Map<string, number>();
+  // The latest each of those turns can have begun, where that isn't exact.
+  private beganBy = new Map<string, number>();
   private saved = new Set<string>();
   // Attempts `restore` carried on from a legacy one, nothing new said in them
   // yet, by question: their copied lines (and marker) are saved only once a
@@ -303,6 +350,29 @@ export class TranscriptLog {
     });
     this.notify();
     return attempt;
+  }
+
+  /**
+   * The interviewer started explaining `index`'s answer, at `at` (`performance.now()`):
+   * nothing the candidate says after it in this attempt is their answer. Once per attempt.
+   */
+  explained(index: number, at: number) {
+    const attempt = this.attemptOf(index);
+    if ([...this.lines.values()].some((l) => l.explained && l.attempt === attempt)) return;
+    const key = `explained:${this.seq}`;
+    this.lines.set(key, {
+      key,
+      seq: this.seq++,
+      question: index,
+      attempt,
+      speaker: "interviewer",
+      text: EXPLAINED_TEXT,
+      pending: false,
+      interim: "",
+      explained: true,
+    });
+    this.began(key, at);
+    this.notify();
   }
 
   /**
@@ -349,7 +419,9 @@ export class TranscriptLog {
         pending: false,
         interim: "",
         ...(marker ? { marker } : {}),
+        ...(t.kind === "explained" ? { explained: true } : {}),
       });
+      if (t.began_at != null) this.began(key, t.began_at - performance.timeOrigin);
       this.saved.add(key);
     }
     for (const [question, attempt] of new Map([...answered, ...opened])) this.attempts.set(question, attempt); // a marker wins
@@ -378,9 +450,26 @@ export class TranscriptLog {
     this.notify();
   }
 
-  /** The candidate's turn `itemId` began at `at` (`performance.now()`). */
-  began(itemId: string, at: number) {
+  /**
+   * The candidate's turn `itemId`, or the record of an explanation, began at `at`
+   * (`performance.now()`), or as late as `by`.
+   */
+  began(itemId: string, at: number, by = at) {
     this.beganAt.set(itemId, at);
+    this.beganBy.set(itemId, by);
+  }
+
+  /**
+   * When a line began. A turn that may have begun before the interviewer started
+   * explaining or after it counts as after: the interviewer replies to a turn that
+   * has ended, so one reported around then is most likely a reaction to it.
+   */
+  private beganOf(line: Line): number | undefined {
+    const at = this.beganAt.get(line.key);
+    if (at === undefined || line.explained) return at;
+    const record = [...this.lines.values()].find((l) => l.explained && l.attempt === line.attempt);
+    const start = record && this.beganAt.get(record.key);
+    return start !== undefined && at < start && this.beganBy.get(line.key)! >= start ? start : at;
   }
 
   /** Whether the question has an attempt under way (asked, or restored). */
@@ -402,7 +491,7 @@ export class TranscriptLog {
   retract(attempt: string) {
     if (!this.provisional.delete(attempt)) return;
     for (const [key, line] of this.lines) {
-      if (key.startsWith("asked:") && line.attempt === attempt) this.lines.delete(key);
+      if ((key.startsWith("asked:") || line.explained) && line.attempt === attempt) this.lines.delete(key);
     }
     for (const [index, current] of this.attempts) {
       if (current !== attempt) continue;
@@ -727,9 +816,12 @@ export class TranscriptLog {
     );
   }
 
-  /** The candidate's words for one question in its current attempt, oldest first. */
+  /**
+   * The candidate's words for one question in its current attempt, oldest first,
+   * up to where the interviewer explained the answer.
+   */
   candidateText(index: number): string {
-    return this.current(index)
+    return this.own(this.current(index))
       .filter((line) => line.speaker === "candidate" && line.text)
       .map((line) => line.text)
       .join(" ");
@@ -741,7 +833,7 @@ export class TranscriptLog {
    * said keeps the answer before it; a new answer replaces it.
    */
   answerText(index: number): string {
-    const lines = this.ordered().filter((line) => line.question === index && !line.choices);
+    const lines = this.own(this.ordered().filter((line) => line.question === index && !line.choices));
     const words = new Map<string, string[]>();
     const markedAt = new Map<string, number>();
     const answeredAt = new Map<string, number>();
@@ -759,7 +851,7 @@ export class TranscriptLog {
   /** Whether an earlier visit to the question (not its current attempt) has the candidate's words. */
   answeredBefore(index: number): boolean {
     const attempt = this.attempts.get(index);
-    return this.ordered().some(
+    return this.own(this.ordered()).some(
       (line) =>
         line.question === index &&
         line.attempt !== attempt &&
@@ -785,7 +877,13 @@ export class TranscriptLog {
   /** Whether the interviewer has finished a line that began after `mark`. */
   spokeSince(mark: number): boolean {
     return this.ordered().some(
-      (l) => l.seq >= mark && l.speaker === "interviewer" && !l.key.startsWith("asked:") && !l.pending && l.text,
+      (l) =>
+        l.seq >= mark &&
+        l.speaker === "interviewer" &&
+        !l.key.startsWith("asked:") &&
+        !l.explained &&
+        !l.pending &&
+        l.text,
     );
   }
 
@@ -839,14 +937,14 @@ export class TranscriptLog {
     for (const line of this.ready(question, force)) {
       this.saved.add(line.key);
       keys.push(line.key);
-      const began = this.beganAt.get(line.key);
+      const began = this.beganOf(line);
       turns.push({
         speaker: line.speaker,
         content: line.text,
         question_id: questions[line.question]?.id ?? null,
         attempt_id: line.attempt,
         // The interviewer may read the question out word for word: only its kind tells that from the marker.
-        kind: line.marker ? "marker" : "line",
+        kind: line.marker ? "marker" : line.explained ? "explained" : "line",
         ...(began === undefined ? {} : { began_at: Math.round(performance.timeOrigin + began) }),
       });
     }
@@ -944,6 +1042,16 @@ export class TranscriptLog {
     return ready;
   }
 
+  /** Lines without what the candidate said once the interviewer explained the answer (`ownWords`). */
+  private own(lines: Line[]): Line[] {
+    return ownWords(lines, (l) => ({
+      candidate: l.speaker === "candidate",
+      explained: !!l.explained,
+      visit: l.attempt,
+      at: this.beganOf(l),
+    }));
+  }
+
   /** A question's lines in its current attempt, in order. */
   private current(index: number): Line[] {
     const attempt = this.attempts.get(index);
@@ -993,6 +1101,7 @@ export function inSpokenOrder(turns: TurnIn[]): TurnIn[] {
  * where it was saved. The app's marker (`isMarker`) opens an
  * attempt, and the interviewer reading the question out again doesn't,
  * so "Ask again" keeps the attempt, and leaving the question and coming back starts a fresh one.
+ * What the candidate said once the interviewer explained the answer is left out (`ownWords`).
  */
 export function answersFromTurns(turns: TurnIn[], questions: BankQuestion[]): Record<string, string> {
   const asked = new Map(questions.map((q) => [q.id, markerTexts(q)] as const));
@@ -1005,7 +1114,13 @@ export function answersFromTurns(turns: TurnIn[], questions: BankQuestion[]): Re
   // Each question's latest marker's attempt: turns that name none join it.
   const opened = new Map<string, string>();
   let unnamed = 0;
-  inSpokenOrder(turns).forEach((t, i) => {
+  const own = ownWords(inSpokenOrder(turns), (t) => ({
+    candidate: t.speaker === "candidate",
+    explained: t.kind === "explained",
+    visit: `${t.question_id}:${t.attempt_id}`,
+    at: t.began_at,
+  }));
+  own.forEach((t, i) => {
     if (!t.question_id) return;
     if (isMarker(t, asked.get(t.question_id))) {
       // Keyed by question too: an id reused on another question is another attempt.

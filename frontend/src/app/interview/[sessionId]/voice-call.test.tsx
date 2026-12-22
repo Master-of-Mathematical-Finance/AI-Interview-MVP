@@ -300,6 +300,54 @@ describe("the voice-agent interview", () => {
     );
   });
 
+  it("records that the agent is explaining: what the candidate says next is no answer", async () => {
+    const { api, voice } = await connected();
+    act(() => voice.candidateSays("I'd need a hint."));
+    act(() => voice.agentSays("Think about who disagreed with you.")); // a hint: no call, nothing recorded
+    act(() => voice.candidateSays("My manager did."));
+    let result = "";
+    await act(async () => {
+      result = await voice.handlers.explainingAnswer();
+    });
+    expect(result).toBe(toolResults.explaining());
+    expect(progress()).toHaveTextContent("Question 1 of 3");
+    // Saved at once: a reload before the question is left keeps it.
+    await waitFor(async () => expect((await api.turns("s1")).map((t) => t.kind)).toContain("explained"));
+    act(() => voice.agentSays("A strong answer covers the situation, then what you did."));
+    act(() => voice.candidateSays("Right, the situation, then what I did."));
+    await act(async () => {
+      await voice.handlers.nextQuestion("answered");
+    });
+    await waitFor(async () =>
+      expect((await api.turns("s1")).map((t) => t.content)).toContain("Right, the situation, then what I did."),
+    );
+    const saved = await api.turns("s1");
+    const [record, ...more] = saved.filter((t) => t.kind === "explained");
+    expect(more).toEqual([]);
+    expect(record).toMatchObject({ speaker: "interviewer", question_id: "q1", attempt_id: saved[0].attempt_id });
+    expect(answersFromTurns(saved, CALL_QUESTIONS)).toEqual({ q1: "I'd need a hint. My manager did." });
+  });
+
+  it("records no explanation from a reply begun before the candidate moved, nor once the interview is over", async () => {
+    const { api, voice } = await connected();
+    act(() => voice.candidateSays("My answer to one."));
+    act(() => voice.responds("resp_old"));
+    await userEvent.click(within(rail()).getAllByRole("button")[1]);
+    let result = "";
+    await act(async () => {
+      result = await voice.handlers.explainingAnswer({ responseId: "resp_old" });
+    });
+    expect(result).toBe(toolResults.stale(1, CALL_QUESTIONS[1], 3));
+    await act(async () => {
+      await voice.handlers.endInterview();
+      result = await voice.handlers.explainingAnswer({ responseId: "resp_old" });
+    });
+    expect(result).toBe(toolResults.over());
+    act(() => voice.agentReplies("resp_bye", "Thanks for your time."));
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+    expect((await api.turns("s1")).map((t) => t.kind)).not.toContain("explained");
+  });
+
   it("ends early when the agent calls end_interview after the candidate confirms", async () => {
     const { api, voice } = await connected();
     act(() => voice.candidateSays("I'd like to stop here."));
@@ -2881,6 +2929,37 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
   }
 
   const placeChooser = () => screen.getByRole("group", { name: "Which question was this answer for?" });
+
+  it("a reply just after the agent starts explaining is no answer, though its earliest start is before", async () => {
+    const clock = stubClock(850);
+    try {
+      const voice = new FakeVoice();
+      voice.answerAt = 870; // long before the audio began, so speech seems to begin early
+      voice.whileConnecting = () => clock.at(1400);
+      const { api } = await connected({ voice });
+      act(() => voice.candidateSays("My answer to one."));
+      clock.at(5000);
+      await act(async () => {
+        await voice.handlers.explainingAnswer();
+      });
+      clock.at(5600);
+      let reply = "";
+      act(() => {
+        reply = voice.candidateStarts(4000);
+      });
+      act(() => voice.transcribed(reply, "Okay, go on."));
+      await act(async () => {
+        await voice.handlers.nextQuestion("answered");
+      });
+      await waitFor(async () => expect((await api.turns("s1")).map((t) => t.content)).toContain("Okay, go on."));
+      const saved = await api.turns("s1");
+      expect(answersFromTurns(saved, CALL_QUESTIONS)).toEqual({ q1: "My answer to one." });
+      const at = (content: string) => saved.find((t) => t.content === content)!.began_at!;
+      expect(at("Okay, go on.")).toBeGreaterThanOrEqual(at("The interviewer started explaining the answer."));
+    } finally {
+      clock.restore();
+    }
+  });
 
   it("speech that began just after a jump, whose bounds cross it, is the candidate's to place, and scoring waits", async () => {
     const clock = stubClock(850); // connecting began at 850; the audio in fact began at 900

@@ -133,10 +133,11 @@ export interface TurnIn {
   /** The attempt (one visit to the question) the turn belongs to; absent for typed answers. */
   attempt_id?: string | null;
   /**
-   * `marker`: the app's record that the question was put; `line`: anything said.
+   * `marker`: the app's record that the question was put; `line`: anything said;
+   * `explained`: the app's record that the interviewer started explaining the answer.
    * Absent on turns saved before turns had a kind.
    */
-  kind?: "marker" | "line" | null;
+  kind?: "marker" | "line" | "explained" | null;
   /** When the turn began (ms since the epoch): an attempt's turns read back in this order. */
   began_at?: number | null;
 }
