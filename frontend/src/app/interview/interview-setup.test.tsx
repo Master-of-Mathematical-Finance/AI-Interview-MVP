@@ -384,12 +384,12 @@ describe("InterviewSetup", () => {
   });
 
   it("saving a key goes back to the interview that needed it", async () => {
-    search = new URLSearchParams("return=s1&voice=cedar");
+    search = new URLSearchParams("return=s1&voice=cedar&points=s-old");
     clearOpenAIKey();
     const api = await renderSetup();
     await userEvent.type(keyField(), "sk-new");
     await userEvent.click(screen.getByRole("button", { name: "Save key and go back" }));
-    await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s1?voice=cedar"));
+    await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s1?voice=cedar&points=s-old"));
     expect(readOpenAIKey()).toBe("sk-new");
     expect(api.createSession).not.toHaveBeenCalled();
   });

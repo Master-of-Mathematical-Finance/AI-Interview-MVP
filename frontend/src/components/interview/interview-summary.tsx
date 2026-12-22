@@ -1,11 +1,13 @@
 "use client";
 
 import { Ring } from "@/components/bank-ui";
+import { PointsList } from "@/components/interview/points-list";
 import { RichText } from "@/components/rich-text";
 import { Icon } from "@/components/ui/icons";
 import type { BankQuestion } from "@/lib/bank";
 import type { Feedback, QuestionScore, SubScores } from "@/lib/interview/api";
 import { STAR_PARTS, formatClock, plainText, scoreClass, verdict } from "@/lib/interview/call";
+import type { BoardPoint } from "@/lib/interview/voice-agent";
 
 const SUB_SCORES: [keyof SubScores, string][] = [
   ["content", "Content"],
@@ -135,6 +137,9 @@ export function InterviewSummary({
   seconds,
   onRetry,
   onNew,
+  boards = {},
+  onLoadBoards,
+  onPractise,
   busy = false,
 }: {
   feedback: Feedback;
@@ -146,6 +151,12 @@ export function InterviewSummary({
   seconds: number | null;
   onRetry: () => void;
   onNew: () => void;
+  /** The hints and key points the interviewer put up, by question id. */
+  boards?: Record<string, BoardPoint[]>;
+  /** Loads them again, when they couldn't be. */
+  onLoadBoards?: () => void;
+  /** Starts a new interview on one question, with its points there to open. */
+  onPractise?: (questionId: string) => void;
   busy?: boolean;
 }) {
   const byQuestion = new Map(
@@ -210,16 +221,25 @@ export function InterviewSummary({
         </div>
       )}
       <h3 className="sum-sub">Feedback on each answer</h3>
+      {onLoadBoards ? (
+        <div className="call__unsaved" role="alert">
+          <span>The hints and key points from the board couldn&apos;t be loaded.</span>
+          <button type="button" className="btn btn--ghost btn--sm" onClick={onLoadBoards}>
+            Try again
+          </button>
+        </div>
+      ) : null}
       <div className="sum-qs">
         {questions.map((q, i) => {
           const score = byQuestion.get(q.id);
           const model = score && modelAnswer(q, score);
+          const board = boards[q.id] ?? [];
           return (
             <details
               key={q.id}
               className="sum-q"
               open={i === firstAnswered}
-              data-skipped={isAnswered(score) || model ? undefined : ""}
+              data-skipped={isAnswered(score) || model || board.length ? undefined : ""}
             >
               <summary>
                 <span className="n">{String(i + 1).padStart(2, "0")}</span>
@@ -238,6 +258,22 @@ export function InterviewSummary({
               ) : model ? (
                 <div className="fb__body">
                   <ModelAnswer html={model} />
+                </div>
+              ) : null}
+              {board.length ? (
+                <div className="fb__body">
+                  <div className="fb__label">
+                    <span>From the board</span>
+                  </div>
+                  <PointsList points={board} />
+                  <button
+                    type="button"
+                    className="btn btn--ghost btn--sm"
+                    disabled={busy}
+                    onClick={() => onPractise?.(q.id)}
+                  >
+                    <Icon name="repeat" /> Practise again
+                  </button>
                 </div>
               ) : null}
             </details>

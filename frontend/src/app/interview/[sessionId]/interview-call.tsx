@@ -8,6 +8,7 @@ import { Orb, type OrbMode } from "@/components/interview/orb";
 import { Icon } from "@/components/ui/icons";
 import { useToast } from "@/components/ui/toast";
 import { ApiError } from "@/lib/api";
+import type { BankQuestion } from "@/lib/bank";
 import { topicName } from "@/lib/bank";
 import {
   interviewApi,
@@ -37,6 +38,7 @@ import { callHref } from "../interview-setup";
 import { Board } from "./board";
 import { QuestionRail, QuestionText } from "./call-parts";
 import { Hint, useHints, type Hints } from "./hint";
+import { LastPoints } from "./last-points";
 import { SaveRetry } from "./save-retry";
 import { Unscored } from "./unscored";
 import { VoiceStopped } from "./voice-stopped";
@@ -110,6 +112,7 @@ export function CallScreen({
   spoke,
   boards,
   hints,
+  lastPoints,
 }: {
   session: InterviewSession;
   label: string;
@@ -135,6 +138,8 @@ export function CallScreen({
   /** What the live interviewer put on each question's board. */
   boards: BoardPoint[][];
   hints: Hints;
+  /** The question's points from an earlier interview, to open. */
+  lastPoints?: React.ReactNode;
 }) {
   const toast = useToast();
   const questions = session.questions;
@@ -550,6 +555,7 @@ export function CallScreen({
               said={spoken}
             />
           ) : null}
+          {lastPoints}
         </div>
 
         <div className="call__bottom">
@@ -653,9 +659,12 @@ export function InterviewCall({
   recognition = browserRecognition(),
   speaker,
   voiceSession,
+  pointsFrom,
 }: {
   sessionId: string;
   voice: Voice;
+  /** The interview being practised again: its points can be opened. */
+  pointsFrom?: string;
   api?: InterviewApi;
   recognition?: RecognitionConstructor | null;
   speaker?: Speaker;
@@ -679,6 +688,9 @@ export function InterviewCall({
   // the page back to the call.
   const scoring = useRef(false);
   const [answers, setAnswers] = useState<Record<string, string>>({});
+  /** What was on the board for each question, by its id, once the interview is over. */
+  const [boards, setBoards] = useState<Record<string, BoardPoint[]>>({});
+  const [boardsFailed, setBoardsFailed] = useState(false);
   const [seconds, setSeconds] = useState<number | null>(null);
   const [retrying, setRetrying] = useState(false);
   /** What an active interview had saved when this page loaded. */
@@ -693,6 +705,12 @@ export function InterviewCall({
   const agent = useMemo(
     () => (voiceSession !== undefined ? voiceSession : voiceCallSupported() ? realtimeVoiceSession : null),
     [voiceSession],
+  );
+
+  const showBoards = useCallback(
+    (turns: TurnIn[], questions: BankQuestion[]) =>
+      setBoards(Object.fromEntries(questions.map((q) => [q.id, boardFromTurns(turns, q.id)]))),
+    [],
   );
 
   const score = useCallback(async () => {
@@ -738,7 +756,9 @@ export function InterviewCall({
         setPhase({ kind: "call" });
         return;
       }
-      setAnswers(answersFromTurns(await api.turns(sessionId), s.questions));
+      const turns = await api.turns(sessionId);
+      setAnswers(answersFromTurns(turns, s.questions));
+      showBoards(turns, s.questions);
       if (!live || scoring.current) return;
       loaded.current = loads;
       if (s.status === "scored") setPhase({ kind: "summary", feedback: await api.feedback(sessionId) });
@@ -749,7 +769,18 @@ export function InterviewCall({
     return () => {
       live = false;
     };
-  }, [api, sessionId, score, loads]);
+  }, [api, sessionId, score, showBoards, loads]);
+
+  /** Reads the points back for the report, which shows its scores without waiting for them. */
+  const loadBoards = async () => {
+    if (!session) return;
+    setBoardsFailed(false);
+    try {
+      showBoards(await withDeadline((signal) => api.turns(sessionId, signal)), session.questions);
+    } catch {
+      setBoardsFailed(true);
+    }
+  };
 
   const onFinish = (result: CallResult) => {
     if (!Object.keys(result.answers).length && !result.spoke) {
@@ -758,16 +789,21 @@ export function InterviewCall({
     }
     setAnswers(result.answers);
     setSeconds(result.seconds);
+    void loadBoards();
     void score();
   };
 
-  const retry = async () => {
+  /** A new interview on the same questions, or on one of them with its points to open. */
+  const retry = async (question?: string) => {
     if (!session) return;
     if (!agent && !recognition) return router.push("/interview"); // which says what this browser lacks
     setRetrying(true);
     try {
-      const next = await api.createSession({ trackId: session.track_id, questionIds: session.question_ids });
-      router.push(callHref(next.id, voice));
+      const next = await api.createSession({
+        trackId: session.track_id,
+        questionIds: question ? [question] : session.question_ids,
+      });
+      router.push(callHref(next.id, voice, question && sessionId));
     } catch {
       setRetrying(false);
       toast("Couldn't start the interview. Check your connection and try again.", "error");
@@ -797,7 +833,7 @@ export function InterviewCall({
       <div className="iv-summary">
         <VoiceStopped
           reason={newKey ? "You've entered a new key. Try again to talk to the live interviewer." : stopped.reason}
-          keyHref={stopped.problem && !newKey ? keyHref(sessionId, voice) : null}
+          keyHref={stopped.problem && !newKey ? keyHref(sessionId, voice, pointsFrom) : null}
           canRecord={recognition !== null}
           busy={reconnecting}
           onRetry={() => void retryVoice(stopped)}
@@ -809,6 +845,8 @@ export function InterviewCall({
       </div>
     );
   }
+  const lastPoints =
+    pointsFrom && session ? <LastPoints api={api} from={pointsFrom} questionId={session.questions[0].id} /> : null;
   if (phase.kind === "call" && session && agent && !classic) {
     return (
       <div className="iv-session">
@@ -820,6 +858,7 @@ export function InterviewCall({
           connect={agent}
           saved={saved}
           resume={resume}
+          lastPoints={lastPoints}
           onFinish={onFinish}
           onFallback={setStopped}
         />
@@ -847,6 +886,7 @@ export function InterviewCall({
           speaker={voiceOut}
           boards={classic?.boards ?? session.questions.map((q) => boardFromTurns(saved, q.id))}
           hints={hints}
+          lastPoints={lastPoints}
           onFinish={onFinish}
         />
       </div>
@@ -862,7 +902,10 @@ export function InterviewCall({
           label={label}
           seconds={seconds}
           busy={retrying}
+          boards={boards}
+          onLoadBoards={boardsFailed ? () => void loadBoards() : undefined}
           onRetry={() => void retry()}
+          onPractise={(question) => void retry(question)}
           onNew={() => router.push("/interview")}
         />
       </div>
@@ -876,7 +919,7 @@ export function InterviewCall({
           problem={key === null || key === phase.key ? phase.problem : null}
           questions={session.questions}
           answers={answers}
-          keyHref={keyHref(sessionId, voice)}
+          keyHref={keyHref(sessionId, voice, pointsFrom)}
           onRetry={() => void score()}
           onNew={() => router.push("/interview")}
         />
