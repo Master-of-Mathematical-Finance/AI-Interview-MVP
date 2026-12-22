@@ -368,24 +368,33 @@ function labelled(choices: TurnChoice[]): { question: number; label: string }[] 
 /** The prefix of an attempt restored from rows saved with no attempt id. */
 const LEGACY_ATTEMPT = "legacy:";
 
-/** Whether these words only ask to go to another question ("go back", "can we go to question two, please?"). */
-export const asksToMove = (text: string) =>
-  MOVE.test(
-    text
-      .replace(/[.,!?…]/g, " ")
-      .replace(/\s+/g, " ")
-      .trim(),
-  );
-const NUMBER = "(?:number )?(?:\\d+|one|two|three|four|five|six|seven|eight|nine|ten)";
-const MOVE = new RegExp(
-  "^(?:(?:ok|okay|um|uh|so|sorry|please|now|actually) )*" +
-    "(?:(?:can|could|may) (?:we|i|you) (?:please )?|(?:i want|i'd like|i would like) to |let's |let us )?" +
-    "(?:(?:go|move|jump|return|take me|get) (?:back|(?:back )?to (?:the )?" +
-    `(?:question ${NUMBER}|(?:next|previous|last|first) (?:question|one)))|` +
-    `question ${NUMBER}|(?:the )?(?:next|previous) question)` +
-    "(?: (?:again|now|please|thanks|thank you))*$",
-  "i",
+const NUMBER = "(?:\\d+|one|two|three|four|five|six|seven|eight|nine|ten|first|second|third|fourth|fifth)";
+/** "Question 2", "question number two", "back two questions": a number here names a question, and isn't an answer. */
+const NAMED = new RegExp(`\\b(?:question (?:number )?${NUMBER}|number ${NUMBER}|back ${NUMBER} questions?)\\b`, "g");
+/** What is said around a request to move. Any other word may be part of an answer, so the turn is kept. */
+const MOVE_WORDS = new Set(
+  (
+    "named question next previous last earlier other one back again instead first " +
+    "go going move jump return skip switch take bring get do try " +
+    "ok okay um uh so sorry please now actually well alright then just quickly maybe thanks thank " +
+    "can could may would should will want wanna like let let's lets we i you me us i'd we'd " +
+    "to the a that this it on for and if"
+  ).split(" "),
 );
+const MOVE =
+  /\b(?:named|(?:go|going|move|jump|return|skip|switch|take (?:me|us)|bring (?:me|us)|get) (?:.* )?(?:back|question)|(?:next|previous|last|earlier|other) (?:question|one)|move on|skip (?:this|that|it)|next(?: please)?$)\b/;
+
+/** Whether these words only ask to go to another question ("go back", "can we do question two instead?"). */
+export function asksToMove(text: string): boolean {
+  const words = text
+    .toLowerCase()
+    .replace(/\u2019/g, "'")
+    .replace(/[^a-z0-9' ]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(NAMED, "named");
+  return MOVE.test(words) && words.split(" ").every((word) => MOVE_WORDS.has(word));
+}
 
 export class TranscriptLog {
   private lines = new Map<string, Line>();

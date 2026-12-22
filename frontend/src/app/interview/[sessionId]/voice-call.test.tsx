@@ -2681,7 +2681,7 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     await act(async () => void (await voice.handlers.nextQuestion("answered")));
     act(() => voice.candidateSays("Go back."));
     await goes(voice, 1);
-    act(() => voice.candidateSays("Can we go to question 2, please?"));
+    act(() => voice.candidateSays("Can we go to question 2 instead, please?"));
     // Nothing was said on question 2 but "go back": it isn't answered.
     expect(await goes(voice, 2)).toBe(toolResults.wentTo(1, CALL_QUESTIONS[1], 3, false));
     act(() => voice.candidateSays("It is six. Go back to question 1."));
@@ -2699,9 +2699,13 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     act(() => voice.candidateSays("Answer one."));
     await shows(voice, "hint", "Lead with your role");
     await act(async () => void (await voice.handlers.nextQuestion("answered")));
-    expect(await goes(voice, 3)).toBe(toolResults.wentTo(2, CALL_QUESTIONS[2], 3, false));
+    const third = await goes(voice, 3);
+    expect(third).toMatch(/^Now on question 3 of 3[^.]*\. Read it as written: /i);
+    expect(third).toContain(CALL_QUESTIONS[2].prompt);
     expect(progress()).toHaveTextContent("Question 3 of 3");
-    expect(await goes(voice, 1)).toBe(toolResults.wentTo(0, CALL_QUESTIONS[0], 3, true));
+    const first = await goes(voice, 1);
+    expect(first).toMatch(/^Now on question 1 of 3, which they have answered already/i);
+    expect(first).toContain(CALL_QUESTIONS[0].prompt);
     expect(progress()).toHaveTextContent("Question 1 of 3");
     expect(board()).toEqual(["Hint 1: Lead with your role"]);
     await waitFor(async () =>
@@ -2715,14 +2719,16 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     "changes nothing for question %s, which isn't there, and has the interviewer say so",
     async (n) => {
       const { voice } = await connected();
-      expect(await goes(voice, n)).toBe(toolResults.noSuchQuestion(0, 3));
+      expect(await goes(voice, n)).toMatch(
+        /^Nothing changed: there is no such question\..* questions 1 to 3\. Say so .* stay on question 1 of 3/i,
+      );
       expect(progress()).toHaveTextContent("Question 1 of 3");
     },
   );
 
   it("stays when asked for the current question, or by a reply from before the screen moved", async () => {
     const { voice } = await connected();
-    expect(await goes(voice, 1)).toBe(toolResults.alreadyThere(0, 3));
+    expect(await goes(voice, 1)).toMatch(/^Nothing changed: question 1 of 3 is the current one\. Say so/i);
     act(() => voice.responds("resp_old"));
     fireEvent.click(within(rail()).getAllByRole("button")[1]);
     expect(await goes(voice, 3, { responseId: "resp_old" })).toBe(toolResults.stale(1, CALL_QUESTIONS[1], 3));
