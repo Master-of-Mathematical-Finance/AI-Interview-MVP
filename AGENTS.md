@@ -7,7 +7,7 @@ This is the one rules file for every coding agent. Codex, OpenCode and Kilo Code
 | Side | Run from | All checks (must pass before a PR is opened, or marked ready if a draft) | One test |
 |---|---|---|---|
 | backend | `backend/` | `uv run ruff check . && uv run black --check . && uv run pytest` | `uv run pytest tests/test_auth.py::<test name>` |
-| frontend | `frontend/` | `npm run format:check && npm run lint && npm run typecheck && npm run test` | `npx vitest run <path to .test.tsx>` |
+| frontend | `frontend/` | `npm run format:check && npm run lint && npm run typecheck && npm run build && npm run test` | `npx vitest run <path to .test.tsx>` |
 | database | repo root | `npx supabase@3.6.0 start`, then `npx supabase@3.6.0 test db` | |
 
 Enable the git hook once per clone: `git config core.hooksPath .githooks`. `.githooks/pre-commit` checks the staged files. Fix what it reports; never commit with `--no-verify`.
