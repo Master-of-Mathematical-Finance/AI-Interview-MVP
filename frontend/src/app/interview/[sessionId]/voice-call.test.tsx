@@ -2677,20 +2677,24 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     expect(board()).toEqual(["Key point 1: What you did yourself"]);
   });
 
-  it("saves a point held back by a slow transcript once that lands, with the question still on screen", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    try {
-      const { api, voice } = await connected();
-      let turn = "";
-      act(() => void (turn = voice.candidateStarts()));
-      await shows(voice, "hint", "Lead with your role");
-      await act(async () => void (await vi.advanceTimersByTimeAsync(5_000))); // the save has stopped waiting
-      expect((await api.turns("s1")).map((t) => t.kind)).not.toContain("hint");
-      act(() => voice.transcribed(turn, "Give me a hint."));
-      await waitFor(async () => expect((await api.turns("s1")).map((t) => t.kind)).toContain("hint"));
-    } finally {
-      vi.useRealTimers();
-    }
+  it("has a hint again after a reload while what the student said before it is still being transcribed", async () => {
+    const { api, voice, unmount } = await connected();
+    act(() => void voice.candidateStarts()); // no transcript ever comes
+    await shows(voice, "hint", "Lead with your role");
+    await waitFor(async () => expect((await api.turns("s1")).map((t) => t.kind)).toContain("hint"));
+    unmount();
+    await connected({ api, voice: new FakeVoice() });
+    expect(board()).toEqual(["Hint 1: Lead with your role"]);
+  });
+
+  it("asks again for a behavioural question's point that names no part of the answer", async () => {
+    const { voice } = await connected();
+    await explains(voice);
+    expect(await shows(voice, "point", "I split the work among three analysts")).toBe(toolResults.noStarPart());
+    expect(board()).toEqual([]);
+    expect(await shows(voice, "hint", "Pick a team project")).toBe(toolResults.shown()); // a hint belongs to none
+    await shows(voice, "point", "Action: I split the work among three analysts");
+    expect(screen.getByRole("heading", { name: /^Action/ }).closest("li")).toHaveTextContent("I split the work");
   });
 
   it("keeps the points through a new connection and in the read-aloud call", async () => {

@@ -4,16 +4,10 @@ import { useEffect, useRef, useState } from "react";
 
 import { MathText } from "@/components/math-text";
 import { Icon } from "@/components/ui/icons";
-import { STAR_PARTS, starCoverage, type StarPart } from "@/lib/interview/call";
+import { STAR_PARTS, starCoverage, starPart } from "@/lib/interview/call";
 import type { BoardPoint } from "@/lib/interview/voice-agent";
 
 const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
-
-/** The part of a behavioural answer a point names ("Action: …"), and the rest of it. */
-function starPart(text: string): { part?: StarPart; text: string } {
-  const [, name, rest] = /^\s*(situation|task|action|result)s?\s*:\s*([\s\S]+)$/i.exec(text) ?? [];
-  return name ? { part: name.toLowerCase() as StarPart, text: rest[0].toUpperCase() + rest.slice(1) } : { text };
-}
 
 /**
  * What the interviewer has put up for a question: its hints and the key points

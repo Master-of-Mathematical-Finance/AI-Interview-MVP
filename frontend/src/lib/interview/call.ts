@@ -243,5 +243,11 @@ export function starCoverage(text: string): Record<StarPart, boolean> {
   };
 }
 
+/** The part of a behavioural answer a point names ("Action: …"), and the rest of it. */
+export function starPart(text: string): { part?: StarPart; text: string } {
+  const [, name, rest] = /^\s*(situation|task|action|result)s?\s*:\s*([\s\S]+)$/i.exec(text) ?? [];
+  return name ? { part: name.toLowerCase() as StarPart, text: rest[0].toUpperCase() + rest.slice(1) } : { text };
+}
+
 /** True when typed text holds LaTeX worth previewing. */
 export const hasMath = (text: string) => /\$|\\\(|\\\[/.test(text);

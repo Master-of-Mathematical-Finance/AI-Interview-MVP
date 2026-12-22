@@ -7,7 +7,7 @@ import { Icon } from "@/components/ui/icons";
 import { ApiError } from "@/lib/api";
 import { topicName } from "@/lib/bank";
 import type { BoardKind, InterviewApi, InterviewSession, TurnIn, Voice } from "@/lib/interview/api";
-import { goToQuestion, skipQuestion, startCall, submitAnswer, type CallState } from "@/lib/interview/call";
+import { goToQuestion, starPart, skipQuestion, startCall, submitAnswer, type CallState } from "@/lib/interview/call";
 import type {
   ToolCall,
   VoiceEvents,
@@ -529,13 +529,12 @@ export function VoiceCallScreen({
   /**
    * Saves the complete lines of questions no longer on screen: transcripts that
    * landed after their question's save, and turns of earlier attempts reported
-   * late. The question on screen is saved when it is left, but what is on its
-   * board as soon as it can be: a turn awaiting its transcript held it back.
+   * late. The question on screen is saved when it is left.
    */
   const saveLeftBehind = () => {
     const current = callRef.current.current;
     questions.forEach((_, question) => {
-      if ((question === current && !log.hasUnsavedBoard(question)) || late.current.has(question)) return;
+      if (question === current || late.current.has(question)) return;
       if (log.hasPending(question) || !log.hasUnsaved(question)) return;
       late.current.add(question);
       void saveLater(question).finally(() => late.current.delete(question));
@@ -1151,9 +1150,11 @@ export function VoiceCallScreen({
       const at = callRef.current.current;
       if (isStale(call)) return toolResults.stale(at, questions[at], count);
       if (kind === "point" && !log.isExplained(at)) return toolResults.notExplaining();
+      if (kind === "point" && questions[at].topic === "behavioral" && !starPart(text).part)
+        return toolResults.noStarPart();
       if (!log.putUp(at, kind, text)) return toolResults.badPoint();
       rerender();
-      void saveLater(at); // now, not once the question is left: a reload in between keeps it
+      void save(at); // now, whatever is still being transcribed: a reload in between keeps it
       return toolResults.shown();
     },
   };

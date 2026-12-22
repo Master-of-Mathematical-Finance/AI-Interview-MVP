@@ -162,6 +162,9 @@ export const toolResults = {
     "Not recorded: the app can't save it, so don't explain this answer in the interview. Tell the candidate you can't go through it now, and offer a hint or the next question.",
   shown: () => "On the board. Now say that same point in one sentence.",
   badPoint: () => "Not on the board: write one short bullet, 12 words at most, then call show_point again.",
+  /** A behavioural question's points go under the parts of its answer. */
+  noStarPart: () =>
+    'Not on the board: start the text with the part of the answer it belongs to ("Situation:", "Task:", "Action:" or "Result:"), then call show_point again.',
   /** Only what is recorded as an explanation may give the answer away. */
   notExplaining: () =>
     "Not on the board: a key point is part of an explanation. Call explaining_answer first, then show it again.",
@@ -1087,16 +1090,12 @@ export class TranscriptLog {
     return this.ready(question, force).length > 0;
   }
 
-  /** As `hasUnsaved`, for what is on the question's board. */
-  hasUnsavedBoard(question: number): boolean {
-    return this.ready(question, false).some((line) => line.board);
-  }
-
   /**
    * The complete lines not yet saved that may be saved now, in order. Each
    * question's lines are taken in the order they began, and not past one that
    * still awaits its transcript; with `force` (the call is over) lines that
-   * will never complete are skipped instead.
+   * will never complete are skipped instead. What is on the board waits for
+   * none: it is no part of the answer, and a reload must find it.
    */
   private ready(question: number | undefined, force: boolean): Line[] {
     const ready: Line[] = [];
@@ -1154,7 +1153,8 @@ export class TranscriptLog {
         continue;
       }
       if (question !== undefined && line.question !== question) continue;
-      if (blocked.has(line.question)) continue;
+      const onBoard = line.board && !this.provisional.has(line.attempt);
+      if (blocked.has(line.question) && !onBoard) continue;
       // A marker whose question may never reach the screen waits until it does
       // (`confirm`), and the question's lines after it with it.
       if (this.provisional.has(line.attempt) && line.key.startsWith("asked:")) {
