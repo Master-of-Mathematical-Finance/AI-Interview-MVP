@@ -381,6 +381,17 @@ describe("InterviewSetup", () => {
     expect(screen.queryByRole("button", { name: "Remove key" })).not.toBeInTheDocument();
   });
 
+  it("saving a key goes back to the interview that needed it", async () => {
+    search = new URLSearchParams("return=s1&voice=cedar");
+    clearOpenAIKey();
+    const api = await renderSetup();
+    await userEvent.type(keyField(), "sk-new");
+    await userEvent.click(screen.getByRole("button", { name: "Save key and go back" }));
+    await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s1?voice=cedar"));
+    expect(readOpenAIKey()).toBe("sk-new");
+    expect(api.createSession).not.toHaveBeenCalled();
+  });
+
   it("removes the key", async () => {
     const api = await renderSetup();
     await userEvent.click(screen.getByRole("button", { name: "Remove key" }));

@@ -7234,6 +7234,13 @@ a.card:hover,
   align-items: center;
   gap: 14px;
   padding: 56px 20px;
+  text-align: center;
+}
+.sum-wait .btns {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
 }
 .sum-wait p {
   margin: 0;
@@ -7323,6 +7330,12 @@ a.card:hover,
 }
 .sum-q .fb__body {
   padding: 4px 4px 22px 40px;
+}
+.sum-q__prompt {
+  margin-bottom: 8px;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.6;
 }
 .sum-q__answer p {
   margin: 0;

@@ -1,13 +1,15 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { readFileSync } from "node:fs";
 import { Activity } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ToastProvider } from "@/components/ui/toast";
 import { ApiError } from "@/lib/api";
-import type { SaveOptions, TurnIn } from "@/lib/interview/api";
+import type { InterviewApi, SaveOptions, TurnIn } from "@/lib/interview/api";
 import type { Recognition, RecognitionEvent } from "@/lib/interview/use-dictation";
 import { answersFromTurns, askedText } from "@/lib/interview/voice-agent";
+import { clearOpenAIKey, saveOpenAIKey } from "@/lib/openai-key";
 import { CALL_QUESTIONS, FEEDBACK, fakeInterviewApi, fakeSpeaker, session } from "@/test/fake-interview";
 
 import { InterviewCall } from "./interview-call";
@@ -722,17 +724,131 @@ describe("InterviewCall", () => {
     expect(api.complete).not.toHaveBeenCalled();
   });
 
-  it("offers a retry when scoring fails", async () => {
-    const complete = vi.fn().mockRejectedValueOnce(new ApiError(502, "Scoring failed")).mockResolvedValueOnce(FEEDBACK);
-    const api = fakeInterviewApi({ complete, session: vi.fn(async () => session({ status: "failed" })) });
-    render(
-      <ToastProvider>
-        <InterviewCall sessionId="s1" voice="alloy" api={api} speaker={fakeSpeaker()} recognition={null} />
-      </ToastProvider>,
-    );
-    expect(await screen.findByText(/couldn't score your interview/)).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
-    expect(await screen.findByRole("heading", { name: "Strong answer" })).toBeInTheDocument();
+  describe("when the interview can't be scored", () => {
+    const savedTurns = async () => [
+      { speaker: "interviewer" as const, content: "Tell me about yourself.", question_id: "q1" },
+      { speaker: "candidate" as const, content: "Saved answer.", question_id: "q1" },
+    ];
+
+    function renderFailed(complete: InterviewApi["complete"], questions = CALL_QUESTIONS) {
+      const api = fakeInterviewApi({
+        complete: vi.fn(complete),
+        session: vi.fn(async () => session({ status: "failed", questions })),
+        turns: vi.fn(savedTurns),
+      });
+      render(
+        <ToastProvider>
+          <InterviewCall sessionId="s1" voice="alloy" api={api} speaker={fakeSpeaker()} recognition={null} />
+        </ToastProvider>,
+      );
+      return api;
+    }
+    const keyLink = () => screen.queryByRole("link", { name: "Enter your OpenAI key" });
+
+    it("a passing failure offers Try again, and a retry that works shows the report", async () => {
+      const failures = [new ApiError(502, "Scoring failed")];
+      const api = renderFailed(async () => {
+        const failure = failures.pop();
+        if (failure) throw failure;
+        return FEEDBACK;
+      });
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "We couldn't score your interview just now. Try again in a moment. Your answers are saved.",
+      );
+      expect(keyLink()).not.toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+      expect(await screen.findByRole("heading", { name: "Strong answer" })).toBeInTheDocument();
+      expect(api.complete).toHaveBeenCalledTimes(2);
+    });
+
+    it("shows the interview's questions and the saved answers", async () => {
+      renderFailed(async () => Promise.reject(new ApiError(502, "Scoring failed")));
+      await screen.findByRole("alert");
+      const rows = [...document.querySelectorAll("details")];
+      expect(rows).toHaveLength(CALL_QUESTIONS.length);
+      expect(rows[0]).toHaveTextContent("Tell me about yourself.");
+      expect(rows[0]).toHaveTextContent("Saved answer.");
+      expect(rows[0]).toHaveAttribute("open");
+      expect(rows[1]).toHaveTextContent("No answer recorded.");
+    });
+
+    it("shows a titled question in full beside its answer", async () => {
+      const [first, ...rest] = CALL_QUESTIONS;
+      const questions = [{ ...first, title: "Your story" }, ...rest];
+      renderFailed(async () => Promise.reject(new ApiError(502, "Scoring failed")), questions);
+      await screen.findByRole("alert");
+      expect(screen.getByText("Your story")).toBeVisible();
+      expect(screen.getByText(first.prompt)).toBeVisible();
+      expect(screen.getByText("Saved answer.")).toBeVisible();
+    });
+
+    it("a rejected key says so and links to where it is entered", async () => {
+      renderFailed(async () => Promise.reject(new ApiError(424, "OpenAI didn't accept this API key")));
+      expect(await screen.findByRole("alert")).toHaveTextContent("OpenAI didn't accept your key");
+      expect(keyLink()).toHaveAttribute("href", "/interview?return=s1&voice=alloy#openai-key");
+      act(() => clearOpenAIKey()); // removed there, not replaced
+      expect(keyLink()).toBeInTheDocument();
+      // Back here with another key: only Try again is left to do.
+      act(() => saveOpenAIKey("sk-replaced"));
+      expect(keyLink()).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+    });
+
+    it("a key replaced while scoring isn't the one that was rejected", async () => {
+      saveOpenAIKey("sk-old");
+      let reject!: (error: Error) => void;
+      const api = renderFailed(() => new Promise((_, no) => (reject = no)));
+      await waitFor(() => expect(api.complete).toHaveBeenCalledTimes(1));
+      act(() => saveOpenAIKey("sk-new"));
+      await act(async () => reject(new ApiError(424, "OpenAI didn't accept this API key")));
+      expect(await screen.findByRole("alert")).toHaveTextContent("couldn't score your interview just now");
+      expect(keyLink()).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+    });
+
+    it("so does a missing key", async () => {
+      clearOpenAIKey();
+      renderFailed(async () => Promise.reject(new ApiError(503, "Scoring is not configured")));
+      expect(await screen.findByRole("alert")).toHaveTextContent("this tab has none");
+      expect(keyLink()).toBeInTheDocument();
+    });
+
+    it("a key removed while scoring is asked for: trying again without one can't work", async () => {
+      saveOpenAIKey("sk-student");
+      let reject!: (error: Error) => void;
+      const api = renderFailed(() => new Promise((_, no) => (reject = no)));
+      await waitFor(() => expect(api.complete).toHaveBeenCalledTimes(1));
+      act(() => clearOpenAIKey());
+      await act(async () => reject(new ApiError(503, "Busy")));
+      expect(await screen.findByRole("alert")).toHaveTextContent("this tab has none");
+      expect(keyLink()).toBeInTheDocument();
+    });
+
+    it("a 503 with a key is a passing failure", async () => {
+      saveOpenAIKey("sk-student");
+      renderFailed(async () => Promise.reject(new ApiError(503, "Busy")));
+      expect(await screen.findByRole("alert")).toHaveTextContent("couldn't score your interview just now");
+      expect(keyLink()).not.toBeInTheDocument();
+    });
+
+    it("spaces its buttons, wrapping on narrow screens", async () => {
+      const style = document.createElement("style");
+      style.textContent = readFileSync("src/app/superday.css", "utf8"); // all of it: nothing may override the row
+      document.head.append(style);
+      renderFailed(async () => Promise.reject(new ApiError(502, "Scoring failed")));
+      const alert = await screen.findByRole("alert");
+      const row = alert.querySelector(".btns")!;
+      const { display, gap, flexWrap } = getComputedStyle(row);
+      expect({ display, gap, flexWrap }).toEqual({ display: "flex", gap: "10px", flexWrap: "wrap" });
+      // The same at every width: no breakpoint changes the row.
+      const breakpoints = [...style.sheet!.cssRules].filter((rule) => rule instanceof CSSMediaRule);
+      expect(breakpoints.length).toBeGreaterThan(0);
+      const inside = breakpoints.flatMap((rule) => [...rule.cssRules] as CSSStyleRule[]);
+      const forRow = inside.filter((rule) => rule.selectorText && row.matches(rule.selectorText));
+      const layout = /display|gap|flex|margin|width/;
+      expect(forRow.map((rule) => rule.cssText).filter((text) => layout.test(text))).toEqual([]);
+      style.remove();
+    });
   });
 
   it("shows the summary of a scored interview with the saved answers", async () => {
