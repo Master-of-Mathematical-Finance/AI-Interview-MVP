@@ -1033,13 +1033,16 @@ class SqlRepository:
         if pending:
             await self.db.commit()
             return HintReservation(pending=True)
-        # With a cap of c, one is free when the c-th newest leaves the hour.
+        # With a cap of c, one is free when the c-th newest leaves the hour. The lock
+        # was taken by an earlier statement, so this one's start is late enough, and
+        # unlike the clock it can bound the index scan.
         retry_after = await self.db.scalar(
             text("""
                 select greatest(1, ceil(extract(
-                  epoch from requested_at + interval '1 hour' - clock_timestamp())))::int
+                  epoch from requested_at + interval '1 hour' - statement_timestamp())))::int
                 from public.question_hints
-                where user_id = :user_id and requested_at > clock_timestamp() - interval '1 hour'
+                where user_id = :user_id
+                  and requested_at > statement_timestamp() - interval '1 hour'
                 order by requested_at desc offset :others limit 1
                 """),
             {"user_id": user_id, "others": per_hour - 1},

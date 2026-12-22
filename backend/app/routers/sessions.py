@@ -3,6 +3,7 @@ import contextlib
 import logging
 import random
 import re
+import time
 import uuid
 from collections.abc import Coroutine
 from typing import Any
@@ -11,7 +12,7 @@ from fastapi import APIRouter, HTTPException, Request, Response, status
 from starlette.requests import ClientDisconnect
 
 from app.auth import CurrentUser, CurrentUserDep
-from app.hints import HintClientDep, HintError, HintUnavailableError
+from app.hints import HINT_SECONDS, HintClientDep, HintError, HintUnavailableError
 from app.openai_key import KeyRejectedError, key_rejected
 from app.repository import (
     DEFAULT_INTERVIEW_QUESTIONS,
@@ -178,6 +179,7 @@ async def speak_question(
 
 
 HINT_POLL_SECONDS = 0.5
+HINT_WRITE_SECONDS = 20  # the least worth starting to write one with
 
 
 @router.post("/{session_id}/questions/{question_id}/hint")
@@ -198,6 +200,7 @@ async def give_hint(
     if question.hint and question.hint.strip():
         return Hint(hint=question.hint)
     place = {"user_id": user.id, "session_id": session.id, "question_id": question.id}
+    deadline = time.monotonic() + HINT_SECONDS
     while True:
         written = await repo.get_hint(**place)
         if written is not None:
@@ -213,7 +216,9 @@ async def give_hint(
         if not reservation.pending:
             break
         # Asked for twice at once (a double click): wait for the first one's hint.
-        # If it fails or lapses, this request writes it.
+        # If it fails or lapses, this request writes it, given time enough to.
+        if time.monotonic() > deadline - HINT_WRITE_SECONDS:
+            raise HTTPException(status.HTTP_502_BAD_GATEWAY, detail="Could not write a hint")
         await asyncio.sleep(HINT_POLL_SECONDS)
     if reservation.id is None:
         raise HTTPException(
@@ -222,7 +227,7 @@ async def give_hint(
             headers={"Retry-After": str(reservation.retry_after or 60)},
         )
     try:
-        hint = await hints.write(question)
+        hint = await hints.write(question, seconds=deadline - time.monotonic())
     except Exception as exc:
         await repo.fail_hint(user_id=user.id, hint_id=reservation.id)
         if not isinstance(exc, HintError):

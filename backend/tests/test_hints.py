@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from app.auth import current_user
 from app.config import Settings
-from app.hints import get_hint_client
+from app.hints import HintClient, HintError, get_hint_client
 from app.main import create_app
 from app.repository import get_repository
 from app.schemas import Question
@@ -42,12 +42,26 @@ def repo() -> FakeRepository:
     return repo
 
 
+PASSED = {"gives_answer": False, "points_to_first_step": True}
+
+
+def is_check(request: httpx.Request) -> bool:
+    return "You check a hint" in json.loads(request.content)["instructions"]
+
+
 class OpenAI:
-    def __init__(self, reply: httpx.Response | None = None):
+    """Writes hints (``requests``), and passes them unless told otherwise (``checks``)."""
+
+    def __init__(self, reply: httpx.Response | None = None, check: httpx.Response | None = None):
         self.reply = reply
+        self.check = check
         self.requests: list[httpx.Request] = []
+        self.checks: list[httpx.Request] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
+        if is_check(request):
+            self.checks.append(request)
+            return self.check or responses_api_reply(PASSED)
         self.requests.append(request)
         return self.reply or responses_api_reply(f"Hint {len(self.requests)}: name the states.")
 
@@ -96,8 +110,38 @@ def test_a_question_without_one_gets_a_generated_hint(repo: FakeRepository) -> N
     assert "Expected flips to HH?" in body["input"]
     assert "points to the first step" in body["instructions"]
     assert "Never state the answer" in body["instructions"]
-    # What it could give away, it is never told.
-    assert "SECRET" not in request.content.decode()
+    # Checked before it is stored, by a model that works the question out itself.
+    [check] = openai.checks
+    asked = json.loads(check.content)["input"]
+    assert "Expected flips to HH?" in asked and "Hint 1: name the states." in asked
+    # Both run on the student's own account: neither is told the answer.
+    assert "SECRET" not in (request.content + check.content).decode()
+
+
+@pytest.mark.parametrize(
+    "check",
+    [
+        responses_api_reply({"gives_answer": True, "points_to_first_step": True}),
+        responses_api_reply({"gives_answer": False, "points_to_first_step": False}),
+        responses_api_reply({}),
+        responses_api_reply("fine by me"),
+        httpx.Response(500),
+    ],
+    ids=["gives the answer", "no first step", "no verdict", "not json", "failed"],
+)
+def test_a_hint_that_fails_its_check_is_not_given_or_stored(
+    repo: FakeRepository, check: httpx.Response
+) -> None:
+    giveaway = responses_api_reply("The expected number of flips is 6.")
+    client = make_client(repo, OpenAI(giveaway, check))
+    session_id = start(client)
+    refused = ask(client, session_id)
+    assert refused.status_code == 502
+    assert "flips is 6" not in refused.text
+    assert not repo.hints and not repo.pending_hints
+    # Asked again, it is written anew.
+    again = ask(make_client(repo, OpenAI()), session_id)
+    assert again.json() == {"hint": "Hint 1: name the states."}
 
 
 def test_asking_again_returns_the_same_hint_without_a_second_call(repo: FakeRepository) -> None:
@@ -119,8 +163,10 @@ async def test_two_requests_at_once_make_one_call_unless_it_fails(
     calling, answer_now = asyncio.Event(), asyncio.Event()
     calls = 0
 
-    async def openai(_request: httpx.Request) -> httpx.Response:
+    async def openai(request: httpx.Request) -> httpx.Response:
         nonlocal calls
+        if is_check(request):
+            return responses_api_reply(PASSED)
         calls += 1
         if calls == 1:
             calling.set()
@@ -149,13 +195,39 @@ async def test_two_requests_at_once_make_one_call_unless_it_fails(
         assert calls == len(repo.hint_requests) == 1
 
 
+def test_waiting_for_another_request_ends_in_time_to_answer(
+    repo: FakeRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("app.routers.sessions.HINT_POLL_SECONDS", 0.01)
+    monkeypatch.setattr("app.routers.sessions.HINT_SECONDS", 20.1)  # 0.1 s to wait
+    openai = OpenAI()
+    client = make_client(repo, openai)
+    session_id = start(client)
+    repo.pending_hints.add((uuid.UUID(session_id), PLAIN.id))
+    assert ask(client, session_id).status_code == 502
+    assert not openai.requests and not repo.hint_requests
+
+
+async def test_writing_and_checking_share_the_time_left() -> None:
+    async def slow(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(0.06)
+        return responses_api_reply(PASSED if is_check(request) else "Name the states.")
+
+    hints = HintClient(
+        Settings(environment="test", openai_api_key="sk-x"), httpx.MockTransport(slow)
+    )
+    assert await hints.write(PLAIN, seconds=5) == "Name the states."
+    with pytest.raises(HintError):
+        await hints.write(PLAIN, seconds=0.1)
+
+
 def test_a_request_that_lapsed_gives_the_hint_stored_first(repo: FakeRepository) -> None:
     client = make_client(repo, OpenAI())
     session_id = start(client)
 
     def other_finished_first(request: httpx.Request) -> httpx.Response:
         repo.hints[(uuid.UUID(session_id), PLAIN.id)] = "The other one."
-        return responses_api_reply("This one.")
+        return responses_api_reply(PASSED if is_check(request) else "This one.")
 
     response = ask(make_client(repo, other_finished_first), session_id)
     assert response.json() == {"hint": "The other one."}
