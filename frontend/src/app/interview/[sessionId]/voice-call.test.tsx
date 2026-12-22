@@ -427,6 +427,85 @@ describe("the voice-agent interview", () => {
     expect((await read("s1")).filter((t) => t.kind === "explained")).toHaveLength(1);
   });
 
+  it("stores one record when a save that timed out lands after all, during the next try", async () => {
+    const api = fakeInterviewApi();
+    const { voice } = await connected({ api });
+    const store = api.saveTurns;
+    let late: Parameters<typeof store> | undefined;
+    api.saveTurns = vi.fn(async (...args: Parameters<typeof store>) => {
+      if (!args[1].some((t) => t.kind === "explained")) return store(...args);
+      if (!late) {
+        late = args;
+        throw new Error("timed out");
+      }
+      await store(...late);
+      return store(...args);
+    });
+    let result = "";
+    const call = () => act(async () => void (result = await voice.handlers.explainingAnswer()));
+    await call();
+    expect(result).toBe(toolResults.notRecorded()); // the server has nothing yet
+    await call();
+    expect(result).toBe(toolResults.explaining());
+    expect((await api.turns("s1")).filter((t) => t.kind === "explained")).toEqual([late![1][0]]);
+  });
+
+  it("counts failed saves for each visit apart", async () => {
+    const { api, voice } = await connected();
+    const store = api.saveTurns;
+    api.saveTurns = vi.fn(async (...args: Parameters<typeof store>) => {
+      if (args[1].some((t) => t.kind === "explained")) throw new Error("offline");
+      return store(...args);
+    });
+    let result = "";
+    const call = () => act(async () => void (result = await voice.handlers.explainingAnswer()));
+    for (let i = 0; i < 3; i++) await call();
+    expect(result).toBe(toolResults.cannotExplain());
+    await act(async () => {
+      await voice.handlers.nextQuestion("skipped");
+    });
+    await call();
+    expect(result).toBe(toolResults.notRecorded());
+  });
+
+  it.each(["moves on", "moves on and comes back", "ends the interview"])(
+    "records nothing if the candidate %s while the record waits for an earlier save",
+    async (does) => {
+      const api = fakeInterviewApi();
+      const { voice } = await connected({ api });
+      const store = api.saveTurns;
+      let release = () => {};
+      const held = new Promise<void>((resolve) => (release = resolve));
+      api.saveTurns = vi.fn(async (...args: Parameters<typeof store>) => {
+        await held;
+        return store(...args);
+      });
+      act(() => voice.candidateSays("My answer to one."));
+      const go = (i: number) => userEvent.click(within(rail()).getAllByRole("button")[i]);
+      await act(async () => {
+        await voice.handlers.nextQuestion("answered"); // the first question's save hangs
+      });
+      let result = "";
+      let asked: Promise<void> = Promise.resolve();
+      act(() => void (asked = voice.handlers.explainingAnswer().then((r) => void (result = r))));
+      await act(async () => {}); // accepted: it waits for the save
+      expect(result).toBe("");
+      if (does === "ends the interview") {
+        await act(async () => void (await voice.handlers.endInterview()));
+      } else {
+        await go(2);
+        if (does !== "moves on") await go(1);
+      }
+      await act(async () => {
+        release();
+        await asked;
+      });
+      expect(result).not.toBe(toolResults.explaining());
+      expect((await api.turns("s1")).map((t) => t.content)).toContain("My answer to one.");
+      expect((await api.turns("s1")).map((t) => t.kind)).not.toContain("explained");
+    },
+  );
+
   it("records no explanation from a reply begun before the candidate moved, nor once the interview is over", async () => {
     const { api, voice } = await connected();
     act(() => voice.candidateSays("My answer to one."));

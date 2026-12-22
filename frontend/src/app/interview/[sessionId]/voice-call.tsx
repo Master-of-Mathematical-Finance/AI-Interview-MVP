@@ -377,10 +377,9 @@ export function VoiceCallScreen({
   // again, unchanged and under the same id, before anything newer, so the server
   // stores it once.
   const unsent = useRef<{ turns: TurnIn[]; batchId: string } | null>(null);
-  // How many saves of an explanation's record have failed in a row, and the
-  // attempts one of them may have reached the server for.
-  const unsavedExplanations = useRef(0);
-  const maybeRecorded = useRef(new Set<string>());
+  // By attempt: the id an explanation's record is sent under, and how many tries failed.
+  const explanationBatches = useRef(new Map<string, string>());
+  const unsavedExplanations = useRef(new Map<string, number>());
   // The spoken lines each reply added (by response id), so the goodbye is known by its own words.
   const responseItems = useRef(new Map<string, string[]>());
   // The candidate turn under way, with the visits (indices into `shown`) it may
@@ -462,38 +461,46 @@ export function VoiceCallScreen({
   /**
    * Has an explanation of a question's answer, starting now, recorded on the
    * server, ahead of lines still waiting for a transcript. Resolves whether it
-   * is: only then does it count, and may the agent explain. One that failed is
-   * dropped, not sent again: the candidate may answer meanwhile, and the next
-   * try starts later. If it may have been stored all the same, the server is asked.
+   * is: only then does it count, and may the agent explain. `wanted` says, after
+   * each wait, whether the candidate is still on the visit it is for: nothing is
+   * recorded once they aren't.
+   *
+   * A try that failed is dropped (the candidate may answer meanwhile): the next
+   * one starts later. It may still have been stored, or yet be, so every try for
+   * a visit goes under one id, of which the server stores one, and the record
+   * that counts is the one the server has.
    */
-  const saveExplanation = (question: number): Promise<boolean> => {
+  const saveExplanation = (question: number, attempt: string, wanted: () => boolean): Promise<boolean> => {
     const at = performance.now();
     const run = saveQueue.current.then(async () => {
       if (unsent.current && !(await send(unsent.current))) return false;
-      if (log.isProvisional(question)) return false;
+      if (!wanted() || log.isProvisional(question)) return false;
       const explanation = log.explanation(question, at, questions);
       if (!explanation) return true;
       const { marker, record } = explanation;
       if (marker && !(await send({ turns: [marker], batchId: crypto.randomUUID() }))) return false;
-      const attempt = record.attempt_id!;
-      const find = (t: TurnIn) =>
-        t.kind === "explained" && t.attempt_id === attempt && t.question_id === record.question_id;
-      // The record on the server, null if there is none, undefined if it can't say.
       const stored = () =>
-        withDeadline((signal) => api.turns(session.id, signal)).then(
-          (turns) => turns.find(find) ?? null,
-          () => undefined,
+        withDeadline((signal) => api.turns(session.id, signal)).then((turns) =>
+          turns.find((t) => t.kind === "explained" && t.attempt_id === attempt && t.question_id === record.question_id),
         );
-      let found = maybeRecorded.current.has(attempt) ? await stored() : null;
-      if (found === null) {
-        found = await withDeadline((signal) =>
-          api.saveTurns(session.id, [record], { signal, batchId: crypto.randomUUID() }),
-        ).then(() => record, stored);
+      const tried = explanationBatches.current.get(attempt);
+      const batchId = tried ?? crypto.randomUUID();
+      explanationBatches.current.set(attempt, batchId);
+      try {
+        let found = tried ? await stored() : undefined;
+        if (!found) {
+          if (!wanted()) return false;
+          const landed = await withDeadline((signal) => api.saveTurns(session.id, [record], { signal, batchId })).then(
+            () => true,
+            () => false,
+          );
+          found = landed && !tried ? record : await stored();
+        }
+        if (found) log.recorded(question, found);
+        return !!found;
+      } catch {
+        return false; // the server can't say: asked again on the next try
       }
-      if (found === undefined) maybeRecorded.current.add(attempt);
-      else maybeRecorded.current.delete(attempt);
-      if (found) log.recorded(question, found);
-      return !!found;
     });
     saveQueue.current = run;
     return run;
@@ -1112,15 +1119,21 @@ export function VoiceCallScreen({
       const at = callRef.current.current;
       if (isStale(call)) return toolResults.stale(at, questions[at], count);
       // Saved before the explanation starts: a reload in the middle of it keeps the record.
-      const saved = await saveExplanation(at);
+      const attempt = log.attemptOf(at);
+      const saved = await saveExplanation(
+        at,
+        attempt,
+        () => !ended.current && !closing.current && !isStale(call) && log.attemptOf(at) === attempt,
+      );
       if (ended.current || closing.current) return toolResults.over();
       if (isStale(call)) {
         const now = callRef.current.current;
         return toolResults.stale(now, questions[now], count);
       }
-      unsavedExplanations.current = saved ? 0 : unsavedExplanations.current + 1;
       if (saved) return toolResults.explaining();
-      return unsavedExplanations.current < EXPLANATION_SAVES ? toolResults.notRecorded() : toolResults.cannotExplain();
+      const failed = (unsavedExplanations.current.get(attempt) ?? 0) + 1;
+      unsavedExplanations.current.set(attempt, failed);
+      return failed < EXPLANATION_SAVES ? toolResults.notRecorded() : toolResults.cannotExplain();
     },
   };
   const handlersRef = useRef(handlers);
