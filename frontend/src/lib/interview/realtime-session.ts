@@ -63,8 +63,11 @@ export interface VoiceError {
 export interface VoiceEvents {
   /** The conversation so far (user and assistant messages, tool calls). */
   history(items: HistoryItem[]): void;
-  /** The interviewer's audio started or stopped; `interrupted` when the candidate cut it off. */
-  agentSpeaking(speaking: boolean, interrupted?: boolean): void;
+  /**
+   * The interviewer's audio started (which response's, if known) or stopped;
+   * `interrupted` when the candidate cut it off.
+   */
+  agentSpeaking(speaking: boolean, interrupted?: boolean, responseId?: string): void;
   /**
    * The candidate started or stopped speaking. `audioMs` is where in the call's
    * audio the server placed the start or end (its `audio_start_ms` / `audio_end_ms`).
@@ -529,7 +532,7 @@ function openSession(
       // What the browser plays, as the server tells it: over WebRTC the SDK never
       // reports audio starting, and its `audio_stopped` is when the reply was
       // written, not heard.
-      events.agentSpeaking?.(true);
+      events.agentSpeaking?.(true, false, (event as { response_id?: string }).response_id);
     } else if (event.type === "output_audio_buffer.cleared") {
       events.agentSpeaking?.(false, true);
     } else if (event.type === "output_audio_buffer.stopped") {

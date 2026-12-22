@@ -107,6 +107,13 @@ describe("the voice-agent interview", () => {
     act(() => voice.responds("resp_b"));
     act(() => voice.agentStops());
     expect(call).toHaveAttribute("data-state", "thinking");
+    // Nor does an older reply that is only now played stand for the newer one.
+    act(() => voice.responds("resp_c"));
+    act(() => voice.responds("resp_d"));
+    act(() => voice.agentSays("So,", "resp_c"));
+    expect(call).toHaveAttribute("data-state", "speaking");
+    act(() => voice.agentStops());
+    expect(call).toHaveAttribute("data-state", "thinking");
     // Cut off before it is heard: listening, not thinking.
     act(() => voice.responds("resp_2"));
     act(() => void voice.candidateStarts());

@@ -124,7 +124,7 @@ export class FakeVoice {
 
   /** The interviewer says a line (its transcript arrives complete). */
   agentSays(text: string, responseId?: string) {
-    this.events.agentSpeaking?.(true);
+    this.events.agentSpeaking?.(true, false, responseId);
     const itemId = this.id();
     if (responseId) this.events.responseItem?.(responseId, itemId);
     this.push({
@@ -138,7 +138,7 @@ export class FakeVoice {
 
   /** A response's spoken line begins; its transcript comes later (`agentLineDone`). */
   agentLineStarts(responseId: string): string {
-    this.events.agentSpeaking?.(true);
+    this.events.agentSpeaking?.(true, false, responseId);
     const itemId = this.id();
     this.events.responseItem?.(responseId, itemId);
     this.push({

@@ -1034,14 +1034,15 @@ export function VoiceCallScreen({
         rerender();
         checkClosed();
       },
-      agentSpeaking(speaking, interrupted) {
+      agentSpeaking(speaking, interrupted, responseId) {
         speakingRef.current = speaking;
         const c = closing.current;
         if (c?.goodbye && interrupted) c.cut.add(c.goodbye);
         if (c?.reply && interrupted) c.cut.add(c.reply);
         setAgentSpeaking(speaking);
         // Not when it stops: another reply (after a tool call) may be under way by then.
-        if (speaking) setThinking(undefined);
+        // Nor when an older reply starts playing: the newer one is still on its way.
+        if (speaking) setThinking((reply) => (responseId && reply !== responseId ? reply : undefined));
         checkClosed();
       },
       candidateSpeaking(speaking, audioMs) {
@@ -1233,7 +1234,7 @@ export function VoiceCallScreen({
     const events = () => (cancelled ? {} : eventsRef.current);
     const stableEvents: Partial<VoiceEvents> = {
       history: (items) => events().history?.(items),
-      agentSpeaking: (s, interrupted) => events().agentSpeaking?.(s, interrupted),
+      agentSpeaking: (s, interrupted, id) => events().agentSpeaking?.(s, interrupted, id),
       candidateSpeaking: (s, ms) => events().candidateSpeaking?.(s, ms),
       candidateTurn: (id, ms) => events().candidateTurn?.(id, ms),
       answerApplied: (at) => events().answerApplied?.(at),
