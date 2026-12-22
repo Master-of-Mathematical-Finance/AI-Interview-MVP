@@ -794,6 +794,18 @@ describe("InterviewCall", () => {
       expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
     });
 
+    it("a key replaced while scoring isn't the one that was rejected", async () => {
+      saveOpenAIKey("sk-old");
+      let reject!: (error: Error) => void;
+      const api = renderFailed(() => new Promise((_, no) => (reject = no)));
+      await waitFor(() => expect(api.complete).toHaveBeenCalledTimes(1));
+      act(() => saveOpenAIKey("sk-new"));
+      await act(async () => reject(new ApiError(424, "OpenAI didn't accept this API key")));
+      expect(await screen.findByRole("alert")).toHaveTextContent("couldn't score your interview just now");
+      expect(keyLink()).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+    });
+
     it("so does a missing key", async () => {
       clearOpenAIKey();
       renderFailed(async () => Promise.reject(new ApiError(503, "Scoring is not configured")));

@@ -689,10 +689,11 @@ export function InterviewCall({
   const score = useCallback(async () => {
     scoring.current = true;
     setPhase({ kind: "scoring" });
+    const sent = readOpenAIKey(); // the one a rejection is about, if it is replaced meanwhile
     try {
       setPhase({ kind: "summary", feedback: await api.complete(sessionId) });
     } catch (error) {
-      setPhase({ kind: "unscored", problem: keyProblem(error), key: readOpenAIKey() });
+      setPhase({ kind: "unscored", problem: keyProblem(error), key: sent });
     }
   }, [api, sessionId]);
 
