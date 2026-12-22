@@ -6,7 +6,7 @@ import { Orb, type OrbMode } from "@/components/interview/orb";
 import { Icon } from "@/components/ui/icons";
 import { topicName } from "@/lib/bank";
 import type { InterviewApi, InterviewSession, TurnIn, Voice } from "@/lib/interview/api";
-import { goToQuestion, markFillers, skipQuestion, startCall, submitAnswer, type CallState } from "@/lib/interview/call";
+import { goToQuestion, skipQuestion, startCall, submitAnswer, type CallState } from "@/lib/interview/call";
 import type {
   ToolCall,
   VoiceEvents,
@@ -128,7 +128,7 @@ export interface Handoff {
 
 function statusMessage(
   phase: Phase,
-  s: { muted: boolean; agent: boolean; candidate: boolean; placing: boolean; dropped: boolean },
+  s: { muted: boolean; agent: boolean; candidate: boolean; thinking: boolean; placing: boolean; dropped: boolean },
 ): React.ReactNode {
   if (phase === "connecting") return "Connecting to your interviewer… allow the microphone if asked.";
   if (phase === "closing") return "Wrapping up…";
@@ -137,8 +137,7 @@ function statusMessage(
       ? "The voice call dropped. Choose a question for the answer above, or leave it out, to carry on in read-aloud mode."
       : "Choose a question for the answer above, or leave it out, to finish.";
   if (phase === "ending") return "Saving your answers…";
-  if (s.muted) return "You're muted. Unmute to answer.";
-  if (s.candidate)
+  if (s.candidate && !s.muted)
     return (
       <>
         <span className="rec" /> Listening…
@@ -147,9 +146,11 @@ function statusMessage(
   if (s.agent)
     return (
       <>
-        <Icon name="volume" /> Interviewer speaking. Talk any time to interrupt.
+        <Icon name="volume" /> Interviewer speaking.{s.muted ? "" : " Talk any time to interrupt."}
       </>
     );
+  if (s.thinking) return "Interviewer thinking…";
+  if (s.muted) return "You're muted. Unmute to answer.";
   return "Your turn. Answer out loud, or type your answer.";
 }
 
@@ -212,6 +213,8 @@ export function VoiceCallScreen({
   const [call, setCall] = useState<CallState>(() => resumeCall(count, log));
   const [agentSpeaking, setAgentSpeaking] = useState(false);
   const [candidateSpeaking, setCandidateSpeaking] = useState(false);
+  // The latest reply, while it is under way and hasn't been heard yet.
+  const [thinking, setThinking] = useState<string>();
   const [muted, setMuted] = useState(false);
   const mutedRef = useRef(false);
   // The call dropped: the read-aloud call takes over once every turn is placed.
@@ -1031,16 +1034,20 @@ export function VoiceCallScreen({
         rerender();
         checkClosed();
       },
-      agentSpeaking(speaking, interrupted) {
+      agentSpeaking(speaking, interrupted, responseId) {
         speakingRef.current = speaking;
         const c = closing.current;
         if (c?.goodbye && interrupted) c.cut.add(c.goodbye);
         if (c?.reply && interrupted) c.cut.add(c.reply);
         setAgentSpeaking(speaking);
+        // Not when it stops: another reply (after a tool call) may be under way by then.
+        // Nor when an older reply starts playing: the newer one is still on its way.
+        if (speaking) setThinking((reply) => (responseId && reply !== responseId ? reply : undefined));
         checkClosed();
       },
       candidateSpeaking(speaking, audioMs) {
         setCandidateSpeaking(speaking);
+        if (speaking) setThinking(undefined);
         // A turn ended: the server's reply to it begins next.
         const turn = turnOrigin.current;
         if (!speaking && turn !== null) {
@@ -1072,7 +1079,7 @@ export function VoiceCallScreen({
       transcriptFailed(id) {
         log.drop(id);
         settleResponses();
-        // The words heard are its text now: the rail and the caption show them.
+        // The words heard are its text now: the question counts as answered.
         rerender();
         saveLeftBehind();
       },
@@ -1080,7 +1087,11 @@ export function VoiceCallScreen({
         log.interim(id, text, callRef.current.current);
         rerender();
       },
+      responseUnheard(id) {
+        setThinking((reply) => (reply === id ? undefined : reply));
+      },
       responseStarted(id, requested, afterMessage, stamp, mixed, continuation) {
+        setThinking(id);
         if (!opened.current) beforeOpening.current.add(id);
         // One reply for requests from different screens (a typed answer, then a
         // jump): it may answer the earlier one, so it can't move the screen.
@@ -1223,7 +1234,7 @@ export function VoiceCallScreen({
     const events = () => (cancelled ? {} : eventsRef.current);
     const stableEvents: Partial<VoiceEvents> = {
       history: (items) => events().history?.(items),
-      agentSpeaking: (s, interrupted) => events().agentSpeaking?.(s, interrupted),
+      agentSpeaking: (s, interrupted, id) => events().agentSpeaking?.(s, interrupted, id),
       candidateSpeaking: (s, ms) => events().candidateSpeaking?.(s, ms),
       candidateTurn: (id, ms) => events().candidateTurn?.(id, ms),
       answerApplied: (at) => events().answerApplied?.(at),
@@ -1231,6 +1242,7 @@ export function VoiceCallScreen({
       candidateDraft: (id, t) => events().candidateDraft?.(id, t),
       responseStarted: (id, requested, afterMessage, stamp, mixed, continuation) =>
         events().responseStarted?.(id, requested, afterMessage, stamp, mixed, continuation),
+      responseUnheard: (id) => events().responseUnheard?.(id),
       responseAudioDone: (id) => events().responseAudioDone?.(id),
       responseItem: (r, i) => events().responseItem?.(r, i),
       disconnected: () => events().disconnected?.(),
@@ -1320,6 +1332,7 @@ export function VoiceCallScreen({
       speakingRef.current = false;
       setAgentSpeaking(false);
       setCandidateSpeaking(false);
+      setThinking(undefined);
       // The goodbye's fallback timer must not end the interview from a page that's gone.
       if (closing.current) clearTimeout(closing.current.timer);
       clearTimeout(deadline);
@@ -1424,11 +1437,16 @@ export function VoiceCallScreen({
   };
 
   const question = questions[call.current];
-  const answer = log.candidateText(call.current);
-  const draft = log.interimText(call.current);
-  const caption = [answer, draft].filter(Boolean);
   const orbMode: OrbMode =
-    phase === "connecting" ? "thinking" : agentSpeaking ? "speaking" : candidateSpeaking ? "listening" : "idle";
+    phase === "connecting"
+      ? "thinking"
+      : agentSpeaking
+        ? "speaking"
+        : candidateSpeaking
+          ? "listening"
+          : thinking
+            ? "thinking"
+            : "idle";
   const meta = [topicName(question.topic), question.firm, question.round].filter(Boolean);
   const toPlace = log.unplaced()[0];
   const railCall: CallState = { ...call, answers: call.answers.map((_, i) => answerOf(call, i)) };
@@ -1440,7 +1458,6 @@ export function VoiceCallScreen({
         call={railCall}
         elapsed={elapsed}
         label={label}
-        answerText={(i) => log.answerText(i)}
         onPick={pick}
         // No question can be picked unless the call is live: the pick would be ignored.
         disabled={!live}
@@ -1463,17 +1480,11 @@ export function VoiceCallScreen({
 
         <div className="call__screen">
           <QuestionText key={question.id} question={question} />
-          {question.topic === "behavioral" ? <StarBoard text={answer} /> : null}
+          {question.topic === "behavioral" ? <StarBoard text={log.candidateText(call.current)} /> : null}
         </div>
 
         <div className="call__bottom">
           <div className="call__captions">
-            {caption.length ? (
-              <div className="call__caption" aria-label="Your answer so far">
-                {markFillers(answer).map((part, i) => (part.filler ? <mark key={i}>{part.text}</mark> : part.text))}
-                {draft ? <span className="interim"> {draft}</span> : null}
-              </div>
-            ) : null}
             {typing ? (
               <div className="call__typedrow">
                 <textarea
@@ -1491,7 +1502,7 @@ export function VoiceCallScreen({
               </div>
             ) : null}
           </div>
-          {toPlace ? <PlaceAnswer turn={toPlace} onPlace={placeAnswer} /> : null}
+          {toPlace ? <PlaceAnswer turn={toPlace} quote={phase === "ending"} onPlace={placeAnswer} /> : null}
           {unsaved ? (
             <SaveRetry onRetry={() => retrySave.current?.()} />
           ) : (
@@ -1501,6 +1512,7 @@ export function VoiceCallScreen({
                   muted,
                   agent: agentSpeaking,
                   candidate: candidateSpeaking,
+                  thinking: thinking !== undefined,
                   placing: Boolean(toPlace),
                   dropped,
                 })}

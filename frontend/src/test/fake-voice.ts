@@ -124,7 +124,7 @@ export class FakeVoice {
 
   /** The interviewer says a line (its transcript arrives complete). */
   agentSays(text: string, responseId?: string) {
-    this.events.agentSpeaking?.(true);
+    this.events.agentSpeaking?.(true, false, responseId);
     const itemId = this.id();
     if (responseId) this.events.responseItem?.(responseId, itemId);
     this.push({
@@ -138,7 +138,7 @@ export class FakeVoice {
 
   /** A response's spoken line begins; its transcript comes later (`agentLineDone`). */
   agentLineStarts(responseId: string): string {
-    this.events.agentSpeaking?.(true);
+    this.events.agentSpeaking?.(true, false, responseId);
     const itemId = this.id();
     this.events.responseItem?.(responseId, itemId);
     this.push({
@@ -281,6 +281,11 @@ export class FakeVoice {
   /** The model starts a response on its own, in reply to speech (tool calls name it). */
   responds(responseId: string) {
     this.events.responseStarted?.(responseId, false);
+  }
+
+  /** The model's response ends (failed, cancelled) and none of it will be heard. */
+  respondsUnheard(responseId: string) {
+    this.events.responseUnheard?.(responseId);
   }
 
   /**

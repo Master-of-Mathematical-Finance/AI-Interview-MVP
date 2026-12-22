@@ -63,8 +63,11 @@ export interface VoiceError {
 export interface VoiceEvents {
   /** The conversation so far (user and assistant messages, tool calls). */
   history(items: HistoryItem[]): void;
-  /** The interviewer's audio started or stopped; `interrupted` when the candidate cut it off. */
-  agentSpeaking(speaking: boolean, interrupted?: boolean): void;
+  /**
+   * The interviewer's audio started (which response's, if known) or stopped;
+   * `interrupted` when the candidate cut it off.
+   */
+  agentSpeaking(speaking: boolean, interrupted?: boolean, responseId?: string): void;
   /**
    * The candidate started or stopped speaking. `audioMs` is where in the call's
    * audio the server placed the start or end (its `audio_start_ms` / `audio_end_ms`).
@@ -103,6 +106,8 @@ export interface VoiceEvents {
   ): void;
   /** A response added a message (a spoken line) to the conversation. */
   responseItem(responseId: string, itemId: string): void;
+  /** A response ended and nothing (more) of it will be heard: it failed, was cancelled or said nothing. */
+  responseUnheard(responseId: string): void;
   /** A response's audio played to the end in the browser (`output_audio_buffer.stopped`). */
   responseAudioDone(responseId: string): void;
   disconnected(): void;
@@ -325,9 +330,6 @@ function openSession(
     }
     events.history?.(history as HistoryItem[]);
   });
-  session.on("audio_start", () => events.agentSpeaking?.(true));
-  session.on("audio_stopped", () => events.agentSpeaking?.(false));
-  session.on("audio_interrupted", () => events.agentSpeaking?.(false, true));
   // A reply under way (created, not yet done), and whether one is still owed:
   // a reply asked for while another was under way is refused by the server
   // (`conversation_already_has_active_response`), so it is asked for again once
@@ -473,7 +475,12 @@ function openSession(
       // A reply that failed (not one cut short by an interruption: that is
       // "cancelled") leaves the candidate waiting for an interviewer who won't
       // speak: reported like any other server error.
-      const response = (event as { response?: { status?: string; status_details?: unknown } }).response;
+      const response = (
+        event as { response?: { id?: string; status?: string; status_details?: unknown; output?: unknown[] } }
+      ).response;
+      // One that is complete is heard, or goes on after its tool call's result.
+      if (response?.id && (response.status !== "completed" || response.output?.length === 0))
+        events.responseUnheard?.(response.id);
       if (response?.status === "failed") {
         const details = response.status_details as { error?: unknown } | undefined;
         // As the SDK's error event carries a server error: { type: "error", error }.
@@ -521,7 +528,15 @@ function openSession(
         item?: { id?: string; type?: string };
       };
       if (responseId && item?.id && item.type === "message") events.responseItem?.(responseId, item.id);
+    } else if (event.type === "output_audio_buffer.started") {
+      // What the browser plays, as the server tells it: over WebRTC the SDK never
+      // reports audio starting, and its `audio_stopped` is when the reply was
+      // written, not heard.
+      events.agentSpeaking?.(true, false, (event as { response_id?: string }).response_id);
+    } else if (event.type === "output_audio_buffer.cleared") {
+      events.agentSpeaking?.(false, true);
     } else if (event.type === "output_audio_buffer.stopped") {
+      events.agentSpeaking?.(false);
       const responseId = (event as { response_id?: string }).response_id;
       if (responseId) events.responseAudioDone?.(responseId);
     } else if (event.type === "conversation.item.input_audio_transcription.failed") {
