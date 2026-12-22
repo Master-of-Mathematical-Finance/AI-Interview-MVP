@@ -5,6 +5,7 @@ import type { TurnIn } from "@/lib/interview/api";
 import { VOICE_SETUP } from "@/test/fake-interview";
 
 import {
+  NEXT_QUESTION_TOOL,
   TranscriptLog,
   askedText,
   markerTexts,
@@ -98,7 +99,7 @@ describe("what the app tells the agent", () => {
 
   it("opens with a greeting and question 1", () => {
     expect(appMessages.ready(Q[0], 3)).toBe(
-      "[Interview app] The candidate is connected and ready. Greet them in one short sentence, then read question 1 of 3 as written: «What is $E[X]$ for a fair die?»",
+      "[Interview app] The candidate is connected and ready. Open the session as in step 1, then read question 1 of 3 as written: «What is $E[X]$ for a fair die?»",
     );
   });
 
@@ -107,6 +108,17 @@ describe("what the app tells the agent", () => {
     expect(appMessages.skipped(0, 1, Q[1], 3)).toContain("Read question 2 of 3 now, as written: «Tell me about");
     expect(appMessages.skippedLast(2)).toContain("The interview is over");
     expect(appMessages.jumped(2, Q[2], 3, true)).toContain("picked question 3 of 3 on screen to answer it again");
+    for (const answered of [true, false]) {
+      expect(appMessages.jumped(2, Q[2], 3, answered)).toContain(
+        "Acknowledge the move in a few words, then read it as written: «",
+      );
+    }
+  });
+
+  it("moves on only when the candidate wants to, not because an answer is finished", () => {
+    expect(NEXT_QUESTION_TOOL.description).toContain(
+      "Call it only when the candidate asks to move on, or agrees to when you offer; never just because an answer is finished.",
+    );
     expect(appMessages.repeat(1, Q[1], 3)).toContain("Read question 2 of 3 again, word for word");
   });
 
