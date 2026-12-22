@@ -2858,16 +2858,23 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
 
   it("Explain it asks the interviewer, whose explanation goes on the board", async () => {
     const { voice } = await connected();
+    fireEvent.click(within(rail()).getAllByRole("button")[1]);
+    voice.session.interrupt.mockClear();
     const said = voice.session.say.mock.calls.length;
     fireEvent.click(screen.getByRole("button", { name: "Explain it" }));
     expect(voice.session.interrupt).toHaveBeenCalled();
-    expect(voice.session.say.mock.calls.slice(said).map(([message]) => message)).toEqual([appMessages.explain(0, 3)]);
+    const sent = voice.session.say.mock.calls.slice(said).map(([message]) => message);
+    expect(sent).toEqual([
+      expect.stringMatching(
+        /explain the answer to question 2 of 3\. .*call explaining_answer first, then explain the first step/,
+      ),
+    ]);
     act(() => voice.respondsToApp("resp_explain", voice.said, voice.session.say.mock.lastCall?.[2]));
     let result = "";
     await act(async () => void (result = await voice.handlers.explainingAnswer({ responseId: "resp_explain" })));
     expect(result).toBe(toolResults.explaining());
-    await shows(voice, "point", "Situation: a project that slipped", { responseId: "resp_explain" });
-    expect(board()).toEqual(["Key point 1: A project that slipped"]);
+    await shows(voice, "point", "Start from the payoff", { responseId: "resp_explain" });
+    expect(board()).toEqual(["Key point 1: Start from the payoff"]);
   });
 
   it("puts up nothing from a reply the candidate has moved on from", async () => {
