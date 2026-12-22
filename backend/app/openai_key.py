@@ -41,14 +41,12 @@ def request_settings(request: Request) -> Settings:
     """The app's settings with the OpenAI key this request runs on: the
     student's, or the server's own in local development, or none."""
     settings: Settings = request.app.state.settings
-    sent = request.headers.get(KEY_HEADER, "").strip()
-    if sent:
-        if not _KEY.fullmatch(sent):
-            raise KeyRejectedError
-        return settings.model_copy(update={"openai_api_key": SecretStr(sent)})
-    if settings.environment != "development":
-        return settings.model_copy(update={"openai_api_key": None})
-    return settings
+    key = request.headers.get(KEY_HEADER, "").strip()
+    if not key and settings.environment == "development" and settings.openai_api_key:
+        key = settings.openai_api_key.get_secret_value().strip()
+    if key and not _KEY.fullmatch(key):
+        raise KeyRejectedError
+    return settings.model_copy(update={"openai_api_key": SecretStr(key) if key else None})
 
 
 async def post_to_openai(

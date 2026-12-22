@@ -207,6 +207,19 @@ def test_a_key_that_cant_be_one_is_rejected_without_calling_openai(
     assert not openai.requests
 
 
+@each_call
+def test_a_malformed_server_key_is_rejected_without_calling_openai(
+    repo: FakeRepository, endpoint
+) -> None:
+    openai = OpenAI()
+    client = make_client(
+        repo, openai, server_key="\u201csk-quoted\u201d", environment="development"
+    )
+    assert endpoint(client, repo, start(client), {}).status_code == 424
+    assert client.post("/api/v1/openai-key/check").json() == {"status": "rejected"}
+    assert not openai.requests
+
+
 def test_a_rejected_key_whose_refusal_fails_to_close_is_still_424(repo: FakeRepository) -> None:
     client = make_client(repo, OpenAI())
     use_transport(client.app, TransportFailsToClose(OpenAI(401)))
