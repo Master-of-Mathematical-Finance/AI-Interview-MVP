@@ -637,6 +637,20 @@ def coached(content: str, visit: uuid.UUID) -> TurnIn:
     )
 
 
+async def test_agreeing_to_hear_the_explanation_is_not_an_answer(repo: FakeRepository) -> None:
+    visit = uuid.uuid4()
+    turns = [
+        said("I don't know.", visit),
+        coached("I can walk you through it.", visit),
+        said("Yes please.", visit),
+        explained(visit),
+    ]
+    response, upstream = await completed(repo, turns, None)
+    assert upstream.requests == []
+    entry = response.json()["question_scores"][0]
+    assert (entry["answered"], entry["help_given"]) == (False, True)
+
+
 @pytest.mark.parametrize("before", [[], ["I don't know."]])
 async def test_a_recorded_explanation_is_help_and_nothing_after_it_is_an_answer(
     repo: FakeRepository, before: list[str]
@@ -680,6 +694,12 @@ def test_what_follows_an_explanation_does_not_replace_an_earlier_answer() -> Non
     turns = [marker(first), said("First try.", first), marker(second), explained(second)]
     turns.append(said("So it's six.", second))
     assert candidate_lines(build_scoring_input(material(), turns)) == [on("First try.")]
+    # Nor does giving up again, which is what asks for the explanation.
+    gave_up = [*turns[:3], said("I don't know.", second), *turns[3:]]
+    assert candidate_lines(build_scoring_input(material(), gave_up)) == [on("First try.")]
+    # A new answer there before the explanation does.
+    tried = [*turns[:3], said("Four?", second), *turns[3:]]
+    assert candidate_lines(build_scoring_input(material(), tried)) == [on("Four?")]
     # A new visit is the candidate's own again.
     turns += [marker(third), said("Six, from two states.", third)]
     assert candidate_lines(build_scoring_input(material(), turns)) == [on("Six, from two states.")]
@@ -701,6 +721,7 @@ def test_a_turn_saved_late_counts_by_when_it_began(began_at: int, kept: bool) ->
     for turns in (
         [marker(visit), explained(visit, began_at=1000), late],
         [marker(visit), late, explained(visit, began_at=1000)],
+        [marker(visit), explained(visit, began_at=5000), explained(visit, began_at=1000), late],
     ):
         lines = candidate_lines(build_scoring_input(material(), turns))
         assert lines == ([on("Maybe six.")] if kept else [])

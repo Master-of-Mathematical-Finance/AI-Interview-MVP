@@ -186,7 +186,9 @@ def graded_transcript(questions: list[Question], transcript: list[TurnIn]) -> li
     open where it was saved; rows with no attempt under no marker we recognise
     (an earlier format) are whole answers, the latest replacing the others.
     Interviewer lines and turns under no question are kept as they are. What the
-    candidate said after a recorded explanation goes first (`_own_words`)."""
+    candidate said after a recorded explanation goes first (`_own_words`), and only
+    giving up before one replaces no earlier answer."""
+    explained = _explained_visits(transcript)
     transcript = _own_words(transcript)
     asked = {q.id: marker_texts(q) for q in questions}
     # Each question's latest marker's attempt: turns that name none join it.
@@ -225,7 +227,10 @@ def graded_transcript(questions: list[Question], transcript: list[TurnIn]) -> li
                     if turn.attempt_id
                     else opened.get(turn.question_id, f"before:{turn.question_id}")
                 )
-                if has_words(turn.content):
+                given_up = (turn.question_id, turn.attempt_id) in explained and not is_answer(
+                    turn.content
+                )
+                if has_words(turn.content) and not given_up:
                     answered_at[attempt] = i
                     last_of[attempt] = i
                     with_words.setdefault(turn.question_id, set()).add(attempt)
@@ -254,21 +259,30 @@ def _own_words(transcript: list[TurnIn]) -> list[TurnIn]:
     """The transcript without what the candidate said on a visit once the app
     recorded that the interviewer started explaining (`explained`): it is never an
     answer. When each began decides, if both say, as a turn may be saved late."""
-    starts: dict[tuple, tuple[int, TurnIn]] = {}
+    records: dict[tuple, list[tuple[int, TurnIn]]] = {}
     for i, turn in enumerate(transcript):
         if turn.kind == "explained":
-            starts.setdefault((turn.question_id, turn.attempt_id), (i, turn))
+            records.setdefault((turn.question_id, turn.attempt_id), []).append((i, turn))
 
-    def own(i: int, turn: TurnIn) -> bool:
-        start = starts.get((turn.question_id, turn.attempt_id))
-        if turn.speaker == "interviewer" or start is None:
-            return True
-        at, record = start
+    def precedes(i: int, turn: TurnIn, at: int, record: TurnIn) -> bool:
         if turn.began_at is not None and record.began_at is not None:
             return turn.began_at < record.began_at
         return i < at
 
-    return [turn for i, turn in enumerate(transcript) if own(i, turn)]
+    return [
+        turn
+        for i, turn in enumerate(transcript)
+        if turn.speaker == "interviewer"
+        or all(
+            precedes(i, turn, *record)
+            for record in records.get((turn.question_id, turn.attempt_id), ())
+        )
+    ]
+
+
+def _explained_visits(transcript: list[TurnIn]) -> set[tuple]:
+    """The visits (question and attempt) on which the app recorded an explanation."""
+    return {(t.question_id, t.attempt_id) for t in transcript if t.kind == "explained"}
 
 
 def _recorded(question_id: uuid.UUID, transcript: list[TurnIn]) -> bool:
@@ -422,9 +436,10 @@ def _answers(material: ScoringMaterial, transcript: list[TurnIn]) -> list[TurnIn
     interviewer explained, saying it back (with the question's own words, or just
     agreeing) is not an answer. Nor is anything after it said "the answer is…",
     until they try the question again. After a nudge, what they say is an answer.
-    Where the app recorded the explanation, that alone says when it started: what
-    the interviewer said before it was a hint, whatever its words."""
-    recorded = {(t.question_id, t.attempt_id) for t in transcript if t.kind == "explained"}
+    Where the app recorded the explanation, that alone says when it started: what the
+    interviewer said before it was a hint or an offer, whatever its words, and only
+    agreeing to it is no answer."""
+    recorded = _explained_visits(transcript)
     asked = {q.id: _content(_words(asked_text(q)), _SAYS_NOTHING) for q in material.questions}
     answers: list[TurnIn] = []
     # Each visit the candidate gave up on, and the words of the explanation since.
@@ -433,15 +448,17 @@ def _answers(material: ScoringMaterial, transcript: list[TurnIn]) -> list[TurnIn
     for turn in _own_words(transcript):
         visit = (turn.question_id, turn.attempt_id)
         if turn.speaker == "interviewer":
-            if turn.kind == "marker" or visit in recorded:
+            if turn.kind == "marker":
                 continue
-            if any(_OPENS_WITH_ANSWER.search(words) for words in _statements(turn.content)):
+            if visit not in recorded and any(
+                _OPENS_WITH_ANSWER.search(words) for words in _statements(turn.content)
+            ):
                 told.add(visit)
             if visit in heard:
                 for words in _statements(turn.content):
                     if _content(words, _MOVES_ON):
                         heard[visit] |= _content(words, _SAYS_NOTHING)
-                if _tells_answer(turn):
+                if visit not in recorded and _tells_answer(turn):
                     told.add(visit)
         elif not is_answer(turn.content):
             if has_words(turn.content):
@@ -449,7 +466,9 @@ def _answers(material: ScoringMaterial, transcript: list[TurnIn]) -> list[TurnIn
         elif visit not in told:
             words = _words(turn.content)
             if heard.get(visit):
-                known = heard[visit] | asked.get(turn.question_id, set())
+                known: set[str] = set()
+                if visit not in recorded:
+                    known = heard[visit] | asked.get(turn.question_id, set())
                 said_back = _content(words, _AGREES) <= known
             else:  # "Yes" may answer a nudge, "okay" doesn't
                 said_back = visit in heard and _SAYS_NOTHING.issuperset(words.split())
