@@ -328,6 +328,43 @@ describe("the voice-agent interview", () => {
     expect(answersFromTurns(saved, CALL_QUESTIONS)).toEqual({ q1: "I'd need a hint. My manager did." });
   });
 
+  it("lets the agent explain only once the record is saved, so a reload after a failed save still has it", async () => {
+    const api = fakeInterviewApi();
+    const { voice, unmount } = await connected({ api });
+    const store = api.saveTurns;
+    let down = true;
+    api.saveTurns = vi.fn(async (...args: Parameters<typeof store>) => {
+      if (down) throw new Error("offline");
+      return store(...args);
+    });
+    let result = "";
+    const call = () => act(async () => void (result = await voice.handlers.explainingAnswer()));
+    await call();
+    expect(result).toBe(toolResults.notRecorded());
+    down = false;
+    await call();
+    expect(result).toBe(toolResults.explaining());
+    expect((await api.turns("s1")).filter((t) => t.kind === "explained")).toHaveLength(1);
+    unmount(); // reloaded while the agent explains
+    const again = await connected({ api });
+    act(() => again.voice.candidateSays("So I say what I did."));
+    await act(async () => {
+      await again.voice.handlers.nextQuestion("answered");
+    });
+    await waitFor(async () => expect((await api.turns("s1")).map((t) => t.content)).toContain("So I say what I did."));
+    expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({});
+  });
+
+  it("explains after three failed saves: the candidate isn't kept waiting for good", async () => {
+    const { api, voice } = await connected();
+    api.saveTurns = vi.fn(async () => {
+      throw new Error("offline");
+    });
+    const results: string[] = [];
+    for (let i = 0; i < 3; i++) await act(async () => void results.push(await voice.handlers.explainingAnswer()));
+    expect(results).toEqual([toolResults.notRecorded(), toolResults.notRecorded(), toolResults.explaining()]);
+  });
+
   it("records no explanation from a reply begun before the candidate moved, nor once the interview is over", async () => {
     const { api, voice } = await connected();
     act(() => voice.candidateSays("My answer to one."));

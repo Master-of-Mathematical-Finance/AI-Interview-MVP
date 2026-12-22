@@ -90,6 +90,8 @@ const DRAIN_MS = 5_000;
 export const endTiming = { graceMs: 1000 };
 /** How long the final save may take before the line is closed anyway (it's retried after). */
 const FINAL_SAVE_MS = 5_000;
+/** How many times the agent tries to have an explanation recorded before it explains anyway. */
+const EXPLANATION_SAVES = 3;
 /** How long one save request may take before it is abandoned (and its batch sent again, under the same id). */
 export const SAVE_TIMEOUT_MS = 10_000;
 
@@ -375,6 +377,8 @@ export function VoiceCallScreen({
   // again, unchanged and under the same id, before anything newer, so the server
   // stores it once.
   const unsent = useRef<{ turns: TurnIn[]; batchId: string } | null>(null);
+  // How many saves of an explanation's record have failed in a row.
+  const unsavedExplanations = useRef(0);
   // The spoken lines each reply added (by response id), so the goodbye is known by its own words.
   const responseItems = useRef(new Map<string, string[]>());
   // The candidate turn under way, with the visits (indices into `shown`) it may
@@ -430,7 +434,13 @@ export function VoiceCallScreen({
    * once, so one that had landed after all isn't stored twice. Resolves `false`
    * if a request failed.
    */
-  const save = (question?: number, force = false): Promise<boolean> => {
+  const save = (question?: number, force = false): Promise<boolean> =>
+    enqueue(() => log.takeUnsaved(questions, question, { force }).turns);
+
+  /** Saves the records of explanations now, ahead of lines still waiting for a transcript. */
+  const saveExplained = (): Promise<boolean> => enqueue(() => log.takeExplained(questions));
+
+  const enqueue = (take: () => TurnIn[]): Promise<boolean> => {
     const send = async (batch: { turns: TurnIn[]; batchId: string }) => {
       try {
         await withDeadline((signal) => api.saveTurns(session.id, batch.turns, { signal, batchId: batch.batchId }));
@@ -443,7 +453,7 @@ export function VoiceCallScreen({
     };
     const run = saveQueue.current.then(async () => {
       if (unsent.current && !(await send(unsent.current))) return false;
-      const { turns } = log.takeUnsaved(questions, question, { force });
+      const turns = take();
       if (!turns.length) return true;
       return send({ turns, batchId: crypto.randomUUID() });
     });
@@ -1064,7 +1074,16 @@ export function VoiceCallScreen({
       const at = callRef.current.current;
       if (isStale(call)) return toolResults.stale(at, questions[at], count);
       log.explained(at, performance.now());
-      void saveLater(at); // now: a reload before the question is left keeps it
+      // Saved before the explanation starts: a reload in the middle of it keeps
+      // the record. Not for good, though: the candidate asked for help.
+      const saved = await saveExplained();
+      if (ended.current || closing.current) return toolResults.over();
+      if (isStale(call)) {
+        const now = callRef.current.current;
+        return toolResults.stale(now, questions[now], count);
+      }
+      unsavedExplanations.current = saved ? 0 : unsavedExplanations.current + 1;
+      if (unsavedExplanations.current % EXPLANATION_SAVES) return toolResults.notRecorded();
       return toolResults.explaining();
     },
   };

@@ -141,6 +141,8 @@ export const toolResults = {
   ended: () =>
     "The interview has ended at the candidate's request. Close it now as in step 5 and do not ask anything else.",
   explaining: () => "Recorded. Now explain the answer as in step 3, without mentioning this.",
+  notRecorded: () =>
+    "Not recorded: the app couldn't save it. Don't explain yet. Say you need a moment, then call explaining_answer again.",
   /** A tool call from a reply that began before the candidate moved on screen. */
   stale: (index: number, question: BankQuestion, count: number) =>
     `Ignored: the candidate has since used the on-screen controls (now on ${of(index, count)}). Nothing changed. Carry on with ${of(index, count)}: ${spokenQuestion(question)}`,
@@ -223,6 +225,9 @@ function isMarker(turn: TurnIn, texts?: Set<string>): boolean {
   if (turn.speaker !== "interviewer") return false;
   return turn.kind ? turn.kind === "marker" : !!texts?.has(turn.content);
 }
+
+/** A visit to a question: an attempt id reused on another question is another visit there. */
+const visitOf = ({ question, attempt }: Pick<Line, "question" | "attempt">) => `${question}:${attempt}`;
 
 /** What the app records when the interviewer starts explaining an answer. */
 const EXPLAINED_TEXT = "The interviewer started explaining the answer.";
@@ -317,6 +322,8 @@ export class TranscriptLog {
   private beganAt = new Map<string, number>();
   // The latest each of those turns can have begun, where that isn't exact.
   private beganBy = new Map<string, number>();
+  // The visits (`visitOf`) the interviewer explained the answer on, with the record's key.
+  private explanations = new Map<string, string>();
   private saved = new Set<string>();
   // Attempts `restore` carried on from a legacy one, nothing new said in them
   // yet, by question: their copied lines (and marker) are saved only once a
@@ -358,8 +365,10 @@ export class TranscriptLog {
    */
   explained(index: number, at: number) {
     const attempt = this.attemptOf(index);
-    if ([...this.lines.values()].some((l) => l.explained && l.attempt === attempt)) return;
+    const visit = visitOf({ question: index, attempt });
+    if (this.explanations.has(visit)) return;
     const key = `explained:${this.seq}`;
+    this.explanations.set(visit, key);
     this.lines.set(key, {
       key,
       seq: this.seq++,
@@ -421,6 +430,7 @@ export class TranscriptLog {
         ...(marker ? { marker } : {}),
         ...(t.kind === "explained" ? { explained: true } : {}),
       });
+      if (t.kind === "explained") this.explanations.set(visitOf({ question, attempt }), key);
       if (t.began_at != null) this.began(key, t.began_at - performance.timeOrigin);
       this.saved.add(key);
     }
@@ -467,9 +477,9 @@ export class TranscriptLog {
   private beganOf(line: Line): number | undefined {
     const at = this.beganAt.get(line.key);
     if (at === undefined || line.explained) return at;
-    const record = [...this.lines.values()].find((l) => l.explained && l.attempt === line.attempt);
-    const start = record && this.beganAt.get(record.key);
-    return start !== undefined && at < start && this.beganBy.get(line.key)! >= start ? start : at;
+    const record = this.explanations.get(visitOf(line));
+    const start = record && this.beganAt.get(record);
+    return typeof start === "number" && at < start && this.beganBy.get(line.key)! >= start ? start : at;
   }
 
   /** Whether the question has an attempt under way (asked, or restored). */
@@ -491,7 +501,10 @@ export class TranscriptLog {
   retract(attempt: string) {
     if (!this.provisional.delete(attempt)) return;
     for (const [key, line] of this.lines) {
-      if ((key.startsWith("asked:") || line.explained) && line.attempt === attempt) this.lines.delete(key);
+      if ((key.startsWith("asked:") || line.explained) && line.attempt === attempt) {
+        this.lines.delete(key);
+        this.explanations.delete(visitOf(line));
+      }
     }
     for (const [index, current] of this.attempts) {
       if (current !== attempt) continue;
@@ -932,23 +945,38 @@ export class TranscriptLog {
     question?: number,
     { force = false }: { force?: boolean } = {},
   ): { turns: TurnIn[]; keys: string[] } {
-    const turns: TurnIn[] = [];
-    const keys: string[] = [];
-    for (const line of this.ready(question, force)) {
-      this.saved.add(line.key);
-      keys.push(line.key);
-      const began = this.beganOf(line);
-      turns.push({
-        speaker: line.speaker,
-        content: line.text,
-        question_id: questions[line.question]?.id ?? null,
-        attempt_id: line.attempt,
-        // The interviewer may read the question out word for word: only its kind tells that from the marker.
-        kind: line.marker ? "marker" : line.explained ? "explained" : "line",
-        ...(began === undefined ? {} : { began_at: Math.round(performance.timeOrigin + began) }),
-      });
-    }
-    return { turns, keys };
+    const lines = this.ready(question, force);
+    return { turns: lines.map((line) => this.take(line, questions)), keys: lines.map((line) => line.key) };
+  }
+
+  /**
+   * The explanations not yet saved, each with its visit's marker (a reload then
+   * carries on with that visit), as `takeUnsaved` gives them, but without
+   * waiting for a transcript before them: they say when they began, so the
+   * candidate's turns saved after them keep their side of it.
+   */
+  takeExplained(questions: BankQuestion[]): TurnIn[] {
+    const waiting = (line: Line) => !this.saved.has(line.key) && !this.provisional.has(line.attempt);
+    const lines = this.ordered().filter(waiting);
+    const visits = new Set(lines.filter((line) => line.explained).map(visitOf));
+    return lines
+      .filter((line) => line.explained || (line.marker && visits.has(visitOf(line))))
+      .map((line) => this.take(line, questions));
+  }
+
+  /** A line as a turn to save; marks it saved. */
+  private take(line: Line, questions: BankQuestion[]): TurnIn {
+    this.saved.add(line.key);
+    const began = this.beganOf(line);
+    return {
+      speaker: line.speaker,
+      content: line.text,
+      question_id: questions[line.question]?.id ?? null,
+      attempt_id: line.attempt,
+      // The interviewer may read the question out word for word: only its kind tells that from the marker.
+      kind: line.marker ? "marker" : line.explained ? "explained" : "line",
+      ...(began === undefined ? {} : { began_at: Math.round(performance.timeOrigin + began) }),
+    };
   }
 
   /**
@@ -1047,7 +1075,7 @@ export class TranscriptLog {
     return ownWords(lines, (l) => ({
       candidate: l.speaker === "candidate",
       explained: !!l.explained,
-      visit: l.attempt,
+      visit: visitOf(l),
       at: this.beganOf(l),
     }));
   }
