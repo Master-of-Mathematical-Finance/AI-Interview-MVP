@@ -2687,10 +2687,31 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     expect(board()).toEqual(["Hint 1: Lead with your role"]);
   });
 
+  it("saves a point again when its save fails", async () => {
+    const { api, voice, unmount } = await connected();
+    vi.mocked(api.saveTurns).mockRejectedValueOnce(new Error("offline"));
+    await shows(voice, "hint", "Lead with your role");
+    await waitFor(async () => expect((await api.turns("s1")).map((t) => t.kind)).toContain("hint"));
+    unmount();
+    await connected({ api, voice: new FakeVoice() });
+    expect(board()).toEqual(["Hint 1: Lead with your role"]);
+  });
+
+  it("puts up one point per reply: the next waits until the first was said", async () => {
+    const { voice } = await connected();
+    act(() => voice.responds("resp_two"));
+    expect(await shows(voice, "hint", "Lead with your role", { responseId: "resp_two" })).toBe(toolResults.shown());
+    expect(await shows(voice, "hint", "Name the result", { responseId: "resp_two" })).toBe(toolResults.onePoint());
+    expect(board()).toEqual(["Hint 1: Lead with your role"]);
+    act(() => voice.responds("resp_next"));
+    expect(await shows(voice, "hint", "Name the result", { responseId: "resp_next" })).toBe(toolResults.shown());
+  });
+
   it("asks again for a behavioural question's point that names no part of the answer", async () => {
     const { voice } = await connected();
     await explains(voice);
     expect(await shows(voice, "point", "I split the work among three analysts")).toBe(toolResults.noStarPart());
+    expect(await shows(voice, "point", "Action:   ")).toBe(toolResults.noStarPart());
     expect(board()).toEqual([]);
     expect(await shows(voice, "hint", "Pick a team project")).toBe(toolResults.shown()); // a hint belongs to none
     await shows(voice, "point", "Action: I split the work among three analysts");

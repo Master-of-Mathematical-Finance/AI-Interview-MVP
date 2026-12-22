@@ -278,6 +278,8 @@ export function VoiceCallScreen({
   const [elapsed, setElapsed] = useState(0);
   // Some answers couldn't be saved: scoring waits for "Try again".
   const [unsaved, setUnsaved] = useState(false);
+  /** The reply that put up the latest point. */
+  const pointFrom = useRef<string>(undefined);
   const retrySave = useRef<(() => void) | null>(null);
 
   const stageRef = useRef<HTMLElement>(null);
@@ -1152,9 +1154,13 @@ export function VoiceCallScreen({
       if (kind === "point" && !log.isExplained(at)) return toolResults.notExplaining();
       if (kind === "point" && questions[at].topic === "behavioral" && !starPart(text).part)
         return toolResults.noStarPart();
+      if (call && call.responseId === pointFrom.current) return toolResults.onePoint();
       if (!log.putUp(at, kind, text)) return toolResults.badPoint();
+      if (call) pointFrom.current = call.responseId;
       rerender();
-      void save(at); // now, whatever is still being transcribed: a reload in between keeps it
+      // Now, whatever is still being transcribed: a reload in between keeps it. One
+      // retry here; after that it goes with the next save, as what is said does.
+      void save(at).then((saved) => saved || save(at));
       return toolResults.shown();
     },
   };

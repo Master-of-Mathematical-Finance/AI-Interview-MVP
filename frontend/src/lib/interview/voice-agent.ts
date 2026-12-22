@@ -162,6 +162,9 @@ export const toolResults = {
     "Not recorded: the app can't save it, so don't explain this answer in the interview. Tell the candidate you can't go through it now, and offer a hint or the next question.",
   shown: () => "On the board. Now say that same point in one sentence.",
   badPoint: () => "Not on the board: write one short bullet, 12 words at most, then call show_point again.",
+  /** Each point goes up as it is said, so a reply puts up one. */
+  onePoint: () =>
+    "Not on the board: one point at a time. Say the one you just put up first, then call show_point for the next.",
   /** A behavioural question's points go under the parts of its answer. */
   noStarPart: () =>
     'Not on the board: start the text with the part of the answer it belongs to ("Situation:", "Task:", "Action:" or "Result:"), then call show_point again.',
