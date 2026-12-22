@@ -287,6 +287,14 @@ class SpeechRequest(BaseModel):
     intro: SpeechIntro = "none"
 
 
+# `unknown`: OpenAI couldn't be asked, or answered something else.
+KeyStatus = Literal["valid", "rejected", "unknown"]
+
+
+class KeyCheck(BaseModel):
+    status: KeyStatus
+
+
 class VoiceAgentRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

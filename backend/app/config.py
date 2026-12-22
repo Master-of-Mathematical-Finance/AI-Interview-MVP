@@ -41,7 +41,8 @@ class Settings(BaseSettings):
     # Empty (the default) accepts any signed-in email address.
     allowed_email_domains: Annotated[list[str], NoDecode] = []
 
-    # OpenAI: the API key stays on the server and is never sent to browsers.
+    # OpenAI: students send their own key with each request (app/openai_key.py). This
+    # one stands in when they send none, except in production; it never reaches browsers.
     openai_api_key: SecretStr | None = None
     openai_base_url: str = "https://api.openai.com/v1"
     scoring_model: str = "gpt-5.5"

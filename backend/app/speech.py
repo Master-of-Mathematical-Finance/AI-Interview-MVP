@@ -12,6 +12,7 @@ import httpx
 from fastapi import Depends, Request
 
 from app.config import Settings
+from app.openai_key import KeyRejectedError, request_settings
 from app.schemas import Question, SpeechIntro, Voice
 
 logger = logging.getLogger(__name__)
@@ -74,12 +75,14 @@ class SpeechClient:
             raise SpeechError("Could not reach OpenAI") from exc
         if response.status_code != 200:
             logger.warning("OpenAI speech call failed with status %s", response.status_code)
+            if response.status_code == 401:
+                raise KeyRejectedError
             raise SpeechError(f"OpenAI returned {response.status_code}")
         return response.content
 
 
 def get_speech_client(request: Request) -> SpeechClient:
-    return SpeechClient(request.app.state.settings)
+    return SpeechClient(request_settings(request))
 
 
 SpeechClientDep = Annotated[SpeechClient, Depends(get_speech_client)]

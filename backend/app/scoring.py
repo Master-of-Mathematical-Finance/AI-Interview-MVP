@@ -15,6 +15,7 @@ from fastapi import Depends, Request
 from pydantic import ValidationError
 
 from app.config import Settings
+from app.openai_key import KeyRejectedError, request_settings
 from app.schemas import FeedbackDraft, Question, ScoringMaterial, TurnIn
 
 logger = logging.getLogger(__name__)
@@ -307,6 +308,8 @@ class ScoringClient:
 
         if response.status_code != 200:
             logger.warning("OpenAI responses call failed with status %s", response.status_code)
+            if response.status_code == 401:
+                raise KeyRejectedError
             raise ScoringError(f"OpenAI returned {response.status_code}")
 
         try:
@@ -317,7 +320,7 @@ class ScoringClient:
 
 
 def get_scoring_client(request: Request) -> ScoringClient:
-    return ScoringClient(request.app.state.settings)
+    return ScoringClient(request_settings(request))
 
 
 ScoringClientDep = Annotated[ScoringClient, Depends(get_scoring_client)]

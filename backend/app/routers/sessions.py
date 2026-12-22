@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException, Request, Response, status
 from starlette.requests import ClientDisconnect
 
 from app.auth import CurrentUser, CurrentUserDep
+from app.openai_key import KeyRejectedError, key_rejected
 from app.repository import (
     DEFAULT_INTERVIEW_QUESTIONS,
     InterviewNotActiveError,
@@ -546,6 +547,8 @@ async def _open_voice_call(
             await _to_the_end(_release(repo, reservation_id))
         else:
             await _to_the_end(_hold(repo, reservation_id, held=held))
+        if isinstance(exc, KeyRejectedError):
+            raise key_rejected() from exc
         raise HTTPException(
             status.HTTP_502_BAD_GATEWAY, detail="Could not start the voice interviewer"
         ) from exc
@@ -603,7 +606,7 @@ async def start_voice_call(
     voice: Voice = DEFAULT_VOICE,
 ) -> Response:
     """Starts the live voice call: takes the browser's WebRTC offer (``application/sdp``),
-    opens the Realtime call with the server's key and this interview's config, and
+    opens the Realtime call with the request's OpenAI key and this interview's config, and
     returns OpenAI's SDP answer. Each call is counted against the hourly caps."""
     # Media types are case-insensitive (RFC 9110 §8.3.1).
     if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/sdp":
@@ -756,6 +759,9 @@ async def complete_session(
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE, detail="Scoring is not configured"
         ) from exc
+    except KeyRejectedError:
+        await repo.set_session_status(session_id=session.id, status="failed")
+        raise
     except ScoringError as exc:
         await repo.set_session_status(session_id=session.id, status="failed")
         raise HTTPException(

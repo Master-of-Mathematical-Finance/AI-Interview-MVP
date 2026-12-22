@@ -1,0 +1,273 @@
+"""Interviews run on the student's own OpenAI key, sent with each request (#173)."""
+
+import logging
+import uuid
+
+import httpx
+import pytest
+from fastapi import Request
+from fastapi.testclient import TestClient
+from pydantic import SecretStr
+
+from app.auth import current_user
+from app.config import Settings
+from app.main import create_app
+from app.openai_key import KeyCheckClient, get_key_check_client, request_settings
+from app.repository import get_repository
+from app.schemas import Question, TurnIn
+from app.scoring import ScoringClient, get_scoring_client
+from app.speech import SpeechClient, get_speech_client
+from app.voice_agent import VoiceAgentClient, get_voice_agent_client
+from tests.fakes import FakeRepository
+from tests.test_scoring import model_output, responses_api_reply
+from tests.test_sessions_api import ALICE, TRADING
+from tests.test_voice_agent import ANSWER, OFFER, TransportFailsToClose
+
+STUDENT_KEY = "sk-student-own-key"
+SERVER_KEY = "sk-server-key"
+KEY = {"X-OpenAI-Key": STUDENT_KEY}
+QUESTION = Question(id=uuid.uuid4(), topic="quant", difficulty=None, prompt="Coin flips")
+
+
+@pytest.fixture
+def repo() -> FakeRepository:
+    repo = FakeRepository()
+    repo.tracks = [TRADING]
+    repo.questions = [(QUESTION, {"trading"})]
+    return repo
+
+
+class OpenAI:
+    """OpenAI's side: answers every endpoint, or `status` for all of them."""
+
+    def __init__(self, status: int | None = None):
+        self.status = status
+        self.requests: list[httpx.Request] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        if self.status is not None:
+            sent = request.headers["authorization"]
+            return httpx.Response(self.status, json={"error": {"message": f"bad: {sent}"}})
+        path = request.url.path
+        if path.endswith("/audio/speech"):
+            return httpx.Response(200, content=b"mp3")
+        if path.endswith("/responses"):
+            return responses_api_reply(model_output())
+        if path.endswith("/realtime/calls"):
+            return httpx.Response(
+                201, text=ANSWER, headers={"Location": "/v1/realtime/calls/rtc_1"}
+            )
+        return httpx.Response(200, json={"data": []})
+
+    @property
+    def keys(self) -> set[str]:
+        return {r.headers["authorization"].removeprefix("Bearer ") for r in self.requests}
+
+
+def make_client(
+    repo: FakeRepository,
+    openai: OpenAI,
+    *,
+    server_key: str | None = None,
+    environment: str = "test",
+    signed_in: bool = True,
+) -> TestClient:
+    app = create_app(
+        Settings(
+            environment=environment,
+            openai_api_key=SecretStr(server_key) if server_key else None,
+        )
+    )
+    app.dependency_overrides[get_repository] = lambda: repo
+    if signed_in:
+        app.dependency_overrides[current_user] = lambda: ALICE
+    transport = httpx.MockTransport(openai)
+    for dependency, kind in (
+        (get_voice_agent_client, VoiceAgentClient),
+        (get_speech_client, SpeechClient),
+        (get_scoring_client, ScoringClient),
+    ):
+        app.dependency_overrides[dependency] = _with_transport(kind, transport)
+
+    def check_client(request: Request):
+        client = get_key_check_client(request)
+        return client and KeyCheckClient(client.settings, transport)
+
+    app.dependency_overrides[get_key_check_client] = check_client
+    return TestClient(app)
+
+
+def _with_transport(kind, transport: httpx.MockTransport):
+    def client(request: Request):
+        return kind(request_settings(request), transport)
+
+    return client
+
+
+def start(client: TestClient) -> str:
+    return client.post("/api/v1/sessions", json={"track_id": str(TRADING.id)}).json()["id"]
+
+
+def voice_call(client: TestClient, repo: FakeRepository, session_id: str, headers: dict):
+    return client.post(
+        f"/api/v1/sessions/{session_id}/voice-call",
+        content=OFFER.encode(),
+        headers={"Content-Type": "application/sdp", **headers},
+    )
+
+
+def speech(client: TestClient, repo: FakeRepository, session_id: str, headers: dict):
+    return client.post(
+        f"/api/v1/sessions/{session_id}/speech",
+        json={"question_id": str(QUESTION.id)},
+        headers=headers,
+    )
+
+
+def scoring(client: TestClient, repo: FakeRepository, session_id: str, headers: dict):
+    repo.turns[uuid.UUID(session_id)] = [
+        TurnIn(speaker="candidate", content="Six.", question_id=QUESTION.id)
+    ]
+    return client.post(f"/api/v1/sessions/{session_id}/complete", headers=headers)
+
+
+each_call = pytest.mark.parametrize("endpoint", [voice_call, speech, scoring])
+
+
+@each_call
+def test_each_call_uses_the_students_key_and_keeps_it_out_of_responses_and_logs(
+    repo: FakeRepository, endpoint, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    openai = OpenAI()
+    client = make_client(repo, openai, server_key=SERVER_KEY)
+    response = endpoint(client, repo, start(client), KEY)
+    assert response.is_success
+    assert openai.keys == {STUDENT_KEY}
+    assert STUDENT_KEY not in response.text + str(response.headers) + caplog.text
+
+
+@each_call
+def test_a_rejected_key_is_424_and_not_a_passing_failure(
+    repo: FakeRepository, endpoint, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    client = make_client(repo, OpenAI(401))
+    response = endpoint(client, repo, start(client), KEY)
+    assert response.status_code == 424
+    assert response.json() == {"detail": "OpenAI didn't accept this API key"}
+    assert STUDENT_KEY not in response.text + caplog.text
+    assert not repo.voice_calls  # a refused call gives its slot back
+
+    failing = make_client(repo, OpenAI(500))
+    assert endpoint(failing, repo, start(failing), KEY).status_code == 502
+
+
+@each_call
+def test_without_any_key_is_503(repo: FakeRepository, endpoint) -> None:
+    openai = OpenAI()
+    client = make_client(repo, openai)
+    assert endpoint(client, repo, start(client), {}).status_code == 503
+    assert endpoint(client, repo, start(client), {"X-OpenAI-Key": "  "}).status_code == 503
+    assert not openai.requests
+
+
+@each_call
+def test_the_servers_key_stands_in_only_outside_production(repo: FakeRepository, endpoint) -> None:
+    openai = OpenAI()
+    local = make_client(repo, openai, server_key=SERVER_KEY, environment="development")
+    response = endpoint(local, repo, start(local), {})
+    assert response.is_success
+    assert SERVER_KEY not in response.text + str(response.headers)
+    assert openai.keys == {SERVER_KEY}
+
+    deployed = make_client(repo, OpenAI(), server_key=SERVER_KEY, environment="production")
+    assert endpoint(deployed, repo, start(deployed), {}).status_code == 503
+
+
+@each_call
+@pytest.mark.parametrize("bad", ["sk-two words", "sk-caf\u00e9", "k" * 513])
+def test_a_key_that_cant_be_one_is_rejected_without_calling_openai(
+    repo: FakeRepository, endpoint, bad: str
+) -> None:
+    openai = OpenAI()
+    client = make_client(repo, openai)
+    headers = {"X-OpenAI-Key": bad.encode("latin-1")}
+    assert endpoint(client, repo, start(client), headers).status_code == 424
+    assert not openai.requests
+
+
+def test_a_rejected_key_whose_refusal_fails_to_close_is_still_424(repo: FakeRepository) -> None:
+    client = make_client(repo, OpenAI())
+    transport = TransportFailsToClose(OpenAI(401))
+    client.app.dependency_overrides[get_voice_agent_client] = _with_transport(
+        VoiceAgentClient, transport
+    )
+    assert voice_call(client, repo, start(client), KEY).status_code == 424
+
+
+def test_an_interview_a_rejected_key_left_unscored_can_be_scored_with_a_good_one(
+    repo: FakeRepository,
+) -> None:
+    rejecting = make_client(repo, OpenAI(401))
+    session_id = start(rejecting)
+    assert scoring(rejecting, repo, session_id, KEY).status_code == 424
+    assert repo.sessions[uuid.UUID(session_id)][1].status == "failed"
+
+    response = make_client(repo, OpenAI()).post(
+        f"/api/v1/sessions/{session_id}/complete", headers=KEY
+    )
+    assert response.status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("status", "answer"),
+    [(None, "valid"), (401, "rejected"), (403, "unknown"), (429, "unknown"), (500, "unknown")],
+)
+def test_a_key_can_be_checked_before_an_interview(
+    repo: FakeRepository, status: int | None, answer: str
+) -> None:
+    openai = OpenAI(status)
+    response = make_client(repo, openai).post("/api/v1/openai-key/check", headers=KEY)
+    assert response.status_code == 200
+    assert response.json() == {"status": answer}
+    [request] = openai.requests
+    assert (request.method, request.url.path) == ("GET", "/v1/models")
+    assert openai.keys == {STUDENT_KEY}
+
+
+def test_a_check_that_cant_reach_openai_is_unknown(repo: FakeRepository) -> None:
+    def down(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("no route")
+
+    response = make_client(repo, down).post("/api/v1/openai-key/check", headers=KEY)
+    assert response.json() == {"status": "unknown"}
+
+
+def test_checking_a_malformed_or_missing_key(repo: FakeRepository) -> None:
+    openai = OpenAI()
+    client = make_client(repo, openai)
+    malformed = client.post("/api/v1/openai-key/check", headers={"X-OpenAI-Key": "two words"})
+    assert malformed.json() == {"status": "rejected"}
+    assert client.post("/api/v1/openai-key/check").status_code == 503
+    assert not openai.requests
+
+
+def test_checking_a_key_needs_sign_in(repo: FakeRepository) -> None:
+    openai = OpenAI()
+    client = make_client(repo, openai, signed_in=False)
+    assert client.post("/api/v1/openai-key/check", headers=KEY).status_code == 401
+    assert not openai.requests
+
+
+def test_the_browser_may_send_the_key_header(repo: FakeRepository) -> None:
+    response = make_client(repo, OpenAI()).options(
+        "/api/v1/openai-key/check",
+        headers={
+            "Origin": "http://localhost:3000",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "x-openai-key",
+        },
+    )
+    assert response.status_code == 200
