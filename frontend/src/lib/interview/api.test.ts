@@ -137,6 +137,24 @@ describe("interviewApi and the student's OpenAI key", () => {
     await expect(interviewApi.checkKey("sk-student")).rejects.toMatchObject({ status: 401 });
   });
 
+  it("asks our server about the key it keeps, and sends a key only to save or check that one", async () => {
+    const saved = { last_four: "1234", saved_at: "2026-12-22T10:00:00Z", usable: true };
+    const answers = [{ can_save: true, saved }, { status: "valid" }, saved];
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify(answers.shift()), { status: 200 }));
+    await expect(interviewApi.keyStorage()).resolves.toEqual({ can_save: true, saved });
+    await expect(interviewApi.checkKey()).resolves.toBe("valid");
+    await expect(interviewApi.saveKey("sk-new-1234")).resolves.toEqual(saved);
+    fetchMock.mockImplementation(async () => new Response(null, { status: 204 }));
+    await interviewApi.deleteKey();
+    expect(sentKeys()).toEqual([
+      ["/api/v1/openai-key", null],
+      ["/api/v1/openai-key/check", null],
+      ["/api/v1/openai-key", "sk-new-1234"],
+      ["/api/v1/openai-key", null],
+    ]);
+    expect(fetchMock.mock.calls.map(([, init]) => init.method)).toEqual(["GET", "POST", "PUT", "DELETE"]);
+  });
+
   it("the token refuses when the student has signed out", async () => {
     const setup = await interviewApi.voiceAgent("s1", "marin");
     auth.token = null;

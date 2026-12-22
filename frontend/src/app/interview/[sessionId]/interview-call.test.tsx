@@ -2,13 +2,20 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { readFileSync } from "node:fs";
 import { Activity } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ToastProvider } from "@/components/ui/toast";
 import { ApiError } from "@/lib/api";
 import type { Feedback, InterviewApi, SaveOptions, TurnIn } from "@/lib/interview/api";
 import { answersFromTurns, askedText } from "@/lib/interview/voice-agent";
-import { clearOpenAIKey, saveOpenAIKey } from "@/lib/openai-key";
+import {
+  clearOpenAIKey,
+  readKeyStorage,
+  savedKeyIs,
+  saveOpenAIKey,
+  setKeyStorage,
+  type KeyStorage,
+} from "@/lib/openai-key";
 import { answers, FakeRecognition, heard } from "@/test/fake-recognition";
 import { CALL_QUESTIONS, FEEDBACK, fakeInterviewApi, fakeSpeaker, session } from "@/test/fake-interview";
 
@@ -967,11 +974,15 @@ describe("InterviewCall", () => {
       { speaker: "candidate" as const, content: "Saved answer.", question_id: "q1" },
     ];
 
-    function renderFailed(complete: InterviewApi["complete"], questions = CALL_QUESTIONS) {
+    function renderFailed(
+      complete: InterviewApi["complete"],
+      { questions = CALL_QUESTIONS, ...more }: Partial<InterviewApi> & { questions?: typeof CALL_QUESTIONS } = {},
+    ) {
       const api = fakeInterviewApi({
         complete: vi.fn(complete),
         session: vi.fn(async () => session({ status: "failed", questions })),
         turns: vi.fn(savedTurns),
+        ...more,
       });
       render(
         <ToastProvider>
@@ -1012,7 +1023,7 @@ describe("InterviewCall", () => {
     it("shows a titled question in full beside its answer", async () => {
       const [first, ...rest] = CALL_QUESTIONS;
       const questions = [{ ...first, title: "Your story" }, ...rest];
-      renderFailed(async () => Promise.reject(new ApiError(502, "Scoring failed")), questions);
+      renderFailed(async () => Promise.reject(new ApiError(502, "Scoring failed")), { questions });
       await screen.findByRole("alert");
       expect(screen.getByText("Your story")).toBeVisible();
       expect(screen.getByText(first.prompt)).toBeVisible();
@@ -1046,8 +1057,119 @@ describe("InterviewCall", () => {
     it("so does a missing key", async () => {
       clearOpenAIKey();
       renderFailed(async () => Promise.reject(new ApiError(503, "Scoring is not configured")));
-      expect(await screen.findByRole("alert")).toHaveTextContent("this tab has none");
+      expect(await screen.findByRole("alert")).toHaveTextContent("there is none");
       expect(keyLink()).toBeInTheDocument();
+    });
+
+    describe("with a key our server keeps", () => {
+      const keeps = (saved_at: string) => ({ can_save: true, saved: { last_four: "9xYz", saved_at, usable: true } });
+      afterEach(() => setKeyStorage(null));
+
+      const OLD = keeps("2026-12-01T10:00:00Z");
+      const NONE = { can_save: true, saved: null };
+
+      it("a rejected one is gone, and Try again is left once another is saved", async () => {
+        clearOpenAIKey();
+        setKeyStorage(OLD);
+        renderFailed(async () => Promise.reject(new ApiError(424, "OpenAI didn't accept this API key")), {
+          keyStorage: async () => NONE,
+        });
+        expect(await screen.findByRole("alert")).toHaveTextContent("OpenAI didn't accept your key");
+        expect(keyLink()).toBeInTheDocument();
+        act(() => setKeyStorage(keeps("2026-12-22T10:00:00Z")));
+        expect(keyLink()).not.toBeInTheDocument();
+      });
+
+      it("one saved while the old one was being rejected stays", async () => {
+        clearOpenAIKey();
+        setKeyStorage(OLD);
+        renderFailed(async () => Promise.reject(new ApiError(424, "OpenAI didn't accept this API key")), {
+          keyStorage: async () => keeps("2026-12-22T10:00:00Z"),
+        });
+        expect(await screen.findByRole("alert")).toHaveTextContent("couldn't score your interview just now");
+        expect(keyLink()).not.toBeInTheDocument();
+      });
+
+      it("an answer from before a deletion doesn't bring the key back", async () => {
+        clearOpenAIKey();
+        let answer!: (now: KeyStorage) => void;
+        await renderCall({
+          api: fakeInterviewApi({ keyStorage: () => new Promise((resolve) => (answer = resolve)) }),
+        });
+        act(() => setKeyStorage(OLD)); // the setup page knows it already
+        act(() => savedKeyIs(null)); // and deletes it
+        await act(async () => answer(OLD));
+        expect(readKeyStorage()).toEqual(NONE);
+      });
+
+      it("an answer doesn't replace that of a later question", async () => {
+        clearOpenAIKey();
+        const answers: ((now: KeyStorage) => void)[] = [];
+        renderFailed(async () => Promise.reject(new ApiError(424, "OpenAI didn't accept this API key")), {
+          keyStorage: () => new Promise((resolve) => answers.push(resolve)),
+        });
+        await waitFor(() => expect(answers).toHaveLength(2)); // on opening, and once it was rejected
+        await act(async () => answers[1](NONE));
+        await act(async () => answers[0](OLD));
+        expect(readKeyStorage()).toEqual(NONE);
+        expect(keyLink()).toBeInTheDocument();
+      });
+
+      it("a rejection is told at once, before our server says what it keeps now", async () => {
+        clearOpenAIKey();
+        setKeyStorage(OLD);
+        renderFailed(async () => Promise.reject(new ApiError(424, "OpenAI didn't accept this API key")), {
+          keyStorage: () => new Promise(() => {}),
+        });
+        expect(await screen.findByRole("alert")).toHaveTextContent("OpenAI didn't accept your key");
+        expect(keyLink()).toBeInTheDocument();
+      });
+
+      it.each([
+        ["can't be asked", async () => Promise.reject(new Error("offline"))],
+        ["doesn't answer", () => new Promise<never>(() => {})],
+      ])("a 503 is a passing failure while our server %s about the key", async (_, keyStorage) => {
+        clearOpenAIKey();
+        renderFailed(async () => Promise.reject(new ApiError(503, "Busy")), { keyStorage });
+        expect(await screen.findByRole("alert", {}, { timeout: 4_500 })).toHaveTextContent(
+          "couldn't score your interview just now",
+        );
+        expect(keyLink()).not.toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "Try scoring again" })).toBeInTheDocument();
+      });
+
+      it("one deleted since is asked for again", async () => {
+        clearOpenAIKey();
+        setKeyStorage(OLD);
+        renderFailed(async () => Promise.reject(new ApiError(503, "Scoring is not configured")), {
+          keyStorage: async () => NONE,
+        });
+        expect(await screen.findByRole("alert")).toHaveTextContent("there is none");
+        expect(keyLink()).toBeInTheDocument();
+      });
+
+      it("a 503 is a passing failure", async () => {
+        clearOpenAIKey();
+        setKeyStorage(OLD);
+        renderFailed(async () => Promise.reject(new ApiError(503, "Busy")), { keyStorage: async () => OLD });
+        expect(await screen.findByRole("alert")).toHaveTextContent("couldn't score your interview just now");
+        expect(keyLink()).not.toBeInTheDocument();
+      });
+
+      it("an interview opened directly learns of it", async () => {
+        clearOpenAIKey();
+        const api = fakeInterviewApi({
+          keyStorage: vi.fn(async () => keeps("2026-12-01T10:00:00Z")),
+          session: vi.fn(async () => session({ status: "failed" })),
+          complete: vi.fn(async () => Promise.reject(new ApiError(503, "Busy"))),
+        });
+        render(
+          <ToastProvider>
+            <InterviewCall sessionId="s1" voice="alloy" api={api} speaker={fakeSpeaker()} recognition={null} />
+          </ToastProvider>,
+        );
+        expect(await screen.findByRole("alert")).toHaveTextContent("couldn't score your interview just now");
+      });
     });
 
     it("a key removed while scoring is asked for: trying again without one can't work", async () => {
@@ -1057,7 +1179,7 @@ describe("InterviewCall", () => {
       await waitFor(() => expect(api.complete).toHaveBeenCalledTimes(1));
       act(() => clearOpenAIKey());
       await act(async () => reject(new ApiError(503, "Busy")));
-      expect(await screen.findByRole("alert")).toHaveTextContent("this tab has none");
+      expect(await screen.findByRole("alert")).toHaveTextContent("there is none");
       expect(keyLink()).toBeInTheDocument();
     });
 

@@ -15,10 +15,25 @@ import {
   interviewApi,
   type InterviewApi,
   type InterviewSession,
+  type KeyStatus,
   type Voice,
 } from "@/lib/interview/api";
 import { estimateMinutes } from "@/lib/interview/call";
-import { clearOpenAIKey, saveOpenAIKey, readSignIn, useKeySignIn, useOpenAIKey } from "@/lib/openai-key";
+import {
+  clearOpenAIKey,
+  askKeyStorage,
+  savedKeyIs,
+  readOpenAIKey,
+  readKeyStorage,
+  readSignIn,
+  saveOpenAIKey,
+  setKeyStorage,
+  useKeySignIn,
+  useKeyStorage,
+  useOpenAIKey,
+  type SavedKey,
+} from "@/lib/openai-key";
+import { ApiError } from "@/lib/api";
 import { voiceCallSupported } from "@/lib/interview/realtime-session";
 import { browserRecognition } from "@/lib/interview/use-dictation";
 
@@ -71,9 +86,81 @@ const KEY_REJECTED = "OpenAI didn't accept this key";
 const KEY_UNCHECKED = "OpenAI couldn't check this key. Try again to use it anyway";
 const KEY_MISSING = "Enter your OpenAI key to start";
 
-/** The student's own OpenAI key: needed before an interview starts, kept for this tab only. */
+const KEY_UNUSABLE = "Your saved key can't be used any more. Enter it again";
+
+const KeyHint = ({ kept }: { kept: string }) => (
+  <span className="field__hint" id="openai-key-hint">
+    It runs the interviewer&apos;s voice, the transcript and the scoring, and OpenAI bills you for them. {kept}
+  </span>
+);
+const KEPT_BY_US = "We keep the key encrypted in our database, only for your account, until you delete it here.";
+const KEPT_IN_TAB =
+  "It is sent only to our server, never stored there, and forgotten when you close this tab or sign out.";
+
+const KeyError = ({ error }: { error: string }) => (
+  <span className="field__error" id="openai-key-error" role="alert">
+    {error}
+  </span>
+);
+
+/** The key our server keeps for the student: which one it is, and what can be done with it. */
+function SavedKeyField({
+  saved,
+  error,
+  disabled,
+  replaceRef,
+  onReplace,
+  onDelete,
+  onReturn,
+}: {
+  saved: SavedKey;
+  error: string | null;
+  disabled: boolean;
+  replaceRef: React.RefObject<HTMLButtonElement | null>;
+  onReplace: () => void;
+  onDelete: () => void;
+  /** Goes back to the interview that needed a key; absent when none did. */
+  onReturn?: () => void;
+}) {
+  return (
+    <section className="setup__sec" id="openai-key" aria-labelledby="openai-key-title">
+      <h3 className="setup__h" id="openai-key-title">
+        Your OpenAI key
+      </h3>
+      <div className="field">
+        <div className="iv-key__saved">
+          <p>
+            <Icon name="check" /> Saved, ending in <b>{saved.last_four}</b>
+          </p>
+          {onReturn ? (
+            <button type="button" className="btn btn--ghost btn--sm" disabled={disabled} onClick={onReturn}>
+              Go back to your interview
+            </button>
+          ) : null}
+          <button
+            ref={replaceRef}
+            type="button"
+            className="btn btn--ghost btn--sm"
+            disabled={disabled}
+            onClick={onReplace}
+          >
+            Replace key
+          </button>
+          <button type="button" className="btn btn--ghost btn--sm" disabled={disabled} onClick={onDelete}>
+            Delete key
+          </button>
+        </div>
+        {error ? <KeyError error={error} /> : null}
+        <KeyHint kept={KEPT_BY_US} />
+      </div>
+    </section>
+  );
+}
+
+/** Where the student enters their own OpenAI key: needed before an interview starts. */
 function KeyField({
   value,
+  kept,
   error,
   disabled,
   inputRef,
@@ -81,8 +168,11 @@ function KeyField({
   onSave,
   saveLabel,
   onRemove,
+  removeLabel,
 }: {
   value: string;
+  /** Says where the key goes. */
+  kept: string;
   error: string | null;
   disabled: boolean;
   inputRef: React.RefObject<HTMLInputElement | null>;
@@ -92,6 +182,7 @@ function KeyField({
   saveLabel: string;
   /** Absent when there is nothing to remove, typed or kept. */
   onRemove?: () => void;
+  removeLabel: string;
 }) {
   return (
     <section className="setup__sec" id="openai-key">
@@ -127,19 +218,12 @@ function KeyField({
           ) : null}
           {onRemove ? (
             <button type="button" className="btn btn--ghost" disabled={disabled} onClick={onRemove}>
-              Remove key
+              {removeLabel}
             </button>
           ) : null}
         </form>
-        {error ? (
-          <span className="field__error" id="openai-key-error" role="alert">
-            {error}
-          </span>
-        ) : null}
-        <span className="field__hint" id="openai-key-hint">
-          It runs the interviewer&apos;s voice, the transcript and the scoring, and OpenAI bills you for them. It is
-          sent only to our server, never stored there, and forgotten when you close this tab or sign out.
-        </span>
+        {error ? <KeyError error={error} /> : null}
+        <KeyHint kept={kept} />
       </div>
     </section>
   );
@@ -185,15 +269,31 @@ function Setup({
   const [draft, setDraft] = useState<string | null>(null);
   const [voice, setVoice] = useState<Voice>(DEFAULT_VOICE);
   const [starting, setStarting] = useState(false);
+  // Where the key is kept; null until the server says whether it can keep one.
+  const storage = useKeyStorage();
+  const saved = storage?.saved?.usable ? storage.saved : null;
+  const [replacing, setReplacing] = useState(false);
   const storedKey = useOpenAIKey();
   // What is typed in the key field, until it is accepted (then it is the stored one).
   const [typedKey, setTypedKey] = useState<string | null>(null);
+  // Also when a saved key turns up (from another tab) while one is typed: Start uses what is on screen.
+  const editing = replacing || typedKey !== null;
   // The latest attempt to save a key or start: one left behind does nothing more.
   const attempt = useRef(0);
   const [savingKey, setSavingKey] = useState(false);
   const [keyError, setKeyError] = useState<string | null>(null);
   const keyInput = useRef<HTMLInputElement>(null);
+  const replaceButton = useRef<HTMLButtonElement>(null);
+  // The saved key and the field take each other's place: focus follows, once what is there can take it.
+  const moveFocus = useRef(false);
+  useEffect(() => {
+    const target = keyInput.current ?? replaceButton.current;
+    if (!moveFocus.current || !target || target.disabled) return;
+    moveFocus.current = false;
+    target.focus();
+  });
   const key = (typedKey ?? storedKey ?? "").trim();
+  const hasKey = Boolean(storedKey || saved);
   const [practiseTried, setPractiseTried] = useState(false);
   const params = useSearchParams();
   // The interview that sent the student here for a working key.
@@ -210,6 +310,7 @@ function Setup({
       setKeyError(null);
       setPractiseTried(false);
       setTypedKey(null);
+      setReplacing(false);
     },
     [],
   );
@@ -220,6 +321,17 @@ function Setup({
       .tracks()
       .then((t) => live && setTracks(t))
       .catch(() => live && setLoadError(true));
+    askKeyStorage(api.keyStorage, (now) => {
+      const inTab = readOpenAIKey();
+      if (!live || !now.can_save || !inTab || now.saved?.usable) return;
+      // Kept in the tab by the earlier version. It goes from there; the student sees
+      // it in the field, and it is saved when they start or press Save.
+      clearOpenAIKey();
+      setTypedKey((typed) => typed ?? inTab);
+    }).catch(
+      // Not known: a key is kept for this tab only, as where the server can't keep one.
+      () => live && !readKeyStorage() && setKeyStorage({ can_save: false, saved: null }),
+    );
     return () => {
       live = false;
     };
@@ -242,17 +354,34 @@ function Setup({
     return { latest, counts: () => latest() && readSignIn() === signIn };
   };
 
-  /** Checks the key with OpenAI and keeps it for this tab, or says why not. */
+  /** Checks the key with OpenAI and keeps it, or says why not. */
   const acceptKey = async (counts: () => boolean): Promise<boolean> => {
-    // A character no key has (a curly quote, an invisible space) can't even be sent in a header.
-    const status = /^[\x21-\x7e]+$/.test(key) ? await api.checkKey(key) : "rejected";
-    if (!counts()) return false;
-    if (status === "rejected") {
+    const rejected = () => {
       if (storedKey === key) clearOpenAIKey();
+      // The server deletes the one it keeps if that is the one.
+      if (!key) {
+        savedKeyIs(null);
+        moveFocus.current = true;
+      } else if (saved) void askKeyStorage(api.keyStorage).catch(() => {});
       setTypedKey(key);
       setKeyError(KEY_REJECTED);
       return false;
+    };
+    let status: KeyStatus;
+    try {
+      // A character no key has (a curly quote, an invisible space) can't even be sent in a header.
+      status = !key ? await api.checkKey() : /^[\x21-\x7e]+$/.test(key) ? await api.checkKey(key) : "rejected";
+    } catch (error) {
+      if (key || !(error instanceof ApiError) || error.status !== 503 || !counts()) throw error;
+      // Deleted elsewhere since, or our server is only busy: then the key is still there.
+      await askKeyStorage(api.keyStorage);
+      if (readKeyStorage()?.saved?.usable || !counts()) throw error;
+      moveFocus.current = true;
+      setKeyError(KEY_MISSING);
+      return false;
     }
+    if (!counts()) return false;
+    if (status === "rejected") return rejected();
     // OpenAI couldn't say. The student decides, knowing it: a restricted key can be
     // good for interviews and never for the check, so refusing it would shut them out.
     // Told means the message is still there: it goes with any change or attempt.
@@ -260,8 +389,23 @@ function Setup({
       setKeyError(KEY_UNCHECKED);
       return false;
     }
-    saveOpenAIKey(key);
+    const kept = readKeyStorage();
+    if (key && typedKey === null) {
+      // The tab's own key, which nobody just entered: it never replaces one our server keeps.
+      // It is gone if our server was found to keep keys meanwhile: to the field, if the server has none.
+      if (!readOpenAIKey() && !kept?.saved?.usable) return false;
+    } else if (key && kept?.can_save) {
+      try {
+        const now = await api.saveKey(key);
+        if (!counts()) return false;
+        savedKeyIs(now);
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 424 && counts()) return rejected();
+        throw error;
+      }
+    } else if (key) saveOpenAIKey(key);
     setTypedKey(null);
+    setReplacing(false);
     return true;
   };
 
@@ -272,13 +416,31 @@ function Setup({
     setSavingKey(true);
     try {
       if (await acceptKey(counts)) {
-        toast("Key saved for this tab");
+        if (key) toast(readKeyStorage()?.can_save ? "Key saved" : "Key saved for this tab");
+        moveFocus.current = true;
         const itsVoice = VOICES.find((v) => v === params.get("voice")) ?? voice;
         const itsPoints = params.get("points") ?? undefined;
         if (returnTo) router.push(callHref(encodeURIComponent(returnTo), itsVoice, itsPoints));
       }
     } catch {
       if (counts()) toast("Couldn't check the key. Check your connection and try again.", "error");
+    }
+    if (latest()) setSavingKey(false);
+  };
+
+  const deleteKey = async () => {
+    const { latest, counts } = begin();
+    setKeyError(null);
+    setSavingKey(true);
+    try {
+      await api.deleteKey();
+      if (counts()) {
+        savedKeyIs(null);
+        moveFocus.current = true;
+        toast("Key deleted");
+      }
+    } catch {
+      if (counts()) toast("Couldn't delete the key. Check your connection and try again.", "error");
     }
     if (latest()) setSavingKey(false);
   };
@@ -301,7 +463,7 @@ function Setup({
       toast("No questions match these settings yet", "error");
       return;
     }
-    if (!key) {
+    if (!key && !saved) {
       setKeyError(KEY_MISSING);
       keyInput.current?.focus();
       return;
@@ -335,14 +497,14 @@ function Setup({
     startRef.current = start;
   });
   useEffect(() => {
-    if (practise && tracks && storedKey && canRecord && !practiseTried) void startRef.current();
-  }, [practise, tracks, storedKey, canRecord, practiseTried]);
+    if (practise && tracks && storage && hasKey && !editing && canRecord && !practiseTried) void startRef.current();
+  }, [practise, tracks, storage, hasKey, editing, canRecord, practiseTried]);
 
-  if (practise && (starting || (storedKey && canRecord && !practiseTried && !loadError))) {
+  if (practise && (starting || ((hasKey || !storage) && !editing && canRecord && !practiseTried && !loadError))) {
     return (
       <div className="card sum-wait">
         <div className="spinner" />
-        <p className="sweep-shimmer">Starting your interview…</p>
+        <p className="sweep-shimmer">{starting || hasKey ? "Starting your interview…" : "Getting ready…"}</p>
       </div>
     );
   }
@@ -351,28 +513,49 @@ function Setup({
     <div className="iv-setup">
       <div className="setup">
         <div className="setup__form">
-          <KeyField
-            value={typedKey ?? storedKey ?? ""}
-            error={keyError}
-            disabled={starting || savingKey}
-            saveLabel={returnTo ? "Save key and go back" : "Save key"}
-            onSave={key && (returnTo || key !== storedKey) ? () => void saveKey() : undefined}
-            inputRef={keyInput}
-            onChange={(value) => {
-              setTypedKey(value);
-              setKeyError(null);
-            }}
-            onRemove={
-              typedKey || storedKey
-                ? () => {
-                    clearOpenAIKey();
-                    setTypedKey(null);
-                    setKeyError(null);
-                    keyInput.current?.focus();
-                  }
-                : undefined
-            }
-          />
+          {saved && !editing ? (
+            <SavedKeyField
+              saved={saved}
+              error={keyError}
+              disabled={starting || savingKey}
+              replaceRef={replaceButton}
+              onReplace={() => {
+                moveFocus.current = true;
+                setReplacing(true);
+                setKeyError(null);
+              }}
+              onDelete={() => void deleteKey()}
+              onReturn={returnTo ? () => void saveKey() : undefined}
+            />
+          ) : (
+            <KeyField
+              value={typedKey ?? storedKey ?? ""}
+              kept={storage?.can_save ? KEPT_BY_US : storage ? KEPT_IN_TAB : ""}
+              error={keyError ?? (storage?.saved && !saved ? KEY_UNUSABLE : null)}
+              disabled={starting || savingKey || !storage}
+              saveLabel={returnTo ? "Save key and go back" : "Save key"}
+              onSave={key && (returnTo || key !== storedKey) ? () => void saveKey() : undefined}
+              inputRef={keyInput}
+              onChange={(value) => {
+                setTypedKey(value);
+                setKeyError(null);
+              }}
+              removeLabel={saved ? "Keep the saved key" : storage?.saved ? "Delete key" : "Remove key"}
+              onRemove={
+                storage?.saved && !saved
+                  ? () => void deleteKey()
+                  : saved || typedKey || storedKey
+                    ? () => {
+                        clearOpenAIKey();
+                        setTypedKey(null);
+                        setKeyError(null);
+                        setReplacing(false);
+                        moveFocus.current = true;
+                      }
+                    : undefined
+              }
+            />
+          )}
 
           {practise ? null : (
             <section className="setup__sec">
@@ -459,7 +642,7 @@ function Setup({
               type="button"
               className="btn btn--primary btn--lg"
               onClick={start}
-              disabled={starting || savingKey || !tracks || !canRecord}
+              disabled={starting || savingKey || !tracks || !storage || !canRecord}
             >
               <Icon name="mic" /> {starting ? "Starting…" : "Start interview"}
             </button>

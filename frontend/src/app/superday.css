@@ -6514,6 +6514,26 @@ a.card:hover,
   flex: 1;
   font-family: var(--font-mono);
 }
+.iv-key__saved {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.iv-key__saved p {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  margin: 0;
+  font-size: 15px;
+  white-space: nowrap;
+}
+.iv-key__saved .i {
+  width: 17px;
+  height: 17px;
+  color: var(--pos);
+}
 .iv-key__err {
   color: var(--neg);
   font-size: 14px;
@@ -6604,6 +6624,9 @@ a.card:hover,
   }
   .iv-key__form .input {
     flex: none;
+  }
+  .iv-key__saved p {
+    flex-basis: 100%;
   }
 }
 

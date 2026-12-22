@@ -20,7 +20,7 @@ import type {
 import { AudioClock, placeTurn, speechPaddingMs, type Span } from "@/lib/interview/audio-clock";
 import { TranscriptLog, appMessages, toolResults, type BoardPoint, type MoveReason } from "@/lib/interview/voice-agent";
 
-import { keyProblem, readOpenAIKey, type KeyProblem } from "@/lib/openai-key";
+import { keyProblem, readKeyName, type KeyProblem } from "@/lib/openai-key";
 
 import { Board } from "./board";
 import { PlaceAnswer, QuestionRail, QuestionText } from "./call-parts";
@@ -111,7 +111,7 @@ const CAUSES: Record<string, string> = {
 /** Why the voice call couldn't start, for the candidate. */
 function startFailure(error: unknown, problem: KeyProblem): string {
   if (problem === "rejected") return "OpenAI didn't accept your key.";
-  if (problem === "missing") return "The live interviewer needs your OpenAI key, and this tab has none.";
+  if (problem === "missing") return "The live interviewer needs your OpenAI key, and there is none.";
   const status = error instanceof ApiError ? error.status : 0;
   if (status === 429) return "You've reached the limit of live calls for now. Wait a while before trying again.";
   if (status === 401) return SIGNED_OUT;
@@ -704,7 +704,7 @@ export function VoiceCallScreen({
   };
 
   /** The voice call couldn't start or dropped: hand over what the interview has so far. */
-  const fallback = (reason: string, problem: KeyProblem = null) => {
+  const fallback = (reason: string, problem: KeyProblem = null, key = readKeyName()) => {
     if (ended.current || disposed.current) return;
     // The goodbye was under way: the interview is over, so score it.
     if (closing.current) {
@@ -723,11 +723,11 @@ export function VoiceCallScreen({
       setPhase("ending");
       // What is complete ahead of it is saved meanwhile (the candidate may leave at the prompt).
       void save();
-      void log.placed().then(() => handOver(reason, problem));
-    } else handOver(reason, problem);
+      void log.placed().then(() => handOver(reason, problem, key));
+    } else handOver(reason, problem, key);
   };
 
-  const handOver = (reason: string, problem: KeyProblem) => {
+  const handOver = (reason: string, problem: KeyProblem, key: string | null) => {
     const state = callRef.current;
     // Late transcripts land in the log after the move: every question takes the
     // words of its latest attempt that has any, including one whose transcript
@@ -745,7 +745,7 @@ export function VoiceCallScreen({
       startedAt: startedAt.current,
       reason,
       problem,
-      key: readOpenAIKey(),
+      key,
       muted: mutedRef.current,
       started: started.current,
       draft: log.answerText(state.current),
@@ -1481,11 +1481,13 @@ export function VoiceCallScreen({
         started.current = true;
         tell(appMessages.ready(questions[0], count), open);
       }
-    })().catch((error: unknown) => {
+    })().catch(async (error: unknown) => {
       clearTimeout(deadline);
       if (cancelled || ended.current) return;
-      const problem = keyProblem(error);
-      fallbackRef.current(startFailure(error, problem), problem);
+      const tried = readKeyName();
+      const problem = await keyProblem(error, api.keyStorage);
+      if (cancelled || ended.current) return;
+      fallbackRef.current(startFailure(error, problem), problem, tried);
     });
     return () => {
       cancelled = true;
