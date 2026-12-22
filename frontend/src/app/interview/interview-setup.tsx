@@ -15,10 +15,9 @@ import {
   interviewApi,
   type InterviewApi,
   type InterviewSession,
-  type ProgressPoint,
   type Voice,
 } from "@/lib/interview/api";
-import { estimateMinutes, scoreClass } from "@/lib/interview/call";
+import { estimateMinutes } from "@/lib/interview/call";
 import { clearOpenAIKey, saveOpenAIKey, readSignIn, useKeySignIn, useOpenAIKey } from "@/lib/openai-key";
 import { voiceCallSupported } from "@/lib/interview/realtime-session";
 import { browserRecognition } from "@/lib/interview/use-dictation";
@@ -65,34 +64,6 @@ function SupportChecks() {
         </li>
       )}
     </ul>
-  );
-}
-
-const shortDate = new Intl.DateTimeFormat("en-CA", { month: "short", day: "numeric" });
-
-function RecentInterviews({ sessions }: { sessions: ProgressPoint[] }) {
-  const recent = sessions.toSorted((a, b) => b.started_at.localeCompare(a.started_at)).slice(0, 4);
-  if (!recent.length) return null;
-  return (
-    <section className="setup-history" aria-labelledby="setup-history-title">
-      <h3 className="setup__h" id="setup-history-title">
-        Recent interviews
-      </h3>
-      <ul className="setup-history__list">
-        {recent.map((s) => {
-          const n = s.answered_count || s.question_count;
-          return (
-            <li key={s.session_id}>
-              <span className={`score-badge ${scoreClass(s.overall_score)}`}>{s.overall_score.toFixed(1)}</span>
-              <span>{s.track_name}</span>
-              <small>
-                {shortDate.format(new Date(s.started_at))} · {n} question{n === 1 ? "" : "s"}
-              </small>
-            </li>
-          );
-        })}
-      </ul>
-    </section>
   );
 }
 
@@ -208,7 +179,6 @@ function Setup({
   // False once it is known that this browser can't take spoken answers: nothing starts then.
   const canRecord = useSyncExternalStore(noSubscribe, recordsHere, () => true);
   const [tracks, setTracks] = useState<BankTrack[] | null>(null);
-  const [history, setHistory] = useState<ProgressPoint[]>([]);
   const [loadError, setLoadError] = useState(false);
   const [topic, setTopic] = useState(MIXED.id);
   const [length, setLength] = useState(3);
@@ -250,10 +220,6 @@ function Setup({
       .tracks()
       .then((t) => live && setTracks(t))
       .catch(() => live && setLoadError(true));
-    api
-      .progress()
-      .then((p) => live && setHistory(p.sessions))
-      .catch(() => {});
     return () => {
       live = false;
     };
@@ -432,7 +398,6 @@ function Setup({
                       <span className="topic-opt__n" title={`${c} questions`}>
                         {tracks ? c : ""}
                       </span>
-                      <span className="topic-opt__blurb">{t.blurb}</span>
                     </button>
                   );
                 })}
@@ -544,8 +509,6 @@ function Setup({
           </figcaption>
         </figure>
       </div>
-
-      <RecentInterviews sessions={history} />
     </div>
   );
 }

@@ -52,21 +52,20 @@ export interface TopicMeta {
   id: string;
   name: string;
   icon: IconName;
-  blurb: string;
 }
 
 /** The bank's categories in display order, then the brain teasers. */
 export const TOPICS: TopicMeta[] = [
-  { id: "behavioral", name: "Behavioural", icon: "users", blurb: "Fit, motivation, teamwork" },
-  { id: "markets", name: "Markets", icon: "globe", blurb: "Rates, FX, the news" },
-  { id: "finance", name: "Finance", icon: "briefcase", blurb: "Bonds, pricing, valuation" },
-  { id: "investments", name: "Investments & Portfolio", icon: "pie", blurb: "Portfolios and risk" },
-  { id: "quant", name: "Quant", icon: "sigma", blurb: "Probability, stats, options" },
-  { id: "coding", name: "Coding", icon: "code", blurb: "Python and algorithms" },
-  { id: "brainteasers", name: "Brain teasers", icon: "bulb", blurb: "Puzzles and estimates" },
+  { id: "behavioral", name: "Behavioural", icon: "users" },
+  { id: "markets", name: "Markets", icon: "globe" },
+  { id: "finance", name: "Finance", icon: "briefcase" },
+  { id: "investments", name: "Investments & Portfolio", icon: "pie" },
+  { id: "quant", name: "Quant", icon: "sigma" },
+  { id: "coding", name: "Coding", icon: "code" },
+  { id: "brainteasers", name: "Brain teasers", icon: "bulb" },
 ];
 
-export const MIXED: TopicMeta = { id: "mixed", name: "Mixed", icon: "grid", blurb: "A bit of everything" };
+export const MIXED: TopicMeta = { id: "mixed", name: "Mixed", icon: "grid" };
 
 const TOPIC_BY_ID = new Map(TOPICS.map((t) => [t.id, t]));
 
@@ -77,7 +76,6 @@ export function topicMeta(id: string): TopicMeta {
       id,
       name: id.replace(/-/g, " ").replace(/^\w/, (c) => c.toUpperCase()),
       icon: "book",
-      blurb: "",
     }
   );
 }

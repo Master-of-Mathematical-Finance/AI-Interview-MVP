@@ -110,7 +110,6 @@ export function fakeInterviewApi(overrides: Partial<InterviewApi> = {}) {
   const api = {
     checkKey: vi.fn<InterviewApi["checkKey"]>(async () => "valid"),
     tracks: vi.fn(async () => TRACKS),
-    progress: vi.fn(async () => ({ sessions: [], topics: [] })),
     question: vi.fn(async (id: string) => [...INTERVIEW, ...CALL_QUESTIONS].find((q) => q.id === id) ?? null),
     createSession: vi.fn(async () => session({ id: "s-new" })),
     session: vi.fn(async () => session()),

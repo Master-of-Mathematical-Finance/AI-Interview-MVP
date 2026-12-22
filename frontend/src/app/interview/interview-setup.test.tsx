@@ -541,35 +541,9 @@ describe("InterviewSetup", () => {
     },
   );
 
-  it("lists recent interviews, newest first", async () => {
-    const api = fakeInterviewApi({
-      progress: vi.fn(async () => ({
-        sessions: [
-          {
-            session_id: "a",
-            track_name: "Quant",
-            started_at: "2026-12-01T10:00:00Z",
-            overall_score: 6.2,
-            topic_scores: {},
-            question_count: 5,
-            answered_count: 4,
-          },
-          {
-            session_id: "b",
-            track_name: "Mixed",
-            started_at: "2026-12-10T10:00:00Z",
-            overall_score: 8.1,
-            topic_scores: {},
-            question_count: 1,
-            answered_count: 1,
-          },
-        ],
-        topics: [],
-      })),
-    });
-    await renderSetup(api);
-    const items = within(await screen.findByRole("region", { name: "Recent interviews" })).getAllByRole("listitem");
-    expect(items.map((li) => li.textContent)).toEqual(["8.1MixedDec 10 · 1 question", "6.2QuantDec 1 · 4 questions"]);
+  it("shows no recent interviews: they are on the account page", async () => {
+    await renderSetup();
+    expect(screen.queryByText("Recent interviews")).not.toBeInTheDocument();
   });
 
   it("starts a one-question interview for ?practise=<id>", async () => {
