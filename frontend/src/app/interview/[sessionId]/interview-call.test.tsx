@@ -638,6 +638,21 @@ describe("InterviewCall", () => {
     });
   });
 
+  it("words not submitted don't replace an answer given in another tab meanwhile", async () => {
+    const { api } = await renderCall();
+    await answers("Hm, or");
+    const of = { question_id: "q1", attempt_id: crypto.randomUUID() };
+    await api.saveTurns("s1", [
+      { speaker: "interviewer", content: askedText(CALL_QUESTIONS[0]), ...of, kind: "marker" },
+      { speaker: "candidate", content: "The whole answer.", ...of, kind: "line" },
+    ]);
+    vi.mocked(api.turns).mockRejectedValueOnce(new Error("offline"));
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    await userEvent.click(await screen.findByRole("button", { name: /Try again/ })); // it couldn't tell yet
+    await waitFor(() => expect(api.complete).toHaveBeenCalledWith("s1"));
+    expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "The whole answer." });
+  });
+
   it("a draft longer than the server takes doesn't keep the interview from being scored", async () => {
     const { api } = await renderCall();
     await answers("The whole answer.");

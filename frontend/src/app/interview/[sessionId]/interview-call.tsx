@@ -316,13 +316,25 @@ export function CallScreen({
     // that. An answer the live call dropped in the middle of isn't one: going on from it counts.
     const said = await dictationRef.current.stop();
     if (said) draftsRef.current[call.current] = said;
-    const heard = draft?.trim();
-    const unsubmitted = Object.entries(draftsRef.current)
+    const drafts = Object.entries(draftsRef.current)
       .map(([i, text]) => ({ question: Number(i), text: text.slice(0, MAX_ANSWER_CHARS) }))
       .filter(({ question: i, text }) => {
-        const carried = interrupted && i === (initial?.current ?? 0) && heard;
-        return carried && (state.answers[i]?.text ?? heard) === heard ? text !== heard : !state.answers[i];
+        const resumed = i === (initial?.current ?? 0);
+        if (resumed && text === draft?.trim()) return false; // nothing was added to it
+        return !state.answers[i] || (interrupted && resumed && state.answers[i] === initial?.answers[i]);
       });
+    // Another tab may have answered since: what is saved stands, as a submitted answer does.
+    const unanswered = async () => {
+      if (!drafts.length) return drafts;
+      const saved = answersFromTurns(await withDeadline(() => api.turns(session.id)), questions);
+      return drafts.filter(({ question: i }) => {
+        const text = saved[questions[i].id];
+        if (!text || text === state.answers[i]?.text) return true;
+        state = { ...state, answers: state.answers.with(i, { text }) };
+        return false;
+      });
+    };
+    let unsubmitted: typeof drafts | null = null;
     // Hidden or left while waiting: nothing is scored from a screen that is away.
     // If it is shown again, the ending resumes there.
     const away = () => {
@@ -335,11 +347,14 @@ export function CallScreen({
     // answer whose save was given up on, too: it may land yet).
     for (;;) {
       if ((await voiceSavesIn()) && (await unsentIn())) {
-        const next = unsubmitted.shift();
-        if (!next) break;
-        unsentSubmit.current = answerBatch(next.question, next.text);
-        state = { ...state, answers: state.answers.with(next.question, { text: next.text }) };
-        continue;
+        unsubmitted ??= await unanswered().catch(() => null);
+        const next = unsubmitted?.shift();
+        if (unsubmitted && !next) break;
+        if (next) {
+          unsentSubmit.current = answerBatch(next.question, next.text);
+          state = { ...state, answers: state.answers.with(next.question, { text: next.text }) };
+          continue;
+        }
       }
       if (gone.current) return away();
       setUnsaved(true);
