@@ -162,10 +162,12 @@ describe("the voice-agent interview", () => {
     expect(call).not.toHaveTextContent(words);
     act(() => voice.transcribed(id, "I ran a desk of four."));
     expect(call).not.toHaveTextContent(words);
+    expect(rail()).not.toHaveTextContent(words);
     await act(async () => {
       await voice.handlers.nextQuestion("answered");
     });
     expect(call).not.toHaveTextContent(words); // nor once the question is left
+    expect(rail()).not.toHaveTextContent(words);
     expect(within(rail()).getByRole("img", { name: "Answered" })).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
