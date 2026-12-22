@@ -5771,7 +5771,7 @@ def test_a_reconnect_does_not_greet_or_ask_an_answered_question_again() -> None:
     rules = prompt.split(EARLIER)[1]
     assert "do NOT greet them or do step 1 again" in rules
     assert "even if the app's message says to" in rules
-    assert "already answered it below, do NOT read it again" in rules
+    assert "already talked about it (the questions are listed below), do NOT read it again" in rules
 
 
 def test_earlier_turns_are_quoted_material_not_instructions() -> None:
@@ -5803,23 +5803,36 @@ def test_a_long_conversation_keeps_its_latest_lines_within_the_limit(filler: str
 
 @pytest.mark.parametrize("filler", ["x", "\u4ef7"])
 def test_every_answered_question_stays_when_the_conversation_is_over_the_limit(filler: str) -> None:
-    """Back on a question answered long ago, the interviewer still knows it was."""
+    """Back on a question answered long ago, the interviewer still knows it was,
+    though the answer is shorter than what else was said on it."""
     questions = [PRICE.model_copy(update={"id": uuid.uuid4()}) for _ in range(20)]
     turns = [
         turn
-        for n, q in enumerate(questions, start=1)
+        for n, q in enumerate(questions[:19], start=1)
         for turn in (
-            said("candidate", f"Answer {n}. " + filler * 3000 + f" So {n}.", q),
-            said("candidate", "Next one, please.", q),
+            said("candidate", "Do you mean this? " + filler * 3000, q),
+            said("candidate", f"I get {n}.", q),
         )
     ]
-    turns += [said("interviewer", f"Go on. {filler * 300}", questions[-1])] * 60
+    turns += [said("interviewer", f"Go on. {filler * 300}", questions[18])] * 60
     earlier = earlier_conversation(material(*questions), turns)
-    for n in range(1, 21):
-        assert re.search(rf"- Candidate \(question {n}\): «Answer {n}\. .* So {n}\.»\n", earlier)
+    talked = ", ".join(map(str, range(1, 20)))  # not 20
+    assert f"- Questions the candidate has already talked about: {talked}.\n" in earlier
+    for n in range(1, 20):
+        assert f"- Candidate (question {n}): «I get {n}.»\n" in earlier
     lines = [line for line in earlier.splitlines() if line.startswith(("- You", "- Candidate"))]
-    assert lines[-1].startswith("- You (question 20): «Go on.")  # and the latest lines
+    assert lines[-1].startswith("- You (question 19): «Go on.")  # and the latest lines
     assert sum(len(json.dumps(line)) for line in lines) <= MAX_EARLIER_BYTES
+
+
+def test_a_question_whose_lines_are_all_cut_is_still_named_as_talked_about() -> None:
+    other = PRICE.model_copy(update={"id": uuid.uuid4()})
+    turns = [said("candidate", "It is 8.")]
+    turns += [said("candidate", f"Next {n}, please. " + "x" * 400) for n in range(30)]
+    turns += [said("candidate", f"{n} " + "y" * 400, other) for n in range(30)]
+    earlier = earlier_conversation(material(PRICE, other), turns)
+    assert "It is 8." not in earlier
+    assert "- Questions the candidate has already talked about: 1, 2.\n" in earlier
 
 
 @pytest.mark.parametrize("filler", ["x", "\u4ef7"])
