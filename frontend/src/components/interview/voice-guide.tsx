@@ -1,8 +1,19 @@
 import { Icon } from "@/components/ui/icons";
 
 const SEEN = "superday.interview-guide-seen";
-export const guideSeen = () => localStorage.getItem(SEEN) !== null;
-export const markGuideSeen = () => localStorage.setItem(SEEN, "1");
+// A browser may refuse storage: the interview goes on, and the guide shows again next time.
+export const guideSeen = () => {
+  try {
+    return localStorage.getItem(SEEN) !== null;
+  } catch {
+    return false;
+  }
+};
+export const markGuideSeen = () => {
+  try {
+    localStorage.setItem(SEEN, "1");
+  } catch {}
+};
 
 /** What the student can say in the live interview, and the control that does the same. */
 const WAYS: { say: string; click: React.ReactNode }[] = [
@@ -31,7 +42,14 @@ const WAYS: { say: string; click: React.ReactNode }[] = [
       </>
     ),
   },
-  { say: "Explain it", click: "Just ask" },
+  {
+    say: "Explain it",
+    click: (
+      <>
+        <Icon name="book" /> Explain it
+      </>
+    ),
+  },
   {
     say: "I'm done",
     click: (

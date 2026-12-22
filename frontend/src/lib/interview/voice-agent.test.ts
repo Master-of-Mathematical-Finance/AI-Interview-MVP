@@ -95,6 +95,7 @@ describe("what the app tells the agent", () => {
       appMessages.skippedLast(2),
       appMessages.jumped(2, Q[2], 3, false),
       appMessages.repeat(1, Q[1], 3),
+      appMessages.explain(1, 3),
     ];
     for (const m of messages) expect(m.startsWith("[Interview app] ")).toBe(true);
   });

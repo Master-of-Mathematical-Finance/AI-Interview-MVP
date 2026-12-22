@@ -1571,12 +1571,12 @@ export function VoiceCallScreen({
     tell(appMessages.repeat(at, questions[at], count));
   };
 
-  const askForHint = () => {
+  const askFor = (message: typeof appMessages.hint | typeof appMessages.explain) => {
     if (!voiceSession || !live) return;
     voiceSession.interrupt();
     // As for "Ask again": the interrupted reply must not move on or end meanwhile.
     bump();
-    tell(appMessages.hint(callRef.current.current, count));
+    tell(message(callRef.current.current, count));
   };
 
   const toggleMute = () => {
@@ -1645,8 +1645,9 @@ export function VoiceCallScreen({
             points={log.board(call.current)}
             behavioral={question.topic === "behavioral"}
             said={log.candidateText(call.current)}
-            onHint={askForHint}
-            hintDisabled={!live}
+            onHint={() => askFor(appMessages.hint)}
+            onExplain={() => askFor(appMessages.explain)}
+            helpDisabled={!live}
           />
           {lastPoints}
         </div>

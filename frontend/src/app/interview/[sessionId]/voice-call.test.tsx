@@ -2856,6 +2856,20 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     expect(api.hint).not.toHaveBeenCalled();
   });
 
+  it("Explain it asks the interviewer, whose explanation goes on the board", async () => {
+    const { voice } = await connected();
+    const said = voice.session.say.mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: "Explain it" }));
+    expect(voice.session.interrupt).toHaveBeenCalled();
+    expect(voice.session.say.mock.calls.slice(said).map(([message]) => message)).toEqual([appMessages.explain(0, 3)]);
+    act(() => voice.respondsToApp("resp_explain", voice.said, voice.session.say.mock.lastCall?.[2]));
+    let result = "";
+    await act(async () => void (result = await voice.handlers.explainingAnswer({ responseId: "resp_explain" })));
+    expect(result).toBe(toolResults.explaining());
+    await shows(voice, "point", "Situation: a project that slipped", { responseId: "resp_explain" });
+    expect(board()).toEqual(["Key point 1: A project that slipped"]);
+  });
+
   it("puts up nothing from a reply the candidate has moved on from", async () => {
     const { voice } = await connected();
     act(() => voice.responds("resp_old"));
@@ -4547,16 +4561,33 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
       ["Next question", "Skip"],
       ["Go back", "The question in the list"],
       ["Give me a hint", "Show hint"],
+      ["Explain it", "Explain it"],
       ["I'm done", "End interview"],
     ])
       expect(within(guide).getByRole("row", { name: `“${say}” ${click}` })).toBeInTheDocument();
-    expect(within(guide).getByRole("row", { name: /Explain it/ })).toBeInTheDocument();
     expect(voice.session.connect).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: /start the interview/ }));
     await waitFor(() => expect(voice.session.connect).toHaveBeenCalledTimes(1));
     rerender(ui("s2")); // the next interview
     await waitFor(() => expect(voice.session.connect).toHaveBeenCalledTimes(2));
     expect(screen.queryByText("Talk to the interviewer")).not.toBeInTheDocument();
+  });
+
+  it("the interview starts though the browser won't store that the guide was seen", async () => {
+    const { localStorage: stored } = window;
+    vi.stubGlobal("localStorage", undefined); // reading or writing it throws
+    try {
+      const voice = new FakeVoice();
+      render(
+        <ToastProvider>
+          <InterviewCall sessionId="s1" voice="cedar" api={fakeInterviewApi()} voiceSession={voice.factory} />
+        </ToastProvider>,
+      );
+      await userEvent.click(await screen.findByRole("button", { name: /start the interview/ }));
+      await waitFor(() => expect(voice.session.connect).toHaveBeenCalled());
+    } finally {
+      vi.stubGlobal("localStorage", stored);
+    }
   });
 
   it("the guide opens during the interview without interrupting the call", async () => {
@@ -4575,12 +4606,19 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
   });
 
   it("everything the guide names is there to click", async () => {
-    await connected();
+    const { voice } = await connected();
     await userEvent.click(screen.getByRole("button", { name: "What can I say?" }));
-    for (const name of ["Skip", "Show hint", "Ask again", "End interview"]) {
+    for (const name of ["Skip", "Show hint", "Explain it", "Ask again", "End interview"]) {
       expect(within(screen.getByRole("dialog")).getByText(name)).toBeInTheDocument();
       expect(screen.getByRole("button", { name })).toBeEnabled();
     }
+    // Go back: the question in the list.
+    await userEvent.keyboard("{Escape}");
+    await userEvent.click(screen.getByRole("button", { name: "Skip" }));
+    expect(progress()).toHaveTextContent("Question 2 of 3");
+    await userEvent.click(within(rail()).getAllByRole("button")[0]);
+    expect(progress()).toHaveTextContent("Question 1 of 3");
+    expect(voice.session.say.mock.lastCall?.[0]).toBe(appMessages.jumped(0, CALL_QUESTIONS[0], 3, false));
   });
 
   it("practising again, the live interview offers the points from last time", async () => {
