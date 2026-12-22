@@ -156,9 +156,7 @@ def speech(client: TestClient, repo: FakeRepository, session_id: str, headers: d
 
 
 def scoring(client: TestClient, repo: FakeRepository, session_id: str, headers: dict):
-    repo.turns[uuid.UUID(session_id)] = [
-        TurnIn(speaker="candidate", content="Six.", question_id=QUESTION.id)
-    ]
+    repo.turns[uuid.UUID(session_id)] = [TurnIn(speaker="candidate", content="Six.")]
     return client.post(f"/api/v1/sessions/{session_id}/complete", headers=headers)
 
 
