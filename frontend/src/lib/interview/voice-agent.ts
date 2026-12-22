@@ -371,6 +371,9 @@ function labelled(choices: TurnChoice[]): { question: number; label: string }[] 
   });
 }
 
+/** The most words a request to go to another question has ("sorry, could we go back to question two instead, please?"). */
+const REQUEST_WORDS = 12;
+
 /** The prefix of an attempt restored from rows saved with no attempt id. */
 const LEGACY_ATTEMPT = "legacy:";
 
@@ -403,6 +406,8 @@ export class TranscriptLog {
   // newer marker, so a late turn of it still joins it).
   private carried = new Map<string, number>();
   private failed = new Set<string>();
+  // Turns the candidate left before it was known what they were, their words still to come.
+  private undecided = new Set<string>();
   private listeners = new Set<() => void>();
 
   /**
@@ -814,6 +819,34 @@ export class TranscriptLog {
     this.notify();
   }
 
+  /**
+   * The candidate leaves the question before anything said whether this turn
+   * answers it or only asks to move. If it is as short as such a request and all
+   * they said on this visit, it joins their earlier answer rather than replace
+   * it: whichever it was, no words are lost. A longer one is a new answer.
+   */
+  leftUndecided(itemId: string) {
+    this.undecided.add(itemId);
+    this.joinEarlier();
+    this.notify();
+  }
+
+  /** Joins the undecided turns whose words are in. */
+  private joinEarlier() {
+    for (const itemId of this.undecided) {
+      const line = this.lines.get(itemId);
+      if (line?.pending) continue;
+      this.undecided.delete(itemId);
+      if (!line || line.choices || line.text.trim().split(/\s+/).length > REQUEST_WORDS) continue;
+      const said = this.own(this.ordered()).filter(
+        (l) => l.question === line.question && l.speaker === "candidate" && !l.choices && l.key !== itemId,
+      );
+      const earlier = said.filter((l) => l.seq < line.seq && l.text.trim()).at(-1);
+      if (!earlier || said.some((l) => l.attempt === line.attempt)) continue;
+      this.lines.set(itemId, { ...line, attempt: earlier.attempt });
+    }
+  }
+
   /** Resolves once no turn with words waits to be placed. */
   placed(): Promise<void> {
     if (!this.unplaced().length) return Promise.resolve();
@@ -925,6 +958,7 @@ export class TranscriptLog {
         sentAt: known?.sentAt,
       });
     }
+    this.joinEarlier();
     this.notify();
   }
 

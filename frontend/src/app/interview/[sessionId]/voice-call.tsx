@@ -360,6 +360,8 @@ export function VoiceCallScreen({
   const responseMoves = useRef(new Map<string, number>());
   // The candidate's last turn before each reply of the server's own: the one it answers.
   const answeredTurns = useRef(new Map<string, string>());
+  // The candidate's latest turn, until its reply shows whether it asked to move.
+  const undecided = useRef<string | null>(null);
   // Replies the app asked for from more than one screen at once: their tool calls are refused.
   const mixedReplies = useRef(new Set<string>());
   // The connection's opening message (`ready`, `resumed`) has reached the
@@ -1078,6 +1080,14 @@ export function VoiceCallScreen({
   const leaveRequestOut = (call?: ToolCall) => {
     const turn = call?.responseId === undefined ? undefined : answeredTurns.current.get(call.responseId);
     if (call?.onlyAsked && turn) log.leaveOut(turn);
+    if (turn === undecided.current) undecided.current = null;
+  };
+
+  /** The candidate moves on screen, which stops the reply that would tell what their last turn was. */
+  const keepEarlierAnswer = () => {
+    const turn = turnOrigin.current?.itemId ?? undecided.current;
+    if (turn) log.leftUndecided(turn);
+    undecided.current = null;
   };
 
   /** Resolves once the response a tool call came from knows which visit it answers (at once, mostly). */
@@ -1233,6 +1243,7 @@ export function VoiceCallScreen({
         const turn = turnOrigin.current;
         if (!speaking && turn !== null) {
           endedTurns.current.push(turn);
+          undecided.current = turn.itemId;
           turnOrigin.current = null;
         }
         if (audioMs !== undefined) audioClock.current.report(performance.now(), audioMs);
@@ -1343,6 +1354,7 @@ export function VoiceCallScreen({
         checkClosed();
       },
       responseAudioDone(id) {
+        if (answeredTurns.current.get(id) === undecided.current) undecided.current = null;
         const c = closing.current;
         if (c?.heard && id === c.reply && !c.cut.has(id)) {
           // The candidate has had their answer: now ask for the goodbye itself.
@@ -1548,6 +1560,7 @@ export function VoiceCallScreen({
     voiceSession.interrupt();
     const from = callRef.current.current;
     const next = skipQuestion(callRef.current);
+    keepEarlierAnswer();
     show(next);
     if (next.finished) {
       // Only a reply begun once the server has this message is the goodbye.
@@ -1578,6 +1591,7 @@ export function VoiceCallScreen({
     if (!voiceSession || !live) return;
     voiceSession.interrupt();
     const answered = Boolean(answerOf(callRef.current, index));
+    keepEarlierAnswer();
     show(goToQuestion(callRef.current, index));
     tell(appMessages.jumped(index, questions[index], count, answered));
   };
