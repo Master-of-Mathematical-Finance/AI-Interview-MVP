@@ -166,17 +166,19 @@ NOT_ACTIVE = "Session is no longer active"
 
 
 async def voice_material(repo: Repository, user: CurrentUser, session_id: uuid.UUID):
-    """The student's own active session and its questions, for the voice interviewer."""
+    """The student's own active session, its questions and what has been said so far,
+    for the voice interviewer."""
     session = await owned_session(repo, user, session_id)
     if session.status != "active":
         raise HTTPException(status.HTTP_409_CONFLICT, detail=NOT_ACTIVE)
     material = await repo.get_interview_material(session_id=session.id)
+    earlier = await repo.get_transcript(session_id=session.id)
     await repo.release()
     if not material.questions:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT, detail="This interview has no questions"
         )
-    return session, material
+    return session, material, earlier
 
 
 NOT_CONFIGURED = "The voice interviewer is not configured"
@@ -228,12 +230,12 @@ async def voice_agent_setup(
     """The Realtime session config for the live voice interviewer, which the
     browser applies once connected. No call starts here, and no credential is
     returned: the call starts at ``POST /voice-call``."""
-    _, material = await voice_material(repo, user, session_id)
+    _, material, earlier = await voice_material(repo, user, session_id)
     try:
         agent.require_key()
     except VoiceAgentUnavailableError as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=NOT_CONFIGURED) from exc
-    return VoiceAgentSetup(session=realtime_session(agent.settings, material, body.voice))
+    return VoiceAgentSetup(session=realtime_session(agent.settings, material, body.voice, earlier))
 
 
 # Clean-up tasks run to the end even if the request that started them is cancelled.
@@ -615,11 +617,11 @@ async def start_voice_call(
             detail="Send the WebRTC offer as application/sdp",
         )
     raw = await read_capped(request, MAX_OFFER_BYTES)
-    session, material = await voice_material(repo, user, session_id)
+    session, material, earlier = await voice_material(repo, user, session_id)
     try:
         offer = raw.decode()
         # The browser receives OpenAI's events, the first of which echo the whole config.
-        largest = session_update_bytes(realtime_session(agent.settings, material, voice))
+        largest = session_update_bytes(realtime_session(agent.settings, material, voice, earlier))
         check_offer(offer, largest_message=largest)
     except (UnicodeDecodeError, InvalidOfferError) as exc:
         raise HTTPException(
@@ -679,7 +681,7 @@ async def start_voice_call(
                 detail="Too many voice calls started. Try again later.",
                 headers={"Retry-After": str(reservation.retry_after or 60)},
             )
-        config = realtime_session(agent.settings, material, voice)
+        config = realtime_session(agent.settings, material, voice, earlier)
     except BaseException:
         await _stop(gone)
         raise
