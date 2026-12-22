@@ -29,8 +29,29 @@ function average(scores: QuestionScore[], key: keyof SubScores): string {
   return (values.reduce((a, v) => a + v, 0) / values.length).toFixed(1);
 }
 
+/** What the row says under the question: how it went, and whether the interviewer explained it. */
+function rowNote(score?: QuestionScore): string {
+  if (!score) return "Skipped";
+  const note =
+    score.answered === false ? "Not answered" : (points(score.improvements)[0] ?? points(score.strengths)[0] ?? "");
+  return [score.help_given ? "The interviewer explained the answer" : "", note].filter(Boolean).join(" · ");
+}
+
+const modelAnswer = (question: BankQuestion, score: QuestionScore) => question.solution ?? score.model_answer ?? "";
+
+function ModelAnswer({ html }: { html: string }) {
+  return (
+    <div>
+      <div className="fb__label">
+        <span>Model answer</span>
+      </div>
+      <RichText className="model-answer" html={html} />
+    </div>
+  );
+}
+
 function AnswerFeedback({ question, score, answer }: { question: BankQuestion; score: QuestionScore; answer: string }) {
-  const model = question.solution ?? score.model_answer ?? "";
+  const model = modelAnswer(question, score);
   const strengths = points(score.strengths);
   const improvements = points(score.improvements);
   return (
@@ -100,14 +121,7 @@ function AnswerFeedback({ question, score, answer }: { question: BankQuestion; s
           </ul>
         </div>
       ) : null}
-      {model ? (
-        <div>
-          <div className="fb__label">
-            <span>Model answer</span>
-          </div>
-          <RichText className="model-answer" html={model} />
-        </div>
-      ) : null}
+      {model ? <ModelAnswer html={model} /> : null}
     </div>
   );
 }
@@ -137,20 +151,25 @@ export function InterviewSummary({
   const byQuestion = new Map(
     feedback.question_scores.flatMap((s) => (s.question_id ? [[s.question_id, s] as const] : [])),
   );
-  const scored = questions.flatMap((q) => byQuestion.get(q.id) ?? []);
-  const answered = questions.filter((q) => byQuestion.has(q.id) || answers[q.id]).length;
+  const isAnswered = (score?: QuestionScore) => score !== undefined && score.answered !== false;
+  const scored = questions.flatMap((q) => byQuestion.get(q.id) ?? []).filter(isAnswered);
+  const answered = questions.filter((q) => {
+    const score = byQuestion.get(q.id);
+    return score ? isAnswered(score) : answers[q.id];
+  }).length;
+  const nothingAnswered = !scored.length && feedback.question_scores.some((s) => s.answered === false);
   const overall = feedback.overall_score;
-  const firstAnswered = questions.findIndex((q) => byQuestion.has(q.id));
+  const firstAnswered = questions.findIndex((q) => isAnswered(byQuestion.get(q.id)));
 
   return (
     <div className="card">
       <div className="sum-head">
-        <Ring pct={overall * 10}>{overall.toFixed(1)}</Ring>
+        {nothingAnswered ? null : <Ring pct={overall * 10}>{overall.toFixed(1)}</Ring>}
         <div>
           <p className="eyebrow" style={{ marginBottom: 6 }}>
             Interview complete · {label}
           </p>
-          <h2>{verdict(overall)}</h2>
+          <h2>{nothingAnswered ? "No questions answered" : verdict(overall)}</h2>
           <p>
             {answered} answered of {questions.length}
             {seconds != null ? ` · ${formatClock(seconds)} total` : ""}
@@ -180,34 +199,47 @@ export function InterviewSummary({
           </ul>
         ) : null}
       </section>
-      <div className="sum-rubric">
-        {SUB_SCORES.map(([key, name]) => (
-          <div className="metric" key={key}>
-            <b>{average(scored, key)}</b>
-            <span>{name}</span>
-          </div>
-        ))}
-      </div>
+      {nothingAnswered ? null : (
+        <div className="sum-rubric">
+          {SUB_SCORES.map(([key, name]) => (
+            <div className="metric" key={key}>
+              <b>{average(scored, key)}</b>
+              <span>{name}</span>
+            </div>
+          ))}
+        </div>
+      )}
       <h3 className="sum-sub">Feedback on each answer</h3>
       <div className="sum-qs">
         {questions.map((q, i) => {
           const score = byQuestion.get(q.id);
-          const note = score ? (points(score.improvements)[0] ?? points(score.strengths)[0] ?? "") : "Skipped";
+          const model = score && modelAnswer(q, score);
           return (
-            <details key={q.id} className="sum-q" open={i === firstAnswered} data-skipped={score ? undefined : ""}>
+            <details
+              key={q.id}
+              className="sum-q"
+              open={i === firstAnswered}
+              data-skipped={isAnswered(score) || model ? undefined : ""}
+            >
               <summary>
                 <span className="n">{String(i + 1).padStart(2, "0")}</span>
                 <span className="t">
                   {plainText(q.title ?? q.prompt)}
-                  <small>{note}</small>
+                  <small>{rowNote(score)}</small>
                 </span>
-                {score ? (
+                {score && isAnswered(score) ? (
                   <span className={`score-badge ${scoreClass(score.score)}`}>{score.score.toFixed(1)}</span>
                 ) : (
                   <span className="score-badge">—</span>
                 )}
               </summary>
-              {score ? <AnswerFeedback question={q} score={score} answer={answers[q.id] ?? ""} /> : null}
+              {score && isAnswered(score) ? (
+                <AnswerFeedback question={q} score={score} answer={answers[q.id] ?? ""} />
+              ) : model ? (
+                <div className="fb__body">
+                  <ModelAnswer html={model} />
+                </div>
+              ) : null}
             </details>
           );
         })}

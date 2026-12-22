@@ -106,6 +106,10 @@ export interface QuestionScore {
   scores?: SubScores | null;
   model_answer?: string | null;
   star?: StarNotes | null;
+  /** `false`: nothing was answered, and the score of 0 is no score. Absent on older reports. */
+  answered?: boolean;
+  /** The interviewer explained the answer. */
+  help_given?: boolean;
 }
 
 export interface Feedback {
