@@ -21,9 +21,12 @@ Topic = Literal[
 ]
 SessionStatus = Literal["active", "completed", "scored", "failed"]
 TurnSpeaker = Literal["interviewer", "candidate"]
-# A question's marker (the app's record that it was put), a line said, or the
-# app's record that the interviewer started explaining the answer.
-TurnKind = Literal["marker", "line", "explained"]
+# A question's marker (the app's record that it was put), a line said, the app's
+# record that the interviewer started explaining the answer, or a hint or key
+# point the interviewer put on the board.
+TurnKind = Literal["marker", "line", "explained", "hint", "point"]
+# What the interviewer writes on the board. It says the same aloud, saved as a line.
+BOARD_KINDS = ("hint", "point")
 
 
 class Track(BaseModel):
@@ -197,8 +200,9 @@ class TurnsCreate(BaseModel):
 
     @model_validator(mode="after")
     def _records_name_what_they_record(self) -> "TurnsCreate":
-        """Refuses a marker or an explanation grading would ignore. Checked on saving only: stored
-        rows are read back through `TurnIn` whatever they hold."""
+        """Refuses a marker or an explanation grading would ignore, and a point on no question's
+        board. Checked on saving only: stored rows are read back through `TurnIn` whatever they
+        hold."""
         for turn in self.turns:
             if turn.kind == "marker" and (
                 turn.speaker != "interviewer" or turn.question_id is None
@@ -209,6 +213,12 @@ class TurnsCreate(BaseModel):
             ):
                 raise ValueError(
                     "An explanation is the interviewer's and names its question and attempt"
+                )
+            if turn.kind in BOARD_KINDS and (
+                turn.speaker != "interviewer" or turn.question_id is None or turn.attempt_id is None
+            ):
+                raise ValueError(
+                    "A hint or point is the interviewer's and names its question and attempt"
                 )
         return self
 

@@ -465,7 +465,11 @@ def _answers(questions: list[Question], transcript: list[TurnIn]) -> list[TurnIn
     for turn in _own_words(transcript):
         visit = (turn.question_id, turn.attempt_id)
         if turn.speaker == "interviewer":
-            if turn.kind == "marker":
+            if turn.kind in ("marker", "hint"):
+                continue
+            if turn.kind == "point":  # a step of an explanation, even one with no record
+                if visit not in recorded:
+                    told.add(visit)
                 continue
             if visit in recorded:
                 sentences = [w for w in map(_words, re.split(r"[.!?]+", turn.content)) if w]
@@ -510,8 +514,10 @@ def _explained(question: ScoringQuestion, transcript: list[TurnIn]) -> bool:
     about = asked | _content(_words(plain_text(question.reference_answer or "")), _MOVES_ON)
     spoke = False
     for turn in transcript:
-        if turn.question_id != question.id or turn.kind == "marker":
+        if turn.question_id != question.id or turn.kind in ("marker", "hint"):
             continue
+        if turn.kind == "point":  # a step of an explanation
+            return True
         if turn.speaker == "candidate":
             spoke = spoke or has_words(turn.content)
             continue
