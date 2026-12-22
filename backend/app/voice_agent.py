@@ -11,8 +11,8 @@ server process). The browser gets the same config to apply when it connects.
 The interviewer's system prompt (``prompts/voice_interviewer.md``) follows OpenAI's realtime
 prompting guide: short labelled sections, bullet rules, sample phrases with a
 variety rule, explicit unclear-audio handling and per-tool usage rules. The tools it
-names (``next_question``, ``end_interview``, ``explaining_answer``, ``show_point``) are
-defined in the browser
+names (``next_question``, ``go_to_question``, ``end_interview``, ``explaining_answer``,
+``show_point``) are defined in the browser
 (``frontend/src/lib/interview/voice-agent.ts``), which also sends the messages that
 start with ``[Interview app]``.
 """

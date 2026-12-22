@@ -5257,6 +5257,7 @@ SECTIONS = [
     "# Silence and Unclear Audio",
     "# Tools",
     "## next_question(reason) — ONLY WHEN THE CANDIDATE WANTS TO MOVE ON",
+    "## go_to_question(number) — WHEN THE CANDIDATE NAMES A QUESTION OR ASKS TO GO BACK",
     "## end_interview() — CONFIRMATION FIRST",
     "## explaining_answer() — BEFORE YOU EXPLAIN THE ANSWER",
     "## show_point(kind, text) — BEFORE EACH HINT AND EACH STEP OF AN EXPLANATION",
@@ -5373,11 +5374,27 @@ def test_the_coach_moves_on_only_when_the_candidate_wants_to() -> None:
     assert "only when the candidate asks or agrees to" in prompt_section("## 4) Move On")
 
 
-def test_the_coach_sends_a_named_question_to_the_list_and_says_when_the_end_is_next() -> None:
+def test_the_coach_goes_back_or_to_a_named_question_when_asked() -> None:
+    tool = prompt_section("## go_to_question(number)")
+    assert "asks for a question by its number" in tool
+    assert "asks to go back: that is the question just before the current one" in tool
+    assert "Call it ONLY when they ask" in tool
+    assert "nothing changed because there is no such question" in tool
+    assert "call go_to_question, then read the question it returns" in prompt_section("## 4) Move")
+    assert "On question 1 there is none: say so and stay" in tool
+    # A browser loaded before the tool existed doesn't have it.
+    assert "If you don't have this tool, you can't go back" in tool
+    assert "without it, ask them to pick it in the list on screen" in prompt_section("## 4) Move")
+    assert "call nothing, and ask them to pick the question in the list on screen" in tool
+
+
+def test_the_coach_goes_forward_one_question_and_says_when_the_end_is_next() -> None:
     """`next_question` only goes forward, and past the last question it ends the interview."""
     tool = prompt_section("## next_question(reason)")
-    assert "If they name a question to go to" in tool
-    assert "ask them to pick that question in the list on screen" in tool
+    assert "It only goes forward, one question" in tool
+    assert "NEVER call it, whatever tools you have: use go_to_question" in tool
+    ending = prompt_section("## end_interview()")
+    assert "call it only after a clear yes" in ending
     going = prompt_section("## 2) Keep the Conversation Going")
     assert "On the last question, offer to finish the interview instead" in going
 
