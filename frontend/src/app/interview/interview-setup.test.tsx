@@ -214,6 +214,27 @@ describe("InterviewSetup", () => {
     expect(api.createSession).toHaveBeenCalledWith({ trackId: "track-quant", questionIds: ["q2"] });
   });
 
+  it("a practise interview being created opens nothing once its question is left for the general setup", async () => {
+    search = new URLSearchParams("practise=q2");
+    const made = await fakeInterviewApi().createSession({ trackId: "track-quant", questionIds: ["q2"] });
+    let create!: () => void;
+    const createSession = vi.fn(() => new Promise<typeof made>((resolve) => (create = () => resolve(made))));
+    const api = fakeInterviewApi({ createSession });
+    const view = () => (
+      <ToastProvider>
+        <InterviewSetup api={api} />
+      </ToastProvider>
+    );
+    const { rerender } = render(view());
+    await waitFor(() => expect(createSession).toHaveBeenCalledTimes(1));
+    search = new URLSearchParams(); // the page stays shown
+    rerender(view());
+    await act(async () => create());
+    expect(router.replace).not.toHaveBeenCalled();
+    expect(router.push).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: /start/i })).toBeEnabled();
+  });
+
   it("starts nothing if the student's sign-in ends while the question is looked up", async () => {
     search = new URLSearchParams("practise=q2");
     const lookUp = fakeInterviewApi().question;

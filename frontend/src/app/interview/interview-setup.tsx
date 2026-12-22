@@ -211,8 +211,8 @@ export function InterviewSetup({ api = interviewApi }: { api?: InterviewApi }) {
   // Next.js keeps this route's state while another page is shown. Clear what
   // was in flight when the view is hidden, so Start (or the same practise
   // question again) works when the student returns, and a key typed but not
-  // saved, which would outlive a sign-out. So does a new sign-in (in another tab, say):
-  // nobody waits for what the last student started.
+  // saved, which would outlive a sign-out. So does another
+  // question, or a new sign-in (in another tab, say): what was started is left behind.
   useEffect(
     () => () => {
       attempt.current += 1;
@@ -222,7 +222,7 @@ export function InterviewSetup({ api = interviewApi }: { api?: InterviewApi }) {
       setPractiseTried(null);
       setTyped(null);
     },
-    [signIn],
+    [signIn, practise],
   );
 
   useEffect(() => {
