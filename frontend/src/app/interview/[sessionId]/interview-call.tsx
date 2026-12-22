@@ -5,7 +5,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { InterviewSummary } from "@/components/interview/interview-summary";
 import { Orb, type OrbMode } from "@/components/interview/orb";
-import { MathText } from "@/components/math-text";
 import { Icon } from "@/components/ui/icons";
 import { useToast } from "@/components/ui/toast";
 import { ApiError } from "@/lib/api";
@@ -22,7 +21,6 @@ import {
 import {
   INTRO_TEXT,
   goToQuestion,
-  hasMath,
   introFor,
   markFillers,
   plainText,
@@ -46,9 +44,17 @@ import { SIGNED_OUT, VoiceCallScreen, withDeadline, type Handoff } from "./voice
 import { realtimeVoiceSession, voiceCallSupported, type VoiceSessionFactory } from "@/lib/interview/realtime-session";
 import { answersFromTurns, boardFromTurns, type BoardPoint } from "@/lib/interview/voice-agent";
 
-type Mode = "asking" | "ready" | "listening" | "paused" | "typing";
+/** The longest turn the server takes (some 20 minutes of speech): it would refuse a longer one for good. */
+const MAX_ANSWER_CHARS = 20_000;
 
-function statusMessage(mode: Mode, answered: boolean): React.ReactNode {
+type Mode = "asking" | "ready" | "listening" | "paused";
+
+const NO_RECORDING = "This browser can't record your answers. Open this page in Chrome, Edge or Safari to carry on.";
+const UNREACHABLE =
+  "This browser can't reach its speech service. Unmute to try again, or open this page in Chrome, Edge or Safari.";
+
+function statusMessage(mode: Mode, answered: boolean, problem: string | false): React.ReactNode {
+  if (mode !== "asking" && problem) return problem;
   switch (mode) {
     case "asking":
       return (
@@ -64,17 +70,18 @@ function statusMessage(mode: Mode, answered: boolean): React.ReactNode {
       );
     case "paused":
       return "Muted. Unmute to keep going, or submit your answer.";
-    case "typing":
-      return (
-        <>
-          <Icon name="keyboard" /> Type your answer, then submit.
-        </>
-      );
     default:
       return answered
         ? "You've answered this one. Unmute to answer again, or pick another question."
         : "You're muted. Unmute when you're ready to answer.";
   }
+}
+
+interface AnswerBatch {
+  question: number;
+  text: string;
+  turns: TurnIn[];
+  batchId: string;
 }
 
 export interface CallResult {
@@ -85,7 +92,7 @@ export interface CallResult {
   seconds: number;
 }
 
-/** The live call: one question at a time, answered out loud or typed. */
+/** The live call: one question at a time, answered out loud. */
 export function CallScreen({
   session,
   label,
@@ -96,7 +103,8 @@ export function CallScreen({
   onFinish,
   initial,
   startedAt: callStart,
-  drafts,
+  draft,
+  interrupted = false,
   pending,
   retrySave,
   spoke,
@@ -114,8 +122,10 @@ export function CallScreen({
   initial?: CallState;
   /** When the interview began (ms), so the clock carries on after a switch. */
   startedAt?: number;
-  /** Unsent words from the voice call, by question, to carry on from when the candidate gets there. */
-  drafts?: Record<number, string>;
+  /** What was said in the voice call on the question it stopped at, to go on from. */
+  draft?: string;
+  /** The voice call stopped in the middle of that answer, not on a later visit to the question. */
+  interrupted?: boolean;
   /** The voice call's saves still in flight; scoring waits for them. Resolves `false` if some failed. */
   pending?: Promise<boolean>;
   /** Tries the voice call's failed saves again; resolves `true` once everything is saved. */
@@ -129,18 +139,13 @@ export function CallScreen({
   const toast = useToast();
   const questions = session.questions;
   const [call, setCall] = useState<CallState>(() => initial ?? startCall(questions.length));
-  // Unsent words by question: the voice call's, then whatever is left typed on a question when moving away.
-  const draftsRef = useRef<Record<number, string>>({ ...drafts });
-  const draft = drafts?.[initial?.current ?? 0];
-  // A half-finished spoken answer carries on as text the candidate can edit or add to.
-  const [mode, setMode] = useState<Mode>(recognition && !draft ? "ready" : "typing");
-  const [typed, setTyped] = useState(!recognition || Boolean(draft));
-  const [typedText, setTypedText] = useState(draft ?? "");
+  // Words said and not submitted, by question, when the candidate moved away: they go on from them there.
+  const draftsRef = useRef<Record<number, string>>({});
+  const [mode, setMode] = useState<Mode>(draft ? "paused" : "ready");
   const [saving, setSaving] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const callRef = useRef<HTMLElement>(null);
   const token = useRef(0);
-  const typedRef = useRef(typed);
   const audioCache = useRef(new Map<string, Blob>());
   const startedAt = useRef(0);
   const finishing = useRef(false);
@@ -156,13 +161,26 @@ export function CallScreen({
   // The submission whose save failed or timed out, which may still land: sent
   // again unchanged (same attempt, same batch id, stored once) before anything
   // is saved after it or scored, so it can't land after a later answer.
-  const unsentSubmit = useRef<{
-    question: number;
-    text: string;
-    typed: boolean;
-    turns: TurnIn[];
-    batchId: string;
-  } | null>(null);
+  const unsentSubmit = useRef<AnswerBatch | null>(null);
+  /** An answer to save: the question asked again and what was said, as an attempt of their own. */
+  const answerBatch = (index: number, text: string): AnswerBatch => {
+    const q = questions[index];
+    const of = { question_id: q.id, attempt_id: crypto.randomUUID() };
+    return {
+      question: index,
+      text,
+      batchId: crypto.randomUUID(),
+      turns: [
+        {
+          speaker: "interviewer",
+          content: plainText(q.title ? `${q.title}. ${q.prompt}` : q.prompt),
+          ...of,
+          kind: "marker",
+        },
+        { speaker: "candidate", content: text, ...of, kind: "line" },
+      ],
+    };
+  };
   // The voice call's answers couldn't all be saved: scoring waits for "Try again".
   const [unsaved, setUnsaved] = useState(false);
   const retry = useRef<(() => void) | null>(null);
@@ -200,23 +218,17 @@ export function CallScreen({
     return true;
   };
 
-  const switchToTyping = useCallback(() => {
-    typedRef.current = true;
-    setTyped(true);
-    setMode((m) => (m === "asking" ? m : "typing"));
-  }, []);
-  // Told once that this browser's speech service is unreachable: Unmute may try again.
-  const toldNoVoice = useRef(false);
-  const dictation = useDictation(recognition, (error, dictated) => {
-    if (error !== "network") toast("Microphone unavailable. Switched to typing.", "error");
-    else if (!toldNoVoice.current) {
-      toldNoVoice.current = true;
-      toast("Voice answers aren't available in this browser. Switched to typing.", "error");
-    }
-    // What was dictated carries on as text to edit or add to.
-    if (dictated) setTypedText((text) => (text.trim() ? `${text.trimEnd()} ${dictated}` : dictated));
-    switchToTyping();
-  });
+  // The browser has speech recognition but can't reach its service: Unmute may try again.
+  const [unreachable, setUnreachable] = useState(false);
+  const dictation = useDictation(
+    recognition,
+    (error, dictated) => {
+      if (error === "network") setUnreachable(true);
+      else toast("We can't use your microphone. Allow it for this site, then press Unmute.", "error");
+      setMode((m) => (m === "asking" ? m : dictated ? "paused" : "ready"));
+    },
+    draft,
+  );
   const dictationRef = useRef(dictation);
   useEffect(() => {
     dictationRef.current = dictation;
@@ -224,7 +236,6 @@ export function CallScreen({
 
   const question = questions[call.current];
   const spoken = `${dictation.finalText}${dictation.interim}`.trim();
-  const answerText = typed ? typedText.trim() : spoken;
 
   useEffect(() => {
     const reads = token;
@@ -241,8 +252,7 @@ export function CallScreen({
   }, [speaker, callStart]);
 
   const yourTurn = useCallback(() => {
-    if (typedRef.current) setMode("typing");
-    else setMode(dictationRef.current.finalText ? "paused" : "ready");
+    setMode(dictationRef.current.finalText ? "paused" : "ready");
   }, []);
 
   const readAloud = useCallback(
@@ -292,16 +302,40 @@ export function CallScreen({
     // it): it is graded, so it is in the result, and in the state kept if the
     // screen is left meanwhile.
     const givenUp = unsentSubmit.current;
-    const state = givenUp
+    let state = givenUp
       ? {
           ...requested,
-          answers: requested.answers.with(givenUp.question, { text: givenUp.text, typed: givenUp.typed }),
+          answers: requested.answers.with(givenUp.question, { text: givenUp.text }),
         }
       : requested;
     setEnding(true);
     token.current++;
     speaker.stop();
-    await dictationRef.current.stop();
+    // What was said and not submitted counts too, here and on the questions left with
+    // words (`drafts`), unless the question has a submitted answer: only Submit replaces
+    // that. An answer the live call dropped in the middle of isn't one: going on from it counts.
+    const said = await dictationRef.current.stop();
+    if (said) draftsRef.current[call.current] = said;
+    const drafts = Object.entries(draftsRef.current)
+      .map(([i, text]) => ({ question: Number(i), text: text.slice(0, MAX_ANSWER_CHARS) }))
+      .filter(({ question: i, text }) => {
+        const resumed = i === (initial?.current ?? 0);
+        // Nothing was added to it, or nothing the server would take.
+        if (resumed && text.length <= (draft?.trim().length ?? 0)) return false;
+        return !state.answers[i] || (interrupted && resumed && state.answers[i] === initial?.answers[i]);
+      });
+    // Another tab may have answered since: what is saved stands, as a submitted answer does.
+    const unanswered = async () => {
+      if (!drafts.length) return drafts;
+      const saved = answersFromTurns(await withDeadline(() => api.turns(session.id)), questions);
+      return drafts.filter(({ question: i }) => {
+        const text = saved[questions[i].id];
+        if (!text || text === state.answers[i]?.text) return true;
+        state = { ...state, answers: state.answers.with(i, { text }) };
+        return false;
+      });
+    };
+    let unsubmitted: typeof drafts | null = null;
     // Hidden or left while waiting: nothing is scored from a screen that is away.
     // If it is shown again, the ending resumes there.
     const away = () => {
@@ -312,7 +346,17 @@ export function CallScreen({
     };
     // Scoring reads the saved transcript: everything must be in first (an
     // answer whose save was given up on, too: it may land yet).
-    while (!(await voiceSavesIn()) || !(await unsentIn())) {
+    for (;;) {
+      if ((await voiceSavesIn()) && (await unsentIn())) {
+        unsubmitted ??= await unanswered().catch(() => null);
+        const next = unsubmitted?.shift();
+        if (unsubmitted && !next) break;
+        if (next) {
+          unsentSubmit.current = answerBatch(next.question, next.text);
+          state = { ...state, answers: state.answers.with(next.question, { text: next.text }) };
+          continue;
+        }
+      }
       if (gone.current) return away();
       setUnsaved(true);
       await new Promise<void>((resolve) => (retry.current = resolve));
@@ -341,44 +385,38 @@ export function CallScreen({
     void finishRef.current(state);
   }, []);
 
-  /** Leaves the question on screen for another (a jump or Skip): what was typed there and not sent waits for the candidate's return. */
+  /** Leaves the question on screen for another (a jump or Skip): what was said there and not submitted waits for the candidate's return. */
   const leave = (next: CallState) => {
     if (finishing.current || submitting.current || moving.current) return;
-    if (typed && typedText.trim()) draftsRef.current[call.current] = typedText;
-    else delete draftsRef.current[call.current];
-    void advance(next);
+    void advance(next, true);
   };
 
-  const advance = async (next: CallState) => {
+  const advance = async (next: CallState, keep = false) => {
     // Ending, or an answer being submitted: the answers stay as they are.
     if (finishing.current || submitting.current || moving.current) return;
     token.current++;
     speaker.stop();
+    let said = spoken;
     if (dictationRef.current.listening) {
       moving.current = true;
       setMovingOn(true);
       try {
-        await dictationRef.current.stop();
+        said = await dictationRef.current.stop();
       } finally {
         moving.current = false;
         setMovingOn(false);
       }
       if (finishing.current || submitting.current) return;
     }
+    if (keep && said) draftsRef.current[call.current] = said;
+    else delete draftsRef.current[call.current];
     setCall(next);
     reading.current = next.current;
     if (next.finished) {
       await finish(next);
       return;
     }
-    dictationRef.current.reset();
-    // Words left unsent on this question earlier carry on, as text to edit.
-    const kept = draftsRef.current[next.current];
-    if (kept) {
-      typedRef.current = true;
-      setTyped(true);
-    }
-    setTypedText(kept ?? "");
+    dictationRef.current.reset(draftsRef.current[next.current]);
     // Hidden meanwhile (a save finished while the screen was away): the next
     // question is read when the screen is shown again (`reading`), not now.
     if (gone.current) return;
@@ -391,8 +429,9 @@ export function CallScreen({
     // jump or Skip can't run until this answer is saved or given up.
     submitting.current = true;
     setSaving(true);
-    let text = answerText;
-    if (!typed && dictation.listening) text = await dictation.stop();
+    let text = spoken;
+    if (dictation.listening) text = await dictation.stop();
+    text = text.slice(0, MAX_ANSWER_CHARS);
     if (!text) {
       submitting.current = false;
       setSaving(false);
@@ -418,28 +457,12 @@ export function CallScreen({
         if (!(await unsentIn())) throw new Error("An earlier answer isn't saved yet.");
         // Stored now, and the latest to its question: it is the answer there,
         // on the rail and in the summary, as the transcript reads.
-        from = { ...from, answers: from.answers.with(batch.question, { text: batch.text, typed: batch.typed }) };
+        from = { ...from, answers: from.answers.with(batch.question, { text: batch.text }) };
         setCall(from);
         batch = null;
       }
       if (!batch) {
-        const attempt = crypto.randomUUID();
-        batch = {
-          question: call.current,
-          text,
-          typed,
-          batchId: crypto.randomUUID(),
-          turns: [
-            {
-              speaker: "interviewer",
-              content: plainText(question.title ? `${question.title}. ${question.prompt}` : question.prompt),
-              question_id: question.id,
-              attempt_id: attempt,
-              kind: "marker",
-            },
-            { speaker: "candidate", content: text, question_id: question.id, attempt_id: attempt, kind: "line" },
-          ],
-        };
+        batch = answerBatch(call.current, text);
         unsentSubmit.current = batch;
       }
       const sending = batch;
@@ -448,14 +471,13 @@ export function CallScreen({
     } catch {
       submitting.current = false;
       setSaving(false);
-      setMode(typed ? "typing" : "paused");
+      setMode("paused");
       toast("Couldn't save that answer. Check your connection and try again.", "error");
       return;
     }
     submitting.current = false;
     setSaving(false);
-    delete draftsRef.current[call.current];
-    await advance(submitAnswer(from, { text, typed }));
+    await advance(submitAnswer(from, { text }));
   };
 
   const toggleMic = async () => {
@@ -466,13 +488,8 @@ export function CallScreen({
     }
     token.current++;
     speaker.stop();
-    if (typed) {
-      typedRef.current = false;
-      setTyped(false);
-      // The words in the box are part of the answer: dictation goes on from them.
-      setTypedText("");
-    }
-    dictation.start(typed ? typedText : "");
+    setUnreachable(false);
+    dictation.start();
     setMode("listening");
   };
 
@@ -485,7 +502,7 @@ export function CallScreen({
       : mode === "listening"
         ? "listening"
         : "idle";
-  const canSubmit = mode !== "asking" && !busy && answerText.length > 0;
+  const canSubmit = mode !== "asking" && !busy && spoken.length > 0;
   const answered = Boolean(call.answers[call.current]);
   const meta = [topicName(question.topic), question.firm, question.round].filter(Boolean);
 
@@ -522,7 +539,7 @@ export function CallScreen({
             hints={hints}
             questionId={question.id}
             speaking={dictation.speaking}
-            answer={`${typedText}${dictation.finalText}${dictation.interim}`}
+            answer={`${dictation.finalText}${dictation.interim}`}
             disabled={busy}
           />
           {question.topic === "behavioral" || boards[call.current].length ? (
@@ -530,52 +547,19 @@ export function CallScreen({
               key={`board ${question.id}`}
               points={boards[call.current]}
               behavioral={question.topic === "behavioral"}
-              said={answerText}
+              said={spoken}
             />
           ) : null}
         </div>
 
         <div className="call__bottom">
           <div className="call__captions">
-            {!typed && spoken ? (
+            {spoken ? (
               <div className="call__caption" aria-label="Your answer so far">
                 {markFillers(dictation.finalText).map((part, i) =>
                   part.filler ? <mark key={i}>{part.text}</mark> : part.text,
                 )}
                 {dictation.interim ? <span className="interim">{dictation.interim}</span> : null}
-              </div>
-            ) : null}
-            {typed ? (
-              <textarea
-                className="call__typed"
-                rows={3}
-                aria-label="Your answer"
-                placeholder={
-                  recognition
-                    ? "Type your answer here. Write maths in LaTeX, e.g. $E[X] = \\mu$."
-                    : "Voice isn't available, so type your answer here. Write maths in LaTeX, e.g. $E[X] = \\mu$."
-                }
-                value={typedText}
-                disabled={busy}
-                onChange={(e) => {
-                  setTypedText(e.target.value);
-                  if (mode === "ready" || mode === "paused") setMode("typing");
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && canSubmit) void submit();
-                }}
-              />
-            ) : null}
-            {typed && hasMath(typedText) ? (
-              <div className="iv-preview">
-                <span className="iv-preview__label">Preview</span>
-                <div>
-                  {typedText.split("\n").map((line, i) => (
-                    <div key={i}>
-                      <MathText text={line} />
-                    </div>
-                  ))}
-                </div>
               </div>
             ) : null}
           </div>
@@ -584,7 +568,9 @@ export function CallScreen({
           ) : (
             <div className="call__status" aria-live="polite">
               <span className="sweep" key={`${mode}${call.current}`}>
-                {saving ? "Saving your answer…" : statusMessage(mode, answered)}
+                {saving
+                  ? "Saving your answer…"
+                  : statusMessage(mode, answered, (!recognition && NO_RECORDING) || (unreachable && UNREACHABLE))}
               </span>
             </div>
           )}
@@ -653,7 +639,7 @@ type Phase =
 function resumedState(turns: TurnIn[], questions: InterviewSession["questions"]): CallState | undefined {
   const saved = answersFromTurns(turns, questions);
   if (!Object.keys(saved).length) return undefined;
-  const answers = questions.map((q) => (saved[q.id] ? { text: saved[q.id], typed: false } : undefined));
+  const answers = questions.map((q) => (saved[q.id] ? { text: saved[q.id] } : undefined));
   const open = answers.findIndex((a) => !a);
   const current = open === -1 ? questions.length - 1 : open;
   const seen = [...new Set([...answers.flatMap((a, i) => (a ? [i] : [])), current])];
@@ -777,6 +763,7 @@ export function InterviewCall({
 
   const retry = async () => {
     if (!session) return;
+    if (!agent && !recognition) return router.push("/interview"); // which says what this browser lacks
     setRetrying(true);
     try {
       const next = await api.createSession({ trackId: session.track_id, questionIds: session.question_ids });
@@ -811,6 +798,7 @@ export function InterviewCall({
         <VoiceStopped
           reason={newKey ? "You've entered a new key. Try again to talk to the live interviewer." : stopped.reason}
           keyHref={stopped.problem && !newKey ? keyHref(sessionId, voice) : null}
+          canRecord={recognition !== null}
           busy={reconnecting}
           onRetry={() => void retryVoice(stopped)}
           onContinue={() => {
@@ -844,7 +832,8 @@ export function InterviewCall({
         <CallScreen
           initial={classic?.state ?? (session ? resumedState(saved, session.questions) : undefined)}
           startedAt={classic?.startedAt}
-          drafts={classic?.drafts}
+          draft={classic?.draft}
+          interrupted={classic?.interrupted}
           pending={classic?.saved}
           retrySave={classic?.retrySave}
           // Reloaded straight into the read-aloud call: anything the candidate

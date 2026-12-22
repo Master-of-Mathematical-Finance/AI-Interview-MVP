@@ -33,27 +33,23 @@ const SETUP_TOPICS = [MIXED, ...TOPICS];
 export const callHref = (sessionId: string, voice: Voice) =>
   `/interview/${sessionId}?voice=${encodeURIComponent(voice)}`;
 
-type Support = { speech: boolean; mic: boolean };
 const noSubscribe = () => () => {};
-let supportSnapshot: Support | null = null;
-function readSupport(): Support {
-  supportSnapshot ??= {
-    // The live voice interviewer needs WebRTC and a mic; the read-aloud call needs speech recognition.
-    speech: voiceCallSupported() || Boolean(browserRecognition()),
-    mic: Boolean(navigator.mediaDevices?.getUserMedia),
-  };
-  return supportSnapshot;
-}
+/** Whether this browser can take spoken answers: the live interviewer needs WebRTC and a mic, the read-aloud call speech recognition. */
+const recordsHere = () => voiceCallSupported() || Boolean(browserRecognition());
+const micHere = () => Boolean(navigator.mediaDevices?.getUserMedia);
+
+const NO_RECORDING =
+  "This browser can't record your answers, and interviews are answered out loud. Open Superday in Chrome, Edge, Safari or Firefox to start one.";
 
 /** Mic and transcription readiness; only mentions the browser when something is missing. */
 function SupportChecks() {
-  const support = useSyncExternalStore(noSubscribe, readSupport, () => null);
-  if (!support) return <ul className="setup__checks" />;
-  const issues = [
-    !support.speech &&
-      "Voice answers need a browser with microphone access (Chrome, Edge, Safari or Firefox), so you'll type instead",
-    support.speech && !support.mic && "Allow microphone access when your browser asks",
-  ].filter((x): x is string => Boolean(x));
+  // Unknown until the page is in the browser.
+  const records = useSyncExternalStore(noSubscribe, recordsHere, () => null);
+  const mic = useSyncExternalStore(noSubscribe, micHere, () => null);
+  if (records === null) return <ul className="setup__checks" />;
+  const issues = [!records && NO_RECORDING, records && !mic && "Allow microphone access when your browser asks"].filter(
+    (x): x is string => Boolean(x),
+  );
   return (
     <ul className="setup__checks">
       {issues.length ? (
@@ -208,6 +204,8 @@ function Setup({
 }) {
   const router = useRouter();
   const toast = useToast();
+  // False once it is known that this browser can't take spoken answers: nothing starts then.
+  const canRecord = useSyncExternalStore(noSubscribe, recordsHere, () => true);
   const [tracks, setTracks] = useState<BankTrack[] | null>(null);
   const [history, setHistory] = useState<ProgressPoint[]>([]);
   const [loadError, setLoadError] = useState(false);
@@ -369,10 +367,10 @@ function Setup({
     startRef.current = start;
   });
   useEffect(() => {
-    if (practise && tracks && storedKey && !practiseTried) void startRef.current();
-  }, [practise, tracks, storedKey, practiseTried]);
+    if (practise && tracks && storedKey && canRecord && !practiseTried) void startRef.current();
+  }, [practise, tracks, storedKey, canRecord, practiseTried]);
 
-  if (practise && (starting || (storedKey && !practiseTried && !loadError))) {
+  if (practise && (starting || (storedKey && canRecord && !practiseTried && !loadError))) {
     return (
       <div className="card sum-wait">
         <div className="spinner" />
@@ -494,7 +492,7 @@ function Setup({
               type="button"
               className="btn btn--primary btn--lg"
               onClick={start}
-              disabled={starting || savingKey || !tracks}
+              disabled={starting || savingKey || !tracks || !canRecord}
             >
               <Icon name="mic" /> {starting ? "Starting…" : "Start interview"}
             </button>

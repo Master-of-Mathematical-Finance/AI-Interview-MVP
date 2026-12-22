@@ -221,13 +221,13 @@ describe("realtimeVoiceSession", () => {
     ]);
   });
 
-  it("returns each app message's number, and a typed answer's reply asked for before it carries an earlier one", () => {
+  it("returns each app message's number, which its reply carries", () => {
     const { voice, session } = build();
-    voice.sendText("A typed answer.", "typed_1"); // its reply is asked for before any app message
-    expect(voice.say("[Interview app] wrap up")).toBe(1);
+    expect(voice.say("[Interview app] ask again")).toBe(1);
+    expect(voice.say("[Interview app] wrap up")).toBe(2);
     expect(session.requests).toEqual([
-      { metadata: { requested_by: "interview_app", after_message: "0" } },
       { metadata: { requested_by: "interview_app", after_message: "1" } },
+      { metadata: { requested_by: "interview_app", after_message: "2" } },
     ]);
   });
 
@@ -262,7 +262,7 @@ describe("realtimeVoiceSession", () => {
     expect(session.requested).toBe(2);
   });
 
-  it("a reply owed to an app message isn't asked for once a newer message is said; one owed to a typed answer is", () => {
+  it("a reply owed to an app message isn't asked for once a newer message is said", () => {
     const { voice, session } = build();
     const lastCreate = () =>
       (
@@ -281,14 +281,6 @@ describe("realtimeVoiceSession", () => {
     session.listeners.transport_event({ type: "conversation.item.added", item: { id: jump } });
     expect(session.requested).toBe(1); // the jump's own reply
     expect(meta()).toMatchObject({ app_stamp: "2", after_message: "2" });
-
-    // A typed answer's owed reply survives a newer message.
-    session.listeners.transport_event({ type: "response.created", response: { id: "resp_jump", metadata: meta() } });
-    voice.sendText("Typed on question 2.", "typed_1", 2);
-    voice.say("[Interview app] jumped to question 3", vi.fn(), 3);
-    session.listeners.transport_event({ type: "response.done", response: { id: "resp_jump" } });
-    expect(session.requested).toBe(2);
-    expect(meta().app_stamp).toBe("2");
   });
 
   it("a refused request for an app message is not asked again once a newer message was said", () => {
@@ -541,19 +533,11 @@ describe("realtimeVoiceSession", () => {
     }
   });
 
-  it("passes typed answers, interrupts, mute and close through", () => {
+  it("passes interrupts, mute and close through", () => {
     const { voice, session } = build();
-    voice.sendText("3.5", "typed_1_abc");
     voice.interrupt();
     voice.mute(true);
     voice.close();
-    expect(session.sent).toEqual([
-      {
-        type: "conversation.item.create",
-        item: { id: "typed_1_abc", type: "message", role: "user", content: [{ type: "input_text", text: "3.5" }] },
-      },
-    ]);
-    expect(session.requested).toBe(1); // and asks for the reply
     expect(session.interrupt).toHaveBeenCalled();
     expect(session.mute).toHaveBeenCalledWith(true);
     expect(session.close).toHaveBeenCalled();
@@ -653,18 +637,18 @@ describe("realtimeVoiceSession", () => {
         type: "response.created",
         response: { id, metadata: (session.requests.at(-1) as { metadata: Record<string, string> }).metadata },
       });
-    voice.sendText("A typed answer.", "typed_1", 2);
+    voice.say("[Interview app] ask again", undefined, 2);
     expect(stamps()).toEqual(["2"]);
     taken("resp_1");
     // While a reply is under way: one reply is owed, for the latest screen.
-    voice.sendText("Another.", "typed_2", 3);
+    voice.say("[Interview app] ask again", undefined, 3);
     voice.say("[Interview app] jumped", undefined, 4);
     session.listeners.transport_event({ type: "response.done" });
     expect(stamps()).toEqual(["2", "4"]);
     taken("resp_2");
     session.listeners.transport_event({ type: "response.done" });
     // A request the server refuses (a reply it had begun) is asked for again, with its stamp.
-    voice.sendText("A third.", "typed_3", 5);
+    voice.say("[Interview app] ask again", undefined, 5);
     session.listeners.error({
       type: "error",
       error: {
@@ -682,61 +666,11 @@ describe("realtimeVoiceSession", () => {
     expect(stamps()).toEqual(["2", "4", "5", "5", "6"]);
   });
 
-  it("a reply owed for a typed answer and a jump, from different screens, is marked mixed; one screen's alone isn't", () => {
-    const { voice, session, events } = build();
-    const meta = () => (session.requests.at(-1) as { metadata: Record<string, string> }).metadata;
-    session.listeners.transport_event({ type: "response.created", response: { id: "resp_busy" } });
-    voice.sendText("A typed answer on question 1.", "typed_1", 3);
-    voice.sendText("And more, on question 1.", "typed_2", 3);
-    session.listeners.transport_event({ type: "response.done" });
-    expect(meta().app_stamp).toBe("3");
-    expect(meta().app_mixed).toBeUndefined(); // one screen's requests
-    session.listeners.transport_event({ type: "response.created", response: { id: "resp_same", metadata: meta() } });
-    expect(events.responseStarted).toHaveBeenLastCalledWith("resp_same", true, 0, 3);
-    // Behind it: a typed answer on question 1, then a jump to question 2.
-    voice.sendText("Another typed answer.", "typed_3", 3);
-    voice.say("[Interview app] jumped to question 2", undefined, 4);
-    session.listeners.transport_event({ type: "response.done" });
-    expect(meta()).toMatchObject({ app_stamp: "4", app_mixed: "1" });
-    session.listeners.transport_event({ type: "response.created", response: { id: "resp_mixed", metadata: meta() } });
-    expect(events.responseStarted).toHaveBeenLastCalledWith("resp_mixed", true, expect.any(Number), 4, true);
-  });
-
-  it("two requests sent before the server's reply to speech begins, both refused, are asked again as one mixed reply", () => {
-    const { voice, session, events } = build();
-    const meta = () => (session.requests.at(-1) as { metadata: Record<string, string> }).metadata;
-    const busy = () =>
-      session.listeners.error({
-        type: "error",
-        error: {
-          type: "error",
-          error: { type: "invalid_request_error", code: "conversation_already_has_active_response", message: "busy" },
-        },
-      });
-    // The server has begun a reply to speech; the app hasn't heard yet. A typed
-    // answer on question 1, then a jump to question 2: both asked for at once.
-    voice.sendText("A typed answer on question 1.", "typed_1", 3);
-    voice.say("[Interview app] jumped to question 2", undefined, 4);
-    expect(session.requests.map((r) => (r as { metadata: Record<string, string> }).metadata.app_stamp)).toEqual([
-      "3",
-      "4",
-    ]);
-    busy(); // the typed answer's request, refused
-    busy(); // the jump's, refused
-    session.listeners.transport_event({ type: "response.created", response: { id: "resp_speech" } });
-    session.listeners.transport_event({ type: "response.done" });
-    // Asked again once: for both, so it may answer question 1 and can't move question 2.
-    expect(session.requests).toHaveLength(3);
-    expect(meta()).toMatchObject({ app_stamp: "4", app_mixed: "1" });
-    session.listeners.transport_event({ type: "response.created", response: { id: "resp_again", metadata: meta() } });
-    expect(events.responseStarted).toHaveBeenLastCalledWith("resp_again", true, expect.any(Number), 4, true);
-  });
-
   it("a request the server took isn't the one a later refusal names", () => {
     const { voice, session } = build();
     const meta = () => (session.requests.at(-1) as { metadata: Record<string, string> }).metadata;
-    voice.sendText("A typed answer.", "typed_1", 3);
-    session.listeners.transport_event({ type: "response.created", response: { id: "resp_typed", metadata: meta() } });
+    voice.say("[Interview app] ask again", undefined, 3);
+    session.listeners.transport_event({ type: "response.created", response: { id: "resp_asked", metadata: meta() } });
     session.listeners.transport_event({ type: "response.done" });
     voice.say("[Interview app] jumped to question 2", undefined, 4);
     session.listeners.error({
@@ -749,35 +683,6 @@ describe("realtimeVoiceSession", () => {
     session.listeners.transport_event({ type: "response.created", response: { id: "resp_other" } });
     session.listeners.transport_event({ type: "response.done" });
     expect(meta().app_stamp).toBe("4");
-    expect(meta().app_mixed).toBeUndefined(); // the jump's alone
-  });
-
-  it("a typed answer's queued reply never claims an app message still awaiting its confirmation", () => {
-    const { voice, session, events } = build();
-    const after = () => session.requests.map((r) => (r as { metadata: Record<string, string> }).metadata.after_message);
-    session.listeners.transport_event({ type: "response.created", response: { id: "resp_busy" } });
-    voice.sendText("A typed answer.", "typed_1"); // its reply waits for the one under way
-    const skipped = vi.fn();
-    const skip = voice.say("[Interview app] skipped the last question", skipped); // not confirmed yet
-    session.listeners.transport_event({ type: "response.done" });
-    // The typed answer's reply is asked for now: it answers no app message yet.
-    expect(after()).toEqual(["0"]);
-    const item = (
-      session.sent.find(
-        (e) =>
-          (e as { type: string }).type === "conversation.item.create" &&
-          (e as { item: { role: string } }).item.role === "system",
-      ) as { item: { id: string } }
-    ).item;
-    session.listeners.transport_event({ type: "conversation.item.added", item: { id: item.id } });
-    expect(skipped).toHaveBeenCalled();
-    // The typed reply starts only after the skip's confirmation: it still reports the earlier message.
-    session.listeners.transport_event({
-      type: "response.created",
-      response: { id: "resp_typed", metadata: (session.requests[0] as { metadata: Record<string, string> }).metadata },
-    });
-    expect(events.responseStarted).toHaveBeenLastCalledWith("resp_typed", true, 0, undefined);
-    expect(after()).toEqual(["0", String(skip)]); // the skip's own reply is asked for once it is confirmed
   });
 
   it("tells a fatal error from one a live call shrugs off", () => {
@@ -933,7 +838,7 @@ describe("realtimeVoiceSession", () => {
       type: "response.created",
       response: { id: "resp_tool", metadata: { requested_by: "tool_result" } },
     });
-    expect(events.responseStarted).toHaveBeenLastCalledWith("resp_tool", false, undefined, undefined, false, true);
+    expect(events.responseStarted).toHaveBeenLastCalledWith("resp_tool", false, undefined, undefined, true);
     session.listeners.transport_event({ type: "response.created", response: { id: "resp_server", metadata: null } });
     expect(events.responseStarted).toHaveBeenLastCalledWith("resp_server", false, undefined, undefined);
   });
@@ -970,7 +875,7 @@ describe("realtimeVoiceSession", () => {
       type: "response.created",
       response: { id: "resp_cont", metadata: request.metadata },
     });
-    expect(events.responseStarted).toHaveBeenLastCalledWith("resp_cont", false, undefined, 5, false, true);
+    expect(events.responseStarted).toHaveBeenLastCalledWith("resp_cont", false, undefined, 5, true);
   });
 
   it("a refused continuation shifts no queued app request and leaves no reply owed", () => {
@@ -991,17 +896,17 @@ describe("realtimeVoiceSession", () => {
     session.listeners.transport_event({ type: "response.done" });
     expect(session.requests).toHaveLength(1); // nothing asked for again
 
-    // With a typed answer's request queued behind it: the refusal is the continuation's.
+    // With an app message's request queued behind it: the refusal is the continuation's.
     transport.requestResponse();
-    voice.sendText("A typed answer.", "typed_1", 3);
+    voice.say("[Interview app] ask again", undefined, 3);
     busy();
-    const typed = session.requests.at(-1) as { metadata: Record<string, string> };
+    const asked = session.requests.at(-1) as { metadata: Record<string, string> };
     session.listeners.transport_event({
       type: "response.created",
-      response: { id: "resp_typed", metadata: typed.metadata },
+      response: { id: "resp_asked", metadata: asked.metadata },
     });
     session.listeners.transport_event({ type: "response.done" });
-    // The typed answer's request was taken: none is owed, and a later refusal is nobody's.
+    // The app message's request was taken: none is owed, and a later refusal is nobody's.
     expect(session.requests).toHaveLength(3);
     voice.say("[Interview app] jumped", undefined, 4);
     busy(); // the jump's request: asked for again once the reply under way is done
@@ -1010,10 +915,9 @@ describe("realtimeVoiceSession", () => {
     const again = session.requests.at(-1) as { metadata: Record<string, string> };
     expect(session.requests).toHaveLength(5);
     expect(again.metadata.app_stamp).toBe("4");
-    expect(again.metadata.app_mixed).toBeUndefined();
   });
 
-  it("a typed answer's request refused after the continuation's is asked for again, once, with its own stamp", () => {
+  it("an app message's request refused after the continuation's is asked for again, once, with its own stamp", () => {
     const { voice, session } = build();
     const { transport } = session as unknown as { transport: { requestResponse: () => void } };
     const busy = () =>
@@ -1025,10 +929,10 @@ describe("realtimeVoiceSession", () => {
         },
       });
     transport.requestResponse();
-    voice.sendText("A typed answer.", "typed_1", 3);
+    voice.say("[Interview app] ask again", undefined, 3);
     session.listeners.transport_event({ type: "response.created", response: { id: "resp_speech" } });
     busy(); // the continuation's
-    busy(); // the typed answer's
+    busy(); // the app message's
     expect(session.requests).toHaveLength(2);
     session.listeners.transport_event({ type: "response.done" });
     expect(session.requests).toHaveLength(3);
@@ -1036,7 +940,7 @@ describe("realtimeVoiceSession", () => {
     expect(again.metadata.app_stamp).toBe("3");
     session.listeners.transport_event({
       type: "response.created",
-      response: { id: "resp_typed", metadata: again.metadata },
+      response: { id: "resp_asked", metadata: again.metadata },
     });
     session.listeners.transport_event({ type: "response.done" });
     expect(session.requests).toHaveLength(3);

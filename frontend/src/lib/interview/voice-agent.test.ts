@@ -307,7 +307,6 @@ describe("provisional attempts", () => {
   it("a provisional marker is saved once confirmed; one retracted is never saved, and the answer before it stands", () => {
     const log = new TranscriptLog();
     log.asked(0, Q[0]);
-    log.typed("t1", 0, "Three point five.");
     log.observe(
       [
         {
@@ -319,7 +318,7 @@ describe("provisional attempts", () => {
         },
       ],
       0,
-    ); // the server echoed it
+    );
     expect(log.takeUnsaved(Q).turns.map((t) => t.content)).toEqual([
       "What is E[X] for a fair die?",
       "Three point five.",
@@ -334,48 +333,6 @@ describe("provisional attempts", () => {
     const shown = log.asked(1, Q[1], { provisional: true });
     log.confirm(shown);
     expect(log.takeUnsaved(Q).turns.map((t) => t.content)).toEqual(["Tell me about a conflict you resolved."]);
-  });
-});
-
-describe("typed answers", () => {
-  it("are saved once the server echoes them, or the connection closes, or the call is over", () => {
-    const log = new TranscriptLog();
-    log.asked(0, Q[0]);
-    log.typed("t1", 0, "Typed.", 1000);
-    expect(log.takeUnsaved(Q).turns.map((t) => t.content)).toEqual(["What is E[X] for a fair die?"]);
-    expect(log.hasUnsaved(undefined, { force: true })).toBe(true); // over: nothing more is waited for
-    log.connectionClosed();
-    expect(log.takeUnsaved(Q).turns.map((t) => t.content)).toEqual(["Typed."]);
-  });
-
-  it("a spoken turn that surely began before a typed answer was sent is placed before it", () => {
-    const log = new TranscriptLog();
-    const attempt = log.asked(0, Q[0]);
-    log.typed("t1", 0, "and more.", 5000);
-    expect(log.typedAfter(attempt, 5100)).toBeUndefined(); // may have begun after: no order is proved
-    const before = log.typedAfter(attempt, 4250);
-    expect(before).toBeDefined();
-    log.reserve("s1", 0, before, attempt);
-    log.observe(
-      [
-        {
-          itemId: "t1",
-          type: "message",
-          role: "user",
-          status: "completed",
-          content: [{ type: "input_text", text: "and more." }],
-        },
-        {
-          itemId: "s1",
-          type: "message",
-          role: "user",
-          status: "completed",
-          content: [{ type: "input_audio", transcript: "Spoken first," }],
-        },
-      ],
-      0,
-    );
-    expect(log.candidateText(0)).toBe("Spoken first, and more.");
   });
 });
 
@@ -632,27 +589,17 @@ describe("TranscriptLog: turns reserved when speech starts", () => {
   it("saves each of the candidate's turns with when it began; other lines have no time", () => {
     const log = new TranscriptLog();
     log.asked(0, Q[0]);
-    log.typed("t1", 0, "Typed.", 5000.4);
     log.began("u1", 4000);
-    log.reserve("u1", 0, log.typedAfter(log.attemptOf(0), 4000));
-    log.observe([user("u1", "Spoken."), user("t1", "Typed."), agent("a1", "I see.")], 0);
+    log.reserve("u1", 0);
+    log.began("u2", 5000.4);
+    log.reserve("u2", 0);
+    log.observe([user("u1", "Spoken."), user("u2", "And more."), agent("a1", "I see.")], 0);
     expect(log.takeUnsaved(Q, 0).turns.map((t) => [t.content, t.began_at])).toEqual([
       ["What is E[X] for a fair die?", undefined],
       ["Spoken.", Math.round(performance.timeOrigin + 4000)],
-      ["Typed.", Math.round(performance.timeOrigin + 5000.4)],
+      ["And more.", Math.round(performance.timeOrigin + 5000.4)],
       ["I see.", undefined],
     ]);
-  });
-
-  it("places speech reported late before a typed answer already saved", () => {
-    const log = new TranscriptLog();
-    const attempt = log.asked(0, Q[0]);
-    log.typed("t1", 0, "and more.", 5000);
-    log.observe([user("t1", "and more.")], 0);
-    expect(log.takeUnsaved(Q, 0).turns).toHaveLength(2); // the marker and the typed answer: no hold
-    log.reserve("u1", 0, log.typedAfter(attempt, 4250), attempt);
-    log.observe([user("u1", "Spoken first,")], 0);
-    expect(log.candidateText(0)).toBe("Spoken first, and more.");
   });
 
   it("tells whether one question still has lines to save", () => {

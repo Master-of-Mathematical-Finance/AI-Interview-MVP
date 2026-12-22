@@ -8,7 +8,6 @@ import type { SpeechIntro } from "./api";
 
 export interface Answer {
   text: string;
-  typed: boolean;
 }
 
 export interface CallState {
@@ -248,6 +247,3 @@ export function starPart(text: string): { part?: StarPart; text: string } {
   const [, name, rest] = /^\s*(situation|task|action|result)s?\s*:\s*([\s\S]*\S)/i.exec(text) ?? [];
   return name ? { part: name.toLowerCase() as StarPart, text: rest[0].toUpperCase() + rest.slice(1) } : { text };
 }
-
-/** True when typed text holds LaTeX worth previewing. */
-export const hasMath = (text: string) => /\$|\\\(|\\\[/.test(text);

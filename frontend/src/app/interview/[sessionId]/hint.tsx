@@ -6,7 +6,7 @@ import { MathText } from "@/components/math-text";
 import { Icon } from "@/components/ui/icons";
 import type { InterviewApi } from "@/lib/interview/api";
 
-/** How long the student goes without speaking or typing before a hint is offered. */
+/** How long the student goes without speaking before a hint is offered. */
 export const HINT_AFTER_MS = 30_000;
 /** A hint being restored waits this long: screen readers announce only what changes in a region they already know. */
 export const ANNOUNCE_AFTER_MS = 100;
@@ -53,7 +53,7 @@ export function Hint({
   questionId: string;
   /** The student is speaking now. */
   speaking: boolean;
-  /** What they have typed or dictated: any change is them at work. */
+  /** What they have dictated: any change is them at work. */
   answer: string;
   /** The question can't be answered now: the wait doesn't run. */
   disabled: boolean;

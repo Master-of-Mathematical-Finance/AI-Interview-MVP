@@ -1,7 +1,7 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Activity } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ToastProvider } from "@/components/ui/toast";
 import { ApiError } from "@/lib/api";
@@ -37,7 +37,9 @@ describe("InterviewSetup", () => {
     Object.values(router).forEach((fn) => fn.mockReset());
     keepOpenAIKeyFor("ada-1");
     saveOpenAIKey("sk-saved");
+    vi.stubGlobal("SpeechRecognition", class {}); // jsdom has none
   });
+  afterEach(() => vi.unstubAllGlobals());
 
   const keyField = () => screen.getByLabelText("Your OpenAI key");
   const pressStart = () => userEvent.click(screen.getByRole("button", { name: /Start interview/ }));
@@ -512,12 +514,32 @@ describe("InterviewSetup", () => {
     expect(screen.getByRole("button", { name: "More questions" })).toBeDisabled();
   });
 
-  it("estimates the time and says when typing replaces voice", async () => {
+  it("estimates the time", async () => {
     await renderSetup();
     expect(screen.getByText(/About/)).toHaveTextContent("About 8 minutes");
-    // jsdom has no speech recognition.
-    expect(screen.getByText(/so you'll type instead/)).toBeInTheDocument();
   });
+
+  it.each([null, "q2"])(
+    "in a browser that can't record speech, names the ones that can and creates nothing (practise: %s)",
+    async (practise) => {
+      vi.unstubAllGlobals();
+      if (practise) search = new URLSearchParams({ practise });
+      const api = fakeInterviewApi();
+      render(
+        <ToastProvider>
+          <InterviewSetup api={api} />
+        </ToastProvider>,
+      );
+      expect(await screen.findByText(/can't record your answers/)).toHaveTextContent("Chrome, Edge, Safari or Firefox");
+      await waitFor(() => expect(api.tracks).toHaveBeenCalled());
+      await act(async () => {});
+      const start = screen.getByRole("button", { name: /Start interview/ });
+      expect(start).toBeDisabled();
+      await userEvent.click(start);
+      expect(api.checkKey).not.toHaveBeenCalled();
+      expect(api.createSession).not.toHaveBeenCalled();
+    },
+  );
 
   it("lists recent interviews, newest first", async () => {
     const api = fakeInterviewApi({

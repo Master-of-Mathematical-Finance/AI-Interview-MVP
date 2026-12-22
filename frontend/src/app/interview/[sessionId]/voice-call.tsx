@@ -157,15 +157,13 @@ export interface Handoff {
   problem: KeyProblem;
   /** The key it was tried with. */
   key: string | null;
-  /** For a new voice call: the candidate had muted, typed this and not sent it, and the interviewer had begun. */
+  /** For a new voice call: the candidate had muted, and the interviewer had begun. */
   muted: boolean;
-  typed: Record<number, string>;
   started: boolean;
-  /**
-   * Unsent words to carry on from, by question: what was typed and not sent,
-   * and for the current question what was said too.
-   */
-  drafts: Record<number, string>;
+  /** What was said on the current question, to carry on from. */
+  draft: string;
+  /** The candidate was still on that answer: they had not left the question since they said it. */
+  interrupted: boolean;
   /** Saving what was said; resolves `false` if some of it couldn't be saved. */
   saved: Promise<boolean>;
   /** Tries again to save what couldn't be; resolves `true` once everything is saved. */
@@ -201,7 +199,7 @@ function statusMessage(
     );
   if (s.thinking) return "Interviewer thinking…";
   if (s.muted) return "You're muted. Unmute to answer.";
-  return "Your turn. Answer out loud, or type your answer.";
+  return "Your turn. Answer out loud.";
 }
 
 /**
@@ -218,7 +216,7 @@ function resumeCall(count: number, log: TranscriptLog): CallState {
   const state = startCall(count);
   const answers = state.answers.map((_, i) => {
     const text = log.answerText(i);
-    return text ? { text, typed: false } : undefined;
+    return text ? { text } : undefined;
   });
   const visited = answers.flatMap((a, i) => (a || log.hasAttempt(i) ? [i] : []));
   if (!visited.length) return state;
@@ -272,9 +270,6 @@ export function VoiceCallScreen({
   const mutedRef = useRef(muted);
   // The call dropped: the read-aloud call takes over once every turn is placed.
   const [dropped, setDropped] = useState(false);
-  const [typing, setTyping] = useState(Boolean(resume?.typed[resume.state.current]));
-  // Unsent typed answers, kept per question so moving on doesn't send or lose them.
-  const [typed, setTyped] = useState<Record<number, string>>(resume?.typed ?? {});
   const [elapsed, setElapsed] = useState(0);
   // Some answers couldn't be saved: scoring waits for "Try again".
   const [unsaved, setUnsaved] = useState(false);
@@ -336,7 +331,7 @@ export function VoiceCallScreen({
     /**
      * The app message the goodbye replies to (when the app asks for it): only a
      * reply asked for once it was said is the goodbye, not one asked for
-     * earlier (to a typed answer) that starts meanwhile.
+     * earlier (to Ask again) that starts meanwhile.
      */
     request?: number;
   } | null>(null);
@@ -362,8 +357,6 @@ export function VoiceCallScreen({
   const answeredTurns = useRef(new Map<string, string>());
   // The candidate's latest turn, until its reply shows whether it asked to move.
   const undecided = useRef<string | null>(null);
-  // Replies the app asked for from more than one screen at once: their tool calls are refused.
-  const mixedReplies = useRef(new Set<string>());
   // The connection's opening message (`ready`, `resumed`) has reached the
   // server. A response begun before then (to speech while connecting) was made
   // without it: its tool calls are stale, so the screen can't move before the
@@ -416,7 +409,7 @@ export function VoiceCallScreen({
   const unplacedVisits = useRef(new Map<string, number[]>());
   // Turns placed while a visit among their choices wasn't on screen yet: where
   // their speech began, so they can be placed again if that visit never is.
-  const provisionalTurns = useRef(new Map<string, { span: Span; began: number; visits: number[] }>());
+  const provisionalTurns = useRef(new Map<string, { span: Span; visits: number[] }>());
   // `supersede`, for the commit of a render (set after every render).
   const supersedeRef = useRef<(k: number) => void>(() => {});
 
@@ -735,21 +728,11 @@ export function VoiceCallScreen({
     // arrived only after the candidate left it, and the current one (so ending
     // right away still scores it). A question revisited with nothing said yet
     // keeps its earlier answer, as a reload reads it (`answersFromTurns`). What was said on the current
-    // question also carries over as the draft below, so it can be edited; a
-    // submitted edit replaces it.
-    const answers = state.answers.map((a, i) => {
+    // question also carries over as the draft, to go on from; submitting it
+    // replaces it.
+    const answers = state.answers.map((_, i) => {
       const text = log.answerText(i);
-      return text ? { typed: a?.typed ?? false, text } : undefined;
-    });
-    // Everything on screen carries over: for the current question what was said
-    // and what was typed but not sent; for the others what was typed and not
-    // sent (what was said there is in their answers already).
-    const drafts: Record<number, string> = {};
-    questions.forEach((_, i) => {
-      // The current question's answer, an earlier one if this visit has none yet.
-      const said = i === state.current ? log.answerText(i) : "";
-      const text = [said, typed[i]?.trim()].filter(Boolean).join(" ");
-      if (text) drafts[i] = text;
+      return text ? { text } : undefined;
     });
     onFallback({
       state: { ...state, answers },
@@ -758,9 +741,9 @@ export function VoiceCallScreen({
       problem,
       key: readOpenAIKey(),
       muted: mutedRef.current,
-      typed,
       started: started.current,
-      drafts,
+      draft: log.answerText(state.current),
+      interrupted: Boolean(log.candidateText(state.current)),
       saved: flush(),
       retrySave: flush,
       spoke: log.spoke(),
@@ -819,16 +802,6 @@ export function VoiceCallScreen({
   };
 
   /**
-   * Where in a visit a turn that began at `began` goes: before the `next` visit's
-   * marker, and before a typed answer sent after the speech began (its start was
-   * reported late, after the typed answer was filed).
-   */
-  const placeIn = (visit: Visit, next: Visit | undefined, began: number) => {
-    const typed = log.typedAfter(visit.attempt, began);
-    return typed === undefined ? next?.mark : Math.min(typed, next?.mark ?? Infinity);
-  };
-
-  /**
    * Files a turn under the visit on screen when its speech began. The server
    * reports that `audioStartMs` into the call's audio, a clock the screen can
    * only bound (`AudioClock`): a span inside one visit places the turn there
@@ -862,11 +835,11 @@ export function VoiceCallScreen({
     const placed = placement(span);
     turnOrigin.current = { itemId, visits: placed.visits, from: span.from };
     if (placed.visits.some((k) => visits[k].shownBy === undefined)) {
-      provisionalTurns.current.set(itemId, { span, began, visits: placed.visits });
+      provisionalTurns.current.set(itemId, { span, visits: placed.visits });
     }
     // Nothing settles which visit the turn began in: the candidate says
     // (one choice per visit, so a question shown twice offers both attempts).
-    const before = (k: number) => placeIn(visits[k], visits[k + 1], began);
+    const before = (k: number) => visits[k + 1]?.mark;
     if (placed.visits.length > 1) {
       unplacedVisits.current.set(itemId, placed.visits);
       log.reserveUnplaced(
@@ -917,7 +890,7 @@ export function VoiceCallScreen({
         placed.visits.map((j) => ({
           question: visits[j].question,
           attempt: visits[j].attempt,
-          seq: log.slot(placeIn(visits[j], next(j), turn.began)),
+          seq: log.slot(next(j)?.mark),
         })),
       );
       if (placed.visits.length > 1) unplacedVisits.current.set(itemId, placed.visits);
@@ -1071,7 +1044,6 @@ export function VoiceCallScreen({
    */
   const isStale = (call?: ToolCall) => {
     if (call?.responseId !== undefined && beforeOpening.current.has(call.responseId)) return true;
-    if (call?.responseId !== undefined && mixedReplies.current.has(call.responseId)) return true;
     const at = call?.responseId === undefined ? undefined : responseMoves.current.get(call.responseId);
     return at === undefined || at !== moves.current;
   };
@@ -1110,8 +1082,7 @@ export function VoiceCallScreen({
       const state = callRef.current;
       if (isStale(call)) return toolResults.stale(state.current, questions[state.current], count);
       const from = state.current;
-      const next =
-        reason === "answered" ? submitAnswer(state, { text: log.answerText(from), typed: false }) : skipQuestion(state);
+      const next = reason === "answered" ? submitAnswer(state, { text: log.answerText(from) }) : skipQuestion(state);
       show(next);
       known();
       if (next.finished) {
@@ -1283,16 +1254,13 @@ export function VoiceCallScreen({
       responseUnheard(id) {
         setThinking((reply) => (reply === id ? undefined : reply));
       },
-      responseStarted(id, requested, afterMessage, stamp, mixed, continuation) {
+      responseStarted(id, requested, afterMessage, stamp, continuation) {
         setThinking(id);
         if (!opened.current) beforeOpening.current.add(id);
-        // One reply for requests from different screens (a typed answer, then a
-        // jump): it may answer the earlier one, so it can't move the screen.
-        if (mixed) mixedReplies.current.add(id);
         // A reply to a turn begun on an earlier visit answers that visit: its
         // tool calls are stale, whatever the server has heard since. Which visit
         // that is may wait for the candidate to place the turn. A reply the app
-        // asked for (to a jump, a skip, a typed answer) answers the app, not the
+        // asked for (to a jump, a skip) answers the app, not the
         // speech: the turns stay for the server's own reply to them. So does
         // the SDK's own continuation after a tool's result.
         const ownReply = !requested && !continuation;
@@ -1303,9 +1271,7 @@ export function VoiceCallScreen({
         unsettled.current.set(id, {
           turns,
           // A reply the app asked for answers the screen it was asked from (its
-          // stamp), however far the server has heard since: a typed answer's
-          // reply begun after a jump's message was confirmed answers the
-          // question it was typed on. The SDK's reply after a tool's result
+          // stamp), however far the server has heard since. The SDK's reply after a tool's result
           // answers the screen that result left, even when a jump is
           // acknowledged before it begins.
           serverMoves: (requested || continuation) && stamp !== undefined ? stamp : serverMoves.current,
@@ -1319,25 +1285,17 @@ export function VoiceCallScreen({
         if (c?.heard) {
           // The reply to the candidate's speech: the server's own, or one the
           // app asked for once the goodbye's request was said (it has heard
-          // them). A reply asked for earlier (to a typed answer) answers that,
+          // them). A reply asked for earlier (to Ask again) answers that,
           // not the speech: the goodbye isn't asked for when it ends.
           if (!requested || (c.request !== undefined && (afterMessage ?? 0) >= c.request)) c.reply = id;
         } else if (c) {
           // Begun by the server on its own while the app's request for the
           // goodbye is on its way: a reply to speech already in flight. Nor is
-          // a reply asked for before that request (to a typed answer).
+          // a reply asked for before that request (to Ask again).
           if (c.requested && !(requested && (c.request === undefined || (afterMessage ?? 0) >= c.request))) return;
           // After a tool call, the goodbye is the server's own going on: a reply
-          // the app asked for earlier (to a typed answer), started first, isn't.
+          // the app asked for earlier (to Ask again), started first, isn't.
           if (!c.requested && requested) return;
-          // One reply for the goodbye's request and an earlier one (a typed
-          // answer): it may answer only that. Once it has played, the goodbye
-          // is asked for on its own, as after a reply to speech.
-          if (mixed) {
-            c.heard = true;
-            c.reply = id;
-            return;
-          }
           c.goodbye = id;
           c.played = false;
         }
@@ -1441,8 +1399,8 @@ export function VoiceCallScreen({
       answerApplied: (at) => events().answerApplied?.(at),
       transcriptFailed: (id) => events().transcriptFailed?.(id),
       candidateDraft: (id, t) => events().candidateDraft?.(id, t),
-      responseStarted: (id, requested, afterMessage, stamp, mixed, continuation) =>
-        events().responseStarted?.(id, requested, afterMessage, stamp, mixed, continuation),
+      responseStarted: (id, requested, afterMessage, stamp, continuation) =>
+        events().responseStarted?.(id, requested, afterMessage, stamp, continuation),
       responseUnheard: (id) => events().responseUnheard?.(id),
       responseAudioDone: (id) => events().responseAudioDone?.(id),
       responseItem: (r, i) => events().responseItem?.(r, i),
@@ -1585,7 +1543,7 @@ export function VoiceCallScreen({
   const answerOf = (state: CallState, i: number): CallState["answers"][number] => {
     const text = log.answerText(i);
     if (!text || (i === state.current && !state.answers[i] && !log.answeredBefore(i))) return undefined;
-    return { text, typed: state.answers[i]?.typed ?? false };
+    return { text };
   };
 
   const pick = (index: number) => {
@@ -1620,28 +1578,6 @@ export function VoiceCallScreen({
     voiceRef.current?.mute(!muted);
     mutedRef.current = !muted;
     setMuted(!muted);
-  };
-
-  /** The candidate types instead: the microphone is muted, so background speech can't answer for them. Unmute still works. */
-  const startTyping = () => {
-    setTyping(true);
-    if (!mutedRef.current) toggleMute();
-  };
-
-  const typedText = typed[call.current] ?? "";
-  const typedSent = useRef(0);
-  const setTypedText = (text: string) => setTyped((all) => ({ ...all, [callRef.current.current]: text }));
-
-  const sendTyped = () => {
-    const text = typedText.trim();
-    if (!voiceSession || !live || !text) return;
-    // Filed now, under the question and attempt on screen: the server's copy may
-    // only show up after a jump, or never (a drop), and it is the same answer.
-    const itemId = `typed_${++typedSent.current}_${crypto.randomUUID().slice(0, 8)}`;
-    log.typed(itemId, call.current, text, performance.now());
-    voiceSession.sendText(text, itemId, moves.current);
-    setTypedText("");
-    rerender();
   };
 
   const endNow = () => {
@@ -1704,24 +1640,6 @@ export function VoiceCallScreen({
         </div>
 
         <div className="call__bottom">
-          <div className="call__captions">
-            {typing ? (
-              <div className="call__typedrow">
-                <textarea
-                  className="call__typed"
-                  rows={3}
-                  aria-label="Type your answer"
-                  placeholder="Type your answer and send it to the interviewer. Write maths in LaTeX, e.g. $E[X] = \mu$."
-                  value={typedText}
-                  disabled={!live}
-                  onChange={(e) => setTypedText(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) sendTyped();
-                  }}
-                />
-              </div>
-            ) : null}
-          </div>
           {toPlace ? <PlaceAnswer turn={toPlace} quote={phase === "ending"} onPlace={placeAnswer} /> : null}
           {unsaved ? (
             <SaveRetry onRetry={() => retrySave.current?.()} />
@@ -1758,25 +1676,6 @@ export function VoiceCallScreen({
               </svg>
               <span>{muted ? "Unmute" : "Mute"}</span>
             </button>
-            {typing ? (
-              <button
-                type="button"
-                className="btn btn--primary call__submit"
-                disabled={!live || !typedText.trim()}
-                onClick={sendTyped}
-              >
-                Send answer <Icon name="arrow-right" />
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="btn btn--ghost btn--sm call__skip"
-                disabled={!live}
-                onClick={startTyping}
-              >
-                <Icon name="keyboard" /> Type instead
-              </button>
-            )}
             <span className="call__spacer" />
             <button type="button" className="btn btn--ghost btn--sm call__skip" disabled={!live} onClick={askAgain}>
               <Icon name="volume" /> Ask again

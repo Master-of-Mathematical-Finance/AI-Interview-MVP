@@ -57,29 +57,30 @@ export interface Dictation {
   speaking: boolean;
   finalText: string;
   interim: string;
-  /** Starts, going on from `carried` (words already in the answer box), if any. */
-  start(carried?: string): void;
+  /** Starts, going on from the words there are. */
+  start(): void;
   /** Stops, keeps whatever was still being transcribed, and returns the whole text. */
   stop(): Promise<string>;
-  reset(): void;
+  /** Starts over, from the words in `carried` (said earlier), if any. */
+  reset(carried?: string): void;
 }
 
-/**
- * `onFatalError` gets the error and everything dictated so far, which the
- * dictation then forgets: the caller keeps it (in the answer box).
- */
+const carriedOver = (words: string) => (words.trim() ? `${words.trim()} ` : "");
+
+/** `carried` is what was said before it begins. `onFatalError` gets the error and what was dictated so far, which is kept. */
 export function useDictation(
   Ctor: RecognitionConstructor | null,
   onFatalError: (error: string, dictated: string) => void,
+  carried = "",
 ): Dictation {
   const [listening, setListening] = useState(false);
   const [speaking, setSpeaking] = useState(false);
-  const [finalText, setFinalText] = useState("");
+  const [finalText, setFinalText] = useState(() => carriedOver(carried));
   const [interim, setInterim] = useState("");
   const rec = useRef<Recognition | null>(null);
   const wanted = useRef(false);
   const interimRef = useRef("");
-  const finalRef = useRef("");
+  const finalRef = useRef(finalText);
   const onFatal = useRef(onFatalError);
   useEffect(() => {
     onFatal.current = onFatalError;
@@ -97,72 +98,70 @@ export function useDictation(
     if (rest) appendFinal(`${rest} `);
   }, [appendFinal]);
 
-  const reset = useCallback(() => {
+  const reset = useCallback((words = "") => {
+    // Stopped already: a phrase it still reports belongs to what came before.
+    if (rec.current) rec.current.onresult = null;
     interimRef.current = "";
-    finalRef.current = "";
-    setFinalText("");
+    finalRef.current = carriedOver(words);
+    setFinalText(finalRef.current);
     setInterim("");
   }, []);
 
-  const start = useCallback(
-    (carried = "") => {
-      if (!Ctor || wanted.current) return;
-      if (carried.trim()) appendFinal(`${carried.trim()} `);
-      const r = new Ctor();
-      r.continuous = true;
-      r.interimResults = true;
-      r.lang = "en-US";
-      r.onspeechstart = () => setSpeaking(true);
-      r.onspeechend = () => setSpeaking(false);
-      r.onresult = (event) => {
-        let live = "";
-        let done = "";
-        for (let i = event.resultIndex; i < event.results.length; i++) {
-          const result = event.results[i];
-          if (result.isFinal) done += `${result[0].transcript.trim()} `;
-          else live += result[0].transcript;
-        }
-        if (done) appendFinal(done);
-        // A finished phrase: some browsers say speech ended only when recognition does.
-        if (done && !live) setSpeaking(false);
-        interimRef.current = live;
-        setInterim(live);
-      };
-      r.onerror = (event) => {
-        // Muted or submitted meanwhile: dictation is ending anyway, with its words kept (`stop`).
-        if (!FATAL.has(event.error) || !wanted.current || rec.current !== r) return;
-        // Its end may come after Unmute has started another: it must not restart beside that one.
-        r.onend = null;
-        r.onresult = null;
-        wanted.current = false;
-        setListening(false);
-        keepInterim();
-        const dictated = finalRef.current.trim();
-        reset();
-        onFatal.current(event.error, dictated);
-      };
-      // Browsers end recognition after a pause; keep going until muted.
-      r.onend = () => {
-        setSpeaking(false);
-        if (!wanted.current) return;
-        try {
-          r.start();
-        } catch {
-          // Already started.
-        }
-      };
-      rec.current = r;
-      wanted.current = true;
+  const start = useCallback(() => {
+    if (!Ctor || wanted.current) return;
+    const r = new Ctor();
+    r.continuous = true;
+    r.interimResults = true;
+    r.lang = "en-US";
+    r.onspeechstart = () => setSpeaking(true);
+    r.onspeechend = () => setSpeaking(false);
+    r.onresult = (event) => {
+      let live = "";
+      let done = "";
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const result = event.results[i];
+        if (result.isFinal) done += `${result[0].transcript.trim()} `;
+        else live += result[0].transcript;
+      }
+      if (done) appendFinal(done);
+      // A finished phrase: some browsers say speech ended only when recognition does.
+      if (done && !live) setSpeaking(false);
+      interimRef.current = live;
+      setInterim(live);
+    };
+    r.onerror = (event) => {
+      // Muted or submitted meanwhile: dictation is ending anyway, with its words kept (`stop`).
+      if (!FATAL.has(event.error) || !wanted.current || rec.current !== r) return;
+      // Its end may come after Unmute has started another: it must not restart beside that one.
+      r.onend = null;
+      r.onresult = null;
+      wanted.current = false;
+      setListening(false);
+      keepInterim();
+      onFatal.current(event.error, finalRef.current);
+    };
+    // Browsers end recognition after a pause; keep going until muted.
+    r.onend = () => {
+      // The page was hidden and shown again, and Unmute has started another.
+      if (rec.current !== r) return;
       setSpeaking(false);
-      setListening(true);
+      if (!wanted.current) return;
       try {
         r.start();
       } catch {
         // Already started.
       }
-    },
-    [Ctor, appendFinal, keepInterim, reset],
-  );
+    };
+    rec.current = r;
+    wanted.current = true;
+    setSpeaking(false);
+    setListening(true);
+    try {
+      r.start();
+    } catch {
+      // Already started.
+    }
+  }, [Ctor, appendFinal, keepInterim]);
 
   const stop = useCallback(() => {
     const r = rec.current;
@@ -189,14 +188,19 @@ export function useDictation(
 
   useEffect(
     () => () => {
+      // Hidden, the screen keeps its state: what was heard stays, and Unmute starts again.
       wanted.current = false;
+      setListening(false);
+      keepInterim();
+      if (!rec.current) return;
+      rec.current.onresult = null;
       try {
-        rec.current?.stop();
+        rec.current.stop();
       } catch {
         // Not started.
       }
     },
-    [],
+    [keepInterim],
   );
 
   return {

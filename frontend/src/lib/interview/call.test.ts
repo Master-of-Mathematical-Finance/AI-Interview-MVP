@@ -17,7 +17,7 @@ import {
   verdict,
 } from "./call";
 
-const answer = (text: string) => ({ text, typed: true });
+const answer = (text: string) => ({ text });
 
 describe("the call state machine", () => {
   it("starts on the first question with nothing answered", () => {
