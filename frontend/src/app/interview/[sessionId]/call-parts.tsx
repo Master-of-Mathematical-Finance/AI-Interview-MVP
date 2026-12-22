@@ -2,15 +2,7 @@
 
 import { MathText } from "@/components/math-text";
 import type { BankQuestion } from "@/lib/bank";
-import {
-  STAR_PARTS,
-  answeredCount,
-  formatClock,
-  plainText,
-  questionStatus,
-  starCoverage,
-  type CallState,
-} from "@/lib/interview/call";
+import { answeredCount, formatClock, plainText, questionStatus, type CallState } from "@/lib/interview/call";
 import type { UnplacedTurn } from "@/lib/interview/voice-agent";
 
 /** Pieces shared by the voice-agent call and the read-aloud call. */
@@ -62,30 +54,6 @@ export function QuestionText({ question }: { question: BankQuestion }) {
   return (
     <div className="call__question">
       <MathText text={question.prompt} />
-    </div>
-  );
-}
-
-export function StarBoard({ text }: { text: string }) {
-  const hit = starCoverage(text);
-  return (
-    <div className="star">
-      <div className="star__head">
-        <span>Answer with STAR</span>
-        <span>about 90 seconds</span>
-      </div>
-      <ol className="star__grid">
-        {STAR_PARTS.map((p) => (
-          <li key={p.key} className={`star__part${hit[p.key] ? " is-hit" : ""}`} data-k={p.key}>
-            <div className="star__top">
-              <b>{p.letter}</b>
-              <span>{p.name}</span>
-              <em>~{p.seconds}s</em>
-            </div>
-            <p>{p.hint}</p>
-          </li>
-        ))}
-      </ol>
     </div>
   );
 }

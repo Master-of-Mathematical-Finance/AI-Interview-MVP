@@ -6534,72 +6534,7 @@ a.card:hover,
   color: var(--ink-2);
 }
 
-/* ---------- Mock interview: STAR board for behavioural questions ---------- */
-.star {
-  margin: 14px 22px 0;
-}
-.star__head {
-  display: flex;
-  justify-content: space-between;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--ink-3);
-  margin-bottom: 8px;
-}
-.star__grid {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 8px;
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-.star__part {
-  min-width: 0;
-  padding: 10px 12px;
-  border-radius: 12px;
-  border: 1px solid var(--line);
-  transition:
-    border-color 0.2s,
-    background 0.2s;
-}
-.star__top {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-}
-.star__top b {
-  font-family: var(--font-mono);
-  font-size: 13px;
-  color: var(--accent);
-}
-.star__top span {
-  font-size: 13px;
-  font-weight: 600;
-}
-.star__top em {
-  margin-left: auto;
-  font-style: normal;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--ink-3);
-}
-.star__part p {
-  margin: 4px 0 0;
-  font-size: 12.5px;
-  line-height: 1.4;
-  color: var(--ink-3);
-}
-.star__part.is-hit {
-  border-color: var(--accent-line);
-  background: var(--accent-soft);
-}
-.star__part.is-hit .star__top em::before {
-  content: "✓ ";
-  color: var(--accent);
-}
+/* ---------- Mock interview: STAR notes in the report ---------- */
 .star-fb {
   list-style: none;
   margin: 0;
@@ -6679,9 +6614,6 @@ a.card:hover,
 }
 
 @media (max-width: 640px) {
-  .star__grid {
-    grid-template-columns: 1fr 1fr;
-  }
   .iv-key {
     padding: 20px;
   }
@@ -6963,7 +6895,7 @@ a.card:hover,
   flex: 1;
   display: flex;
   flex-direction: column;
-  justify-content: center;
+  justify-content: flex-start;
   gap: 22px;
   padding: 28px 56px;
 }
@@ -7006,9 +6938,174 @@ a.card:hover,
   text-decoration: underline;
   text-underline-offset: 3px;
 }
-.call__screen .star {
+
+/* The board: what the interviewer puts up under the question while talking, like a slide. */
+.board {
+  position: relative; /* holds .board__label, which would otherwise lengthen the page */
+  max-width: 860px;
+  padding: 18px 22px 22px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--bg-elev);
+}
+.board__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.board__head h2 {
   margin: 0;
-  max-width: 780px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.board__empty {
+  margin: 14px 0 0;
+  max-width: 60ch;
+  font-size: 15px;
+  line-height: 1.55;
+  color: var(--ink-2);
+}
+.board__list {
+  display: grid;
+  gap: 8px;
+  margin: 14px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.board__item {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 10px 14px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  font-size: 19px;
+  line-height: 1.45;
+  color: var(--ink);
+  scroll-margin: 16px;
+}
+.board__item p {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.board__item .math {
+  display: inline-block;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  vertical-align: bottom;
+}
+.board__item.is-latest {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+.board__item--hint.is-latest {
+  border-color: var(--gold);
+  background: var(--gold-soft);
+}
+.board__mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 15px;
+  font-weight: 600;
+}
+.board__item--hint .board__mark {
+  background: var(--gold-soft);
+  color: var(--warn);
+}
+.board__mark .i {
+  width: 16px;
+  height: 16px;
+}
+/* For screen readers only. */
+.board__label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.board__star {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin: 14px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.board__star > li {
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.board__star > li.is-hit {
+  border-color: var(--accent-line);
+}
+.board__star h3 {
+  display: flex;
+  justify-content: space-between;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.board__star h3 span {
+  font-weight: 400;
+  color: var(--ink-2);
+}
+.board__star .is-hit h3 span::before {
+  content: "✓ ";
+  color: var(--accent);
+}
+.board__star > li > p {
+  margin: 4px 0 0;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--ink-2);
+}
+.board__star .board__list {
+  margin-top: 8px;
+}
+.board__star .board__item {
+  padding: 6px 8px;
+  gap: 10px;
+  font-size: 17px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .board__item.is-new {
+    animation: board-drop 0.45s var(--ease) both;
+  }
+}
+@keyframes board-drop {
+  from {
+    opacity: 0;
+    transform: translateY(-14px);
+  }
+}
+@media (max-width: 640px) {
+  .board {
+    padding: 14px;
+  }
+  .board__star {
+    grid-template-columns: 1fr;
+  }
+  .board__item {
+    padding: 8px 10px;
+    gap: 10px;
+    font-size: 17px;
+  }
 }
 
 .call__bottom {

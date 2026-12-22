@@ -158,10 +158,25 @@ describe("InterviewCall", () => {
   it("shows the STAR board for behavioural questions and lights the parts covered", async () => {
     await renderCall();
     await waitFor(() => expect(screen.getByRole("button", { name: /Submit answer/ })).toBeInTheDocument());
-    expect(screen.getByText("Answer with STAR")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /Answer with STAR/ })).toBeInTheDocument();
     await userEvent.type(answerBox(), "During my internship I built a model");
-    const parts = document.querySelectorAll(".star__part");
+    const parts = document.querySelectorAll(".board__star > li");
     expect([...parts].map((p) => p.classList.contains("is-hit"))).toEqual([true, false, true, false]);
+  });
+
+  it("shows what an earlier visit left on the board, each point once", async () => {
+    const turn = (kind: "hint" | "point", content: string, question_id: string, attempt_id: string) =>
+      ({ speaker: "interviewer", kind, content, question_id, attempt_id }) as const;
+    const turns = [
+      turn("hint", "Lead with your role", "q1", "a1"),
+      turn("hint", "Lead with your role", "q1", "a2"),
+      turn("point", "Result: a number", "q1", "a2"),
+      turn("hint", "Name the model", "q2", "a3"),
+    ];
+    await renderCall({ api: fakeInterviewApi({ turns: vi.fn(async () => turns) }) });
+    const items = screen.getByRole("region", { name: "Board" }).querySelectorAll(".board__item p");
+    expect([...items].map((p) => p.textContent)).toEqual(["Key point 1: A number", "Hint 1: Lead with your role"]);
+    expect(answerBox()).toBeInTheDocument(); // none of it is an answer
   });
 
   it("saves the question and typed answer as turns, then moves to the next question", async () => {

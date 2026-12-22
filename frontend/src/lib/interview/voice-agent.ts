@@ -12,7 +12,7 @@
 import type { RealtimeSessionConfig } from "@openai/agents/realtime";
 
 import type { BankQuestion } from "../bank";
-import type { RealtimeSessionPayload, TurnIn } from "./api";
+import type { BoardKind, RealtimeSessionPayload, TurnIn } from "./api";
 import { plainText } from "./call";
 
 // ---------------------------------------------------------------------------
@@ -65,6 +65,7 @@ export const TOOL_NAMES = {
   next: "next_question",
   end: "end_interview",
   explaining: "explaining_answer",
+  point: "show_point",
 } as const;
 
 export const NEXT_QUESTION_TOOL = {
@@ -90,6 +91,17 @@ export const EXPLAINING_ANSWER_TOOL = {
     "before you say any of the explanation, then explain. Never call it for a hint, a nudge, a " +
     "follow-up question or a clarification: those are not explanations.",
 };
+
+export const SHOW_POINT_TOOL = {
+  name: TOOL_NAMES.point,
+  description:
+    "Write one short bullet on the board beside the question, before you say it: a hint (kind " +
+    "hint) or one step of an explanation (kind point). text: 12 words at most, maths as LaTeX " +
+    "between dollar signs. Then say that same point in one sentence.",
+};
+
+/** The longest text a point may have: far more than the 12 words asked for, LaTeX included. */
+const MAX_POINT_CHARS = 240;
 
 export type MoveReason = "answered" | "skipped";
 
@@ -127,6 +139,9 @@ export const appMessages = {
   /** The candidate spoke during the wrap-up and has had their answer: close now. */
   wrapUp: () =>
     `${APP} The interview is over. Close it now as in step 5, in one or two sentences, and do not ask anything else.`,
+  /** The candidate pressed "Show hint". */
+  hint: (index: number, count: number) =>
+    `${APP} The candidate wants a hint on ${of(index, count)}. Give one now: put it on the board with show_point, then say it in one sentence.`,
   /** The candidate pressed "Ask again". */
   repeat: (index: number, question: BankQuestion, count: number) =>
     `${APP} The candidate asked to hear the question again. Read ${of(index, count)} again, word for word: ${spokenQuestion(question)}`,
@@ -145,6 +160,11 @@ export const toolResults = {
     "Not recorded: the app couldn't save it. Don't explain yet. Say you need a moment, then call explaining_answer again.",
   cannotExplain: () =>
     "Not recorded: the app can't save it, so don't explain this answer in the interview. Tell the candidate you can't go through it now, and offer a hint or the next question.",
+  shown: () => "On the board. Now say that same point in one sentence.",
+  badPoint: () => "Not on the board: write one short bullet, 12 words at most, then call show_point again.",
+  /** Only what is recorded as an explanation may give the answer away. */
+  notExplaining: () =>
+    "Not on the board: a key point is part of an explanation. Call explaining_answer first, then show it again.",
   /** A tool call from a reply that began before the candidate moved on screen. */
   stale: (index: number, question: BankQuestion, count: number) =>
     `Ignored: the candidate has since used the on-screen controls (now on ${of(index, count)}). Nothing changed. Carry on with ${of(index, count)}: ${spokenQuestion(question)}`,
@@ -185,6 +205,28 @@ interface Line {
   marker?: boolean;
   /** The app's record that the interviewer started explaining the answer. */
   explained?: boolean;
+  /** What the interviewer put on the board (it says the same in a line of its own). */
+  board?: BoardKind;
+}
+
+/** A hint or key point on a question's board. */
+export interface BoardPoint {
+  key: string;
+  kind: BoardKind;
+  text: string;
+}
+
+const isBoardKind = (kind: TurnIn["kind"]): kind is BoardKind => kind === "hint" || kind === "point";
+
+/** A question's board from a saved transcript: every visit's points, in the order they were put up, each once. */
+export function boardFromTurns(turns: TurnIn[], questionId: string): BoardPoint[] {
+  const points = new Map<string, BoardPoint>();
+  for (const { kind, question_id, content } of turns) {
+    if (question_id !== questionId || !isBoardKind(kind)) continue;
+    const key = `${kind}:${content}`;
+    if (!points.has(key)) points.set(key, { key, kind, text: content });
+  }
+  return [...points.values()];
 }
 
 /** A place an unplaced turn may go: a visit to a question (its attempt), and the turn's position there. */
@@ -386,6 +428,39 @@ export class TranscriptLog {
     return key;
   }
 
+  /** Whether the interviewer has started explaining `index`'s answer on the current visit (and it is recorded). */
+  isExplained(index: number): boolean {
+    return this.explanations.has(visitOf({ question: index, attempt: this.attemptOf(index) }));
+  }
+
+  /** The interviewer puts a hint or key point on `index`'s board. False if it isn't one short bullet. */
+  putUp(index: number, kind: BoardKind, content: string): boolean {
+    const text = content.replace(/\s+/g, " ").trim();
+    if (!text || text.length > MAX_POINT_CHARS) return false;
+    if (this.board(index).some((p) => p.kind === kind && p.text === text)) return true; // there already
+    const key = `board:${this.seq}`;
+    this.lines.set(key, {
+      key,
+      seq: this.seq++,
+      question: index,
+      attempt: this.attemptOf(index),
+      speaker: "interviewer",
+      text,
+      pending: false,
+      interim: "",
+      board: kind,
+    });
+    this.notify();
+    return true;
+  }
+
+  /** What is on a question's board, from every visit to it, oldest first. */
+  board(index: number): BoardPoint[] {
+    return this.ordered().flatMap(({ question, board, key, text }) =>
+      board && question === index ? [{ key, kind: board, text }] : [],
+    );
+  }
+
   /**
    * Seeds the log with what an interview already saved (it is reloaded
    * mid-interview): those lines are shown and count as said, are never saved
@@ -431,6 +506,7 @@ export class TranscriptLog {
         interim: "",
         ...(marker ? { marker } : {}),
         ...(t.kind === "explained" ? { explained: true } : {}),
+        ...(isBoardKind(t.kind) ? { board: t.kind } : {}),
       });
       if (t.kind === "explained") this.explanations.set(visitOf({ question, attempt }), key);
       if (t.began_at != null) this.began(key, t.began_at - performance.timeOrigin);
@@ -897,6 +973,7 @@ export class TranscriptLog {
         l.speaker === "interviewer" &&
         !l.key.startsWith("asked:") &&
         !l.explained &&
+        !l.board &&
         !l.pending &&
         l.text,
     );
@@ -995,7 +1072,7 @@ export class TranscriptLog {
       question_id: questions[line.question]?.id ?? null,
       attempt_id: line.attempt,
       // The interviewer may read the question out word for word: only its kind tells that from the marker.
-      kind: line.marker ? "marker" : line.explained ? "explained" : "line",
+      kind: line.marker ? "marker" : line.explained ? "explained" : (line.board ?? "line"),
       ...(began === undefined ? {} : { began_at: Math.round(performance.timeOrigin + began) }),
     };
   }
@@ -1008,6 +1085,11 @@ export class TranscriptLog {
    */
   hasUnsaved(question?: number, { force = false }: { force?: boolean } = {}): boolean {
     return this.ready(question, force).length > 0;
+  }
+
+  /** As `hasUnsaved`, for what is on the question's board. */
+  hasUnsavedBoard(question: number): boolean {
+    return this.ready(question, false).some((line) => line.board);
   }
 
   /**

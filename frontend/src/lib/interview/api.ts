@@ -111,6 +111,9 @@ export interface Feedback {
   created_at: string;
 }
 
+/** What the interviewer puts on the board beside a question: a hint, or a key point of the answer. */
+export type BoardKind = "hint" | "point";
+
 export interface TurnIn {
   speaker: "interviewer" | "candidate";
   content: string;
@@ -122,7 +125,7 @@ export interface TurnIn {
    * `explained`: the app's record that the interviewer started explaining the answer.
    * Absent on turns saved before turns had a kind.
    */
-  kind?: "marker" | "line" | "explained" | null;
+  kind?: "marker" | "line" | "explained" | BoardKind | null;
   /** When the turn began (ms since the epoch): an attempt's turns read back in this order. */
   began_at?: number | null;
 }

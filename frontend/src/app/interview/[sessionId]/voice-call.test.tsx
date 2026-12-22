@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/components/ui/toast";
 import { ApiError } from "@/lib/api";
 import type { SaveOptions, TurnIn } from "@/lib/interview/api";
+import type { ToolCall } from "@/lib/interview/realtime-session";
 import { CALL_QUESTIONS, FEEDBACK, VOICE_SETUP, fakeInterviewApi, fakeSpeaker } from "@/test/fake-interview";
 import { answersFromTurns, appMessages, askedText, toolResults } from "@/lib/interview/voice-agent";
 import { clearOpenAIKey, saveOpenAIKey } from "@/lib/openai-key";
@@ -2617,50 +2618,120 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     expect(api.complete).not.toHaveBeenCalled();
   });
 
-  it("offers a hint after 30 quiet seconds, and keeps an opened one through a new connection", async () => {
+  /** What is on the board, as read out: "Hint 1: …", "Key point 1: …". */
+  const board = () => {
+    const items = screen.getByRole("region", { name: "Board" }).querySelectorAll(".board__item p");
+    return [...items].map((p) => p.textContent);
+  };
+  const explains = (voice: FakeVoice) => act(async () => void (await voice.handlers.explainingAnswer()));
+  const shows = async (voice: FakeVoice, kind: "hint" | "point", text: string, call?: ToolCall) => {
+    let result = "";
+    await act(async () => {
+      result = await voice.handlers.showPoint(kind, text, call);
+    });
+    return result;
+  };
+
+  it("puts each hint and key point on the board as the interviewer gives it, the latest highlighted", async () => {
+    const { voice } = await connected();
+    fireEvent.click(within(rail()).getAllByRole("button")[1]);
+    expect(board()).toEqual([]);
+    expect(await shows(voice, "hint", "Think of a tree")).toBe(toolResults.shown());
+    await explains(voice);
+    await shows(voice, "point", "Condition on the first flip");
+    await shows(voice, "point", "  Solve\nfor the mean ");
+    expect(board()).toEqual([
+      "Hint 1: Think of a tree",
+      "Key point 1: Condition on the first flip",
+      "Key point 2: Solve for the mean",
+    ]);
+    const latest = document.querySelectorAll(".board__item.is-latest");
+    expect([...latest].map((li) => li.textContent)).toEqual([expect.stringContaining("Solve for the mean")]);
+    expect(await shows(voice, "point", "Solve for the mean")).toBe(toolResults.shown()); // up already: once is enough
+    expect(board()).toHaveLength(3);
+  });
+
+  it("keeps each question's points for when the candidate comes back to it", async () => {
+    const { api, voice } = await connected();
+    await shows(voice, "hint", "Lead with your role");
+    await act(async () => void (await voice.handlers.nextQuestion("answered")));
+    expect(board()).toEqual([]);
+    await shows(voice, "hint", "Name the model");
+    fireEvent.click(within(rail()).getAllByRole("button")[0]);
+    expect(board()).toEqual(["Hint 1: Lead with your role"]);
+    await waitFor(async () =>
+      expect((await api.turns("s1")).filter((t) => t.kind === "hint")).toMatchObject([
+        { speaker: "interviewer", content: "Lead with your role", question_id: "q1", attempt_id: expect.any(String) },
+        { speaker: "interviewer", content: "Name the model", question_id: "q2", attempt_id: expect.any(String) },
+      ]),
+    );
+  });
+
+  it("has the points again after a reload, saved as soon as they are up", async () => {
+    const { api, voice, unmount } = await connected();
+    await explains(voice);
+    await shows(voice, "point", "Action: what you did yourself");
+    await waitFor(async () => expect((await api.turns("s1")).map((t) => t.kind)).toContain("point"));
+    unmount(); // the question was never left
+    await connected({ api, voice: new FakeVoice() });
+    expect(board()).toEqual(["Key point 1: What you did yourself"]);
+  });
+
+  it("saves a point held back by a slow transcript once that lands, with the question still on screen", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
-      const { voice } = await connected();
-      const wait = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
-      const show = () => screen.queryByRole("button", { name: "Show hint" });
-      expect(show()).not.toBeInTheDocument();
-      await wait(20_000);
+      const { api, voice } = await connected();
       let turn = "";
-      act(() => void (turn = voice.candidateStarts())); // speaking starts the wait again
-      act(() => voice.transcribed(turn, "Let me think."));
-      await wait(20_000);
-      expect(show()).not.toBeInTheDocument();
-      await wait(11_000);
-      fireEvent.click(show()!);
-      expect(await screen.findByText(/Hint for q1/)).toBeInTheDocument();
-
-      act(() => voice.events.disconnected?.());
-      fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
-      expect(await screen.findByText(/Hint for q1/)).toBeInTheDocument();
-      act(() => voice.events.disconnected?.());
-      await carryOn();
-      expect(await screen.findByText(/Hint for q1/)).toBeInTheDocument(); // in the read-aloud call too
+      act(() => void (turn = voice.candidateStarts()));
+      await shows(voice, "hint", "Lead with your role");
+      await act(async () => void (await vi.advanceTimersByTimeAsync(5_000))); // the save has stopped waiting
+      expect((await api.turns("s1")).map((t) => t.kind)).not.toContain("hint");
+      act(() => voice.transcribed(turn, "Give me a hint."));
+      await waitFor(async () => expect((await api.turns("s1")).map((t) => t.kind)).toContain("hint"));
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it("typing in the live call starts the hint's 30 seconds again", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    try {
-      await connected();
-      const wait = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
-      const show = () => screen.queryByRole("button", { name: "Show hint" });
-      fireEvent.click(screen.getByRole("button", { name: /Type instead/ }));
-      await wait(20_000);
-      fireEvent.change(screen.getByRole("textbox", { name: "Type your answer" }), { target: { value: "I" } });
-      await wait(28_000);
-      expect(show()).not.toBeInTheDocument();
-      await wait(3_000);
-      expect(show()).toBeInTheDocument();
-    } finally {
-      vi.useRealTimers();
-    }
+  it("keeps the points through a new connection and in the read-aloud call", async () => {
+    const { voice } = await connected();
+    await shows(voice, "hint", "Lead with your role");
+    act(() => voice.events.disconnected?.());
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(board()).toEqual(["Hint 1: Lead with your role"]));
+    await waitFor(() => expect(voice.session.connect).toHaveBeenCalledTimes(2));
+    act(() => voice.events.disconnected?.());
+    await carryOn();
+    expect(board()).toEqual(["Hint 1: Lead with your role"]);
+  });
+
+  it("Show hint asks the interviewer, whose hint goes on the board: there is no other hint", async () => {
+    const { api, voice } = await connected();
+    const said = voice.session.say.mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: "Show hint" }));
+    expect(voice.session.interrupt).toHaveBeenCalled();
+    expect(voice.session.say.mock.calls.slice(said).map(([message]) => message)).toEqual([appMessages.hint(0, 3)]);
+    act(() => voice.respondsToApp("resp_hint", voice.said, voice.session.say.mock.lastCall?.[2]));
+    await shows(voice, "hint", "Start from the result", { responseId: "resp_hint" });
+    expect(board()).toEqual(["Hint 1: Start from the result"]);
+    expect(api.hint).not.toHaveBeenCalled();
+  });
+
+  it("puts up nothing from a reply the candidate has moved on from", async () => {
+    const { voice } = await connected();
+    act(() => voice.responds("resp_old"));
+    fireEvent.click(within(rail()).getAllByRole("button")[1]);
+    const result = await shows(voice, "hint", "For question 1", { responseId: "resp_old" });
+    expect(result).toBe(toolResults.stale(1, CALL_QUESTIONS[1], 3));
+    expect(board()).toEqual([]);
+  });
+
+  it("puts up no key point before the explanation is recorded, and nothing that isn't one short bullet", async () => {
+    const { voice } = await connected();
+    expect(await shows(voice, "point", "The answer is six")).toBe(toolResults.notExplaining());
+    expect(await shows(voice, "hint", " ")).toBe(toolResults.badPoint());
+    expect(await shows(voice, "hint", "word ".repeat(100))).toBe(toolResults.badPoint());
+    expect(board()).toEqual([]);
   });
 
   it("falls back if the connection never opens (an unanswered microphone prompt)", async () => {

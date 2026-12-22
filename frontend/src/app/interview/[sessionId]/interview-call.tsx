@@ -36,14 +36,15 @@ import { browserSpeaker, type Speaker } from "@/lib/interview/speaker";
 import { browserRecognition, useDictation, type RecognitionConstructor } from "@/lib/interview/use-dictation";
 
 import { callHref } from "../interview-setup";
-import { QuestionRail, QuestionText, StarBoard } from "./call-parts";
+import { Board } from "./board";
+import { QuestionRail, QuestionText } from "./call-parts";
 import { Hint, useHints, type Hints } from "./hint";
 import { SaveRetry } from "./save-retry";
 import { Unscored } from "./unscored";
 import { VoiceStopped } from "./voice-stopped";
 import { SIGNED_OUT, VoiceCallScreen, withDeadline, type Handoff } from "./voice-call";
 import { realtimeVoiceSession, voiceCallSupported, type VoiceSessionFactory } from "@/lib/interview/realtime-session";
-import { answersFromTurns } from "@/lib/interview/voice-agent";
+import { answersFromTurns, boardFromTurns, type BoardPoint } from "@/lib/interview/voice-agent";
 
 type Mode = "asking" | "ready" | "listening" | "paused" | "typing";
 
@@ -99,6 +100,7 @@ export function CallScreen({
   pending,
   retrySave,
   spoke,
+  boards,
   hints,
 }: {
   session: InterviewSession;
@@ -120,6 +122,8 @@ export function CallScreen({
   retrySave?: () => Promise<boolean>;
   /** The candidate spoke in the voice call before it dropped (in any attempt). */
   spoke?: boolean;
+  /** What the live interviewer put on each question's board. */
+  boards: BoardPoint[][];
   hints: Hints;
 }) {
   const toast = useToast();
@@ -521,7 +525,14 @@ export function CallScreen({
             answer={`${typedText}${dictation.finalText}${dictation.interim}`}
             disabled={busy}
           />
-          {question.topic === "behavioral" ? <StarBoard text={answerText} /> : null}
+          {question.topic === "behavioral" || boards[call.current].length ? (
+            <Board
+              key={`board ${question.id}`}
+              points={boards[call.current]}
+              behavioral={question.topic === "behavioral"}
+              said={answerText}
+            />
+          ) : null}
         </div>
 
         <div className="call__bottom">
@@ -821,7 +832,6 @@ export function InterviewCall({
           connect={agent}
           saved={saved}
           resume={resume}
-          hints={hints}
           onFinish={onFinish}
           onFallback={setStopped}
         />
@@ -846,6 +856,7 @@ export function InterviewCall({
           api={api}
           recognition={recognition}
           speaker={voiceOut}
+          boards={classic?.boards ?? session.questions.map((q) => boardFromTurns(saved, q.id))}
           hints={hints}
           onFinish={onFinish}
         />
