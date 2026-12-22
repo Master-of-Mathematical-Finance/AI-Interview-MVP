@@ -637,18 +637,52 @@ def coached(content: str, visit: uuid.UUID) -> TurnIn:
     )
 
 
-async def test_agreeing_to_hear_the_explanation_is_not_an_answer(repo: FakeRepository) -> None:
+@pytest.mark.parametrize(
+    ("offer", "reply"),
+    [
+        ("I can walk you through it.", "Yes please."),
+        ("That one is tough. Would you like me to explain it?", "Yes."),
+        ("No problem, let's work through it together.", "Sure, go on."),
+        ("Shall we go over the answer?", "Yeah, great."),
+    ],
+)
+async def test_agreeing_to_hear_the_explanation_is_not_an_answer(
+    repo: FakeRepository, offer: str, reply: str
+) -> None:
     visit = uuid.uuid4()
     turns = [
         said("I don't know.", visit),
-        coached("I can walk you through it.", visit),
-        said("Yes please.", visit),
+        coached(offer, visit),
+        said(reply, visit),
         explained(visit),
     ]
     response, upstream = await completed(repo, turns, None)
     assert upstream.requests == []
     entry = response.json()["question_scores"][0]
     assert (entry["answered"], entry["help_given"]) == (False, True)
+
+
+@pytest.mark.parametrize(
+    "hint",
+    [
+        "Each flip has its own coin. Does that make the flips independent?",
+        "Let's work through it together. Is a flip independent of the last one?",
+        "The flips share nothing.",
+    ],
+)
+async def test_a_short_answer_to_a_hint_is_scored(repo: FakeRepository, hint: str) -> None:
+    visit = uuid.uuid4()
+    turns = [
+        said("I don't know.", visit),
+        coached(hint, visit),
+        said("Yes.", visit),
+        explained(visit),
+    ]
+    response, upstream = await completed(repo, turns, [scored(Q1, 2.0)])
+    entry = response.json()["question_scores"][0]
+    assert (entry["answered"], entry["help_given"], entry["score"]) == (True, True, 2.0)
+    sent = json.loads(upstream.requests[0].content)["input"]
+    assert on("Yes.") in candidate_lines(sent)
 
 
 @pytest.mark.parametrize("before", [[], ["I don't know."]])

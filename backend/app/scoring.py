@@ -394,6 +394,18 @@ _OPENS_WITH_ANSWER = re.compile(
 )
 _GIVES_ANSWER = re.compile(r"\b(?:answer|solution)(?:'s| is) \w")
 
+# An offer to explain, to which "yes" is consent and no answer: "I can walk you
+# through it", or as a question, "would you like me to explain?".
+_EXPLAINS = (
+    r"\b(?:explain|(?:go|walk|talk|work|take) (?:\w+ )?(?:through|over)|(?:tell|show|give) you"
+    r"|the (?:answer|solution))\b"
+)
+_OFFERS = re.compile(rf"\b(?:i|i'll|me|we|we'll|us|let's)\b.*{_EXPLAINS}")
+_ASKS_TO_EXPLAIN = re.compile(
+    r"^(?:(?:so|well|okay|ok|and|or|then) )*(?:would you like|do you want|want|shall|should|can"
+    rf"|could|may) .*{_EXPLAINS}"
+)
+
 
 def _words(text: str) -> str:
     return " ".join(re.sub(r"[^\w']+", " ", text.lower().replace("’", "'")).split())
@@ -430,44 +442,54 @@ def _statements(text: str) -> list[str]:
     ]
 
 
+def _offers_to_explain(text: str) -> bool:
+    """Whether the interviewer's turn ends by offering to explain, not on a hint."""
+    last = re.findall(r"[^.!?]*\w[^.!?]*[.!?]*", text)[-1:]
+    return any(
+        (_ASKS_TO_EXPLAIN if s.rstrip().endswith("?") else _OFFERS).search(_words(s)) for s in last
+    )
+
+
 def _answers(questions: list[Question], transcript: list[TurnIn]) -> list[TurnIn]:
     """The candidate's turns that answer something. Once they gave up and the
     interviewer explained, saying it back (with the question's own words, or just
     agreeing) is not an answer. Nor is anything after it said "the answer is…",
     until they try the question again. After a nudge, what they say is an answer.
     Where the app recorded the explanation, that alone says when it started: what the
-    interviewer said before it was a hint or an offer, whatever its words, and only
-    agreeing to it is no answer."""
+    interviewer said before it was a hint, whatever its words, or an offer to explain,
+    and agreeing to the offer is no answer."""
     recorded = _explained_visits(transcript)
     asked = {q.id: _content(_words(asked_text(q)), _SAYS_NOTHING) for q in questions}
     answers: list[TurnIn] = []
     # Each visit the candidate gave up on, and the words of the explanation since.
     heard: dict[tuple, set[str]] = {}
     told: set[tuple] = set()
+    offered: dict[tuple, bool] = {}  # whether the interviewer's last turn was an offer
     for turn in _own_words(transcript):
         visit = (turn.question_id, turn.attempt_id)
         if turn.speaker == "interviewer":
             if turn.kind == "marker":
                 continue
-            if visit not in recorded and any(
-                _OPENS_WITH_ANSWER.search(words) for words in _statements(turn.content)
-            ):
+            if visit in recorded:
+                offered[visit] = _offers_to_explain(turn.content)
+                continue
+            if any(_OPENS_WITH_ANSWER.search(words) for words in _statements(turn.content)):
                 told.add(visit)
             if visit in heard:
                 for words in _statements(turn.content):
                     if _content(words, _MOVES_ON):
                         heard[visit] |= _content(words, _SAYS_NOTHING)
-                if visit not in recorded and _tells_answer(turn):
+                if _tells_answer(turn):
                     told.add(visit)
         elif not is_answer(turn.content):
             if has_words(turn.content):
                 heard.setdefault(visit, set())
         elif visit not in told:
             words = _words(turn.content)
-            if heard.get(visit):
-                known: set[str] = set()
-                if visit not in recorded:
-                    known = heard[visit] | asked.get(turn.question_id, set())
+            if offered.get(visit):
+                said_back = not _content(words, _AGREES)
+            elif heard.get(visit):
+                known = heard[visit] | asked.get(turn.question_id, set())
                 said_back = _content(words, _AGREES) <= known
             else:  # "Yes" may answer a nudge, "okay" doesn't
                 said_back = visit in heard and _SAYS_NOTHING.issuperset(words.split())
