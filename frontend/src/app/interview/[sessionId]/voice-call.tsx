@@ -358,6 +358,8 @@ export function VoiceCallScreen({
   // when its speech began: "Ask again" moves without a new visit.
   const moveTimes = useRef<{ at: number; moves: number }[]>([]);
   const responseMoves = useRef(new Map<string, number>());
+  // The candidate's last turn before each reply of the server's own: the one it answers.
+  const answeredTurns = useRef(new Map<string, string>());
   // Replies the app asked for from more than one screen at once: their tool calls are refused.
   const mixedReplies = useRef(new Set<string>());
   // The connection's opening message (`ready`, `resumed`) has reached the
@@ -1072,6 +1074,12 @@ export function VoiceCallScreen({
     return at === undefined || at !== moves.current;
   };
 
+  /** A turn that only asked to move is no answer: it mustn't replace the one given on an earlier visit. */
+  const leaveRequestOut = (call?: ToolCall) => {
+    const turn = call?.responseId === undefined ? undefined : answeredTurns.current.get(call.responseId);
+    if (call?.onlyAsked && turn) log.leaveOut(turn);
+  };
+
   /** Resolves once the response a tool call came from knows which visit it answers (at once, mostly). */
   const responseSettled = (call?: ToolCall): Promise<void> | null => {
     const origin = call?.responseId === undefined ? undefined : unsettled.current.get(call.responseId);
@@ -1089,6 +1097,7 @@ export function VoiceCallScreen({
         await settling;
         return handlersRef.current.nextQuestion(reason, call);
       }
+      leaveRequestOut(call);
       const state = callRef.current;
       if (isStale(call)) return toolResults.stale(state.current, questions[state.current], count);
       const from = state.current;
@@ -1109,6 +1118,7 @@ export function VoiceCallScreen({
         await settling;
         return handlersRef.current.goToQuestion(number, call);
       }
+      leaveRequestOut(call);
       const state = callRef.current;
       if (isStale(call)) return toolResults.stale(state.current, questions[state.current], count);
       const to = number - 1;
@@ -1276,6 +1286,8 @@ export function VoiceCallScreen({
         const ownReply = !requested && !continuation;
         const turns = ownReply ? endedTurns.current : [];
         if (ownReply) endedTurns.current = [];
+        const last = turns.at(-1);
+        if (last) answeredTurns.current.set(id, last.itemId);
         unsettled.current.set(id, {
           turns,
           // A reply the app asked for answers the screen it was asked from (its

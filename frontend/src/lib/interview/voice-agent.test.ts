@@ -11,7 +11,6 @@ import {
   askedText,
   markerTexts,
   answersFromTurns,
-  asksToMove,
   inSpokenOrder,
   appMessages,
   sessionConfig,
@@ -1176,39 +1175,4 @@ describe("inSpokenOrder", () => {
     log.restore(saved, Q); // and so does a reload mid-interview
     expect(log.answerText(0)).toBe("Spoken first, and more.");
   });
-});
-
-describe("asksToMove", () => {
-  it.each([
-    "Go back.",
-    "Go to question 2",
-    "Okay, can we go back to question two, please?",
-    "Let's move to the next question.",
-    "Next question.",
-    "Question three, please.",
-    "I'd like to go to the previous one",
-    "Go to question 2 instead.",
-    "Go back one question",
-    "Go back two questions, please.",
-    "Actually, I\u2019d like to do question number 3 first.",
-    "Skip this question",
-    "Let's move on.",
-    "Next, please.",
-  ])("%s", (text) => expect(asksToMove(text)).toBe(true));
-
-  it.each([
-    "It's six. Go back to question 1.",
-    "Six. Go back to question 1.",
-    "Yes. Next question.",
-    "I would go first",
-    "The first one",
-    "Okay, go on.",
-    "Can you go again?",
-    "I have two questions.",
-    "I would like to try this question again",
-    "I would go back to the client",
-    "Move to the next state with probability one half",
-    "Two.",
-    "",
-  ])("keeps an answer: %s", (text) => expect(asksToMove(text)).toBe(false));
 });

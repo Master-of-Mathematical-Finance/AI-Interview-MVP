@@ -109,6 +109,12 @@ export const GO_TO_QUESTION_TOOL = {
     "says that nothing changed.",
 };
 
+/** What the tools that move the screen say of the turn they answer. */
+export const ONLY_ASKED =
+  "True only if the candidate's last turn did nothing but ask for a question or to move on ('go back', 'question 2 " +
+  "instead', 'next one, please'). False if any part of it answers or discusses the current question: it is kept as " +
+  "their answer. If unsure, false.";
+
 /** The longest text a point may have: far more than the 12 words asked for, LaTeX included. */
 const MAX_POINT_CHARS = 240;
 
@@ -367,34 +373,6 @@ function labelled(choices: TurnChoice[]): { question: number; label: string }[] 
 
 /** The prefix of an attempt restored from rows saved with no attempt id. */
 const LEGACY_ATTEMPT = "legacy:";
-
-const NUMBER = "(?:\\d+|one|two|three|four|five|six|seven|eight|nine|ten|first|second|third|fourth|fifth)";
-/** "Question 2", "question number two", "back two questions": a number here names a question, and isn't an answer. */
-const NAMED = new RegExp(`\\b(?:question (?:number )?${NUMBER}|number ${NUMBER}|back ${NUMBER} questions?)\\b`, "g");
-/** What is said around a request to move. Any other word may be part of an answer, so the turn is kept. */
-const MOVE_WORDS = new Set(
-  (
-    "named question next previous last earlier other one back again instead first " +
-    "go going move jump return skip switch take bring get do try " +
-    "ok okay um uh so sorry please now actually well alright then just quickly maybe thanks thank " +
-    "can could may would should will want wanna like let let's lets we i you me us i'd we'd " +
-    "to the a that this it on for and if"
-  ).split(" "),
-);
-const MOVE =
-  /\b(?:named|(?:go|going|move|jump|return|skip|switch|take (?:me|us)|bring (?:me|us)|get) (?:.* )?(?:back|question)|(?:next|previous|last|earlier|other) (?:question|one)|move on|skip (?:this|that|it)|next(?: please)?$)\b/;
-
-/** Whether these words only ask to go to another question ("go back", "can we do question two instead?"). */
-export function asksToMove(text: string): boolean {
-  const words = text
-    .toLowerCase()
-    .replace(/\u2019/g, "'")
-    .replace(/[^a-z0-9' ]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .replace(NAMED, "named");
-  return MOVE.test(words) && words.split(" ").every((word) => MOVE_WORDS.has(word));
-}
 
 export class TranscriptLog {
   private lines = new Map<string, Line>();
@@ -825,12 +803,13 @@ export class TranscriptLog {
   }
 
   /**
-   * The candidate leaves an unplaced turn out: it goes under no question, isn't
-   * saved or scored, and no longer holds up the end of the call.
+   * Leaves a turn out: one the candidate places under no question, or one that
+   * only asked for another question. It isn't saved or scored, and no longer
+   * holds up the end of the call.
    */
   leaveOut(itemId: string) {
     const line = this.lines.get(itemId);
-    if (!line?.choices) return;
+    if (!line || this.saved.has(itemId)) return;
     this.lines.set(itemId, { ...line, choices: [] });
     this.notify();
   }
@@ -925,7 +904,6 @@ export class TranscriptLog {
       this.unechoed.delete(item.itemId);
       const failed = this.failed.has(item.itemId);
       const pending = read.pending && !failed;
-      const moves = read.speaker === "candidate" && !pending && asksToMove(read.text);
       this.lines.set(item.itemId, {
         key: item.itemId,
         seq: known?.seq ?? this.seq++,
@@ -934,16 +912,13 @@ export class TranscriptLog {
         ...read,
         // A failed transcript keeps what was heard of it, and so does a blank
         // one for the candidate: the words shown as they were heard stand.
-        // Asking the app to move is no answer: it must not replace the one before it.
         text:
-          (moves ? "" : read.text) ||
-          (moves
-            ? ""
-            : failed
-              ? (known?.text ?? "")
-              : read.speaker === "candidate" && !pending
-                ? known?.interim || known?.text || ""
-                : ""),
+          read.text ||
+          (failed
+            ? (known?.text ?? "")
+            : read.speaker === "candidate" && !pending
+              ? known?.interim || known?.text || ""
+              : ""),
         pending,
         interim: pending ? (known?.interim ?? "") : "",
         choices: known?.choices,

@@ -23,6 +23,7 @@ import {
   SHOW_POINT_TOOL,
   GO_TO_QUESTION_TOOL,
   NEXT_QUESTION_TOOL,
+  ONLY_ASKED,
   sessionConfig,
   type HistoryItem,
   type MoveReason,
@@ -45,6 +46,8 @@ const STAMP_KEY = "app_stamp";
 const MIXED_KEY = "app_mixed";
 export interface ToolCall {
   responseId?: string;
+  /** The candidate's turn it answers only asked to move: it is no answer. */
+  onlyAsked?: boolean;
 }
 
 /** What the agent's tools do; the call screen supplies them. */
@@ -359,6 +362,7 @@ function openSession(
     toolStamp = handlers.stamp?.();
     return output;
   };
+  const onlyAsked = z.boolean().describe(ONLY_ASKED);
   const agent = new RealtimeAgent({
     name: "Interviewer",
     instructions: setup.session.instructions,
@@ -366,8 +370,9 @@ function openSession(
     tools: [
       tool({
         ...NEXT_QUESTION_TOOL,
-        parameters: z.object({ reason: z.enum(["answered", "skipped"]) }),
-        execute: async ({ reason }, _context, details) => stamped(handlers.nextQuestion(reason, toolCall(details))),
+        parameters: z.object({ reason: z.enum(["answered", "skipped"]), only_asked: onlyAsked }),
+        execute: async ({ reason, only_asked }, _context, details) =>
+          stamped(handlers.nextQuestion(reason, { ...toolCall(details), onlyAsked: only_asked })),
       }),
       tool({
         ...END_INTERVIEW_TOOL,
@@ -387,8 +392,9 @@ function openSession(
       }),
       tool({
         ...GO_TO_QUESTION_TOOL,
-        parameters: z.object({ number: z.number().int() }),
-        execute: async ({ number }, _context, details) => stamped(handlers.goToQuestion(number, toolCall(details))),
+        parameters: z.object({ number: z.number().int(), only_asked: onlyAsked }),
+        execute: async ({ number, only_asked }, _context, details) =>
+          stamped(handlers.goToQuestion(number, { ...toolCall(details), onlyAsked: only_asked })),
       }),
     ],
   });

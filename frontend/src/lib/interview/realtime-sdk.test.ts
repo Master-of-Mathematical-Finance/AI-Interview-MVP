@@ -9,6 +9,7 @@ import {
   EXPLAINING_ANSWER_TOOL,
   GO_TO_QUESTION_TOOL,
   NEXT_QUESTION_TOOL,
+  ONLY_ASKED,
   SHOW_POINT_TOOL,
 } from "./voice-agent";
 
@@ -81,6 +82,7 @@ async function connectedSession() {
  * SDK adds (audio formats, the default speed, and the interview tools).
  */
 function expectedSession() {
+  const only_asked = { type: "boolean", description: ONLY_ASKED };
   const server = VOICE_SETUP.session;
   const pcm = { type: "audio/pcm", rate: 24000 };
   return {
@@ -97,8 +99,8 @@ function expectedSession() {
         parameters: {
           $schema: "http://json-schema.org/draft-07/schema#",
           type: "object",
-          properties: { reason: { type: "string", enum: ["answered", "skipped"] } },
-          required: ["reason"],
+          properties: { reason: { type: "string", enum: ["answered", "skipped"] }, only_asked },
+          required: ["reason", "only_asked"],
           additionalProperties: false,
         },
       },
@@ -135,8 +137,9 @@ function expectedSession() {
           type: "object",
           properties: {
             number: { type: "integer", minimum: Number.MIN_SAFE_INTEGER, maximum: Number.MAX_SAFE_INTEGER },
+            only_asked,
           },
-          required: ["number"],
+          required: ["number", "only_asked"],
           additionalProperties: false,
         },
       },
@@ -179,7 +182,7 @@ describe("the session the SDK opens", () => {
       type: "function_call",
       name: NEXT_QUESTION_TOOL.name,
       call_id: "c1",
-      arguments: '{"reason":"answered"}',
+      arguments: '{"reason":"answered","only_asked":false}',
       status: "completed",
     };
     fromServer({
@@ -345,7 +348,7 @@ describe("the WebRTC call the browser opens", () => {
       type: "function_call",
       name: NEXT_QUESTION_TOOL.name,
       call_id: "c1",
-      arguments: '{"reason":"answered"}',
+      arguments: '{"reason":"answered","only_asked":false}',
       status: "completed",
     };
     peer.channel.receive({
@@ -376,7 +379,7 @@ describe("the WebRTC call the browser opens", () => {
     });
     // The tool learns which response called it, from the SDK itself: stale calls are told apart by it.
     expect(nextQuestion).toHaveBeenCalledTimes(1);
-    expect(nextQuestion).toHaveBeenCalledWith("answered", { responseId: "r1" });
+    expect(nextQuestion).toHaveBeenCalledWith("answered", { responseId: "r1", onlyAsked: false });
     expect(updates()).toHaveLength(1);
     voice.close();
   });

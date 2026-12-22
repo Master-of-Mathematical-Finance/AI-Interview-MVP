@@ -140,17 +140,21 @@ describe("realtimeVoiceSession", () => {
 
     const [next, end, explaining, show, goTo] = agent.tools;
     const schema = next.parameters as { safeParse: (v: unknown) => { success: boolean } };
-    expect(schema.safeParse({ reason: "answered" }).success).toBe(true);
-    expect(schema.safeParse({ reason: "skipped" }).success).toBe(true);
-    expect(schema.safeParse({ reason: "bored" }).success).toBe(false);
+    expect(schema.safeParse({ reason: "answered", only_asked: false }).success).toBe(true);
+    expect(schema.safeParse({ reason: "skipped", only_asked: true }).success).toBe(true);
+    expect(schema.safeParse({ reason: "bored", only_asked: false }).success).toBe(false);
 
     await expect(next.execute({ reason: "skipped" })).resolves.toBe("next");
     expect(handlers.nextQuestion).toHaveBeenCalledWith("skipped", {});
     await expect(end.execute({})).resolves.toBe("ended");
 
     // The SDK passes the transport's tool-call event: its response id reaches the handlers.
-    await next.execute({ reason: "answered" }, {}, { toolCall: { callId: "c1", responseId: "resp_7" } });
-    expect(handlers.nextQuestion).toHaveBeenLastCalledWith("answered", { responseId: "resp_7" });
+    await next.execute(
+      { reason: "answered", only_asked: false },
+      {},
+      { toolCall: { callId: "c1", responseId: "resp_7" } },
+    );
+    expect(handlers.nextQuestion).toHaveBeenLastCalledWith("answered", { responseId: "resp_7", onlyAsked: false });
     await end.execute({}, {}, { toolCall: { callId: "c2", responseId: "resp_8" } });
     expect(handlers.endInterview).toHaveBeenLastCalledWith({ responseId: "resp_8" });
     await expect(explaining.execute({}, {}, { toolCall: { callId: "c3", responseId: "resp_9" } })).resolves.toBe(
@@ -160,10 +164,10 @@ describe("realtimeVoiceSession", () => {
     const point = { kind: "point", text: "Condition on the first flip" };
     await expect(show.execute(point, {}, { toolCall: { callId: "c4", responseId: "resp_10" } })).resolves.toBe("shown");
     expect(handlers.showPoint).toHaveBeenLastCalledWith(point.kind, point.text, { responseId: "resp_10" });
-    await expect(goTo.execute({ number: 2 }, {}, { toolCall: { callId: "c5", responseId: "resp_11" } })).resolves.toBe(
-      "gone",
-    );
-    expect(handlers.goToQuestion).toHaveBeenLastCalledWith(2, { responseId: "resp_11" });
+    await expect(
+      goTo.execute({ number: 2, only_asked: true }, {}, { toolCall: { callId: "c5", responseId: "resp_11" } }),
+    ).resolves.toBe("gone");
+    expect(handlers.goToQuestion).toHaveBeenLastCalledWith(2, { responseId: "resp_11", onlyAsked: true });
   });
 
   it("opens the session with the server's model and config, tracing off, over WebRTC through our API", async () => {
@@ -954,7 +958,9 @@ describe("realtimeVoiceSession", () => {
     );
     const session = sdk.sessions.at(-1)!;
     const tool = sdk.agents.at(-1)!.tools.find((t) => t.name === "next_question")!;
-    await tool.execute({ reason: "answered" }, undefined, { toolCall: { responseId: "resp_asked" } });
+    await tool.execute({ reason: "answered", only_asked: false }, undefined, {
+      toolCall: { responseId: "resp_asked" },
+    });
     screen = 6; // a jump, acknowledged before the continuation begins
     const { transport } = session as unknown as { transport: { requestResponse: () => void } };
     transport.requestResponse(); // as the SDK does once the tool's result is sent

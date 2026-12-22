@@ -2678,20 +2678,40 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
   it("asking to go to another question is no answer: the one given on an earlier visit stays", async () => {
     const { api, voice } = await connected();
     act(() => voice.candidateSays("Answer one."));
-    await act(async () => void (await voice.handlers.nextQuestion("answered")));
+    await act(async () => void (await voice.handlers.nextQuestion("answered", { onlyAsked: false })));
     act(() => voice.candidateSays("Go back."));
-    await goes(voice, 1);
-    act(() => voice.candidateSays("Can we go to question 2 instead, please?"));
+    await goes(voice, 1, { onlyAsked: true });
+    act(() => voice.candidateSays("Please jump straight to question 2."));
     // Nothing was said on question 2 but "go back": it isn't answered.
-    expect(await goes(voice, 2)).toBe(toolResults.wentTo(1, CALL_QUESTIONS[1], 3, false));
-    act(() => voice.candidateSays("It is six. Go back to question 1."));
-    await goes(voice, 1);
+    expect(await goes(voice, 2, { onlyAsked: true })).not.toContain("answered already");
+    act(() => voice.candidateSays("I'd take the other one. Go back to question 1."));
+    await goes(voice, 1, { onlyAsked: false });
+    act(() => voice.candidateSays("Right, next."));
+    await act(async () => void (await voice.handlers.nextQuestion("answered", { onlyAsked: true })));
     await waitFor(async () =>
       expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({
         q1: "Answer one.",
-        q2: "It is six. Go back to question 1.",
+        q2: "I'd take the other one. Go back to question 1.",
       }),
     );
+  });
+
+  it("leaves out only the turn that asked to move, though its transcript comes after the move", async () => {
+    const { api, voice } = await connected();
+    act(() => voice.candidateSays("Answer one."));
+    let asked = "";
+    act(() => {
+      asked = voice.candidateStarts();
+      voice.candidateStops(asked);
+    });
+    await goes(voice, 2, { onlyAsked: true });
+    act(() => voice.transcribed(asked, "Go to question two."));
+    act(() => voice.candidateSays("Answer two."));
+    await goes(voice, 3, { onlyAsked: false });
+    await waitFor(async () =>
+      expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "Answer one.", q2: "Answer two." }),
+    );
+    expect((await api.turns("s1")).map((t) => t.content)).not.toContain("Go to question two.");
   });
 
   it("goes back, or to a question by its number, when asked by voice, and answers and points stay", async () => {
