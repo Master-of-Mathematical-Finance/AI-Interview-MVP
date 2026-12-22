@@ -5406,6 +5406,11 @@ def test_the_coach_says_one_short_thing_per_turn_explanations_included() -> None
     assert "After each step, stop with a short question that gives the turn back" in explain
     # No sample phrase that only announces the explanation.
     assert "let's work through it" not in explain
+    # Each sample keeps to the limit itself.
+    samples = re.findall(r'"([^"]+)"', explain.split("Sample phrases")[1])
+    assert len(samples) == 3
+    for sample in samples:
+        assert len(re.findall(r"[.?!]", sample)) <= 2 and len(sample.split()) <= 25
 
 
 def test_the_coach_reports_an_explanation_before_it_starts_and_never_a_hint() -> None:
