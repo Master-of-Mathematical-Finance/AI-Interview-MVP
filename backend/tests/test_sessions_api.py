@@ -237,13 +237,16 @@ def test_turns_keep_their_kind(client: TestClient) -> None:
             "attempt_id": str(uuid.uuid4()),
         },
     ]
-    turns += [{**turns[-1], "content": "A bullet.", "kind": kind} for kind in ("hint", "point")]
+    board = [
+        {**turns[-1], "content": f"A {kind}.", "kind": kind, "attempt_id": str(uuid.uuid4())}
+        for kind in ("hint", "point")
+    ]
+    turns += board
     url = f"/api/v1/sessions/{created['id']}/turns"
     assert client.post(url, json={"turns": turns}).status_code == 201
     saved = client.get(url).json()
     assert [t["kind"] for t in saved] == ["marker", "line", None, "explained", "hint", "point"]
-    assert saved[-1]["content"] == "A bullet."
-    assert saved[-1]["attempt_id"] == turns[-1]["attempt_id"]
+    assert [{name: turn[name] for name in board[0]} for turn in saved[-2:]] == board
 
 
 @pytest.mark.parametrize("kind", ["question", "", "MARKER", 1])

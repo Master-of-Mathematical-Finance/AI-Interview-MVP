@@ -742,6 +742,23 @@ async def test_an_answer_after_a_hint_on_the_board_still_counts(repo: FakeReposi
     assert transcript_records(sent)[1]["speaker"] == "interviewer"
 
 
+async def test_a_hint_on_the_board_and_said_is_no_help_with_the_answer(
+    repo: FakeRepository,
+) -> None:
+    visit = uuid.uuid4()
+    turns = [
+        said("I don't know.", visit),
+        board("hint", "Condition on the first flip.", visit),
+        coached("Try conditioning on what the first flip shows.", visit),
+        said("Then E is six, from two linear equations.", visit),
+    ]
+    response, upstream = await completed(repo, turns, [scored(Q1, 7.0)])
+    entry = response.json()["question_scores"][0]
+    assert (entry["answered"], entry["score"], entry["help_given"]) == (True, 7.0, False)
+    sent = json.loads(upstream.requests[0].content)["input"]
+    assert on("Then E is six, from two linear equations.") in candidate_lines(sent)
+
+
 @pytest.mark.parametrize("before", [[], ["I don't know."]])
 async def test_a_recorded_explanation_is_help_and_nothing_after_it_is_an_answer(
     repo: FakeRepository, before: list[str]
