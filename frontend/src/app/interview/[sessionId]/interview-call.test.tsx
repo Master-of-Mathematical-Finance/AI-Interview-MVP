@@ -730,10 +730,10 @@ describe("InterviewCall", () => {
       { speaker: "candidate" as const, content: "Saved answer.", question_id: "q1" },
     ];
 
-    function renderFailed(complete: InterviewApi["complete"]) {
+    function renderFailed(complete: InterviewApi["complete"], questions = CALL_QUESTIONS) {
       const api = fakeInterviewApi({
         complete: vi.fn(complete),
-        session: vi.fn(async () => session({ status: "failed" })),
+        session: vi.fn(async () => session({ status: "failed", questions })),
         turns: vi.fn(savedTurns),
       });
       render(
@@ -772,6 +772,16 @@ describe("InterviewCall", () => {
       expect(rows[1]).toHaveTextContent("No answer recorded.");
     });
 
+    it("shows a titled question in full beside its answer", async () => {
+      const [first, ...rest] = CALL_QUESTIONS;
+      const questions = [{ ...first, title: "Your story" }, ...rest];
+      renderFailed(async () => Promise.reject(new ApiError(502, "Scoring failed")), questions);
+      await screen.findByRole("alert");
+      expect(screen.getByText("Your story")).toBeVisible();
+      expect(screen.getByText(first.prompt)).toBeVisible();
+      expect(screen.getByText("Saved answer.")).toBeVisible();
+    });
+
     it("a rejected key says so and links to where it is entered", async () => {
       renderFailed(async () => Promise.reject(new ApiError(424, "OpenAI didn't accept this API key")));
       expect(await screen.findByRole("alert")).toHaveTextContent("OpenAI didn't accept your key");
@@ -799,9 +809,8 @@ describe("InterviewCall", () => {
     });
 
     it("spaces its buttons, wrapping on narrow screens", async () => {
-      const css = readFileSync("src/app/superday.css", "utf8");
       const style = document.createElement("style");
-      style.textContent = /\.sum-wait \.btns \{[^}]*\}/.exec(css)?.[0] ?? "";
+      style.textContent = readFileSync("src/app/superday.css", "utf8"); // all of it: nothing may override the row
       document.head.append(style);
       renderFailed(async () => Promise.reject(new ApiError(502, "Scoring failed")));
       const alert = await screen.findByRole("alert");

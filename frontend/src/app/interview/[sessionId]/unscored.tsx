@@ -1,5 +1,6 @@
 import Link from "next/link";
 
+import { MathText } from "@/components/math-text";
 import { Icon } from "@/components/ui/icons";
 import type { BankQuestion } from "@/lib/bank";
 import { plainText } from "@/lib/interview/call";
@@ -58,6 +59,11 @@ export function Unscored({
               <span className="t">{plainText(q.title ?? q.prompt)}</span>
             </summary>
             <div className="fb__body sum-q__answer">
+              {q.title ? (
+                <div className="sum-q__prompt">
+                  <MathText text={q.prompt} />
+                </div>
+              ) : null}
               <p>{answers[q.id] || "No answer recorded."}</p>
             </div>
           </details>
