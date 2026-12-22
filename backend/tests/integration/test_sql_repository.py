@@ -41,6 +41,7 @@ async def test_session_lifecycle_and_ownership(db: AsyncSession, repo: SqlReposi
     assert await repo.get_session(user_id=bob, session_id=session.id) is None
 
     count = await repo.add_turns(
+        user_id=alice,
         session_id=session.id,
         turns=[
             TurnIn(speaker="interviewer", content="Q?"),
@@ -75,6 +76,7 @@ async def test_scoring_flow_persists_feedback_and_progress(
     teasers = next(t for t in await repo.list_tracks() if t.slug == "brainteasers")
     session = await repo.create_session(user_id=alice, track_id=teasers.id, mode="voice")
     await repo.add_turns(
+        user_id=alice,
         session_id=session.id,
         turns=[
             TurnIn(speaker="interviewer", content="Q1"),
@@ -144,14 +146,22 @@ async def test_no_turn_is_saved_once_the_interview_has_ended(
     session = await repo.create_session(user_id=alice, track_id=track.id, mode="voice")
     turns = [TurnIn(speaker="candidate", content="Six.")]
     first, late = uuid.uuid4(), uuid.uuid4()
-    assert await repo.add_turns(session_id=session.id, turns=turns, batch_id=first) == 1
+    assert (
+        await repo.add_turns(user_id=alice, session_id=session.id, turns=turns, batch_id=first) == 1
+    )
     await repo.set_session_status(session_id=session.id, status="completed")
 
     with pytest.raises(InterviewNotActiveError):
-        await repo.add_turns(session_id=session.id, turns=turns, batch_id=late)
+        await repo.add_turns(user_id=alice, session_id=session.id, turns=turns, batch_id=late)
     assert not await repo.has_batch(session_id=session.id, batch_id=late)
+    # Nor in another student's interview, even a batch it has.
+    bob = await make_user(db, "bob@mail.utoronto.ca")
+    with pytest.raises(InterviewNotActiveError):
+        await repo.add_turns(user_id=bob, session_id=session.id, turns=turns, batch_id=first)
     # A retry of the one that landed still reads as stored.
-    assert await repo.add_turns(session_id=session.id, turns=turns, batch_id=first) == 0
+    assert (
+        await repo.add_turns(user_id=alice, session_id=session.id, turns=turns, batch_id=first) == 0
+    )
     assert len(await repo.get_transcript(session_id=session.id)) == 1
 
 
@@ -347,6 +357,7 @@ async def test_twenty_question_session_with_rich_feedback(
     ] == chosen
 
     await repo.add_turns(
+        user_id=alice,
         session_id=session.id,
         turns=[
             TurnIn(speaker="interviewer", content="Q1", question_id=chosen[0]),
@@ -387,13 +398,22 @@ async def test_a_batch_is_stored_once_and_turns_keep_their_attempt(
     turns = [TurnIn(speaker="candidate", content="A.", attempt_id=attempt)]
 
     assert not await repo.has_batch(session_id=session.id, batch_id=batch)
-    assert await repo.add_turns(session_id=session.id, turns=turns, batch_id=batch) == 1
+    assert (
+        await repo.add_turns(user_id=alice, session_id=session.id, turns=turns, batch_id=batch) == 1
+    )
     assert await repo.has_batch(session_id=session.id, batch_id=batch)
-    assert await repo.add_turns(session_id=session.id, turns=turns, batch_id=batch) == 0
-    assert await repo.add_turns(session_id=session.id, turns=turns, batch_id=uuid.uuid4()) == 1
+    assert (
+        await repo.add_turns(user_id=alice, session_id=session.id, turns=turns, batch_id=batch) == 0
+    )
     assert (
         await repo.add_turns(
-            session_id=session.id, turns=[TurnIn(speaker="candidate", content="B.")]
+            user_id=alice, session_id=session.id, turns=turns, batch_id=uuid.uuid4()
+        )
+        == 1
+    )
+    assert (
+        await repo.add_turns(
+            user_id=alice, session_id=session.id, turns=[TurnIn(speaker="candidate", content="B.")]
         )
         == 1
     )
@@ -417,7 +437,7 @@ async def test_turns_keep_their_kind_and_the_database_refuses_another(
         TurnIn(speaker="interviewer", content="Q.", kind="line"),
         TurnIn(speaker="candidate", content="A."),
     ]
-    assert await repo.add_turns(session_id=session.id, turns=turns) == 3
+    assert await repo.add_turns(user_id=alice, session_id=session.id, turns=turns) == 3
     transcript = await repo.get_transcript(session_id=session.id)
     assert [t.kind for t in transcript] == ["marker", "line", None]
 
@@ -442,11 +462,13 @@ async def test_a_failed_save_does_not_record_its_batch(
     bad = [TurnIn(speaker="candidate", content="A.", question_id=uuid.uuid4())]  # no such question
 
     with pytest.raises(IntegrityError):
-        await repo.add_turns(session_id=session.id, turns=bad, batch_id=batch)
+        await repo.add_turns(user_id=alice, session_id=session.id, turns=bad, batch_id=batch)
     await db.rollback()
 
     good = [TurnIn(speaker="candidate", content="A.")]
-    assert await repo.add_turns(session_id=session.id, turns=good, batch_id=batch) == 1
+    assert (
+        await repo.add_turns(user_id=alice, session_id=session.id, turns=good, batch_id=batch) == 1
+    )
     assert [t.content for t in await repo.get_transcript(session_id=session.id)] == ["A."]
 
 
@@ -485,13 +507,13 @@ async def test_concurrent_saves_of_one_batch_store_it_once() -> None:
 
                 db.commit = held_commit  # type: ignore[method-assign]
                 return await SqlRepository(db).add_turns(
-                    session_id=session.id, turns=turns, batch_id=batch
+                    user_id=user_id, session_id=session.id, turns=turns, batch_id=batch
                 )
 
         async def second() -> int:
             async with maker() as db:
                 return await SqlRepository(db).add_turns(
-                    session_id=session.id, turns=turns, batch_id=batch
+                    user_id=user_id, session_id=session.id, turns=turns, batch_id=batch
                 )
 
         saving = asyncio.create_task(first())
@@ -550,17 +572,21 @@ async def test_late_speech_saved_in_a_later_batch_reads_back_first(
         )
 
     await repo.add_turns(
+        user_id=alice,
         session_id=session.id,
         turns=[turn("interviewer", "Asked", None), turn("candidate", "Typed.", 1_765_000_002_000)],
         batch_id=uuid.uuid4(),
     )
     await repo.add_turns(
+        user_id=alice,
         session_id=session.id,
         turns=[turn("candidate", "Spoken.", 1_765_000_001_000)],
         batch_id=uuid.uuid4(),
     )
     # A turn without a time, as older clients save, keeps its place.
-    await repo.add_turns(session_id=session.id, turns=[turn("candidate", "Untimed.", None)])
+    await repo.add_turns(
+        user_id=alice, session_id=session.id, turns=[turn("candidate", "Untimed.", None)]
+    )
 
     transcript = await repo.get_transcript(session_id=session.id)
     assert [(t.content, t.began_at) for t in transcript] == [

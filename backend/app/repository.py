@@ -163,7 +163,12 @@ class Repository(Protocol):
     async def get_session(self, *, user_id: uuid.UUID, session_id: uuid.UUID) -> Session | None: ...
 
     async def add_turns(
-        self, *, session_id: uuid.UUID, turns: list[TurnIn], batch_id: uuid.UUID | None = None
+        self,
+        *,
+        user_id: uuid.UUID,
+        session_id: uuid.UUID,
+        turns: list[TurnIn],
+        batch_id: uuid.UUID | None = None,
     ) -> int: ...
 
     async def has_batch(self, *, session_id: uuid.UUID, batch_id: uuid.UUID) -> bool:
@@ -520,14 +525,29 @@ class SqlRepository:
         )
 
     async def add_turns(
-        self, *, session_id: uuid.UUID, turns: list[TurnIn], batch_id: uuid.UUID | None = None
+        self,
+        *,
+        user_id: uuid.UUID,
+        session_id: uuid.UUID,
+        turns: list[TurnIn],
+        batch_id: uuid.UUID | None = None,
     ) -> int:
-        """Stores turns in order and returns how many. A named batch is recorded in
-        the same transaction: one the session already stored is stored again as
-        nothing (0). A concurrent save of the same batch waits on the first, then
-        finds it stored; if the first failed, its batch wasn't recorded either.
-        Raises `InterviewNotActiveError` if the interview has ended."""
-        if batch_id is not None:
+        """Stores turns in the user's own session, in order, and returns how many. A
+        named batch is recorded in the same transaction: one the session already
+        stored is stored again as nothing (0). A concurrent save of the same batch
+        waits on the first, then finds it stored; if the first failed, its batch
+        wasn't recorded either. Raises `InterviewNotActiveError` if the interview
+        has ended (or isn't the user's)."""
+        # Under the interview row's lock: a completion waits for this save, or this
+        # sees it ended. A saved answer is never missed by the report.
+        status = await self.db.scalar(
+            text("""
+                select status::text from public.interview_sessions
+                where id = :id and user_id = :user_id for share
+                """),
+            {"id": session_id, "user_id": user_id},
+        )
+        if status is not None and batch_id is not None:
             recorded = await self.db.execute(
                 text("""
                     insert into public.session_turn_batches (session_id, batch_id)
@@ -540,13 +560,7 @@ class SqlRepository:
             if recorded.first() is None:
                 await self.db.commit()
                 return 0
-        # Under the interview row's lock: a completion waits for this save, or this
-        # sees it ended. A saved answer is never missed by the report.
-        status = await self.db.execute(
-            text("select status::text from public.interview_sessions where id = :id for share"),
-            {"id": session_id},
-        )
-        if status.scalar_one() != "active":
+        if status != "active":
             await self.db.rollback()
             raise InterviewNotActiveError
         await self.db.execute(

@@ -124,7 +124,7 @@ async def add_turns(
         raise HTTPException(status.HTTP_409_CONFLICT, detail=NOT_ACTIVE)
     try:
         count = await repo.add_turns(
-            session_id=session.id, turns=body.turns, batch_id=body.batch_id
+            user_id=user.id, session_id=session.id, turns=body.turns, batch_id=body.batch_id
         )
     except InterviewNotActiveError as exc:
         # It ended after the session was read.
@@ -766,7 +766,9 @@ async def complete_session(
     material = await repo.get_scoring_material(session_id=session.id)
     if answered_nothing(transcript):
         return await repo.save_feedback(
-            session_id=session.id, draft=unanswered_report(material), model=NOTHING_SCORED
+            session_id=session.id,
+            draft=unanswered_report(material, transcript),
+            model=NOTHING_SCORED,
         )
     await repo.release()
     try:

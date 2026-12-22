@@ -288,12 +288,70 @@ def _output_text(data: dict) -> str:
 NOTHING_SCORED = "none"
 
 
+# Ways to give a question up. Only a turn made of nothing else is one: "I'd set up
+# states, but I don't know the rest" is an answer, and so is anything not listed.
+_GIVE_UP = "|".join(
+    [
+        r"(?:i )?(?:(?:really|just|still|honestly) )*"
+        r"(?:don't|dont|do not) (?:(?:really|even) )?know"
+        r"(?: (?:it|this|that|this one|that one|how|how to do (?:it|this|that)|the answer))?",
+        r"(?:(?:i have|i've got|i've) )?(?:absolutely )?no (?:idea|clue)",
+        r"(?:(?:i'm|i am) )?(?:really )?not sure",
+        r"i give up",
+        r"(?:(?:let's|let us|can we|could we|can i|could i|i'd like to|i want to|i'll|i will) )?"
+        r"(?:just )?(?:skip|pass|move on|go on)"
+        r"(?: (?:it|this|that|this one|that one|this question|that question))?"
+        r"(?: to the next(?: one| question)?)?",
+        r"(?:the )?next (?:one|question)",
+        r"(?:(?:can|could) you )?(?:explain|tell me)(?: (?:it|this|that|the answer))?(?: to me)?",
+        r"what(?:'s| is) the answer",
+    ]
+)
+_FILLER = "um|uh|er|erm|hmm|oh|well|so|sorry|please|ok|okay|and|but|thanks|thank you"
+_ONLY_GIVES_UP = re.compile(rf"(?:(?:{_FILLER}) )*(?:(?:{_GIVE_UP}) (?:(?:{_FILLER}) )*)+")
+# Long enough to explain something, not just to say "No problem, let's take the next one."
+_EXPLANATION_WORDS = 20
+
+
+def is_answer(text: str) -> bool:
+    """Whether a candidate's turn is more than silence or giving the question up."""
+    if len(text) > 200:
+        return True
+    words = re.sub(r"[.,;:!?…—–-]+", " ", text.lower().replace("’", "'")).split()
+    return has_words(text) and not _ONLY_GIVES_UP.fullmatch(" ".join(words) + " ")
+
+
+def _answers(transcript: list[TurnIn]) -> list[TurnIn]:
+    return [t for t in transcript if t.speaker == "candidate" and is_answer(t.content)]
+
+
 def answered_nothing(transcript: list[TurnIn]) -> bool:
-    return not any(t.speaker == "candidate" and has_words(t.content) for t in transcript)
+    return not _answers(transcript)
 
 
-def _unanswered(question: Question, scored: QuestionScore | None = None) -> QuestionScore:
-    helped = scored is not None and scored.help_given
+def _explained(question: Question, transcript: list[TurnIn]) -> bool:
+    """Whether the interviewer explained a question the candidate gave up on, as
+    its prompt says to. Before they give up, a long turn is the greeting or the
+    question itself."""
+    gave_up = False
+    for turn in transcript:
+        if turn.question_id != question.id or turn.kind == "marker":
+            continue
+        if turn.speaker == "candidate":
+            gave_up = gave_up or has_words(turn.content)
+        elif (
+            gave_up
+            and len(turn.content.split()) >= _EXPLANATION_WORDS
+            and turn.content not in marker_texts(question)
+        ):
+            return True
+    return False
+
+
+def _unanswered(
+    question: Question, transcript: list[TurnIn], scored: QuestionScore | None = None
+) -> QuestionScore:
+    helped = (scored is not None and scored.help_given) or _explained(question, transcript)
     return QuestionScore(
         question_id=question.id,
         topic=question.topic,
@@ -306,13 +364,13 @@ def _unanswered(question: Question, scored: QuestionScore | None = None) -> Ques
     )
 
 
-def unanswered_report(material: ScoringMaterial) -> FeedbackDraft:
+def unanswered_report(material: ScoringMaterial, transcript: list[TurnIn]) -> FeedbackDraft:
     """The report of an interview that ended with nothing answered."""
     return FeedbackDraft(
         overall_score=0,
         summary="You ended this interview without answering a question, so there is nothing "
         "to score.",
-        question_scores=[_unanswered(q) for q in material.questions],
+        question_scores=[_unanswered(q, transcript) for q in material.questions],
         next_steps=["Try these questions again and think aloud, even when you are unsure."],
     )
 
@@ -321,36 +379,33 @@ def full_report(
     draft: FeedbackDraft, material: ScoringMaterial, transcript: list[TurnIn]
 ) -> FeedbackDraft:
     """The model's report with exactly one entry per question of the session, in
-    order (then any it graded outside the list). A question no candidate turn was
-    saved for is unanswered whatever the model says, unless an answer was saved
-    under no question: only the model can tell which one that was for."""
-    said = [t for t in transcript if t.speaker == "candidate" and has_words(t.content)]
-    spoken_to = {t.question_id for t in said}
+    order, then any it graded outside the list, if something was answered there. A
+    question with no answer saved is unanswered whatever the model says, unless an
+    answer was saved under no question: only the model can tell which one it was for."""
+    answered = {t.question_id for t in _answers(transcript)}
     listed = {q.id for q in material.questions}
+    unplaced = not answered <= listed
     by_id: dict[uuid.UUID, QuestionScore] = {}
     extra: list[QuestionScore] = []
     for scored in draft.question_scores:
         if scored.question_id in listed:
             by_id.setdefault(scored.question_id, scored)
-        else:
+        elif unplaced:
             extra.append(scored)
     entries: list[QuestionScore] = []
-    overruled = False
     for question in material.questions:
         scored = by_id.get(question.id)
-        if scored is None and question.id in spoken_to:
+        if scored is None and question.id in answered:
             raise ScoringError("Model left out an answered question")
-        maybe_answered = question.id in spoken_to or not spoken_to <= listed
-        if scored is None or not scored.answered or not maybe_answered:
-            overruled = overruled or (scored is not None and scored.answered)
-            scored = _unanswered(question, scored)
+        if scored is None or not scored.answered or not (question.id in answered or unplaced):
+            scored = _unanswered(question, transcript, scored)
         entries.append(scored)
     entries += extra
     scores = [e.score for e in entries if e.answered]
-    overall = draft.overall_score if scores else 0
-    if scores and overruled:
-        # The model's overall counted a question nobody answered: the average instead.
-        overall = round(sum(scores) / len(scores), 1)
+    overall = draft.overall_score
+    if len(scores) < len(entries):
+        # The model may have counted an unanswered question in its overall.
+        overall = round(sum(scores) / len(scores), 1) if scores else 0
     return draft.model_copy(update={"question_scores": entries, "overall_score": overall})
 
 
