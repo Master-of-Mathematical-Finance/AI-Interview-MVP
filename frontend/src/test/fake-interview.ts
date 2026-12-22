@@ -124,6 +124,7 @@ export function fakeInterviewApi(overrides: Partial<InterviewApi> = {}) {
     }),
     turns: vi.fn(async () => turns),
     speech: vi.fn(async () => new Blob(["mp3"], { type: "audio/mpeg" })),
+    hint: vi.fn(async (_session: string, question: string) => `Hint for ${question}: start with $n = 1$.`),
     voiceAgent: vi.fn(async () => VOICE_SETUP),
     complete: vi.fn(async () => FEEDBACK),
     feedback: vi.fn(async () => FEEDBACK),

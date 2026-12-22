@@ -187,6 +187,8 @@ export interface InterviewApi {
   turns(sessionId: string, signal?: AbortSignal): Promise<TurnIn[]>;
   speech(sessionId: string, questionId: string, voice: Voice, intro: SpeechIntro): Promise<Blob>;
   voiceAgent(sessionId: string, voice: Voice): Promise<VoiceAgentSetup>;
+  /** A hint for one of the session's questions: the same one each time. */
+  hint(sessionId: string, questionId: string): Promise<string>;
   complete(sessionId: string): Promise<Feedback>;
   feedback(sessionId: string): Promise<Feedback>;
 }
@@ -284,6 +286,12 @@ export const interviewApi: InterviewApi = {
       token: accessToken,
       headers: () => openAIKeyHeader(),
     };
+  },
+  async hint(sessionId, questionId) {
+    const path = `/api/v1/sessions/${encodeURIComponent(sessionId)}/questions/${encodeURIComponent(questionId)}/hint`;
+    // Our server gives OpenAI a minute: past that, the connection has stalled.
+    const signal = AbortSignal.timeout(65_000);
+    return (await keyedApiFetch<{ hint: string }>(path, { ...post({}), signal })).hint;
   },
   complete: (sessionId) =>
     keyedApiFetch<Feedback>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/complete`, post({})),

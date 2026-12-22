@@ -70,6 +70,14 @@ describe("interviewApi and the student's OpenAI key", () => {
     ]);
   });
 
+  it("asks for a question's hint with the key", async () => {
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify({ hint: "Draw a tree." }), { status: 200 }));
+    await expect(interviewApi.hint("s1", "q 1")).resolves.toBe("Draw a tree.");
+    expect(fetchMock.mock.calls[0][1]?.method).toBe("POST");
+    expect(fetchMock.mock.calls[0][1]?.signal).toBeInstanceOf(AbortSignal); // a stalled one fails, and can be retried
+    expect(sentKeys()).toEqual([["/api/v1/sessions/s1/questions/q%201/hint", "sk-student"]]);
+  });
+
   it("checks a key before it is kept", async () => {
     clearOpenAIKey();
     fetchMock.mockImplementation(async () => new Response(JSON.stringify({ status: "rejected" }), { status: 200 }));

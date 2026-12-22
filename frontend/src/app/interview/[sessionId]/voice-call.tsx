@@ -22,6 +22,7 @@ import { keyProblem, readOpenAIKey, type KeyProblem } from "@/lib/openai-key";
 
 import { PlaceAnswer, QuestionRail, QuestionText, StarBoard } from "./call-parts";
 import { SaveRetry } from "./save-retry";
+import { Hint, type Hints } from "./hint";
 import type { CallResult } from "./interview-call";
 
 type Phase = "connecting" | "live" | "closing" | "ending";
@@ -221,6 +222,7 @@ export function VoiceCallScreen({
   onFallback,
   saved,
   resume,
+  hints,
 }: {
   session: InterviewSession;
   label: string;
@@ -234,6 +236,7 @@ export function VoiceCallScreen({
   saved?: TurnIn[];
   /** The voice call before this one, when the candidate tries again: `saved` has what was said in it. */
   resume?: Handoff;
+  hints: Hints;
 }) {
   const questions = session.questions;
   const count = questions.length;
@@ -1524,6 +1527,14 @@ export function VoiceCallScreen({
 
         <div className="call__screen">
           <QuestionText key={question.id} question={question} />
+          <Hint
+            key={`hint ${question.id}`}
+            hints={hints}
+            questionId={question.id}
+            speaking={candidateSpeaking && !muted}
+            answer={typedText}
+            disabled={!live}
+          />
           {question.topic === "behavioral" ? <StarBoard text={log.candidateText(call.current)} /> : null}
         </div>
 

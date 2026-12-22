@@ -6980,6 +6980,21 @@ a.card:hover,
   overflow-x: auto;
   overflow-y: hidden;
 }
+.call__hint {
+  max-width: 62ch;
+  color: var(--ink-2);
+  font-size: 15px;
+  line-height: 1.55;
+}
+.call__hint:not(:empty) {
+  margin-top: 16px;
+}
+.call__hint p {
+  margin: 0 0 8px;
+}
+.call__hint button + p {
+  margin: 10px 0 0;
+}
 .call__question.is-hidden-text {
   font-family: var(--font-sans);
   font-size: 15px;

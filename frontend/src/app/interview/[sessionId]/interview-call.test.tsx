@@ -724,6 +724,28 @@ describe("InterviewCall", () => {
     expect(api.complete).not.toHaveBeenCalled();
   });
 
+  it("offers a hint after 30 seconds without typing, and carries on when it can't be loaded", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const api = fakeInterviewApi({ hint: vi.fn(async () => Promise.reject(new ApiError(502, "No hint"))) });
+      await renderCall({ api });
+      const wait = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+      await wait(20_000);
+      fireEvent.change(answerBox(), { target: { value: "I" } });
+      await wait(20_000);
+      expect(screen.queryByRole("button", { name: "Show hint" })).not.toBeInTheDocument();
+      await wait(11_000);
+      fireEvent.click(screen.getByRole("button", { name: "Show hint" }));
+      expect(await screen.findByText(/Couldn't load the hint/)).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
+      await waitFor(() => expect(progress()).toHaveTextContent("Question 2 of 3"));
+      expect(screen.queryByText(/Couldn't load the hint/)).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   describe("when the interview can't be scored", () => {
     const savedTurns = async () => [
       { speaker: "interviewer" as const, content: "Tell me about yourself.", question_id: "q1" },
