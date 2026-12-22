@@ -2667,6 +2667,176 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     );
   });
 
+  const goes = async (voice: FakeVoice, number: number, call?: ToolCall) => {
+    let result = "";
+    await act(async () => {
+      result = await voice.handlers.goToQuestion(number, call);
+    });
+    return result;
+  };
+
+  it("asking to go to another question is no answer: the one given on an earlier visit stays", async () => {
+    const { api, voice } = await connected();
+    act(() => voice.candidateSays("Answer one."));
+    await act(async () => void (await voice.handlers.nextQuestion("answered", { onlyAsked: false })));
+    act(() => voice.candidateSays("Go back."));
+    await goes(voice, 1, { onlyAsked: true });
+    act(() => voice.candidateSays("Please jump straight to question 2."));
+    // Nothing was said on question 2 but "go back": it isn't answered.
+    expect(await goes(voice, 2, { onlyAsked: true })).not.toContain("answered already");
+    act(() => voice.candidateSays("I'd take the other one. Go back to question 1."));
+    await goes(voice, 1, { onlyAsked: false });
+    act(() => voice.candidateSays("Right, next."));
+    await act(async () => void (await voice.handlers.nextQuestion("answered", { onlyAsked: true })));
+    await waitFor(async () =>
+      expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({
+        q1: "Answer one.",
+        q2: "I'd take the other one. Go back to question 1.",
+      }),
+    );
+  });
+
+  it("leaves out only the turn that asked to move, though its transcript comes after the move", async () => {
+    const { api, voice } = await connected();
+    act(() => voice.candidateSays("Answer one."));
+    let asked = "";
+    act(() => {
+      asked = voice.candidateStarts();
+      voice.candidateStops(asked);
+    });
+    await goes(voice, 2, { onlyAsked: true });
+    act(() => voice.transcribed(asked, "Go to question two."));
+    act(() => voice.candidateSays("Answer two."));
+    await goes(voice, 3, { onlyAsked: false });
+    await waitFor(async () =>
+      expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "Answer one.", q2: "Answer two." }),
+    );
+    expect((await api.turns("s1")).map((t) => t.content)).not.toContain("Go to question two.");
+  });
+
+  it.each([
+    ["Please jump straight to question 2.", "before", "I'd use the mean."],
+    ["Please jump straight to question 2.", "after", "I'd use the mean."],
+    ["I'd use the median.", "before", "I'd use the median."],
+    ["I'd use the median.", "after", "I'd use the median."],
+    ["I'd go back to the first one.", "before", "I'd go back to the first one."],
+    ["I'd go back to the first one.", "after", "I'd go back to the first one."],
+    ["I'd take the other one. Go to question 2.", "before", "I'd take the other one. Go to question 2."],
+    ["I'd take the other one. Go to question 2.", "after", "I'd take the other one. Go to question 2."],
+    ["I'd skip it.", "before", "I'd skip it."],
+    ["I'd skip it.", "after", "I'd skip it."],
+    ["I'd take the next one.", "before", "I'd take the next one."],
+    ["I'd take the next one.", "after", "I'd take the next one."],
+  ])("clicking the list before the reply to %j (its words in %s the click) leaves %j", async (words, when, answer) => {
+    const { api, voice } = await connected();
+    act(() => voice.candidateSays("I'd use the mean."));
+    await act(async () => void (await voice.handlers.nextQuestion("answered")));
+    await goes(voice, 1);
+    let said = "";
+    act(() => {
+      said = voice.candidateStarts();
+      voice.candidateStops(said);
+      voice.responds("resp_cut");
+    });
+    if (when === "before") act(() => voice.transcribed(said, words));
+    fireEvent.click(within(rail()).getAllByRole("button")[1]);
+    if (when === "after") act(() => voice.transcribed(said, words));
+    expect(progress()).toHaveTextContent("Question 2 of 3");
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+    expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: answer });
+  });
+
+  it.each([
+    ["Go to question 2.", "before", "spoken", "Answer one."],
+    ["Go to question 2.", "after", "spoken", "Answer one."],
+    ["Go to question 2.", "before", "a click", "Answer one."],
+    ["Go to question 2.", "after", "a click", "Answer one."],
+    ["I'd take the other one. Go to question 2.", "before", "spoken", "I'd take the other one. Go to question 2."],
+  ])("%j, its words in %s a correction that is %s, leaves %j", async (words, when, correction, answer) => {
+    const { api, voice } = await connected();
+    act(() => voice.candidateSays("Answer one."));
+    await act(async () => void (await voice.handlers.nextQuestion("answered")));
+    await goes(voice, 1);
+    let first = "";
+    act(() => {
+      first = voice.candidateStarts();
+      voice.candidateStops(first);
+      voice.responds("resp_cut");
+    });
+    if (when === "before") act(() => voice.transcribed(first, words));
+    let second = "";
+    act(() => void (second = voice.candidateStarts()));
+    // Clicked while still speaking, or left to the interviewer.
+    if (correction === "a click") fireEvent.click(within(rail()).getAllByRole("button")[2]);
+    act(() => {
+      voice.candidateStops(second);
+      voice.transcribed(second, "Actually, go to question 3.");
+    });
+    if (when === "after") act(() => voice.transcribed(first, words));
+    if (correction === "spoken") await goes(voice, 3, { onlyAsked: true });
+    expect(progress()).toHaveTextContent("Question 3 of 3");
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+    expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: answer });
+  });
+
+  it.each([1, 9])("asking for question %s, which changes nothing, leaves the earlier answer as it was", async (n) => {
+    const { api, voice } = await connected();
+    act(() => voice.candidateSays("Answer one."));
+    await act(async () => void (await voice.handlers.nextQuestion("answered")));
+    await goes(voice, 1);
+    act(() => voice.candidateSays(`Could you put question ${n} up?`));
+    act(() => voice.responds("resp_no"));
+    expect(await goes(voice, n, { responseId: "resp_no", onlyAsked: true })).toMatch(/^Nothing changed/);
+    act(() => voice.audioDone("resp_no"));
+    fireEvent.click(within(rail()).getAllByRole("button")[1]);
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+    expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "Answer one." });
+  });
+
+  it("goes back, or to a question by its number, when asked by voice, and answers and points stay", async () => {
+    const { api, voice } = await connected();
+    act(() => voice.candidateSays("Answer one."));
+    await shows(voice, "hint", "Lead with your role");
+    await act(async () => void (await voice.handlers.nextQuestion("answered")));
+    const third = await goes(voice, 3);
+    expect(third).toMatch(/^Now on question 3 of 3[^.]*\. Read it as written: /i);
+    expect(third).toContain(CALL_QUESTIONS[2].prompt);
+    expect(progress()).toHaveTextContent("Question 3 of 3");
+    const first = await goes(voice, 1);
+    expect(first).toMatch(/^Now on question 1 of 3, which they have answered already/i);
+    expect(first).toContain(CALL_QUESTIONS[0].prompt);
+    expect(progress()).toHaveTextContent("Question 1 of 3");
+    expect(board()).toEqual(["Hint 1: Lead with your role"]);
+    await waitFor(async () =>
+      expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "Answer one." }),
+    );
+    fireEvent.click(within(rail()).getAllByRole("button")[1]); // the list still works
+    expect(progress()).toHaveTextContent("Question 2 of 3");
+  });
+
+  it.each([0, 4, -1])(
+    "changes nothing for question %s, which isn't there, and has the interviewer say so",
+    async (n) => {
+      const { voice } = await connected();
+      expect(await goes(voice, n)).toMatch(
+        /^Nothing changed: there is no such question\..* questions 1 to 3\. Say so .* stay on question 1 of 3/i,
+      );
+      expect(progress()).toHaveTextContent("Question 1 of 3");
+    },
+  );
+
+  it("stays when asked for the current question, or by a reply from before the screen moved", async () => {
+    const { voice } = await connected();
+    expect(await goes(voice, 1)).toMatch(/^Nothing changed: question 1 of 3 is the current one\. Say so/i);
+    act(() => voice.responds("resp_old"));
+    fireEvent.click(within(rail()).getAllByRole("button")[1]);
+    expect(await goes(voice, 3, { responseId: "resp_old" })).toBe(toolResults.stale(1, CALL_QUESTIONS[1], 3));
+    expect(progress()).toHaveTextContent("Question 2 of 3");
+  });
+
   it("has the points again after a reload, saved as soon as they are up", async () => {
     const { api, voice, unmount } = await connected();
     await explains(voice);

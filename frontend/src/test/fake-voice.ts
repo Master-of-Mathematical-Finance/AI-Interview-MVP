@@ -87,14 +87,19 @@ export class FakeVoice {
       return output;
     };
     this.handlers = {
-      nextQuestion: (reason, call) => stamped(handlers.nextQuestion(reason, call ?? this.freshResponse())),
+      nextQuestion: (reason, call) => stamped(handlers.nextQuestion(reason, this.from(call))),
       endInterview: (call) => stamped(handlers.endInterview(call ?? this.freshResponse())),
       explainingAnswer: (call) => stamped(handlers.explainingAnswer(call ?? this.freshResponse())),
+      goToQuestion: (number, call) => stamped(handlers.goToQuestion(number, this.from(call))),
       showPoint: (kind, text, call) => stamped(handlers.showPoint(kind, text, call ?? this.freshResponse())),
     };
     this.events = events;
     return this.session;
   };
+
+  private from(call?: ToolCall): ToolCall {
+    return call && (call.responseId || !("onlyAsked" in call)) ? call : { ...this.freshResponse(), ...call };
+  }
 
   /** The held typed answers show up in the history now. */
   releaseTyped() {

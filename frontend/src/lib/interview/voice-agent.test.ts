@@ -13,6 +13,7 @@ import {
   answersFromTurns,
   inSpokenOrder,
   appMessages,
+  asksToMove,
   sessionConfig,
   spokenQuestion,
   toolResults,
@@ -1175,4 +1176,50 @@ describe("inSpokenOrder", () => {
     log.restore(saved, Q); // and so does a reload mid-interview
     expect(log.answerText(0)).toBe("Spoken first, and more.");
   });
+});
+
+describe("asksToMove", () => {
+  it.each([
+    "Go back.",
+    "Sorry, can we go back, please?",
+    "Go to question 2",
+    "Okay, can we go back to question two, please?",
+    "Let's move to the next question.",
+    "Next question.",
+    "Question three, please.",
+    "I'd like to go to the previous question",
+    "Go to question 2 instead.",
+    "Go back one question",
+    "Go back two questions, please.",
+    "Actually, I\u2019d like to do question number 3 first.",
+    "Please jump straight to question 2.",
+    "Go to question 2. No, wait, question 3.",
+  ])("%s", (text) => expect(asksToMove(text)).toBe(true));
+
+  it.each([
+    "It's six. Go back to question 1.",
+    "Six. Go back to question 1.",
+    "I'd take the other one. Go to question 2.",
+    "I'd take the other one, go to question 2.",
+    "Yes. Next question.",
+    "I would go first",
+    "The first one",
+    "I'd take the other one",
+    "I'd skip it.",
+    "I'd go back to the first one.",
+    "I would go back.",
+    "I would skip that question.",
+    "Number three.",
+    "I'd take the next one.",
+    "I'd move on.",
+    "Next.",
+    "Okay, go on.",
+    "Can you go again?",
+    "I have two questions.",
+    "I would like to try this question again",
+    "I would go back to the client",
+    "Move to the next state with probability one half",
+    "Two.",
+    "",
+  ])("keeps an answer: %s", (text) => expect(asksToMove(text)).toBe(false));
 });

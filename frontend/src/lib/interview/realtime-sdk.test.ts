@@ -4,7 +4,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { VOICE_SETUP } from "@/test/fake-interview";
 
 import { createRealtimeVoiceSession, realtimeVoiceSession, type VoiceSession } from "./realtime-session";
-import { END_INTERVIEW_TOOL, EXPLAINING_ANSWER_TOOL, NEXT_QUESTION_TOOL, SHOW_POINT_TOOL } from "./voice-agent";
+import {
+  END_INTERVIEW_TOOL,
+  EXPLAINING_ANSWER_TOOL,
+  GO_TO_QUESTION_TOOL,
+  NEXT_QUESTION_TOOL,
+  ONLY_ASKED,
+  SHOW_POINT_TOOL,
+} from "./voice-agent";
 
 /**
  * The pinned Agents SDK, unmocked: our session over the SDK's WebSocket transport
@@ -61,6 +68,7 @@ async function connectedSession() {
       endInterview: vi.fn(async () => "ended"),
       explainingAnswer: vi.fn(),
       showPoint: vi.fn(),
+      goToQuestion: vi.fn(),
     },
     {},
   );
@@ -74,6 +82,7 @@ async function connectedSession() {
  * SDK adds (audio formats, the default speed, and the interview tools).
  */
 function expectedSession() {
+  const only_asked = { type: "boolean", description: ONLY_ASKED };
   const server = VOICE_SETUP.session;
   const pcm = { type: "audio/pcm", rate: 24000 };
   return {
@@ -90,8 +99,8 @@ function expectedSession() {
         parameters: {
           $schema: "http://json-schema.org/draft-07/schema#",
           type: "object",
-          properties: { reason: { type: "string", enum: ["answered", "skipped"] } },
-          required: ["reason"],
+          properties: { reason: { type: "string", enum: ["answered", "skipped"] }, only_asked },
+          required: ["reason", "only_asked"],
           additionalProperties: false,
         },
       },
@@ -116,6 +125,21 @@ function expectedSession() {
           type: "object",
           properties: { kind: { type: "string", enum: ["hint", "point"] }, text: { type: "string" } },
           required: ["kind", "text"],
+          additionalProperties: false,
+        },
+      },
+      {
+        type: "function",
+        name: GO_TO_QUESTION_TOOL.name,
+        description: GO_TO_QUESTION_TOOL.description,
+        parameters: {
+          $schema: "http://json-schema.org/draft-07/schema#",
+          type: "object",
+          properties: {
+            number: { type: "integer", minimum: Number.MIN_SAFE_INTEGER, maximum: Number.MAX_SAFE_INTEGER },
+            only_asked,
+          },
+          required: ["number", "only_asked"],
           additionalProperties: false,
         },
       },
@@ -158,7 +182,7 @@ describe("the session the SDK opens", () => {
       type: "function_call",
       name: NEXT_QUESTION_TOOL.name,
       call_id: "c1",
-      arguments: '{"reason":"answered"}',
+      arguments: '{"reason":"answered","only_asked":false}',
       status: "completed",
     };
     fromServer({
@@ -278,7 +302,13 @@ describe("the WebRTC call the browser opens", () => {
     const setup = { ...VOICE_SETUP, callUrl: VOICE_SETUP.callUrl.replace("api.test", "API.test:80") };
     const voice = realtimeVoiceSession(
       setup,
-      { nextQuestion, endInterview: vi.fn(async () => "ended"), explainingAnswer: vi.fn(), showPoint: vi.fn() },
+      {
+        nextQuestion,
+        endInterview: vi.fn(async () => "ended"),
+        explainingAnswer: vi.fn(),
+        showPoint: vi.fn(),
+        goToQuestion: vi.fn(),
+      },
       {},
     );
     const connecting = voice.connect();
@@ -318,7 +348,7 @@ describe("the WebRTC call the browser opens", () => {
       type: "function_call",
       name: NEXT_QUESTION_TOOL.name,
       call_id: "c1",
-      arguments: '{"reason":"answered"}',
+      arguments: '{"reason":"answered","only_asked":false}',
       status: "completed",
     };
     peer.channel.receive({
@@ -349,7 +379,7 @@ describe("the WebRTC call the browser opens", () => {
     });
     // The tool learns which response called it, from the SDK itself: stale calls are told apart by it.
     expect(nextQuestion).toHaveBeenCalledTimes(1);
-    expect(nextQuestion).toHaveBeenCalledWith("answered", { responseId: "r1" });
+    expect(nextQuestion).toHaveBeenCalledWith("answered", { responseId: "r1", onlyAsked: false });
     expect(updates()).toHaveLength(1);
     voice.close();
   });
@@ -365,7 +395,13 @@ describe("the WebRTC call the browser opens", () => {
       const setup = { ...VOICE_SETUP, callUrl: `http://api.test/${id}`, headers: () => ({ "X-OpenAI-Key": id }) };
       return realtimeVoiceSession(
         setup,
-        { nextQuestion: vi.fn(), endInterview: vi.fn(), explainingAnswer: vi.fn(), showPoint: vi.fn() },
+        {
+          nextQuestion: vi.fn(),
+          endInterview: vi.fn(),
+          explainingAnswer: vi.fn(),
+          showPoint: vi.fn(),
+          goToQuestion: vi.fn(),
+        },
         {},
       ).connect();
     };
@@ -412,7 +448,13 @@ describe("the WebRTC call the browser opens", () => {
     const error = vi.fn();
     const voice = realtimeVoiceSession(
       VOICE_SETUP,
-      { nextQuestion: vi.fn(), endInterview: vi.fn(), explainingAnswer: vi.fn(), showPoint: vi.fn() },
+      {
+        nextQuestion: vi.fn(),
+        endInterview: vi.fn(),
+        explainingAnswer: vi.fn(),
+        showPoint: vi.fn(),
+        goToQuestion: vi.fn(),
+      },
       { error },
     );
     await expect(voice.connect()).rejects.toMatchObject(failure);
@@ -430,7 +472,13 @@ describe("the WebRTC call the browser opens", () => {
     const error = vi.fn();
     const voice = realtimeVoiceSession(
       VOICE_SETUP,
-      { nextQuestion: vi.fn(), endInterview: vi.fn(), explainingAnswer: vi.fn(), showPoint: vi.fn() },
+      {
+        nextQuestion: vi.fn(),
+        endInterview: vi.fn(),
+        explainingAnswer: vi.fn(),
+        showPoint: vi.fn(),
+        goToQuestion: vi.fn(),
+      },
       { error },
     );
     await expect(voice.connect()).rejects.toMatchObject({ name: "NotAllowedError" });
@@ -456,7 +504,13 @@ describe("the WebRTC call the browser opens", () => {
 
       const voice = realtimeVoiceSession(
         VOICE_SETUP,
-        { nextQuestion: vi.fn(), endInterview: vi.fn(), explainingAnswer: vi.fn(), showPoint: vi.fn() },
+        {
+          nextQuestion: vi.fn(),
+          endInterview: vi.fn(),
+          explainingAnswer: vi.fn(),
+          showPoint: vi.fn(),
+          goToQuestion: vi.fn(),
+        },
         {},
       );
       const connecting = voice.connect().then(

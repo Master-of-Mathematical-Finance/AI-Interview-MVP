@@ -66,6 +66,7 @@ export const TOOL_NAMES = {
   end: "end_interview",
   explaining: "explaining_answer",
   point: "show_point",
+  goTo: "go_to_question",
 } as const;
 
 export const NEXT_QUESTION_TOOL = {
@@ -99,6 +100,20 @@ export const SHOW_POINT_TOOL = {
     "hint) or one step of an explanation (kind point). text: 12 words at most, maths as LaTeX " +
     "between dollar signs. Then say that same point in one sentence.",
 };
+
+export const GO_TO_QUESTION_TOOL = {
+  name: TOOL_NAMES.goTo,
+  description:
+    "Go to a question of this interview by its number, forward or back. Call it only when the candidate names " +
+    "a question or asks to go back (the question before the current one). Returns that question to read, or " +
+    "says that nothing changed.",
+};
+
+/** What the tools that move the screen say of the turn they answer. */
+export const ONLY_ASKED =
+  "True only if the candidate's last turn did nothing but ask for a question or to move on ('go back', 'question 2 " +
+  "instead', 'next one, please'). False if any part of it answers or discusses the current question: it is kept as " +
+  "their answer. If unsure, false.";
 
 /** The longest text a point may have: far more than the 12 words asked for, LaTeX included. */
 const MAX_POINT_CHARS = 240;
@@ -151,6 +166,13 @@ export const appMessages = {
 export const toolResults = {
   next: (index: number, question: BankQuestion, count: number) =>
     `Now on ${of(index, count)}${index === count - 1 ? " (the last one)" : ""}. Read it as written: ${spokenQuestion(question)}`,
+  /** The candidate asked for this question by voice. */
+  wentTo: (index: number, question: BankQuestion, count: number, answered: boolean) =>
+    `Now on ${of(index, count)}${answered ? ", which they have answered already (that answer stands unless they give a new one)" : ""}. Read it as written: ${spokenQuestion(question)}`,
+  noSuchQuestion: (index: number, count: number) =>
+    `Nothing changed: there is no such question. This interview has questions 1 to ${count}. Say so in one sentence and stay on ${of(index, count)}.`,
+  alreadyThere: (index: number, count: number) =>
+    `Nothing changed: ${of(index, count)} is the current one. Say so in a few words and carry on with it.`,
   over: () =>
     "That was the last question. The interview is over: close it now as in step 5 (thank the candidate, say their feedback is being prepared) and do not ask anything else.",
   ended: () =>
@@ -352,6 +374,33 @@ function labelled(choices: TurnChoice[]): { question: number; label: string }[] 
 /** The prefix of an attempt restored from rows saved with no attempt id. */
 const LEGACY_ATTEMPT = "legacy:";
 
+const NUMBER = "(?:number )?(?:\\d+|one|two|three|four|five|six|seven|eight|nine|ten)";
+const QUESTION = `(?:question ${NUMBER}|the (?:next|previous|last|first) question)`;
+const MOVE = new RegExp(
+  "^(?:(?:ok|okay|um|uh|so|sorry|please|now|actually|no|wait) )*" +
+    "(?:(?:can|could|may) (?:we|i|you) |(?:i want|i'd like|i would like) to |let's |let us )?(?:please |just )*" +
+    "(?:(?:go|move|jump|switch|return|get|take (?:me|us)) (?:straight |directly )?" +
+    `(?:(?:back )?to ${QUESTION}|back(?: ${NUMBER} questions?)?)|` +
+    `(?:do|try) ${QUESTION}|question ${NUMBER}|(?:the )?(?:next|previous) question)` +
+    "(?: (?:instead|first|again|now|please|thanks|thank you))*$",
+  "i",
+);
+
+/**
+ * Whether these words plainly do nothing but ask to go to another question ("go
+ * back", "can we do question two instead?"). The interviewer says so itself; this
+ * is only for when it was stopped before it could. Every sentence must be such a
+ * request, whole: anything else may be an answer.
+ */
+export function asksToMove(text: string): boolean {
+  const sentences = text
+    .replace(/\u2019/g, "'")
+    .split(/[.?!\u2026]+/)
+    .map((sentence) => sentence.replace(/[,;:\s]+/g, " ").trim())
+    .filter(Boolean);
+  return sentences.length > 0 && sentences.every((sentence) => MOVE.test(sentence));
+}
+
 export class TranscriptLog {
   private lines = new Map<string, Line>();
   private seq = 0;
@@ -381,6 +430,8 @@ export class TranscriptLog {
   // newer marker, so a late turn of it still joins it).
   private carried = new Map<string, number>();
   private failed = new Set<string>();
+  // Turns the candidate left before it was known what they were, their words still to come.
+  private undecided = new Set<string>();
   private listeners = new Set<() => void>();
 
   /**
@@ -781,14 +832,33 @@ export class TranscriptLog {
   }
 
   /**
-   * The candidate leaves an unplaced turn out: it goes under no question, isn't
-   * saved or scored, and no longer holds up the end of the call.
+   * Leaves a turn out: one the candidate places under no question, or one that
+   * only asked for another question. It isn't saved or scored, and no longer
+   * holds up the end of the call.
    */
   leaveOut(itemId: string) {
     const line = this.lines.get(itemId);
-    if (!line?.choices) return;
+    if (!line || this.saved.has(itemId)) return;
     this.lines.set(itemId, { ...line, choices: [] });
     this.notify();
+  }
+
+  /**
+   * The candidate leaves the question on screen before the interviewer said
+   * whether this turn answers it: its words decide, once they are in.
+   */
+  leftUndecided(itemId: string) {
+    this.undecided.add(itemId);
+    this.decide();
+  }
+
+  private decide() {
+    for (const itemId of this.undecided) {
+      const line = this.lines.get(itemId);
+      if (line?.pending) continue;
+      this.undecided.delete(itemId);
+      if (line && asksToMove(line.text)) this.leaveOut(itemId);
+    }
   }
 
   /** Resolves once no turn with words waits to be placed. */
@@ -902,6 +972,7 @@ export class TranscriptLog {
         sentAt: known?.sentAt,
       });
     }
+    this.decide();
     this.notify();
   }
 

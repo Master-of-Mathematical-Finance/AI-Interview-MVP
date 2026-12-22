@@ -358,6 +358,10 @@ export function VoiceCallScreen({
   // when its speech began: "Ask again" moves without a new visit.
   const moveTimes = useRef<{ at: number; moves: number }[]>([]);
   const responseMoves = useRef(new Map<string, number>());
+  // The candidate's last turn before each reply of the server's own: the one it answers.
+  const answeredTurns = useRef(new Map<string, string>());
+  // The candidate's latest turn, until its reply shows whether it asked to move.
+  const undecided = useRef<string | null>(null);
   // Replies the app asked for from more than one screen at once: their tool calls are refused.
   const mixedReplies = useRef(new Set<string>());
   // The connection's opening message (`ready`, `resumed`) has reached the
@@ -1072,6 +1076,19 @@ export function VoiceCallScreen({
     return at === undefined || at !== moves.current;
   };
 
+  /** A turn that only asked to move is no answer: it mustn't replace the one given on an earlier visit. */
+  const leaveRequestOut = (call?: ToolCall) => {
+    const turn = call?.responseId === undefined ? undefined : answeredTurns.current.get(call.responseId);
+    if (call?.onlyAsked && turn) log.leaveOut(turn);
+    if (turn === undecided.current) undecided.current = null;
+  };
+
+  /** The candidate moves on screen, which stops the reply that would tell what their last turn was. */
+  const leaveUndecided = () => {
+    for (const turn of [undecided.current, turnOrigin.current?.itemId]) if (turn) log.leftUndecided(turn);
+    undecided.current = null;
+  };
+
   /** Resolves once the response a tool call came from knows which visit it answers (at once, mostly). */
   const responseSettled = (call?: ToolCall): Promise<void> | null => {
     const origin = call?.responseId === undefined ? undefined : unsettled.current.get(call.responseId);
@@ -1089,6 +1106,7 @@ export function VoiceCallScreen({
         await settling;
         return handlersRef.current.nextQuestion(reason, call);
       }
+      leaveRequestOut(call);
       const state = callRef.current;
       if (isStale(call)) return toolResults.stale(state.current, questions[state.current], count);
       const from = state.current;
@@ -1101,6 +1119,24 @@ export function VoiceCallScreen({
         return toolResults.over();
       }
       return toolResults.next(next.current, questions[next.current], count);
+    },
+    async goToQuestion(number: number, call?: ToolCall) {
+      if (ended.current || closing.current) return toolResults.over();
+      const settling = responseSettled(call);
+      if (settling) {
+        await settling;
+        return handlersRef.current.goToQuestion(number, call);
+      }
+      leaveRequestOut(call);
+      const state = callRef.current;
+      if (isStale(call)) return toolResults.stale(state.current, questions[state.current], count);
+      const to = number - 1;
+      if (!questions[to]) return toolResults.noSuchQuestion(state.current, count);
+      if (to === state.current) return toolResults.alreadyThere(to, count);
+      const answered = Boolean(log.answerText(to));
+      show(goToQuestion(state, to));
+      known();
+      return toolResults.wentTo(to, questions[to], count, answered);
     },
     async endInterview(call?: ToolCall) {
       if (ended.current || closing.current) return toolResults.ended();
@@ -1206,6 +1242,9 @@ export function VoiceCallScreen({
         const turn = turnOrigin.current;
         if (!speaking && turn !== null) {
           endedTurns.current.push(turn);
+          // They spoke again before the reply to the turn before showed what that was.
+          if (undecided.current) log.leftUndecided(undecided.current);
+          undecided.current = turn.itemId;
           turnOrigin.current = null;
         }
         if (audioMs !== undefined) audioClock.current.report(performance.now(), audioMs);
@@ -1259,6 +1298,8 @@ export function VoiceCallScreen({
         const ownReply = !requested && !continuation;
         const turns = ownReply ? endedTurns.current : [];
         if (ownReply) endedTurns.current = [];
+        const last = turns.at(-1);
+        if (last) answeredTurns.current.set(id, last.itemId);
         unsettled.current.set(id, {
           turns,
           // A reply the app asked for answers the screen it was asked from (its
@@ -1314,6 +1355,7 @@ export function VoiceCallScreen({
         checkClosed();
       },
       responseAudioDone(id) {
+        if (answeredTurns.current.get(id) === undecided.current) undecided.current = null;
         const c = closing.current;
         if (c?.heard && id === c.reply && !c.cut.has(id)) {
           // The candidate has had their answer: now ask for the goodbye itself.
@@ -1383,6 +1425,8 @@ export function VoiceCallScreen({
         cancelled ? toolResults.over() : handlersRef.current.nextQuestion(reason, call),
       endInterview: async (call) => (cancelled ? toolResults.ended() : handlersRef.current.endInterview(call)),
       explainingAnswer: async (call) => (cancelled ? toolResults.over() : handlersRef.current.explainingAnswer(call)),
+      goToQuestion: async (number, call) =>
+        cancelled ? toolResults.over() : handlersRef.current.goToQuestion(number, call),
       showPoint: async (kind, text, call) =>
         cancelled ? toolResults.over() : handlersRef.current.showPoint(kind, text, call),
       // The screen a tool's result leaves: the SDK's reply after it answers that.
@@ -1517,6 +1561,7 @@ export function VoiceCallScreen({
     voiceSession.interrupt();
     const from = callRef.current.current;
     const next = skipQuestion(callRef.current);
+    leaveUndecided();
     show(next);
     if (next.finished) {
       // Only a reply begun once the server has this message is the goodbye.
@@ -1547,6 +1592,7 @@ export function VoiceCallScreen({
     if (!voiceSession || !live) return;
     voiceSession.interrupt();
     const answered = Boolean(answerOf(callRef.current, index));
+    leaveUndecided();
     show(goToQuestion(callRef.current, index));
     tell(appMessages.jumped(index, questions[index], count, answered));
   };
