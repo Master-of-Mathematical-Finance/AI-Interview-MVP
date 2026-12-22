@@ -1301,9 +1301,9 @@ describe("the voice-agent interview: when the live interviewer can't start or dr
   ])("a key rejected %s links to where it is entered", async (_, overrides) => {
     const voice = new FakeVoice();
     voice.connectError = new ApiError(424, "Our API refused the voice call");
-    await renderVoiceCall({ voice, api: fakeInterviewApi(overrides) });
+    await renderVoiceCall({ voice, api: fakeInterviewApi(overrides), pointsFrom: "s-old" });
     expect(await screen.findByRole("alert")).toHaveTextContent("OpenAI didn't accept your key.");
-    expect(keyLink()).toHaveAttribute("href", "/interview?return=s1&voice=cedar#openai-key");
+    expect(keyLink()).toHaveAttribute("href", "/interview?return=s1&voice=cedar&points=s-old#openai-key");
     // Back here with another key: only the choice is left.
     act(() => saveOpenAIKey("sk-replaced"));
     expect(keyLink()).not.toBeInTheDocument();
@@ -2557,6 +2557,21 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     });
     return result;
   };
+
+  it("the report has the points put up during the call, each under its question", async () => {
+    const { voice } = await connected();
+    act(() => voice.candidateSays("Answer one."));
+    await shows(voice, "hint", "Lead with your role");
+    await act(async () => void (await voice.handlers.nextQuestion("answered")));
+    act(() => voice.candidateSays("Answer two."));
+    await explains(voice);
+    await shows(voice, "point", "Discount the payoff");
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    const hint = await screen.findByText("Lead with your role");
+    const row = (of: HTMLElement) => of.closest("details")!.querySelector("summary")!;
+    expect(row(hint)).toHaveTextContent(CALL_QUESTIONS[0].prompt);
+    expect(row(screen.getByText("Discount the payoff"))).toHaveTextContent(CALL_QUESTIONS[1].prompt);
+  });
 
   it("puts each hint and key point on the board as the interviewer gives it, the latest highlighted", async () => {
     const { voice } = await connected();

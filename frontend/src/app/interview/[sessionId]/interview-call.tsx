@@ -690,8 +690,7 @@ export function InterviewCall({
   const [answers, setAnswers] = useState<Record<string, string>>({});
   /** What was on the board for each question, by its id, once the interview is over. */
   const [boards, setBoards] = useState<Record<string, BoardPoint[]>>({});
-  // Kept when the student comes back from entering a key, by an address without it.
-  const [practised] = useState(pointsFrom);
+  const [boardsFailed, setBoardsFailed] = useState(false);
   const [seconds, setSeconds] = useState<number | null>(null);
   const [retrying, setRetrying] = useState(false);
   /** What an active interview had saved when this page loaded. */
@@ -772,6 +771,17 @@ export function InterviewCall({
     };
   }, [api, sessionId, score, showBoards, loads]);
 
+  /** Reads the points back for the report, which shows its scores without waiting for them. */
+  const loadBoards = async () => {
+    if (!session) return;
+    setBoardsFailed(false);
+    try {
+      showBoards(await withDeadline((signal) => api.turns(sessionId, signal)), session.questions);
+    } catch {
+      setBoardsFailed(true);
+    }
+  };
+
   const onFinish = (result: CallResult) => {
     if (!Object.keys(result.answers).length && !result.spoke) {
       router.replace("/interview");
@@ -779,12 +789,7 @@ export function InterviewCall({
     }
     setAnswers(result.answers);
     setSeconds(result.seconds);
-    // The report does without the points if they can't be read back.
-    if (session)
-      void api.turns(sessionId).then(
-        (turns) => showBoards(turns, session.questions),
-        () => {},
-      );
+    void loadBoards();
     void score();
   };
 
@@ -828,7 +833,7 @@ export function InterviewCall({
       <div className="iv-summary">
         <VoiceStopped
           reason={newKey ? "You've entered a new key. Try again to talk to the live interviewer." : stopped.reason}
-          keyHref={stopped.problem && !newKey ? keyHref(sessionId, voice) : null}
+          keyHref={stopped.problem && !newKey ? keyHref(sessionId, voice, pointsFrom) : null}
           canRecord={recognition !== null}
           busy={reconnecting}
           onRetry={() => void retryVoice(stopped)}
@@ -841,7 +846,7 @@ export function InterviewCall({
     );
   }
   const lastPoints =
-    practised && session ? <LastPoints api={api} from={practised} questionId={session.questions[0].id} /> : null;
+    pointsFrom && session ? <LastPoints api={api} from={pointsFrom} questionId={session.questions[0].id} /> : null;
   if (phase.kind === "call" && session && agent && !classic) {
     return (
       <div className="iv-session">
@@ -898,6 +903,7 @@ export function InterviewCall({
           seconds={seconds}
           busy={retrying}
           boards={boards}
+          onLoadBoards={boardsFailed ? () => void loadBoards() : undefined}
           onRetry={() => void retry()}
           onPractise={(question) => void retry(question)}
           onNew={() => router.push("/interview")}
@@ -913,7 +919,7 @@ export function InterviewCall({
           problem={key === null || key === phase.key ? phase.problem : null}
           questions={session.questions}
           answers={answers}
-          keyHref={keyHref(sessionId, voice)}
+          keyHref={keyHref(sessionId, voice, pointsFrom)}
           onRetry={() => void score()}
           onNew={() => router.push("/interview")}
         />

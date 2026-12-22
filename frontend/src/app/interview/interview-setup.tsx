@@ -308,7 +308,8 @@ function Setup({
       if (await acceptKey(counts)) {
         toast("Key saved for this tab");
         const itsVoice = VOICES.find((v) => v === params.get("voice")) ?? voice;
-        if (returnTo) router.push(callHref(encodeURIComponent(returnTo), itsVoice));
+        const itsPoints = params.get("points") ?? undefined;
+        if (returnTo) router.push(callHref(encodeURIComponent(returnTo), itsVoice, itsPoints));
       }
     } catch {
       if (counts()) toast("Couldn't check the key. Check your connection and try again.", "error");

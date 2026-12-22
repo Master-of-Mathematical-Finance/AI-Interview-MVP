@@ -1024,13 +1024,28 @@ describe("InterviewCall", () => {
     await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s-new?voice=sage&points=s1"));
   });
 
-  it("the report has the points of an interview that just ended", async () => {
+  it("says when the report's points can't be loaded, and has them after trying again", async () => {
     const api = fakeInterviewApi();
-    await api.saveTurns("s1", boardTurns("q1"));
     await renderCall({ api });
     await answers("My answer");
+    await api.saveTurns("s1", boardTurns("q1"));
+    const load = api.turns;
+    let online = false;
+    // Read once before what was said is saved, then for the report.
+    let reads = 0;
+    api.turns = vi.fn(async (id: string) => {
+      if (++reads > 1 && !online) throw new Error("offline");
+      return load(id);
+    });
     await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    expect(await screen.findByText(FEEDBACK.summary)).toBeInTheDocument(); // the scores are there all the same
+    expect(await screen.findByText(/points from the board couldn't be loaded/)).toBeInTheDocument();
+    expect(screen.queryByText("From the board")).not.toBeInTheDocument();
+    online = true;
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByText("From the board")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Practise again/ })).toBeInTheDocument();
+    expect(screen.queryByText(/couldn't be loaded/)).not.toBeInTheDocument();
   });
 
   it("practising again, the points from last time start hidden and can be shown and hidden", async () => {

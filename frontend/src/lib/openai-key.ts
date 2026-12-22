@@ -11,8 +11,8 @@ import type { Voice } from "@/lib/interview/api";
 const STORAGE = "superday.openai-key";
 const OWNER = "superday.openai-key-session";
 /** Where the key is entered; saving one there goes back to this interview. */
-export const keyHref = (sessionId: string, voice: Voice) =>
-  `/interview?${new URLSearchParams({ return: sessionId, voice })}#openai-key`;
+export const keyHref = (sessionId: string, voice: Voice, pointsFrom?: string) =>
+  `/interview?${new URLSearchParams({ return: sessionId, voice, ...(pointsFrom && { points: pointsFrom }) })}#openai-key`;
 
 export type KeyProblem = "rejected" | "missing" | null;
 

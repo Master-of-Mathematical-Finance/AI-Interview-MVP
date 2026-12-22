@@ -138,6 +138,7 @@ export function InterviewSummary({
   onRetry,
   onNew,
   boards = {},
+  onLoadBoards,
   onPractise,
   busy = false,
 }: {
@@ -152,6 +153,8 @@ export function InterviewSummary({
   onNew: () => void;
   /** The hints and key points the interviewer put up, by question id. */
   boards?: Record<string, BoardPoint[]>;
+  /** Loads them again, when they couldn't be. */
+  onLoadBoards?: () => void;
   /** Starts a new interview on one question, with its points there to open. */
   onPractise?: (questionId: string) => void;
   busy?: boolean;
@@ -218,6 +221,14 @@ export function InterviewSummary({
         </div>
       )}
       <h3 className="sum-sub">Feedback on each answer</h3>
+      {onLoadBoards ? (
+        <div className="call__unsaved" role="alert">
+          <span>The hints and key points from the board couldn&apos;t be loaded.</span>
+          <button type="button" className="btn btn--ghost btn--sm" onClick={onLoadBoards}>
+            Try again
+          </button>
+        </div>
+      ) : null}
       <div className="sum-qs">
         {questions.map((q, i) => {
           const score = byQuestion.get(q.id);
