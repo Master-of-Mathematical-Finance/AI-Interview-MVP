@@ -16,7 +16,14 @@ from pydantic import ValidationError
 
 from app.config import Settings
 from app.openai_key import post_to_openai, request_settings
-from app.schemas import FeedbackDraft, Question, QuestionScore, ScoringMaterial, TurnIn
+from app.schemas import (
+    FeedbackDraft,
+    Question,
+    QuestionScore,
+    ScoringMaterial,
+    ScoringQuestion,
+    TurnIn,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -322,6 +329,15 @@ your you're we'll we're can could will would here's one
 last another keep going continue skip
 """
 _MOVES_ON = _SAYS_NOTHING | frozenset(_COURTESY.split())
+# What a candidate says to an explanation without adding to it, and on joining.
+_AGREEMENT = "yes yeah yep right sure great cool see makes sense"
+_AGREES = _SAYS_NOTHING | frozenset(_AGREEMENT.split())
+_GREETS = re.compile(r"\b(?:hi|hello|hey|ready)\b")
+_WELCOME = "hi hello hey ready yes yeah sure good sounds great"
+_GREETING = _SAYS_NOTHING | frozenset(_WELCOME.split())
+_NUMBERS = "zero one two three four five six seven eight nine"
+_DIGITS = dict(zip("0123456789", _NUMBERS.split(), strict=True))
+_STATES = re.compile(r"\b(?:is|are|equals?|means|because)\b")
 _GIVES_ANSWER = re.compile(r"\b(?:answer|solution)(?:'s| is) \w")
 
 
@@ -329,9 +345,16 @@ def _words(text: str) -> str:
     return " ".join(re.sub(r"[^\w']+", " ", text.lower().replace("’", "'")).split())
 
 
+def _content(words: str, filler: frozenset[str]) -> set[str]:
+    """The words that say something, so that "6 flips" and "six flip" match."""
+    return {_DIGITS.get(w, w.removesuffix("s")) for w in words.split() if w not in filler}
+
+
 def is_answer(text: str) -> bool:
-    """Whether a candidate's turn is more than silence or giving the question up."""
+    """Whether a candidate's turn is more than silence, hello or giving the question up."""
     words = _words(text)
+    if _GREETS.search(words) and _GREETING.issuperset(words.split()):
+        return False
     if len(text) > 300 or not _GIVES_UP.search(words):
         return has_words(text)
     rest = _ASKS.sub(" ", _GIVES_UP.sub(" ", words)).split()
@@ -349,22 +372,29 @@ def _statements(text: str) -> list[str]:
 
 
 def _answers(transcript: list[TurnIn]) -> list[TurnIn]:
-    """The candidate's turns that answer something. Once they gave up and were told
-    the answer, repeating it is not one, until they try the question again. Only
-    "the answer is…" ends the attempt: after a mere nudge, an answer is their own."""
+    """The candidate's turns that answer something. Once they gave up, saying back
+    what the interviewer then told them is not an answer, nor is anything after "the
+    answer is…", until they try the question again. Something new after a mere nudge
+    is an answer of their own."""
     answers: list[TurnIn] = []
-    gave_up: set[tuple] = set()
+    # Each visit the candidate gave up on, and the words they were told since.
+    heard: dict[tuple, set[str]] = {}
     told: set[tuple] = set()
     for turn in transcript:
         visit = (turn.question_id, turn.attempt_id)
         if turn.speaker == "interviewer":
-            if visit in gave_up and turn.kind != "marker" and _tells_answer(turn):
-                told.add(visit)
-        elif is_answer(turn.content):
-            if visit not in told:
-                answers.append(turn)
-        elif has_words(turn.content):
-            gave_up.add(visit)
+            if visit in heard and turn.kind != "marker":
+                for words in _statements(turn.content):
+                    heard[visit] |= _content(words, _SAYS_NOTHING)
+                if _tells_answer(turn):
+                    told.add(visit)
+        elif not is_answer(turn.content):
+            if has_words(turn.content):
+                heard.setdefault(visit, set())
+        elif visit not in told and not (
+            heard.get(visit) and _content(_words(turn.content), _AGREES) <= heard[visit]
+        ):
+            answers.append(turn)
     return answers
 
 
@@ -372,28 +402,39 @@ def answered_nothing(transcript: list[TurnIn]) -> bool:
     return not _answers(transcript)
 
 
-def _explained(question: Question, transcript: list[TurnIn]) -> bool:
-    """Whether the interviewer explained a question nobody answered: it gave the
-    answer in so many words, or said more than "let's move on" after the candidate
-    gave up, which is when its prompt has it explain. Its questions don't count,
-    nor what it says before then: that is the greeting and the question itself."""
-    gave_up = False
+def _explained(question: ScoringQuestion, transcript: list[TurnIn]) -> bool:
+    """Whether the interviewer explained a question nobody answered. After the
+    candidate gave up, which is when its prompt has it explain, that is any statement
+    beyond "let's move on". Before they said anything, it is one that gives the
+    answer, or says something new about the question: the greeting isn't about it,
+    and reading it out says nothing new or asks something."""
+    asked = _content(_words(asked_text(question)), _MOVES_ON)
+    about = asked | _content(_words(plain_text(question.reference_answer or "")), _MOVES_ON)
+    spoke = False
     for turn in transcript:
         if turn.question_id != question.id or turn.kind == "marker":
             continue
         if turn.speaker == "candidate":
-            gave_up = gave_up or has_words(turn.content)
+            spoke = spoke or has_words(turn.content)
         elif turn.content not in marker_texts(question):
             if _tells_answer(turn):
                 return True
             for words in _statements(turn.content):
-                if gave_up and len([w for w in words.split() if w not in _MOVES_ON]) >= 2:
+                said = _content(words, _MOVES_ON)
+                if spoke and len(said) >= 2:
+                    return True
+                if (
+                    "?" not in turn.content
+                    and _STATES.search(words)
+                    and said & about
+                    and said - asked
+                ):
                     return True
     return False
 
 
 def _unanswered(
-    question: Question, transcript: list[TurnIn], scored: QuestionScore | None = None
+    question: ScoringQuestion, transcript: list[TurnIn], scored: QuestionScore | None = None
 ) -> QuestionScore:
     helped = scored.help_given if scored else _explained(question, transcript)
     return QuestionScore(
@@ -424,16 +465,15 @@ def full_report(
 ) -> FeedbackDraft:
     """The model's report with exactly one entry per question of the session, in
     order, then any it graded outside the list, if something was answered there. A
-    question with no answer saved is unanswered whatever the model says, unless an
-    answer was saved under no question: only the model can tell which one it was for.
-    That can't be a question the student gave up on, and each entry outside the list
-    needs such an answer of its own (turns in a row are one)."""
+    question with no answer saved is unanswered whatever the model says. The app
+    names the question of every turn on one, so an answer under none belongs to no
+    listed question. If none of the candidate's turns names one, the session is from
+    before it did, and only the model can tell. Each entry backed by an answer under
+    none needs one of its own (turns in a row are one)."""
     listed = {q.id for q in material.questions}
     answers = _answers(transcript)
     answered = {t.question_id for t in answers}
-    given_up = {
-        t.question_id for t in transcript if t.speaker == "candidate" and has_words(t.content)
-    } - answered
+    named = any(t.question_id for t in transcript if t.speaker == "candidate")
     aside = [t in answers and t.question_id not in listed for t in transcript]
     unplaced = sum(now and not before for before, now in zip([False, *aside], aside, strict=False))
     by_id: dict[uuid.UUID, QuestionScore] = {}
@@ -450,7 +490,7 @@ def full_report(
             if scored is None:
                 raise ScoringError("Model left out an answered question")
         elif scored and scored.answered:
-            if unplaced > 0 and question.id not in given_up:
+            if unplaced > 0 and not named:
                 unplaced -= 1
             else:
                 scored = scored.model_copy(update={"answered": False})

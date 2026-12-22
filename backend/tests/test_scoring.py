@@ -430,6 +430,7 @@ async def test_an_explained_question_with_no_answer_says_help_was_given(
         "I can't answer that, I'd like to move on to the next question please.",
         "I'm not really sure what to do here.",
         "Can we move to the next question?",
+        "Hi, I'm ready.",
         "I haven't got a clue. I'd rather not answer.",
         "I don't remember this topic, or how to approach it.",
     ],
@@ -467,6 +468,9 @@ def test_anything_else_is_an_answer_for_the_scorer_to_judge(text: str) -> None:
         ("I don't know.", "The expected number of flips is six.", True),
         (None, "Time to wrap up. The answer is six.", True),
         ("I don't know.", "Six flips.", True),
+        (None, "The chance of two heads is one quarter.", True),
+        (None, "Two heads in a row?", False),
+        (None, "Hi, this is a practice session, so think out loud. Two heads in a row?", False),
         ("I don't know.", "Understood, that happens.", False),
         ("I don't know.", "No problem, let's move on to the next one.", False),
         ("I don't know.", "Would you like me to explain the first step?", False),
@@ -483,15 +487,26 @@ async def test_even_a_short_explanation_is_reported(
     assert (entry["answered"], entry["help_given"]) == (False, helped)
 
 
-async def test_repeating_the_answer_just_given_is_not_an_answer(repo: FakeRepository) -> None:
+@pytest.mark.parametrize(
+    ("explained", "reply"),
+    [
+        ("The answer is six.", "So it's six."),
+        ("Six flips.", "So it's six."),
+        ("Six flips.", "Okay, 6 flips, that makes sense."),
+        ("Condition on the first flip.", "Right, thanks."),
+    ],
+)
+async def test_repeating_the_answer_just_given_is_not_an_answer(
+    repo: FakeRepository, explained: str, reply: str
+) -> None:
     def said(who: str, words: str, visit: uuid.UUID) -> TurnIn:
         return TurnIn(speaker=who, content=words, question_id=Q1.id, attempt_id=visit)
 
     visit = uuid.uuid4()
     turns = [
         said("candidate", "I don't know.", visit),
-        said("interviewer", "The answer is six.", visit),
-        said("candidate", "So it's six.", visit),
+        said("interviewer", explained, visit),
+        said("candidate", reply, visit),
     ]
     response, upstream = await completed(repo, turns, None)
     assert upstream.requests == []
@@ -499,7 +514,8 @@ async def test_repeating_the_answer_just_given_is_not_an_answer(repo: FakeReposi
     assert (entry["answered"], entry["help_given"]) == (False, True)
     # Trying the question again later, or answering after a nudge, is an answer.
     again = said("candidate", "Six, from the two states.", uuid.uuid4())
-    nudged = [turns[0], said("interviewer", "Try naming the states first.", visit), turns[2]]
+    nudge = said("interviewer", "Try naming the states first.", visit)
+    nudged = [turns[0], nudge, said("candidate", "So it's six.", visit)]
     for tried in ([*turns, again], nudged):
         response, _ = await completed(repo, tried, [scored(Q1)])
         assert response.json()["question_scores"][0]["answered"]
@@ -516,10 +532,18 @@ async def test_an_untagged_answer_vouches_for_one_entry_and_no_skipped_question(
     entries = response.json()["question_scores"]
     assert [e["answered"] for e in entries] == [True, False, False, True]
     assert entries[-1]["topic"] == "other"
-    # It may instead be the answer to a listed question: then nothing is left for extras.
+    # Nor is it an answer to a listed question: the app would have said so.
     response, _ = await completed(repo, turns, [scored(Q1), scored(Q3), scored(None)])
     entries = response.json()["question_scores"]
-    assert [e["answered"] for e in entries] == [True, False, True]
+    assert [(e["question_id"], e["answered"]) for e in entries] == [
+        (str(Q1.id), True),
+        (str(Q2.id), False),
+        (str(Q3.id), False),
+        (None, True),
+    ]
+    # In a session from before turns named their question, only the model can tell.
+    response, _ = await completed(repo, [aside], [scored(Q3)])
+    assert [e["answered"] for e in response.json()["question_scores"]] == [False, False, True]
 
 
 async def test_a_question_outside_the_list_is_reported_only_if_something_was_said_on_it(
