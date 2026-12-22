@@ -917,12 +917,14 @@ describe("InterviewCall", () => {
       expect(await screen.findByRole("heading", { name: "Strong answer" })).toBeInTheDocument();
       expect(screen.queryByText("That's the end of your interview")).not.toBeInTheDocument();
       expect(screen.getByRole("region", { name: "Your report" })).toHaveFocus();
+      expect(screen.getByRole("region", { name: "Your report" })).toHaveClass("iv-report"); // which fades in
       expect(scrollTo).toHaveBeenCalledWith({ top: 0, behavior: "instant" });
     });
 
     it("fades the report in, and not with reduced motion", () => {
       const css = readFileSync("src/app/superday.css", "utf8");
       expect(css).toMatch(/\.iv-report \{\s+animation: report-in/);
+      expect(css).toMatch(/@keyframes report-in \{\s+from \{[^}]*opacity: 0;/);
       expect(css).toMatch(
         /@media \(prefers-reduced-motion: reduce\) \{[^@]*\.iv-report,[^{]*\{\s+animation: none !important;/,
       );
@@ -1166,7 +1168,7 @@ describe("InterviewCall", () => {
     expect(await screen.findByText(/points from the board couldn't be loaded/)).toBeInTheDocument();
     expect(screen.queryByText("From the board")).not.toBeInTheDocument();
     online = true;
-    await userEvent.click(screen.getByRole("button", { name: "Reload the points" }));
+    await userEvent.click(screen.getByRole("button", { name: "Reload board points" }));
     expect(await screen.findByText("From the board")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Practise again/ })).toBeInTheDocument();
     expect(screen.queryByText(/couldn't be loaded/)).not.toBeInTheDocument();
@@ -1187,7 +1189,7 @@ describe("InterviewCall", () => {
     });
     await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
     expect(await screen.findByText(/points from the board couldn't be loaded/)).toBeInTheDocument();
-    const reload = () => screen.getByRole("button", { name: "Reload the points" });
+    const reload = () => screen.getByRole("button", { name: "Reload board points" });
     await act(async () => fail(new Error("offline")));
     expect(screen.getByRole("heading", { name: "Not scored yet" })).toBeInTheDocument();
     expect(reload()).toBeInTheDocument();

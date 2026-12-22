@@ -58,7 +58,7 @@ export function PointsUnloaded({ onRetry }: { onRetry: () => void }) {
     <div className="call__unsaved" role="alert">
       <span>The hints and key points from the board couldn&apos;t be loaded.</span>
       <button type="button" className="btn btn--ghost btn--sm" onClick={onRetry}>
-        Reload the points
+        Reload board points
       </button>
     </div>
   );
