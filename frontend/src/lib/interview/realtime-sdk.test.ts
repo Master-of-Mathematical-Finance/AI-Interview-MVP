@@ -364,6 +364,46 @@ describe("the WebRTC call the browser opens", () => {
     await vi.waitFor(() => expect(globalThis.fetch).toBe(fetch));
   });
 
+  it.each([
+    [
+      "our API refuses fails with its status",
+      async () => new Response('{"detail":"OpenAI didn\'t accept this API key"}', { status: 424 }),
+      { name: "ApiError", status: 424 },
+    ],
+    [
+      "that can't be sent fails as that",
+      async () => Promise.reject(new TypeError("Failed to fetch")),
+      { name: "TypeError" },
+    ],
+  ])("an offer %s", async (_, answer, failure) => {
+    const track = { kind: "audio", enabled: true, stop: vi.fn() };
+    const refuse = vi.fn(answer);
+    vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
+    vi.stubGlobal("fetch", refuse);
+    vi.stubGlobal("navigator", {
+      ...navigator,
+      mediaDevices: { getUserMedia: vi.fn(async () => ({ getAudioTracks: () => [track] })) },
+    });
+    const error = vi.fn();
+    const voice = realtimeVoiceSession(VOICE_SETUP, { nextQuestion: vi.fn(), endInterview: vi.fn() }, { error });
+    await expect(voice.connect()).rejects.toMatchObject(failure);
+    expect(error).not.toHaveBeenCalled(); // it would end the call before the reason is known
+    expect(globalThis.fetch).toBe(refuse); // left as it was
+  });
+
+  it("a microphone the browser refuses fails as that, not as a dropped connection", async () => {
+    const denied = Object.assign(new Error("Permission denied"), { name: "NotAllowedError" });
+    vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
+    vi.stubGlobal("navigator", {
+      ...navigator,
+      mediaDevices: { getUserMedia: vi.fn(async () => Promise.reject(denied)) },
+    });
+    const error = vi.fn();
+    const voice = realtimeVoiceSession(VOICE_SETUP, { nextQuestion: vi.fn(), endInterview: vi.fn() }, { error });
+    await expect(voice.connect()).rejects.toMatchObject({ name: "NotAllowedError" });
+    expect(error).not.toHaveBeenCalled();
+  });
+
   it.each(["during the microphone prompt", "before the microphone is asked for"] as const)(
     "a call closed %s never sends an offer, and stops a microphone granted after",
     async (when) => {

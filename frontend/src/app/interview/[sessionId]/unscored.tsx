@@ -4,6 +4,7 @@ import { MathText } from "@/components/math-text";
 import { Icon } from "@/components/ui/icons";
 import type { BankQuestion } from "@/lib/bank";
 import { plainText } from "@/lib/interview/call";
+import type { KeyProblem } from "@/lib/openai-key";
 
 const REASON = {
   rejected: "OpenAI didn't accept your key, so your interview couldn't be scored. Enter a working key to score it.",
@@ -20,7 +21,7 @@ export function Unscored({
   onNew,
 }: {
   /** What is wrong with the key; null for a passing failure. */
-  problem: "rejected" | "missing" | null;
+  problem: KeyProblem;
   questions: BankQuestion[];
   /** The candidate's saved answers, by question id. */
   answers: Record<string, string>;

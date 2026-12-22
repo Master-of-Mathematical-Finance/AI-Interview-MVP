@@ -14,8 +14,10 @@ const OWNER = "superday.openai-key-session";
 export const keyHref = (sessionId: string, voice: Voice) =>
   `/interview?${new URLSearchParams({ return: sessionId, voice })}#openai-key`;
 
+export type KeyProblem = "rejected" | "missing" | null;
+
 /** Why OpenAI couldn't be used, when it is the key: our API answers 424 to a rejected one. */
-export function keyProblem(error: unknown): "rejected" | "missing" | null {
+export function keyProblem(error: unknown): KeyProblem {
   if (!(error instanceof ApiError)) return null;
   if (error.status === 424) return "rejected";
   // 503 is also "busy" (it says when to retry): without a key here, it is the key.
