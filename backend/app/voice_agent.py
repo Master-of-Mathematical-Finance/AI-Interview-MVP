@@ -184,11 +184,32 @@ def question_plan(material: InterviewMaterial) -> str:
 _PLACEHOLDER = re.compile(r"\{\{(track|count|plural|plan)\}\}")
 
 
-# What was said before this call goes in the prompt: its latest lines, up to this
-# many bytes in all as the config is sent (JSON escapes non-ASCII text, and the
-# browser's data channel bounds the message). A longer line loses its middle.
+# What was said before this call goes in the prompt, up to this many bytes in all
+# as the config is sent (JSON escapes non-ASCII text, and the browser's data
+# channel bounds the message): something of every answered question, then the
+# latest lines. A line over its own limit loses its middle.
 MAX_EARLIER_BYTES = 12_000
-MAX_EARLIER_LINE_CHARS = 2000
+MAX_EARLIER_LINE_BYTES = 2000
+
+
+def sent_bytes(line: str) -> int:
+    return len(json.dumps(line)) - 2  # without its own quotes
+
+
+def earlier_line(turn: TurnIn, number: int | None, limit: int) -> str:
+    about = f" (question {number})" if number else ""
+    speaker = "Candidate" if turn.speaker == "candidate" else "You"
+    content = turn.content
+    keep = len(content)
+    while True:
+        line = f"- {speaker}{about}: {quoted(content, len(content))}\n"
+        size = sent_bytes(line)
+        if size <= limit or keep <= 2:
+            return line
+        # An answer's start and its conclusion both matter.
+        keep = max(2, min(keep - 1, keep * limit // size))
+        content = f"{turn.content[: keep // 2]} … {turn.content[-(keep // 2) :]}"
+
 
 EARLIER_RULES = """
 # Earlier in This Session
@@ -202,38 +223,43 @@ EARLIER_RULES = """
 def earlier_conversation(material: InterviewMaterial, turns: Sequence[TurnIn]) -> str:
     """The session's saved conversation for a call that continues it, or "" when
     nothing has been said yet. The app's question markers are left out (the plan
-    holds the questions). Over the limit, the oldest lines go."""
+    holds the questions). Over the limit, the oldest lines go, but for each
+    question's fullest answer, shortened: it shows the question was answered."""
     numbers = {q.id: n for n, q in enumerate(material.questions, start=1)}
     markers = {q.id: marker_texts(q) for q in material.questions}
-    lines: list[str] = []
-    room = MAX_EARLIER_BYTES
-    for turn in reversed(turns):
-        if (
-            not has_words(turn.content)
-            or turn.kind == "marker"
-            or (
-                turn.kind is None
-                and turn.speaker == "interviewer"
-                and turn.content in markers.get(turn.question_id, ())
-            )
-        ):
-            continue
+    said = [
+        turn
+        for turn in turns
+        if has_words(turn.content)
+        and turn.kind != "marker"
+        and not (
+            turn.kind is None
+            and turn.speaker == "interviewer"
+            and turn.content in markers.get(turn.question_id, ())
+        )
+    ]
+    if not said:
+        return ""
+    fullest: dict[int, int] = {}
+    for i, turn in enumerate(said):
         number = numbers.get(turn.question_id)
-        about = f" (question {number})" if number else ""
-        speaker = "Candidate" if turn.speaker == "candidate" else "You"
-        content = turn.content
-        if len(content) > MAX_EARLIER_LINE_CHARS:
-            # An answer's start and its conclusion both matter.
-            half = MAX_EARLIER_LINE_CHARS // 2
-            content = f"{content[:half]} … {content[-half:]}"
-        line = f"- {speaker}{about}: {quoted(content, len(content))}\n"
-        size = len(json.dumps(line)) - 2  # without its own quotes
-        if size > room:
-            lines.append("- (Earlier lines left out.)\n")
+        if number and turn.speaker == "candidate":
+            best = fullest.get(number)
+            if best is None or len(turn.content) >= len(said[best].content):
+                fullest[number] = i
+    share = min(MAX_EARLIER_LINE_BYTES, MAX_EARLIER_BYTES // 2 // max(1, len(fullest)))
+    lines = {i: earlier_line(said[i], number, share) for number, i in fullest.items()}
+    room = MAX_EARLIER_BYTES - sum(map(sent_bytes, lines.values()))
+    omitted = ""
+    for i in reversed(range(len(said))):
+        line = earlier_line(said[i], numbers.get(said[i].question_id), MAX_EARLIER_LINE_BYTES)
+        extra = sent_bytes(line) - sent_bytes(lines.get(i, ""))
+        if extra > room:
+            omitted = "- (Some lines left out.)\n"
             break
-        room -= size
-        lines.append(line)
-    return EARLIER_RULES + "".join(reversed(lines)) if lines else ""
+        room -= extra
+        lines[i] = line
+    return EARLIER_RULES + omitted + "".join(lines[i] for i in sorted(lines))
 
 
 def interviewer_instructions(material: InterviewMaterial, earlier: Sequence[TurnIn] = ()) -> str:

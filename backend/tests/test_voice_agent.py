@@ -5791,22 +5791,44 @@ def test_only_the_first_message_of_a_reconnect_may_skip_reading_a_question() -> 
 
 @pytest.mark.parametrize("filler", ["x", "\u4ef7"])  # \u4ef7 takes six bytes in the config
 def test_a_long_conversation_keeps_its_latest_lines_within_the_limit(filler: str) -> None:
-    turns = [said("candidate", f"{i} " + filler * 500) for i in range(60)]
+    turns = [said("interviewer", f"{i} " + filler * 300) for i in range(60)]
     earlier = earlier_conversation(material(PRICE), turns)
-    lines = [line for line in earlier.splitlines() if line.startswith("- Candidate")]
+    lines = [line for line in earlier.splitlines() if line.startswith("- You")]
     numbers = [int(line.split("«")[1].split()[0]) for line in lines]
     assert numbers == list(range(60 - len(lines), 60))  # the latest, still in order
     assert 1 < len(lines) < 60
     assert sum(len(json.dumps(line)) for line in lines) <= MAX_EARLIER_BYTES
-    assert "- (Earlier lines left out.)\n- Candidate" in earlier
+    assert "- (Some lines left out.)\n- You" in earlier
 
 
-def test_a_long_answer_keeps_its_start_and_its_conclusion() -> None:
-    answer = "I start here. " + "x" * 19_000 + " So it is 8."
+@pytest.mark.parametrize("filler", ["x", "\u4ef7"])
+def test_every_answered_question_stays_when_the_conversation_is_over_the_limit(filler: str) -> None:
+    """Back on a question answered long ago, the interviewer still knows it was."""
+    questions = [PRICE.model_copy(update={"id": uuid.uuid4()}) for _ in range(20)]
+    turns = [
+        turn
+        for n, q in enumerate(questions, start=1)
+        for turn in (
+            said("candidate", f"Answer {n}. " + filler * 3000 + f" So {n}.", q),
+            said("candidate", "Next one, please.", q),
+        )
+    ]
+    turns += [said("interviewer", f"Go on. {filler * 300}", questions[-1])] * 60
+    earlier = earlier_conversation(material(*questions), turns)
+    for n in range(1, 21):
+        assert re.search(rf"- Candidate \(question {n}\): «Answer {n}\. .* So {n}\.»\n", earlier)
+    lines = [line for line in earlier.splitlines() if line.startswith(("- You", "- Candidate"))]
+    assert lines[-1].startswith("- You (question 20): «Go on.")  # and the latest lines
+    assert sum(len(json.dumps(line)) for line in lines) <= MAX_EARLIER_BYTES
+
+
+@pytest.mark.parametrize("filler", ["x", "\u4ef7"])
+def test_a_long_answer_keeps_its_start_and_its_conclusion(filler: str) -> None:
+    answer = "I start here. " + filler * 19_000 + " So it is 8."
     earlier = earlier_conversation(material(PRICE), [said("candidate", answer)])
     line = earlier.splitlines()[-1]
     assert "«I start here." in line and line.endswith("So it is 8.»")
-    assert len(line) < 2100
+    assert 1500 < len(json.dumps(line)) < 2100
 
 
 def test_the_prompt_reads_the_same_when_the_default_encoding_is_not_utf8() -> None:
