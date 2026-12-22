@@ -7,9 +7,11 @@ import { fakeInterviewApi } from "@/test/fake-interview";
 
 import { HINT_AFTER_MS, Hint, useHints } from "./hint";
 
-function Question({ api, id, ...props }: { api: InterviewApi; id: string } & Partial<Props>) {
+function Question({ api, id, call = 1, ...props }: { api: InterviewApi; id: string; call?: number } & Partial<Props>) {
   const hints = useHints(api, "s1");
-  return <Hint key={id} hints={hints} questionId={id} speaking={false} answer="" disabled={false} {...props} />;
+  return (
+    <Hint key={`${call} ${id}`} hints={hints} questionId={id} speaking={false} answer="" disabled={false} {...props} />
+  );
 }
 type Props = Parameters<typeof Hint>[0];
 
@@ -99,6 +101,25 @@ describe("Hint", () => {
     await press();
     expect(screen.getByText(TEXT)).toBeInTheDocument();
     expect(screen.queryByText(/Couldn't load/)).not.toBeInTheDocument();
+  });
+
+  it("a hint still loading when the call reconnects isn't asked for twice, and stays hidden once hidden", async () => {
+    const api = fakeInterviewApi();
+    const answers: ((text: string) => void)[] = [];
+    vi.mocked(api.hint).mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+    const { rerender } = render(<Question api={api} id="q1" />);
+    await wait(HINT_AFTER_MS);
+    await press();
+    rerender(<Question api={api} id="q1" call={2} />);
+    await wait(HINT_AFTER_MS);
+    await press();
+    expect(button()).toHaveAccessibleName("Loading the hint…");
+    expect(api.hint).toHaveBeenCalledTimes(1);
+    await act(async () => answers.at(-1)!("Try small cases."));
+    expect(screen.getByText("Try small cases.")).toBeInTheDocument();
+    await press();
+    await act(async () => answers[0]("Try small cases."));
+    expect(screen.queryByText("Try small cases.")).not.toBeInTheDocument();
   });
 
   it("works with the keyboard, which keeps its place, and is announced", async () => {

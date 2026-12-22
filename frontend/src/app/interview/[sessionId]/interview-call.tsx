@@ -517,7 +517,7 @@ export function CallScreen({
             key={`hint ${question.id}`}
             hints={hints}
             questionId={question.id}
-            speaking={false} // dictated words show up in the answer as they are said
+            speaking={dictation.speaking}
             answer={`${typedText}${dictation.finalText}${dictation.interim}`}
             disabled={busy}
           />

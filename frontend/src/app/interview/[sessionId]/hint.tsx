@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 import { MathText } from "@/components/math-text";
 import { Icon } from "@/components/ui/icons";
@@ -20,11 +20,22 @@ export interface Hints {
 /** The interview's hints: kept above the call, so they stay when the call reconnects or goes on without the live interviewer. */
 export function useHints(api: InterviewApi, sessionId: string): Hints {
   const [opened, setOpened] = useState<Hints["opened"]>({});
+  // Those being loaded: asked for again (after a reconnect, say), the same request is waited for.
+  const loading = useRef(new Map<string, Promise<void>>());
   return {
     opened,
-    async load(id) {
-      const text = await api.hint(sessionId, id);
-      setOpened((all) => ({ ...all, [id]: { text, shown: true } }));
+    load(id) {
+      const load = async () => {
+        try {
+          const text = await api.hint(sessionId, id);
+          setOpened((all) => ({ ...all, [id]: { text, shown: true } }));
+        } finally {
+          loading.current.delete(id);
+        }
+      };
+      const request = loading.current.get(id) ?? load();
+      loading.current.set(id, request);
+      return request;
     },
     toggle: (id) => setOpened((all) => ({ ...all, [id]: { ...all[id], shown: !all[id].shown } })),
   };
