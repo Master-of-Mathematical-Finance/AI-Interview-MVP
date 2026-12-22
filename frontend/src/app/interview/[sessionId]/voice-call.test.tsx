@@ -2122,6 +2122,26 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     );
   });
 
+  it.each(["on screen", "skipped"])(
+    "after a drop, an answer continued counts when the interview ends (%s)",
+    async (left) => {
+      const { api, voice } = await connected();
+      act(() => voice.candidateSays("Half an answer."));
+      act(() => voice.events.disconnected?.());
+      await carryOn();
+      await answers("The rest of it.");
+      if (left === "skipped") {
+        await userEvent.click(screen.getByRole("button", { name: /^Skip/ }));
+        await waitFor(() => expect(progress()).toHaveTextContent("Question 2 of 3"));
+      }
+      await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+      await waitFor(() => expect(api.complete).toHaveBeenCalled());
+      expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({
+        q1: "Half an answer. The rest of it.",
+      });
+    },
+  );
+
   it("after a drop, End freezes the answers: nothing can be said, submitted or moved while it waits for the voice saves", async () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));

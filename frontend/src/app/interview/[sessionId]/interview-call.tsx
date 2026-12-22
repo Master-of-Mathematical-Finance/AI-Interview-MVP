@@ -44,6 +44,9 @@ import { SIGNED_OUT, VoiceCallScreen, withDeadline, type Handoff } from "./voice
 import { realtimeVoiceSession, voiceCallSupported, type VoiceSessionFactory } from "@/lib/interview/realtime-session";
 import { answersFromTurns, boardFromTurns, type BoardPoint } from "@/lib/interview/voice-agent";
 
+/** The longest turn the server takes (some 20 minutes of speech): it would refuse a longer one for good. */
+const MAX_ANSWER_CHARS = 20_000;
+
 type Mode = "asking" | "ready" | "listening" | "paused";
 
 const NO_RECORDING = "This browser can't record your answers. Open this page in Chrome, Edge or Safari to carry on.";
@@ -306,14 +309,17 @@ export function CallScreen({
     token.current++;
     speaker.stop();
     // What was said and not submitted counts too, here and on the questions left with
-    // words (`drafts`), unless the question has a submitted answer: only Submit replaces that.
+    // words (`drafts`), unless the question has a submitted answer: only Submit replaces
+    // that. What the live call heard before it dropped isn't one: going on from it counts.
     const said = await dictationRef.current.stop();
     if (said) draftsRef.current[call.current] = said;
+    const heard = draft?.trim();
     const unsubmitted = Object.entries(draftsRef.current)
-      .map(([i, text]) => ({ question: Number(i), text }))
-      .filter(
-        ({ question: i, text }) => !state.answers[i] && !(i === (initial?.current ?? 0) && text === draft?.trim()),
-      );
+      .map(([i, text]) => ({ question: Number(i), text: text.slice(0, MAX_ANSWER_CHARS) }))
+      .filter(({ question: i, text }) => {
+        const carried = i === (initial?.current ?? 0) && heard;
+        return carried && (state.answers[i]?.text ?? heard) === heard ? text !== heard : !state.answers[i];
+      });
     // Hidden or left while waiting: nothing is scored from a screen that is away.
     // If it is shown again, the ending resumes there.
     const away = () => {
@@ -406,6 +412,7 @@ export function CallScreen({
     setSaving(true);
     let text = spoken;
     if (dictation.listening) text = await dictation.stop();
+    text = text.slice(0, MAX_ANSWER_CHARS);
     if (!text) {
       submitting.current = false;
       setSaving(false);

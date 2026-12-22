@@ -638,6 +638,19 @@ describe("InterviewCall", () => {
     });
   });
 
+  it("a draft longer than the server takes doesn't keep the interview from being scored", async () => {
+    const { api } = await renderCall();
+    await answers("The whole answer.");
+    await userEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
+    await waitFor(() => expect(progress()).toHaveTextContent("Question 2 of 3"));
+    await answers("word ".repeat(5_000));
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    await waitFor(() => expect(api.complete).toHaveBeenCalledWith("s1"));
+    const saved = answersFromTurns(await api.turns("s1"), CALL_QUESTIONS);
+    expect(saved.q1).toBe("The whole answer.");
+    expect(saved.q2).toHaveLength(20_000);
+  });
+
   it.each(["skipped", "on screen"])("a draft %s at the end doesn't replace a submitted answer", async (left) => {
     const { api } = await renderCall();
     await answers("The whole answer.");
