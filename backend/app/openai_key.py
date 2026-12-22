@@ -51,6 +51,37 @@ def request_settings(request: Request) -> Settings:
     return settings
 
 
+async def post_to_openai(
+    settings: Settings,
+    transport: httpx.AsyncBaseTransport | None,
+    path: str,
+    payload: dict,
+    *,
+    seconds: float,
+) -> httpx.Response:
+    """OpenAI's answer, its body read only when it is a 200. Raises KeyRejectedError
+    on a 401 as soon as its headers arrive, even if the connection then breaks."""
+    assert settings.openai_api_key is not None
+    headers = {"Authorization": f"Bearer {settings.openai_api_key.get_secret_value()}"}
+    code: int | None = None
+    try:
+        async with (
+            httpx.AsyncClient(
+                base_url=settings.openai_base_url, transport=transport, timeout=seconds
+            ) as client,
+            client.stream("POST", path, json=payload, headers=headers) as response,
+        ):
+            code = response.status_code
+            if code == 200:
+                await response.aread()
+    except httpx.HTTPError:
+        if code != 401:
+            raise
+    if code == 401:
+        raise KeyRejectedError
+    return response
+
+
 class KeyCheckClient:
     def __init__(self, settings: Settings, transport: httpx.AsyncBaseTransport | None = None):
         self.settings = settings

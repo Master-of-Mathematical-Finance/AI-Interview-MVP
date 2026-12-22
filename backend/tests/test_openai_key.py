@@ -265,17 +265,25 @@ def test_a_check_that_cant_reach_openai_is_unknown(repo: FakeRepository) -> None
     assert response.json() == {"status": "unknown"}
 
 
-def test_a_rejection_whose_connection_then_breaks_is_still_a_rejection(
-    repo: FakeRepository,
+class Breaks(httpx.AsyncByteStream):
+    async def __aiter__(self):
+        raise httpx.ReadError("connection lost")
+        yield b""
+
+    async def aclose(self) -> None:
+        raise httpx.ReadError("connection lost")
+
+
+@each_call
+@pytest.mark.parametrize(("status", "answer"), [(401, 424), (500, 502)])
+def test_a_calls_rejection_whose_connection_then_breaks_is_still_a_rejection(
+    repo: FakeRepository, endpoint, status: int, answer: int
 ) -> None:
-    class Breaks(httpx.AsyncByteStream):
-        async def __aiter__(self):
-            raise httpx.ReadError("connection lost")
-            yield b""
+    client = make_client(repo, lambda request: httpx.Response(status, stream=Breaks()))
+    assert endpoint(client, repo, start(client), KEY).status_code == answer
 
-        async def aclose(self) -> None:
-            raise httpx.ReadError("connection lost")
 
+def test_a_check_whose_connection_then_breaks_is_still_a_rejection(repo: FakeRepository) -> None:
     client = make_client(repo, lambda request: httpx.Response(401, stream=Breaks()))
     response = client.post("/api/v1/openai-key/check", headers=KEY)
     assert response.json() == {"status": "rejected"}

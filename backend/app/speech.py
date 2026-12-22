@@ -12,7 +12,7 @@ import httpx
 from fastapi import Depends, Request
 
 from app.config import Settings
-from app.openai_key import KeyRejectedError, request_settings
+from app.openai_key import post_to_openai, request_settings
 from app.schemas import Question, SpeechIntro, Voice
 
 logger = logging.getLogger(__name__)
@@ -65,18 +65,14 @@ class SpeechClient:
             "instructions": VOICE_INSTRUCTIONS,
             "response_format": "mp3",
         }
-        headers = {"Authorization": f"Bearer {self.settings.openai_api_key.get_secret_value()}"}
         try:
-            async with httpx.AsyncClient(
-                base_url=self.settings.openai_base_url, transport=self.transport, timeout=60
-            ) as client:
-                response = await client.post("/audio/speech", json=payload, headers=headers)
+            response = await post_to_openai(
+                self.settings, self.transport, "/audio/speech", payload, seconds=60
+            )
         except httpx.HTTPError as exc:
             raise SpeechError("Could not reach OpenAI") from exc
         if response.status_code != 200:
             logger.warning("OpenAI speech call failed with status %s", response.status_code)
-            if response.status_code == 401:
-                raise KeyRejectedError
             raise SpeechError(f"OpenAI returned {response.status_code}")
         return response.content
 
