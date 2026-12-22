@@ -81,6 +81,7 @@ export const FEEDBACK: Feedback = {
 export const VOICE_SETUP: VoiceAgentSetup = {
   callUrl: "http://api.test/api/v1/sessions/s1/voice-call?voice=marin",
   token: async () => "jwt-test",
+  headers: () => ({ "X-OpenAI-Key": "sk-student" }),
   session: {
     type: "realtime",
     model: "gpt-realtime-2.1",
@@ -107,6 +108,7 @@ export function fakeInterviewApi(overrides: Partial<InterviewApi> = {}) {
   const turns: TurnIn[] = [];
   const batches = new Set<string>();
   const api = {
+    checkKey: vi.fn<InterviewApi["checkKey"]>(async () => "valid"),
     tracks: vi.fn(async () => TRACKS),
     progress: vi.fn(async () => ({ sessions: [], topics: [] })),
     question: vi.fn(async (id: string) => [...INTERVIEW, ...CALL_QUESTIONS].find((q) => q.id === id) ?? null),

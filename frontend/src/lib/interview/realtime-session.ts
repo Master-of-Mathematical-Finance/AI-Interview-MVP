@@ -220,16 +220,46 @@ export function voiceError(event: unknown): VoiceError {
 }
 
 /**
+ * The SDK posts its offer with the global `fetch` and has no way to add a
+ * header, so while it connects, `fetch` adds ours to that one request. Every
+ * other request goes through untouched.
+ */
+class OfferWithHeaders extends OpenAIRealtimeWebRTC {
+  constructor(
+    private setup: VoiceAgentSetup,
+    options: ConstructorParameters<typeof OpenAIRealtimeWebRTC>[0],
+  ) {
+    super(options);
+  }
+
+  async connect(options: Parameters<OpenAIRealtimeWebRTC["connect"]>[0]) {
+    const { callUrl, headers } = this.setup;
+    const plain = globalThis.fetch;
+    const withHeaders: typeof fetch = (input, init) =>
+      String(input) === new URL(callUrl).href
+        ? plain(input, { ...init, headers: { ...(init?.headers as Record<string, string>), ...headers() } })
+        : plain(input, init);
+    globalThis.fetch = withHeaders;
+    try {
+      await super.connect(options);
+    } finally {
+      // Unless another connection has wrapped it since (its own wrapper passes ours through).
+      if (globalThis.fetch === withHeaders) globalThis.fetch = plain;
+    }
+  }
+}
+
+/**
  * The SDK's WebRTC transport, pointed at our API instead of OpenAI: the offer
  * goes to `callUrl` with the student's own sign-in token, and our server opens
  * the call. `useInsecureApiKey` only lifts the SDK's check that the bearer is an
- * OpenAI ephemeral key (`ek_…`); no OpenAI key of any kind is in the browser.
+ * OpenAI ephemeral key (`ek_…`): it is not an OpenAI key.
  */
 function ourServerWebRtc(
   setup: VoiceAgentSetup,
   onConnection?: (pc: RTCPeerConnection) => void,
 ): RealtimeTransportLayer {
-  return new OpenAIRealtimeWebRTC({
+  return new OfferWithHeaders(setup, {
     baseUrl: setup.callUrl,
     useInsecureApiKey: true,
     // The SDK opens the microphone and adds it to the connection: hand the connection on

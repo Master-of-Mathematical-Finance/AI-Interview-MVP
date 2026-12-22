@@ -9,14 +9,17 @@ vi.mock("@/lib/supabase/client", () => ({
   }),
 }));
 
+import { clearOpenAIKey, readOpenAIKey, saveOpenAIKey } from "@/lib/openai-key";
+
 import { interviewApi } from "./api";
 
-describe("interviewApi.voiceAgent", () => {
+describe("interviewApi and the student's OpenAI key", () => {
   const fetchMock = vi.fn();
   const session = { type: "realtime", model: "gpt-realtime-2.1", instructions: "Be kind." };
 
   beforeEach(() => {
     auth.token = "jwt-abc";
+    saveOpenAIKey("sk-student");
     vi.stubGlobal("fetch", fetchMock);
     vi.stubEnv("NEXT_PUBLIC_API_URL", "http://api.test");
     fetchMock.mockImplementation(async () => new Response(JSON.stringify({ session }), { status: 200 }));
@@ -36,10 +39,38 @@ describe("interviewApi.voiceAgent", () => {
     expect(JSON.parse(init.body)).toEqual({ voice: "cedar" });
     expect(setup.session).toEqual(session);
     expect(setup.callUrl).toBe("http://api.test/api/v1/sessions/s%201/voice-call?voice=cedar");
-    expect(Object.keys(setup).sort()).toEqual(["callUrl", "session", "token"]); // no OpenAI credential
+    expect(init.headers.get("X-OpenAI-Key")).toBe("sk-student");
+    expect(setup.headers()).toEqual({ "X-OpenAI-Key": "sk-student" });
+    expect(url + setup.callUrl + init.body).not.toContain("sk-student");
 
     auth.token = "jwt-refreshed";
     await expect(setup.token()).resolves.toBe("jwt-refreshed"); // read when the call starts
+  });
+
+  const sentKeys = () =>
+    fetchMock.mock.calls.map(([url, init]) => [new URL(url).pathname, new Headers(init?.headers).get("X-OpenAI-Key")]);
+
+  it("sends the key with speech and scoring, and with nothing that doesn't call OpenAI", async () => {
+    await interviewApi.speech("s1", "q1", "marin", "none");
+    await interviewApi.complete("s1");
+    await interviewApi.session("s1");
+    await interviewApi.saveTurns("s1", []);
+    expect(sentKeys()).toEqual([
+      ["/api/v1/sessions/s1/speech", "sk-student"],
+      ["/api/v1/sessions/s1/complete", "sk-student"],
+      ["/api/v1/sessions/s1", null],
+      ["/api/v1/sessions/s1/turns", null],
+    ]);
+  });
+
+  it("checks a key before it is kept", async () => {
+    clearOpenAIKey();
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify({ status: "rejected" }), { status: 200 }));
+    await expect(interviewApi.checkKey("sk-typed")).resolves.toBe("rejected");
+    expect(sentKeys()).toEqual([["/api/v1/openai-key/check", "sk-typed"]]);
+    expect(readOpenAIKey()).toBeNull();
+    await interviewApi.complete("s1");
+    expect(sentKeys()[1]).toEqual(["/api/v1/sessions/s1/complete", null]); // no key, no header
   });
 
   it("the token refuses when the student has signed out", async () => {

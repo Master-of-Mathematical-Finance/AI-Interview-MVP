@@ -4,6 +4,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ToastProvider } from "@/components/ui/toast";
 
+import { readOpenAIKey, saveOpenAIKey } from "@/lib/openai-key";
+
 import { SignOutButton } from "./sign-out-button";
 
 const replace = vi.fn();
@@ -27,6 +29,7 @@ describe("SignOutButton", () => {
     replace.mockReset();
     refresh.mockReset();
     signOut.mockReset();
+    saveOpenAIKey("sk-student");
   });
 
   it("signs out of this browser only, then returns to the home page", async () => {
@@ -38,6 +41,7 @@ describe("SignOutButton", () => {
     expect(signOut).toHaveBeenCalledWith({ scope: "local" });
     expect(replace).toHaveBeenCalledWith("/");
     expect(refresh).toHaveBeenCalled();
+    expect(readOpenAIKey()).toBeNull(); // the next student in this tab doesn't get it
     expect(await screen.findByText("Signed out")).toBeInTheDocument();
   });
 

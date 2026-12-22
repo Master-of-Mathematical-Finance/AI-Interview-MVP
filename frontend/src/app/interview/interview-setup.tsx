@@ -18,6 +18,7 @@ import {
   type Voice,
 } from "@/lib/interview/api";
 import { estimateMinutes, scoreClass } from "@/lib/interview/call";
+import { clearOpenAIKey, saveOpenAIKey, useOpenAIKey } from "@/lib/openai-key";
 import { voiceCallSupported } from "@/lib/interview/realtime-session";
 import { browserRecognition } from "@/lib/interview/use-dictation";
 
@@ -97,33 +98,78 @@ function RecentInterviews({ sessions }: { sessions: ProgressPoint[] }) {
   );
 }
 
-/** Starts a one-question interview for `?practise=<question id>`, from the question pages. */
-function usePractise(api: InterviewApi, tracks: BankTrack[] | null, voice: Voice) {
-  const params = useSearchParams();
-  const router = useRouter();
-  const toast = useToast();
-  const practise = params.get("practise");
-  const started = useRef<string | null>(null);
-  const [failed, setFailed] = useState<string | null>(null);
+const KEY_REJECTED = "OpenAI didn't accept this key";
+const KEY_MISSING = "Enter your OpenAI key to start";
 
-  useEffect(() => {
-    if (!practise || !tracks || started.current === practise) return;
-    started.current = practise;
-    (async () => {
-      const question = await api.question(practise);
-      const track = question && tracks.find((t) => t.slug === question.topic);
-      if (!question || !track) throw new Error("That question isn't available for a mock interview.");
-      const session = await api.createSession({ trackId: track.id, questionIds: [question.id] });
-      router.replace(callHref(session.id, voice));
-    })().catch((error: unknown) => {
-      const message = error instanceof Error ? error.message : "Couldn't start the interview.";
-      setFailed(practise);
-      toast(message, "error");
-      router.replace("/interview");
-    });
-  }, [api, practise, tracks, voice, router, toast]);
-
-  return Boolean(practise) && failed !== practise;
+/** The student's own OpenAI key: needed before an interview starts, kept for this tab only. */
+function KeyField({
+  value,
+  error,
+  disabled,
+  inputRef,
+  onChange,
+  onSave,
+  onRemove,
+}: {
+  value: string;
+  error: string | null;
+  disabled: boolean;
+  inputRef: React.RefObject<HTMLInputElement | null>;
+  onChange: (value: string) => void;
+  /** Checks and keeps what is typed; absent when it is already kept. */
+  onSave?: () => void;
+  onRemove: () => void;
+}) {
+  return (
+    <section className="setup__sec" id="openai-key">
+      <h3 className="setup__h">
+        <label htmlFor="openai-key-input">Your OpenAI key</label>
+      </h3>
+      <div className={`field${error ? " has-error" : ""}`}>
+        <form
+          className="iv-key__form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            onSave?.();
+          }}
+        >
+          <input
+            ref={inputRef}
+            id="openai-key-input"
+            className="input"
+            type="password"
+            autoComplete="off"
+            spellCheck={false}
+            placeholder="sk-…"
+            value={value}
+            disabled={disabled}
+            aria-invalid={error ? true : undefined}
+            aria-describedby={error ? "openai-key-error openai-key-hint" : "openai-key-hint"}
+            onChange={(e) => onChange(e.target.value)}
+          />
+          {onSave ? (
+            <button type="submit" className="btn btn--ghost" disabled={disabled}>
+              Save key
+            </button>
+          ) : null}
+          {value ? (
+            <button type="button" className="btn btn--ghost" disabled={disabled} onClick={onRemove}>
+              Remove key
+            </button>
+          ) : null}
+        </form>
+        {error ? (
+          <span className="field__error" id="openai-key-error" role="alert">
+            {error}
+          </span>
+        ) : null}
+        <span className="field__hint" id="openai-key-hint">
+          It runs the interviewer&apos;s voice, the transcript and the scoring, and OpenAI bills you for them. It is
+          sent only to our server, never stored there, and forgotten when you close this tab or sign out.
+        </span>
+      </div>
+    </section>
+  );
 }
 
 /** Pick a topic, how many questions and a voice, then start. */
@@ -138,10 +184,29 @@ export function InterviewSetup({ api = interviewApi }: { api?: InterviewApi }) {
   const [draft, setDraft] = useState<string | null>(null);
   const [voice, setVoice] = useState<Voice>(DEFAULT_VOICE);
   const [starting, setStarting] = useState(false);
-  const practising = usePractise(api, tracks, voice);
-  // Next.js keeps this route's state while another page is shown. Clear the
-  // in-flight flag when the view is hidden so Start works when the student returns.
-  useEffect(() => () => setStarting(false), []);
+  const storedKey = useOpenAIKey();
+  // What is typed in the key field, until it is accepted (then it is the stored one).
+  const [typedKey, setTypedKey] = useState<string | null>(null);
+  const [savingKey, setSavingKey] = useState(false);
+  const [keyError, setKeyError] = useState<string | null>(null);
+  const keyInput = useRef<HTMLInputElement>(null);
+  const key = (typedKey ?? storedKey ?? "").trim();
+  // `?practise=<question id>`, from the question pages: a one-question interview,
+  // which starts by itself once there is a key.
+  const practise = useSearchParams().get("practise");
+  const [practiseTried, setPractiseTried] = useState<string | null>(null);
+  // Next.js keeps this route's state while another page is shown. Clear what
+  // was in flight when the view is hidden, so Start (or the same practise
+  // question again) works when the student returns, and a key typed but not
+  // saved, which would outlive a sign-out.
+  useEffect(
+    () => () => {
+      setStarting(false);
+      setPractiseTried(null);
+      setTypedKey(null);
+    },
+    [],
+  );
 
   useEffect(() => {
     let live = true;
@@ -168,22 +233,82 @@ export function InterviewSetup({ api = interviewApi }: { api?: InterviewApi }) {
     setDraft(null);
   };
 
+  /** Checks the key with OpenAI and keeps it for this tab, or says it was rejected. */
+  const acceptKey = async (): Promise<boolean> => {
+    // `unknown` (OpenAI couldn't say) is kept: a restricted key can be good for
+    // interviews and not for the check, and the call says if it fails.
+    // A character no key has (a curly quote, an invisible space) can't even be sent in a header.
+    if (!/^[\x21-\x7e]+$/.test(key) || (await api.checkKey(key)) === "rejected") {
+      if (storedKey === key) clearOpenAIKey();
+      setTypedKey(key);
+      setKeyError(KEY_REJECTED);
+      return false;
+    }
+    saveOpenAIKey(key);
+    setTypedKey(null);
+    return true;
+  };
+
+  const saveKey = async () => {
+    setKeyError(null);
+    setSavingKey(true);
+    try {
+      if (await acceptKey()) toast("Key saved for this tab");
+    } catch {
+      toast("Couldn't check the key. Check your connection and try again.", "error");
+    }
+    setSavingKey(false);
+  };
+
+  const createSession = async () => {
+    if (!practise) return api.createSession({ trackId: track!.id, questionCount: n });
+    const question = await api.question(practise);
+    const own = question && trackFor(question.topic);
+    if (!question || !own) return null;
+    return api.createSession({ trackId: own.id, questionIds: [question.id] });
+  };
+
   const start = async () => {
-    if (!track || !track.question_count) {
+    if (!practise && !track?.question_count) {
       toast("No questions match these settings yet", "error");
       return;
     }
+    if (!key) {
+      setKeyError(KEY_MISSING);
+      keyInput.current?.focus();
+      return;
+    }
+    setPractiseTried(practise);
     setStarting(true);
+    setKeyError(null);
     try {
-      const session = await api.createSession({ trackId: track.id, questionCount: n });
-      router.push(callHref(session.id, voice));
+      if (!(await acceptKey())) {
+        setStarting(false);
+        return;
+      }
+      const session = await createSession();
+      if (session) {
+        if (practise) router.replace(callHref(session.id, voice));
+        else router.push(callHref(session.id, voice));
+        return;
+      }
+      toast("That question isn't available for a mock interview.", "error");
     } catch {
-      setStarting(false);
       toast("Couldn't start the interview. Check your connection and try again.", "error");
     }
+    setStarting(false);
+    if (practise) router.replace("/interview");
   };
 
-  if (practising) {
+  const startRef = useRef(start);
+  useEffect(() => {
+    startRef.current = start;
+  });
+  useEffect(() => {
+    if (practise && tracks && storedKey && practiseTried !== practise) void startRef.current();
+  }, [practise, tracks, storedKey, practiseTried]);
+
+  if (practise && (starting || (storedKey && practiseTried !== practise))) {
     return (
       <div className="card sum-wait">
         <div className="spinner" />
@@ -196,77 +321,99 @@ export function InterviewSetup({ api = interviewApi }: { api?: InterviewApi }) {
     <div className="iv-setup">
       <div className="setup">
         <div className="setup__form">
-          <section className="setup__sec">
-            <h3 className="setup__h" id="setup-topic">
-              What do you want to practise?
-            </h3>
-            <div className="topic-grid" role="radiogroup" aria-labelledby="setup-topic">
-              {SETUP_TOPICS.map((t) => {
-                const on = t.id === topic;
-                const c = count(t.id);
-                return (
-                  <button
-                    key={t.id}
-                    type="button"
-                    className={`topic-opt${on ? " is-active" : ""}`}
-                    data-topic={t.id === MIXED.id ? "all" : t.id}
-                    role="radio"
-                    aria-checked={on}
-                    onClick={() => setTopic(t.id)}
-                  >
-                    <Icon name={t.icon} />
-                    <span className="topic-opt__name">{t.name}</span>
-                    <span className="topic-opt__n" title={`${c} questions`}>
-                      {tracks ? c : ""}
-                    </span>
-                    <span className="topic-opt__blurb">{t.blurb}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </section>
+          <KeyField
+            value={typedKey ?? storedKey ?? ""}
+            error={keyError}
+            disabled={starting || savingKey}
+            onSave={key && key !== storedKey ? () => void saveKey() : undefined}
+            inputRef={keyInput}
+            onChange={(value) => {
+              setTypedKey(value);
+              setKeyError(null);
+            }}
+            onRemove={() => {
+              clearOpenAIKey();
+              setTypedKey(null);
+              setKeyError(null);
+              keyInput.current?.focus();
+            }}
+          />
+
+          {practise ? null : (
+            <section className="setup__sec">
+              <h3 className="setup__h" id="setup-topic">
+                What do you want to practise?
+              </h3>
+              <div className="topic-grid" role="radiogroup" aria-labelledby="setup-topic">
+                {SETUP_TOPICS.map((t) => {
+                  const on = t.id === topic;
+                  const c = count(t.id);
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      className={`topic-opt${on ? " is-active" : ""}`}
+                      data-topic={t.id === MIXED.id ? "all" : t.id}
+                      role="radio"
+                      aria-checked={on}
+                      onClick={() => setTopic(t.id)}
+                    >
+                      <Icon name={t.icon} />
+                      <span className="topic-opt__name">{t.name}</span>
+                      <span className="topic-opt__n" title={`${c} questions`}>
+                        {tracks ? c : ""}
+                      </span>
+                      <span className="topic-opt__blurb">{t.blurb}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          )}
 
           <section className="setup__sec setup__row">
-            <div>
-              <h3 className="setup__h">How many questions?</h3>
-              <div className="qcount">
-                <div className="stepper">
-                  <button type="button" aria-label="Fewer questions" disabled={n <= 1} onClick={() => commit(n - 1)}>
-                    &minus;
-                  </button>
-                  <input
-                    type="number"
-                    min={1}
-                    max={max}
-                    value={draft ?? n}
-                    inputMode="numeric"
-                    aria-label="Number of questions"
-                    onChange={(e) => setDraft(e.target.value)}
-                    onBlur={() => draft != null && commit(parseInt(draft, 10))}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && draft != null) commit(parseInt(draft, 10));
-                    }}
-                  />
-                  <button type="button" aria-label="More questions" disabled={n >= max} onClick={() => commit(n + 1)}>
-                    +
-                  </button>
-                </div>
-                <div className="segmented" role="group" aria-label="Quick picks">
-                  {QUICK_PICKS.map((v) => (
-                    <button
-                      key={v}
-                      type="button"
-                      className={v === n ? "is-active" : undefined}
-                      aria-pressed={v === n}
-                      disabled={v > max}
-                      onClick={() => commit(v)}
-                    >
-                      {v}
+            {practise ? null : (
+              <div>
+                <h3 className="setup__h">How many questions?</h3>
+                <div className="qcount">
+                  <div className="stepper">
+                    <button type="button" aria-label="Fewer questions" disabled={n <= 1} onClick={() => commit(n - 1)}>
+                      &minus;
                     </button>
-                  ))}
+                    <input
+                      type="number"
+                      min={1}
+                      max={max}
+                      value={draft ?? n}
+                      inputMode="numeric"
+                      aria-label="Number of questions"
+                      onChange={(e) => setDraft(e.target.value)}
+                      onBlur={() => draft != null && commit(parseInt(draft, 10))}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && draft != null) commit(parseInt(draft, 10));
+                      }}
+                    />
+                    <button type="button" aria-label="More questions" disabled={n >= max} onClick={() => commit(n + 1)}>
+                      +
+                    </button>
+                  </div>
+                  <div className="segmented" role="group" aria-label="Quick picks">
+                    {QUICK_PICKS.map((v) => (
+                      <button
+                        key={v}
+                        type="button"
+                        className={v === n ? "is-active" : undefined}
+                        aria-pressed={v === n}
+                        disabled={v > max}
+                        onClick={() => commit(v)}
+                      >
+                        {v}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
-            </div>
+            )}
             <div className="setup__voice">
               <h3 className="setup__h">Interviewer voice</h3>
               <Select value={voice} options={VOICE_OPTIONS} onChange={setVoice} label="Interviewer voice" />
@@ -274,13 +421,20 @@ export function InterviewSetup({ api = interviewApi }: { api?: InterviewApi }) {
           </section>
 
           <div className="setup__go">
-            <button type="button" className="btn btn--primary btn--lg" onClick={start} disabled={starting || !tracks}>
+            <button
+              type="button"
+              className="btn btn--primary btn--lg"
+              onClick={start}
+              disabled={starting || savingKey || !tracks}
+            >
               <Icon name="mic" /> {starting ? "Starting…" : "Start interview"}
             </button>
             <div className="setup__meta">
               <p className="setup__estimate">
                 {loadError ? (
                   "Couldn't load the question bank. Refresh to try again."
+                ) : practise ? (
+                  "One question, the one you picked"
                 ) : track?.question_count ? (
                   <>
                     <Icon name="clock" /> About <b>{estimateMinutes(n, topic)} minutes</b>

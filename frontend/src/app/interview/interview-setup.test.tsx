@@ -4,6 +4,7 @@ import { Activity } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ToastProvider } from "@/components/ui/toast";
+import { clearOpenAIKey, readOpenAIKey, saveOpenAIKey } from "@/lib/openai-key";
 import { fakeInterviewApi } from "@/test/fake-interview";
 
 import { InterviewSetup } from "./interview-setup";
@@ -32,6 +33,145 @@ describe("InterviewSetup", () => {
   beforeEach(() => {
     search = new URLSearchParams();
     Object.values(router).forEach((fn) => fn.mockReset());
+    saveOpenAIKey("sk-saved");
+  });
+
+  const keyField = () => screen.getByLabelText("Your OpenAI key");
+  const pressStart = () => userEvent.click(screen.getByRole("button", { name: /Start interview/ }));
+
+  it("asks for a key when there is none, and starts nothing", async () => {
+    clearOpenAIKey();
+    const api = await renderSetup();
+    expect(keyField()).toHaveValue("");
+    expect(keyField()).toHaveAttribute("type", "password"); // masked
+    expect(screen.getByText(/OpenAI bills you/)).toHaveTextContent(
+      "It runs the interviewer's voice, the transcript and the scoring",
+    );
+    await pressStart();
+    expect(screen.getByRole("alert")).toHaveTextContent("Enter your OpenAI key to start");
+    expect(keyField()).toHaveFocus();
+    expect(keyField()).toHaveAccessibleDescription(/Enter your OpenAI key to start/);
+    expect(api.checkKey).not.toHaveBeenCalled();
+    expect(api.createSession).not.toHaveBeenCalled();
+  });
+
+  it("says when OpenAI rejects the key, without starting, and takes another", async () => {
+    clearOpenAIKey();
+    const api = fakeInterviewApi({ checkKey: vi.fn(async (key) => (key === "sk-bad" ? "rejected" : "valid")) });
+    await renderSetup(api);
+    await userEvent.type(keyField(), "sk-bad");
+    await pressStart();
+    expect(await screen.findByRole("alert")).toHaveTextContent("OpenAI didn't accept this key");
+    expect(keyField()).toBeInvalid();
+    expect(api.createSession).not.toHaveBeenCalled();
+    expect(readOpenAIKey()).toBeNull();
+
+    await userEvent.clear(keyField());
+    await userEvent.type(keyField(), "sk-good");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    await pressStart();
+    await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s-new?voice=marin"));
+  });
+
+  it("checks a valid key before it creates the session, and keeps it for this tab only", async () => {
+    clearOpenAIKey();
+    const api = await renderSetup();
+    await userEvent.type(keyField(), " sk-good ");
+    await pressStart();
+    await waitFor(() => expect(router.push).toHaveBeenCalled());
+    expect(api.checkKey).toHaveBeenCalledWith("sk-good");
+    const order = (fn: unknown) => vi.mocked(fn as () => void).mock.invocationCallOrder[0];
+    expect(order(api.checkKey)).toBeLessThan(order(api.createSession));
+    expect(Object.values({ ...sessionStorage })).toEqual(["sk-good"]);
+    expect(JSON.stringify({ ...localStorage }) + document.cookie).not.toContain("sk-good");
+  });
+
+  it("a saved key is checked again, and dropped if it is rejected by then", async () => {
+    const api = await renderSetup(fakeInterviewApi({ checkKey: vi.fn(async () => "rejected" as const) }));
+    expect(keyField()).toHaveValue("sk-saved");
+    await pressStart();
+    expect(await screen.findByRole("alert")).toHaveTextContent("OpenAI didn't accept this key");
+    expect(readOpenAIKey()).toBeNull();
+    expect(api.createSession).not.toHaveBeenCalled();
+  });
+
+  it("goes ahead when the key couldn't be checked", async () => {
+    const api = await renderSetup(fakeInterviewApi({ checkKey: vi.fn(async () => "unknown" as const) }));
+    await pressStart();
+    await waitFor(() => expect(router.push).toHaveBeenCalled());
+    expect(api.createSession).toHaveBeenCalled();
+  });
+
+  it("saves a replaced key without starting an interview, once OpenAI accepts it", async () => {
+    const api = fakeInterviewApi({ checkKey: vi.fn(async (key) => (key === "sk-bad" ? "rejected" : "valid")) });
+    await renderSetup(api);
+    expect(screen.queryByRole("button", { name: "Save key" })).not.toBeInTheDocument(); // it is saved already
+    await userEvent.clear(keyField());
+    await userEvent.type(keyField(), "sk-bad");
+    await userEvent.click(screen.getByRole("button", { name: "Save key" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("OpenAI didn't accept this key");
+    expect(readOpenAIKey()).toBe("sk-saved");
+
+    await userEvent.clear(keyField());
+    await userEvent.type(keyField(), "sk-new{Enter}");
+    expect(await screen.findByText("Key saved for this tab")).toBeInTheDocument();
+    expect(readOpenAIKey()).toBe("sk-new");
+    expect(screen.queryByRole("button", { name: "Save key" })).not.toBeInTheDocument();
+    expect(api.createSession).not.toHaveBeenCalled();
+  });
+
+  it("a key with a character no key has is refused without being sent", async () => {
+    const api = await renderSetup();
+    await userEvent.clear(keyField());
+    await userEvent.type(keyField(), "sk-\u201cpasted\u201d");
+    await userEvent.click(screen.getByRole("button", { name: "Save key" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("OpenAI didn't accept this key");
+    expect(api.checkKey).not.toHaveBeenCalled();
+  });
+
+  it("a key typed but not saved is gone when the page is left", async () => {
+    clearOpenAIKey();
+    const api = fakeInterviewApi();
+    const view = (mode: "visible" | "hidden") => (
+      <ToastProvider>
+        <Activity mode={mode}>
+          <InterviewSetup api={api} />
+        </Activity>
+      </ToastProvider>
+    );
+    const { rerender } = render(view("visible"));
+    await userEvent.type(keyField(), "sk-ada");
+    rerender(view("hidden"));
+    rerender(view("visible"));
+    expect(keyField()).toHaveValue("");
+  });
+
+  it("removes the key", async () => {
+    const api = await renderSetup();
+    await userEvent.click(screen.getByRole("button", { name: "Remove key" }));
+    expect(keyField()).toHaveValue("");
+    expect(readOpenAIKey()).toBeNull();
+    expect(screen.queryByRole("button", { name: "Remove key" })).not.toBeInTheDocument();
+    await pressStart();
+    expect(api.createSession).not.toHaveBeenCalled();
+  });
+
+  it("a practise question waits for a key, then starts", async () => {
+    clearOpenAIKey();
+    search = new URLSearchParams("practise=q2");
+    const api = fakeInterviewApi();
+    render(
+      <ToastProvider>
+        <InterviewSetup api={api} />
+      </ToastProvider>,
+    );
+    expect(await screen.findByText("One question, the one you picked")).toBeInTheDocument();
+    expect(screen.queryByRole("radiogroup")).not.toBeInTheDocument();
+    await userEvent.type(keyField(), "sk-good");
+    await pressStart();
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/interview/s-new?voice=marin"));
+    expect(api.createSession).toHaveBeenCalledTimes(1);
+    expect(api.createSession).toHaveBeenCalledWith({ trackId: "track-quant", questionIds: ["q2"] });
   });
 
   it("shows Mixed and every topic with its question count", async () => {
@@ -171,6 +311,24 @@ describe("InterviewSetup", () => {
     expect(screen.getByText("Starting your interview…")).toBeInTheDocument();
     await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/interview/s-new?voice=marin"));
     expect(api.createSession).toHaveBeenCalledWith({ trackId: "track-quant", questionIds: ["q2"] });
+  });
+
+  it("starts the same practise question again when the student comes back for it", async () => {
+    search = new URLSearchParams("practise=q2");
+    const api = fakeInterviewApi();
+    const view = (mode: "visible" | "hidden") => (
+      <ToastProvider>
+        <Activity mode={mode}>
+          <InterviewSetup api={api} />
+        </Activity>
+      </ToastProvider>
+    );
+    const { rerender } = render(view("visible"));
+    await waitFor(() => expect(router.replace).toHaveBeenCalledTimes(1));
+    rerender(view("hidden"));
+    rerender(view("visible"));
+    await waitFor(() => expect(router.replace).toHaveBeenCalledTimes(2));
+    expect(api.createSession).toHaveBeenCalledTimes(2);
   });
 
   it("shows an error and the setup when the practise question can't be used", async () => {

@@ -1,5 +1,6 @@
 import { ApiError, apiUrl } from "@/lib/api";
 import type { BankQuestion, BankTrack } from "@/lib/bank";
+import { openAIKeyHeader } from "@/lib/openai-key";
 import { authedApiFetch } from "@/lib/supabase/authed-fetch";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 
@@ -26,7 +27,7 @@ export const RECOMMENDED_VOICES: readonly Voice[] = ["marin", "cedar"];
 /**
  * What the live voice interviewer needs. The browser holds no OpenAI credential:
  * its WebRTC offer goes to `callUrl` on our API, which opens the call with the
- * server's key and this same `session` config (OpenAI's snake_case shape).
+ * student's key and this same `session` config (OpenAI's snake_case shape).
  */
 export interface VoiceAgentSetup {
   session: RealtimeSessionPayload;
@@ -34,6 +35,8 @@ export interface VoiceAgentSetup {
   callUrl: string;
   /** The bearer for that request: the student's own sign-in token. */
   token: () => Promise<string>;
+  /** Sent with that request too: the student's OpenAI key. */
+  headers: () => Record<string, string>;
 }
 
 export interface RealtimeSessionPayload {
@@ -167,7 +170,11 @@ export interface NewSession {
   questionIds?: string[];
 }
 
+/** Whether OpenAI accepts a key; `unknown` when it couldn't say. */
+export type KeyStatus = "valid" | "rejected" | "unknown";
+
 export interface InterviewApi {
+  checkKey(key: string): Promise<KeyStatus>;
   tracks(): Promise<BankTrack[]>;
   progress(): Promise<Progress>;
   question(id: string): Promise<BankQuestion | null>;
@@ -195,7 +202,7 @@ async function authedBlob(path: string, body: unknown): Promise<Blob> {
   const token = await accessToken();
   const response = await fetch(apiUrl(path), {
     method: "POST",
-    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", ...openAIKeyHeader() },
     body: JSON.stringify(body),
   });
   if (!response.ok) throw new ApiError(response.status, `Request failed with status ${response.status}`);
@@ -205,6 +212,10 @@ async function authedBlob(path: string, body: unknown): Promise<Blob> {
 const post = (body: unknown) => ({ method: "POST", body: JSON.stringify(body) });
 
 export const interviewApi: InterviewApi = {
+  async checkKey(key) {
+    const init = { method: "POST", headers: openAIKeyHeader(key) };
+    return (await authedApiFetch<{ status: KeyStatus }>("/api/v1/openai-key/check", init)).status;
+  },
   tracks: () => authedApiFetch<BankTrack[]>("/api/v1/tracks"),
   progress: () => authedApiFetch<Progress>("/api/v1/me/progress"),
   async question(id) {
@@ -237,13 +248,21 @@ export const interviewApi: InterviewApi = {
     }),
   async voiceAgent(sessionId, voice) {
     const path = `/api/v1/sessions/${encodeURIComponent(sessionId)}`;
-    const { session } = await authedApiFetch<{ session: RealtimeSessionPayload }>(
-      `${path}/voice-agent`,
-      post({ voice }),
-    );
-    return { session, callUrl: apiUrl(`${path}/voice-call?voice=${encodeURIComponent(voice)}`), token: accessToken };
+    const { session } = await authedApiFetch<{ session: RealtimeSessionPayload }>(`${path}/voice-agent`, {
+      ...post({ voice }),
+      headers: openAIKeyHeader(),
+    });
+    return {
+      session,
+      callUrl: apiUrl(`${path}/voice-call?voice=${encodeURIComponent(voice)}`),
+      token: accessToken,
+      headers: () => openAIKeyHeader(),
+    };
   },
   complete: (sessionId) =>
-    authedApiFetch<Feedback>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/complete`, post({})),
+    authedApiFetch<Feedback>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/complete`, {
+      ...post({}),
+      headers: openAIKeyHeader(),
+    }),
   feedback: (sessionId) => authedApiFetch<Feedback>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/feedback`),
 };

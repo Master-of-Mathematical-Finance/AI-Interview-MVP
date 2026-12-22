@@ -1,4 +1,7 @@
 import { createBrowserClient } from "@supabase/ssr";
+import type { AuthChangeEvent, Session } from "@supabase/supabase-js";
+
+import { clearOpenAIKey, keepOpenAIKeyFor } from "@/lib/openai-key";
 
 import { supabaseEnv } from "./env";
 
@@ -9,6 +12,11 @@ export function getSupabaseBrowserClient() {
   if (!client) {
     const { url, key } = supabaseEnv();
     client = createBrowserClient(url, key, { global: { fetch: supabaseFetch } });
+    // Also told of a sign-out or sign-in in another tab, so no student is left with another's key.
+    client.auth.onAuthStateChange((event: AuthChangeEvent, session: Session | null) => {
+      if (event === "SIGNED_OUT") clearOpenAIKey();
+      else if (session) keepOpenAIKeyFor(session.user.id);
+    });
   }
   return client;
 }
