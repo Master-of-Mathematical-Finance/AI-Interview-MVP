@@ -345,6 +345,11 @@ _NUDGES = re.compile(
     r"(?:think|try|consider|start|begin|remember|recall|look|suppose|imagine|picture|use|draw|focus"
     r"|ask yourself|write|define|name|list|check|condition|work|break|note|notice|what|how|why)\b"
 )
+# So does one that leaves it open.
+_LEAVES_OPEN = re.compile(r"\b(?:or|could|might|may|maybe|perhaps|whether|depends)\b")
+_OPENS_WITH_ANSWER = re.compile(
+    r"^(?:(?:so|well|okay|ok|and|then) )*the (?:answer|solution)(?:'s| is) \w"
+)
 _GIVES_ANSWER = re.compile(r"\b(?:answer|solution)(?:'s| is) \w")
 
 
@@ -376,14 +381,18 @@ def _statements(text: str) -> list[str]:
     """The words of each sentence that isn't a question or a nudge."""
     sentences = re.findall(r"[^.!?]+(?:[.!?]+|$)", text)
     said = [_words(s) for s in sentences if not s.rstrip().endswith("?")]
-    return [re.sub(r"\bquestion \w+", " ", w) for w in said if not _NUDGES.search(w)]
+    return [
+        re.sub(r"\bquestion \w+", " ", w)
+        for w in said
+        if not (_NUDGES.search(w) or _LEAVES_OPEN.search(w))
+    ]
 
 
 def _answers(material: ScoringMaterial, transcript: list[TurnIn]) -> list[TurnIn]:
     """The candidate's turns that answer something. Once they gave up and the
     interviewer explained, saying it back (with the question's own words, or just
-    agreeing) is not an answer, nor is anything after "the answer is…", until they
-    try the question again. After a mere nudge, what they say is an answer."""
+    agreeing) is not an answer. Nor is anything after it said "the answer is…",
+    until they try the question again. After a nudge, what they say is an answer."""
     asked = {q.id: _content(_words(asked_text(q)), _SAYS_NOTHING) for q in material.questions}
     answers: list[TurnIn] = []
     # Each visit the candidate gave up on, and the words of the explanation since.
@@ -392,7 +401,11 @@ def _answers(material: ScoringMaterial, transcript: list[TurnIn]) -> list[TurnIn
     for turn in transcript:
         visit = (turn.question_id, turn.attempt_id)
         if turn.speaker == "interviewer":
-            if visit in heard and turn.kind != "marker":
+            if turn.kind == "marker":
+                continue
+            if any(_OPENS_WITH_ANSWER.search(words) for words in _statements(turn.content)):
+                told.add(visit)
+            if visit in heard:
                 for words in _statements(turn.content):
                     if _content(words, _MOVES_ON):
                         heard[visit] |= _content(words, _SAYS_NOTHING)
@@ -517,8 +530,8 @@ def full_report(
     entries += extra[:exchanges] if named else extra
     scores = [e.score for e in entries if e.answered]
     overall = draft.overall_score
-    if len(scores) < len(entries):
-        # The model may have counted an unanswered question in its overall.
+    if len(scores) < max(len(entries), len(draft.question_scores)):
+        # The model may have counted an unanswered or dropped entry in its overall.
         overall = round(sum(scores) / len(scores), 1) if scores else 0
     return draft.model_copy(update={"question_scores": entries, "overall_score": overall})
 

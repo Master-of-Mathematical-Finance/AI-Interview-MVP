@@ -335,6 +335,11 @@ async def test_the_overall_score_never_counts_unanswered_questions(repo: FakeRep
     scores = [scored(Q1, 8.0), scored(Q2, 0, answered=False), scored(Q3, 0, answered=False)]
     response, _ = await completed(repo, [answer(Q1)], scores)
     assert response.json()["overall_score"] == 8.0
+    # Nor an entry the report leaves out.
+    every = [answer(q) for q in (Q1, Q2, Q3)]
+    skipped = scored(None, 0, answered=False)
+    response, _ = await completed(repo, every, [*(scored(q, 8.0) for q in (Q1, Q2, Q3)), skipped])
+    assert response.json()["overall_score"] == 8.0
     # Everything answered: the model's judgement of the whole.
     response, _ = await completed(
         repo, [answer(q) for q in (Q1, Q2, Q3)], [scored(q) for q in (Q1, Q2, Q3)]
@@ -518,12 +523,20 @@ async def test_repeating_the_answer_just_given_is_not_an_answer(
     assert upstream.requests == []
     entry = response.json()["question_scores"][0]
     assert (entry["answered"], entry["help_given"]) == (False, True)
+    # Nor is it when the interviewer said the answer first.
+    if explained.startswith("The answer"):
+        response, upstream = await completed(repo, turns[1:], None)
+        assert upstream.requests == []
     # Trying the question again later, or answering after a nudge, is an answer, also
     # with a word of the nudge.
     again = said("candidate", "Six, from the two states.", uuid.uuid4())
-    nudge = said("interviewer", "Think about whether the price goes up or down.", visit)
     nudged = [
-        [turns[0], nudge, said("candidate", words, visit)] for words in ("Down.", "Up.", "Yes.")
+        [turns[0], said("interviewer", nudge, visit), said("candidate", words, visit)]
+        for nudge in (
+            "Think about whether the price goes up or down.",
+            "The price could go up or down.",
+        )
+        for words in ("Down.", "Up.", "Yes.")
     ]
     for tried in ([*turns, again], *nudged):
         response, _ = await completed(repo, tried, [scored(Q1)])
