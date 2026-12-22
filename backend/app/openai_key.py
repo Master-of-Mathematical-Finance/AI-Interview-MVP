@@ -73,7 +73,7 @@ async def find_key(request: Request, user: CurrentUser, store: KeyStore) -> Sett
                 # The encryption key was changed: as good as none, so the student enters
                 # theirs again. Kept, in case the change was a mistake.
                 logger.warning("A saved OpenAI key can't be decrypted")
-            elif is_rejected(request, opened):
+            elif is_rejected(request, user, opened):
                 await forget_rejected(request, user, store, opened)  # couldn't be, last time
             else:
                 key = opened
@@ -84,13 +84,14 @@ async def find_key(request: Request, user: CurrentUser, store: KeyStore) -> Sett
     return settings.model_copy(update={"openai_api_key": SecretStr(key) if key else None})
 
 
-def key_digest(key: str) -> bytes:
-    return hashlib.sha256(key.encode()).digest()
+def key_mark(user: CurrentUser, key: str) -> tuple[str, bytes]:
+    """Stands for one student's key in `rejected_keys`. Two students can have the same one."""
+    return user.id, hashlib.sha256(key.encode()).digest()
 
 
-def is_rejected(request: Request, key: str) -> bool:
-    """Whether OpenAI rejected this saved key and it couldn't be deleted yet."""
-    return key_digest(key) in request.app.state.rejected_keys
+def is_rejected(request: Request, user: CurrentUser, key: str) -> bool:
+    """Whether OpenAI rejected the student's saved key and it couldn't be deleted yet."""
+    return key_mark(user, key) in request.app.state.rejected_keys
 
 
 async def forget_rejected(
@@ -100,14 +101,14 @@ async def forget_rejected(
     sent. If that fails, they are still told it was rejected, and this server doesn't use
     it again: it is deleted at its next use. That is kept in memory, as the database is
     what failed: after a restart, OpenAI rejects it once more and it is deleted then."""
-    pending: set[bytes] = request.app.state.rejected_keys
+    pending: set[tuple[str, bytes]] = request.app.state.rejected_keys
     try:
         stored = await store.get(user_id=user.id)
         if stored and open_saved(request.app.state.settings, stored, user) == rejected:
             await store.delete(user_id=user.id, encrypted_key=stored.encrypted_key)
-        pending.discard(key_digest(rejected))
+        pending.discard(key_mark(user, rejected))
     except Exception as exc:
-        pending.add(key_digest(rejected))
+        pending.add(key_mark(user, rejected))
         logger.warning("Could not delete a rejected OpenAI key: %s", type(exc).__name__)
 
 

@@ -7,7 +7,7 @@ from app.openai_key import (
     KeyCheckClientDep,
     forget_rejected,
     is_rejected,
-    key_digest,
+    key_mark,
     key_rejected,
     open_saved,
     sent_key,
@@ -29,7 +29,7 @@ async def read_saved_key(request: Request, user: CurrentUserDep, store: KeyStore
         last_four=stored.last_four,
         saved_at=stored.saved_at,
         usable=(key := open_saved(settings, stored, user)) is not None
-        and not is_rejected(request, key),
+        and not is_rejected(request, user, key),
     )
     can_save = settings.openai_key_encryption_key is not None
     return KeyStorage(can_save=can_save, saved=saved)
@@ -53,14 +53,14 @@ async def save_key(
     if answer == "rejected":
         await forget_rejected(request, user, store, key)
     # Rejected before and not accepted since: OpenAI's last word on it stands.
-    if answer == "rejected" or (answer == "unknown" and is_rejected(request, key)):
+    if answer == "rejected" or (answer == "unknown" and is_rejected(request, user, key)):
         raise key_rejected()
     stored = await store.save(
         user_id=user.id,
         encrypted_key=encrypt_key(secret.get_secret_value(), key, user.id),
         last_four=key[-4:],
     )
-    request.app.state.rejected_keys.discard(key_digest(key))
+    request.app.state.rejected_keys.discard(key_mark(user, key))
     return SavedKey(last_four=stored.last_four, saved_at=stored.saved_at, usable=True)
 
 

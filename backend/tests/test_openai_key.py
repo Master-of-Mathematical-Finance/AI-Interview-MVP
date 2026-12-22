@@ -580,6 +580,27 @@ def test_a_rejected_key_that_couldnt_be_deleted_is_not_used_again(
     assert speech(client, repo, start(client), {}).status_code != 503
 
 
+def test_another_student_with_the_same_key_doesnt_clear_its_rejection(
+    repo: FakeRepository, store: FakeKeyStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    save(make_client(repo, OpenAI(), store=store))
+    openai = OpenAI(401)
+    client = make_client(repo, openai, store=store)
+
+    async def down(**_: object) -> None:
+        raise ConnectionError
+
+    with monkeypatch.context() as broken:
+        broken.setattr(store, "delete", down)
+        assert speech(client, repo, start(client), {}).status_code == 424
+    client.app.dependency_overrides[current_user] = lambda: BOB
+    assert client.post(f"{URL}/check", headers=KEY).json() == {"status": "rejected"}
+    client.app.dependency_overrides[current_user] = lambda: ALICE
+    openai.requests.clear()
+    assert speech(client, repo, start(client), {}).status_code == 503
+    assert not store.rows and not openai.requests
+
+
 def test_after_a_restart_a_rejected_key_that_couldnt_be_deleted_goes_at_its_next_use(
     repo: FakeRepository, store: FakeKeyStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
