@@ -102,6 +102,7 @@ Before real students use it: set up custom SMTP, turn on CAPTCHA (Auth → Attac
 | backend | `FRONTEND_ORIGIN` | Allowed CORS origin |
 | backend | `ALLOWED_EMAIL_DOMAINS` | Optional email-domain allow-list for the API (blank: any email) |
 | backend | `OPENAI_API_KEY` | Server-only. Voice interviews and scoring |
+| backend | `OPENAI_KEY_ENCRYPTION_KEY` | Server-only. Encrypts the OpenAI keys students save: 32 random bytes in base64 (`openssl rand -base64 32`). Keep it out of the database; if it changes, students enter their key again |
 | backend | `REALTIME_MODEL`, `REALTIME_VOICE`, `SCORING_MODEL` | OpenAI models and voice |
 | frontend | `NEXT_PUBLIC_API_URL` | Backend URL |
 | frontend | `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Supabase project and its public key |
