@@ -18,7 +18,7 @@ import {
   type Voice,
 } from "@/lib/interview/api";
 import { estimateMinutes, scoreClass } from "@/lib/interview/call";
-import { clearOpenAIKey, saveOpenAIKey, useKeySignIn, useOpenAIKey } from "@/lib/openai-key";
+import { clearOpenAIKey, saveOpenAIKey, readSignIn, useKeySignIn, useOpenAIKey } from "@/lib/openai-key";
 import { voiceCallSupported } from "@/lib/interview/realtime-session";
 import { browserRecognition } from "@/lib/interview/use-dictation";
 
@@ -192,8 +192,8 @@ export function InterviewSetup({ api = interviewApi }: { api?: InterviewApi }) {
   const [typed, setTyped] = useState<{ key: string; signIn: string | null } | null>(null);
   const typedKey = typed && typed.signIn === signIn ? typed.key : null;
   const setTypedKey = (key: string | null) => setTyped(key === null ? null : { key, signIn });
-  // A key OpenAI couldn't check, which the student has been told.
-  const [uncheckedKey, setUncheckedKey] = useState<string | null>(null);
+  // The latest attempt to save a key or start: one left behind does nothing more.
+  const attempt = useRef(0);
   const [savingKey, setSavingKey] = useState(false);
   const [keyError, setKeyError] = useState<string | null>(null);
   const keyInput = useRef<HTMLInputElement>(null);
@@ -208,7 +208,10 @@ export function InterviewSetup({ api = interviewApi }: { api?: InterviewApi }) {
   // saved, which would outlive a sign-out.
   useEffect(
     () => () => {
+      attempt.current += 1;
       setStarting(false);
+      setSavingKey(false);
+      setKeyError(null);
       setPractiseTried(null);
       setTyped(null);
     },
@@ -240,10 +243,18 @@ export function InterviewSetup({ api = interviewApi }: { api?: InterviewApi }) {
     setDraft(null);
   };
 
-  /** Checks the key with OpenAI and keeps it for this tab, or says it was rejected. */
-  const acceptKey = async (): Promise<boolean> => {
+  /** Begins an attempt: `latest` until another begins or the page is left, and it `counts` while the sign-in lasts too. */
+  const begin = () => {
+    const mine = ++attempt.current;
+    const latest = () => attempt.current === mine;
+    return { latest, counts: () => latest() && readSignIn() === signIn };
+  };
+
+  /** Checks the key with OpenAI and keeps it for this tab, or says why not. */
+  const acceptKey = async (counts: () => boolean): Promise<boolean> => {
     // A character no key has (a curly quote, an invisible space) can't even be sent in a header.
     const status = /^[\x21-\x7e]+$/.test(key) ? await api.checkKey(key) : "rejected";
+    if (!counts()) return false;
     if (status === "rejected") {
       if (storedKey === key) clearOpenAIKey();
       setTypedKey(key);
@@ -252,8 +263,8 @@ export function InterviewSetup({ api = interviewApi }: { api?: InterviewApi }) {
     }
     // OpenAI couldn't say. The student decides, knowing it: a restricted key can be
     // good for interviews and never for the check, so refusing it would shut them out.
-    if (status === "unknown" && uncheckedKey !== key) {
-      setUncheckedKey(key);
+    // Told means the message is still there: it goes with any change or attempt.
+    if (status === "unknown" && keyError !== KEY_UNCHECKED) {
       setKeyError(KEY_UNCHECKED);
       return false;
     }
@@ -263,21 +274,22 @@ export function InterviewSetup({ api = interviewApi }: { api?: InterviewApi }) {
   };
 
   const saveKey = async () => {
+    const { latest, counts } = begin();
     setKeyError(null);
     setSavingKey(true);
     try {
-      if (await acceptKey()) toast("Key saved for this tab");
+      if (await acceptKey(counts)) toast("Key saved for this tab");
     } catch {
-      toast("Couldn't check the key. Check your connection and try again.", "error");
+      if (counts()) toast("Couldn't check the key. Check your connection and try again.", "error");
     }
-    setSavingKey(false);
+    if (latest()) setSavingKey(false);
   };
 
-  const createSession = async () => {
+  const createSession = async (counts: () => boolean) => {
     if (!practise) return api.createSession({ trackId: track!.id, questionCount: n });
     const question = await api.question(practise);
     const own = question && trackFor(question.topic);
-    if (!question || !own) return null;
+    if (!question || !own || !counts()) return null;
     return api.createSession({ trackId: own.id, questionIds: [question.id] });
   };
 
@@ -291,15 +303,16 @@ export function InterviewSetup({ api = interviewApi }: { api?: InterviewApi }) {
       keyInput.current?.focus();
       return;
     }
+    const { latest, counts } = begin();
+    // An attempt left behind leaves the one after it alone.
+    const stop = () => latest() && setStarting(false);
     setPractiseTried(practise);
     setStarting(true);
     setKeyError(null);
     try {
-      if (!(await acceptKey())) {
-        setStarting(false);
-        return;
-      }
-      const session = await createSession();
+      const accepted = await acceptKey(counts);
+      const session = accepted ? await createSession(counts) : null;
+      if (!accepted || !counts()) return stop();
       if (session) {
         if (practise) router.replace(callHref(session.id, voice));
         else router.push(callHref(session.id, voice));
@@ -307,9 +320,10 @@ export function InterviewSetup({ api = interviewApi }: { api?: InterviewApi }) {
       }
       toast("That question isn't available for a mock interview.", "error");
     } catch {
+      if (!counts()) return stop();
       toast("Couldn't start the interview. Check your connection and try again.", "error");
     }
-    setStarting(false);
+    stop();
     if (practise) router.replace("/interview");
   };
 

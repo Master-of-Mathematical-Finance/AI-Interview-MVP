@@ -1,10 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const auth = vi.hoisted(() => ({ token: null as string | null }));
+const auth = vi.hoisted(() => ({ token: null as string | null, next: [] as string[] }));
 vi.mock("@/lib/supabase/client", () => ({
   getSupabaseBrowserClient: () => ({
     auth: {
-      getSession: async () => ({ data: { session: auth.token ? { access_token: auth.token } : null }, error: null }),
+      getSession: async () => {
+        const token = auth.token;
+        auth.token = auth.next.shift() ?? token;
+        return { data: { session: token ? { access_token: token } : null }, error: null };
+      },
     },
   }),
 }));
@@ -87,6 +91,14 @@ describe("interviewApi and the student's OpenAI key", () => {
     auth.token = fakeToken("ada-2");
     await expect(interviewApi.checkKey("sk-student")).rejects.toMatchObject({ status: 401 });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("checks a key with the very sign-in it was compared with", async () => {
+    const mine = fakeToken("ada-1");
+    auth.next = [fakeToken("ben-1")]; // signed in right after the token is read
+    await expect(interviewApi.checkKey("sk-student")).rejects.toMatchObject({ status: 401 });
+    const sent = fetchMock.mock.calls.map(([, init]) => new Headers(init.headers).get("Authorization"));
+    expect(sent).toEqual([`Bearer ${mine}`]);
   });
 
   it.each([

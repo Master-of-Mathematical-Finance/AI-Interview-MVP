@@ -202,10 +202,10 @@ async function accessToken(): Promise<string> {
   return token;
 }
 
-/** As the signed-in user, with their OpenAI key (the one kept, or `key`). */
-async function keyedApiFetch<T>(path: string, init: RequestInit, key?: string): Promise<T> {
+/** As the signed-in user, with the OpenAI key kept for them. */
+async function keyedApiFetch<T>(path: string, init: RequestInit): Promise<T> {
   const token = await accessToken();
-  return apiFetch<T>(path, { ...init, accessToken: token, headers: openAIKeyHeader(key) });
+  return apiFetch<T>(path, { ...init, accessToken: token, headers: openAIKeyHeader() });
 }
 
 /** POSTs as the signed-in user and returns the response body as a blob (audio). */
@@ -228,11 +228,16 @@ export const interviewApi: InterviewApi = {
     // in another tab or while OpenAI answers, the key isn't the present student's to use.
     const signIn = readSignIn();
     const sameSignIn = async () => {
-      await accessToken();
+      const token = await accessToken();
       if (readSignIn() !== signIn) throw new ApiError(401, "Your sign-in changed. Enter your key again.");
+      return token;
     };
-    await sameSignIn();
-    const { status } = await keyedApiFetch<{ status: KeyStatus }>("/api/v1/openai-key/check", { method: "POST" }, key);
+    const token = await sameSignIn();
+    const { status } = await apiFetch<{ status: KeyStatus }>("/api/v1/openai-key/check", {
+      method: "POST",
+      accessToken: token,
+      headers: openAIKeyHeader(key),
+    });
     await sameSignIn();
     return status;
   },

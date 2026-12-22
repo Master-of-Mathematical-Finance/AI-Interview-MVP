@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/components/ui/toast";
 import { ApiError } from "@/lib/api";
 import { clearOpenAIKey, keepOpenAIKeyFor, readOpenAIKey, saveOpenAIKey } from "@/lib/openai-key";
+import type { KeyStatus } from "@/lib/interview/api";
 import { fakeInterviewApi } from "@/test/fake-interview";
 
 import { InterviewSetup } from "./interview-setup";
@@ -114,6 +115,69 @@ describe("InterviewSetup", () => {
     await pressStart();
     await waitFor(() => expect(router.push).toHaveBeenCalled());
     expect(api.createSession).toHaveBeenCalled();
+  });
+
+  it("asks again about a key OpenAI couldn't check, however it went in between", async () => {
+    const checkKey = vi.fn<() => Promise<KeyStatus>>(async () => "unknown");
+    const api = fakeInterviewApi({ checkKey, createSession: vi.fn(async () => Promise.reject(new Error("down"))) });
+    await renderSetup(api);
+    const asked = () => waitFor(() => expect(keyField()).toHaveAccessibleDescription(/couldn't check this key/));
+    await pressStart();
+    await asked();
+    expect(api.createSession).not.toHaveBeenCalled();
+    checkKey.mockResolvedValueOnce("valid");
+    await pressStart();
+    await waitFor(() => expect(api.createSession).toHaveBeenCalledTimes(1));
+    await pressStart();
+    await asked();
+    await pressStart(); // told, and tries again
+    await waitFor(() => expect(api.createSession).toHaveBeenCalledTimes(2));
+    await pressStart(); // that was for one attempt
+    await asked();
+    expect(api.createSession).toHaveBeenCalledTimes(2);
+  });
+
+  it("an attempt left behind while the key is checked starts nothing when it is answered", async () => {
+    search = new URLSearchParams("practise=q2");
+    const answer: ((status: KeyStatus) => void)[] = [];
+    const api = fakeInterviewApi({ checkKey: vi.fn(() => new Promise<KeyStatus>((resolve) => answer.push(resolve))) });
+    const view = (mode: "visible" | "hidden") => (
+      <ToastProvider>
+        <Activity mode={mode}>
+          <InterviewSetup api={api} />
+        </Activity>
+      </ToastProvider>
+    );
+    const { rerender } = render(view("visible"));
+    await waitFor(() => expect(answer).toHaveLength(1));
+    rerender(view("hidden"));
+    rerender(view("visible")); // the same practise question: a new attempt
+    await waitFor(() => expect(answer).toHaveLength(2));
+    await act(async () => answer[0]("valid"));
+    expect(api.createSession).not.toHaveBeenCalled();
+    expect(screen.getByText("Starting your interview…")).toBeInTheDocument(); // the new one goes on
+    await act(async () => answer[1]("valid"));
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/interview/s-new?voice=marin"));
+    expect(api.createSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("starts nothing if the student's sign-in ends while the question is looked up", async () => {
+    search = new URLSearchParams("practise=q2");
+    const lookUp = fakeInterviewApi().question;
+    const api = fakeInterviewApi({
+      question: vi.fn(async (id) => {
+        keepOpenAIKeyFor("ben-1");
+        return lookUp(id);
+      }),
+    });
+    render(
+      <ToastProvider>
+        <InterviewSetup api={api} />
+      </ToastProvider>,
+    );
+    await waitFor(() => expect(api.question).toHaveBeenCalled());
+    expect(await screen.findByLabelText("Your OpenAI key")).toHaveValue("");
+    expect(api.createSession).not.toHaveBeenCalled();
   });
 
   it("saves a replaced key without starting an interview, once OpenAI accepts it", async () => {
