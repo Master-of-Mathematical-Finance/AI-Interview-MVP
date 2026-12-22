@@ -2781,6 +2781,21 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: answer });
   });
 
+  it.each([1, 9])("asking for question %s, which changes nothing, leaves the earlier answer as it was", async (n) => {
+    const { api, voice } = await connected();
+    act(() => voice.candidateSays("Answer one."));
+    await act(async () => void (await voice.handlers.nextQuestion("answered")));
+    await goes(voice, 1);
+    act(() => voice.candidateSays(`Could you put question ${n} up?`));
+    act(() => voice.responds("resp_no"));
+    expect(await goes(voice, n, { responseId: "resp_no", onlyAsked: true })).toMatch(/^Nothing changed/);
+    act(() => voice.audioDone("resp_no"));
+    fireEvent.click(within(rail()).getAllByRole("button")[1]);
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+    expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "Answer one." });
+  });
+
   it("goes back, or to a question by its number, when asked by voice, and answers and points stay", async () => {
     const { api, voice } = await connected();
     act(() => voice.candidateSays("Answer one."));
