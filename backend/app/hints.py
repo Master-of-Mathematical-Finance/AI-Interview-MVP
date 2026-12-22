@@ -5,12 +5,12 @@ request runs on the student's own OpenAI account, where they could read it.
 """
 
 import asyncio
-import json
 import logging
 from typing import Annotated
 
 import httpx
 from fastapi import Depends, Request
+from pydantic import BaseModel, ConfigDict
 
 from app.config import Settings
 from app.openai_key import post_to_openai, request_settings
@@ -51,6 +51,14 @@ CHECK_FORMAT = {
         "additionalProperties": False,
     },
 }
+
+
+class HintCheck(BaseModel):
+    model_config = ConfigDict(strict=True)
+
+    gives_answer: bool
+    points_to_first_step: bool
+
 
 HINT_SECONDS = 60  # for a whole request; the reservation lapses soon after
 MAX_HINT_CHARS = 600  # two short sentences are far shorter: longer is not a hint
@@ -93,10 +101,10 @@ class HintClient:
         except (httpx.HTTPError, TimeoutError) as exc:
             raise HintError("Could not reach OpenAI") from exc
         try:
-            passed = json.loads(check) == {"gives_answer": False, "points_to_first_step": True}
+            verdict = HintCheck.model_validate_json(check)
         except ValueError as exc:
             raise HintError("OpenAI returned no check") from exc
-        if not passed:
+        if verdict.gives_answer or not verdict.points_to_first_step:
             logger.warning("A hint was refused by its check")
             raise HintError("The hint gives the answer away or no first step")
         return hint
@@ -106,7 +114,8 @@ class HintClient:
             self.settings,
             self.transport,
             "/responses",
-            {"model": self.settings.scoring_model, **payload},
+            # Not stored: the student could read a refused hint in their OpenAI account.
+            {"model": self.settings.scoring_model, "store": False, **payload},
             seconds=HINT_SECONDS,
         )
         if response.status_code != 200:

@@ -211,14 +211,19 @@ async def give_hint(
             raise HTTPException(
                 status.HTTP_503_SERVICE_UNAVAILABLE, detail="Hints are not configured"
             ) from exc
-        # Counted (and committed) before OpenAI is called, so a failed call counts too.
-        reservation = await repo.reserve_hint(**place, per_hour=hints.settings.hints_per_user_hour)
-        if not reservation.pending:
-            break
-        # Asked for twice at once (a double click): wait for the first one's hint.
-        # If it fails or lapses, this request writes it, given time enough to.
-        if time.monotonic() > deadline - HINT_WRITE_SECONDS:
+        left = deadline - time.monotonic()
+        if left <= 0:
             raise HTTPException(status.HTTP_502_BAD_GATEWAY, detail="Could not write a hint")
+        if left > HINT_WRITE_SECONDS:
+            # Counted (and committed) before OpenAI is called, so a failed call counts too.
+            reservation = await repo.reserve_hint(
+                **place, per_hour=hints.settings.hints_per_user_hour
+            )
+            if not reservation.pending:
+                break
+        # Asked for twice at once (a double click): wait for the first one's hint. If it
+        # fails or lapses, this request writes it, unless too little time is left.
+        await repo.release()
         await asyncio.sleep(HINT_POLL_SECONDS)
     if reservation.id is None:
         raise HTTPException(

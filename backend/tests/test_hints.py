@@ -116,6 +116,8 @@ def test_a_question_without_one_gets_a_generated_hint(repo: FakeRepository) -> N
     assert "Expected flips to HH?" in asked and "Hint 1: name the states." in asked
     # Both run on the student's own account: neither is told the answer.
     assert "SECRET" not in (request.content + check.content).decode()
+    # Nor kept there, where a refused hint could be read.
+    assert [json.loads(r.content)["store"] for r in (request, check)] == [False, False]
 
 
 @pytest.mark.parametrize(
@@ -123,11 +125,12 @@ def test_a_question_without_one_gets_a_generated_hint(repo: FakeRepository) -> N
     [
         responses_api_reply({"gives_answer": True, "points_to_first_step": True}),
         responses_api_reply({"gives_answer": False, "points_to_first_step": False}),
+        responses_api_reply({"gives_answer": 0, "points_to_first_step": 1}),
         responses_api_reply({}),
         responses_api_reply("fine by me"),
         httpx.Response(500),
     ],
-    ids=["gives the answer", "no first step", "no verdict", "not json", "failed"],
+    ids=["gives the answer", "no first step", "not booleans", "no verdict", "not json", "failed"],
 )
 def test_a_hint_that_fails_its_check_is_not_given_or_stored(
     repo: FakeRepository, check: httpx.Response
@@ -195,11 +198,40 @@ async def test_two_requests_at_once_make_one_call_unless_it_fails(
         assert calls == len(repo.hint_requests) == 1
 
 
+async def test_a_hint_written_late_still_reaches_the_request_waiting_for_it(
+    repo: FakeRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Past 0.1 s there is too little time left to start writing one, not to wait for one.
+    monkeypatch.setattr("app.routers.sessions.HINT_POLL_SECONDS", 0.01)
+    monkeypatch.setattr("app.routers.sessions.HINT_SECONDS", 5)
+    monkeypatch.setattr("app.routers.sessions.HINT_WRITE_SECONDS", 4.9)
+    calling, answer_now = asyncio.Event(), asyncio.Event()
+
+    async def openai(request: httpx.Request) -> httpx.Response:
+        calling.set()
+        await answer_now.wait()
+        return responses_api_reply(PASSED if is_check(request) else "Name the states.")
+
+    client = make_client(repo, openai)
+    url = f"/api/v1/sessions/{start(client)}/questions/{PLAIN.id}/hint"
+    transport = httpx.ASGITransport(app=client.app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
+        first = asyncio.create_task(http.post(url, headers=KEY))
+        await calling.wait()
+        second = asyncio.create_task(http.post(url, headers=KEY))
+        await asyncio.sleep(0.3)
+        assert not second.done()
+        answer_now.set()
+        replies = await asyncio.gather(first, second)
+    assert [r.json() for r in replies] == [{"hint": "Name the states."}] * 2
+    assert len(repo.hint_requests) == 1
+
+
 def test_waiting_for_another_request_ends_in_time_to_answer(
     repo: FakeRepository, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr("app.routers.sessions.HINT_POLL_SECONDS", 0.01)
-    monkeypatch.setattr("app.routers.sessions.HINT_SECONDS", 20.1)  # 0.1 s to wait
+    monkeypatch.setattr("app.routers.sessions.HINT_SECONDS", 0.1)
     openai = OpenAI()
     client = make_client(repo, openai)
     session_id = start(client)
