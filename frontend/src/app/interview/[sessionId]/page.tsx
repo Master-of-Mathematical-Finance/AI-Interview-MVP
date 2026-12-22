@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 
 import { PageHead } from "@/components/ui/display-title";
-import { DEFAULT_VOICE, VOICES, type Voice } from "@/lib/interview/api";
+import { DEFAULT_VOICE, VOICES, type Voice } from "@/lib/interview/voices";
 
 import { InterviewCall } from "./interview-call";
 
