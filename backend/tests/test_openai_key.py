@@ -138,12 +138,13 @@ each_call = pytest.mark.parametrize("endpoint", [voice_call, speech, scoring])
 
 
 @each_call
+@pytest.mark.parametrize("environment", ["development", "test", "production"])
 def test_each_call_uses_the_students_key_and_keeps_it_out_of_responses_and_logs(
-    repo: FakeRepository, endpoint, caplog: pytest.LogCaptureFixture
+    repo: FakeRepository, endpoint, environment: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.DEBUG)
     openai = OpenAI()
-    client = make_client(repo, openai, server_key=SERVER_KEY)
+    client = make_client(repo, openai, server_key=SERVER_KEY, environment=environment)
     response = endpoint(client, repo, start(client), KEY)
     assert response.is_success
     assert openai.keys == {STUDENT_KEY}
@@ -240,10 +241,13 @@ def test_an_unscored_interview_is_scored_with_a_replacement_key_and_no_key_is_ke
     [(None, "valid"), (401, "rejected"), (403, "unknown"), (429, "unknown"), (500, "unknown")],
 )
 def test_a_key_can_be_checked_before_an_interview(
-    repo: FakeRepository, status: int | None, answer: str
+    repo: FakeRepository, status: int | None, answer: str, caplog: pytest.LogCaptureFixture
 ) -> None:
-    openai = OpenAI(status)
-    response = make_client(repo, openai).post("/api/v1/openai-key/check", headers=KEY)
+    caplog.set_level(logging.DEBUG)
+    openai = OpenAI(status)  # its errors echo the credential
+    client = make_client(repo, openai, server_key=SERVER_KEY, environment="development")
+    response = client.post("/api/v1/openai-key/check", headers=KEY)
+    assert STUDENT_KEY not in response.text + str(response.headers) + caplog.text
     assert response.status_code == 200
     assert response.json() == {"status": answer}
     [request] = openai.requests
