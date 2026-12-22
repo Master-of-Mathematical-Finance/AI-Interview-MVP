@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "react"
 
 import { Orb, type OrbMode } from "@/components/interview/orb";
 import { Icon } from "@/components/ui/icons";
+import { ApiError } from "@/lib/api";
 import { topicName } from "@/lib/bank";
 import type { InterviewApi, InterviewSession, TurnIn, Voice } from "@/lib/interview/api";
 import { goToQuestion, skipQuestion, startCall, submitAnswer, type CallState } from "@/lib/interview/call";
@@ -16,6 +17,8 @@ import type {
 } from "@/lib/interview/realtime-session";
 import { AudioClock, placeTurn, speechPaddingMs, type Span } from "@/lib/interview/audio-clock";
 import { TranscriptLog, appMessages, toolResults, type MoveReason } from "@/lib/interview/voice-agent";
+
+import { keyProblem, readOpenAIKey, type KeyProblem } from "@/lib/openai-key";
 
 import { PlaceAnswer, QuestionRail, QuestionText, StarBoard } from "./call-parts";
 import { SaveRetry } from "./save-retry";
@@ -89,6 +92,17 @@ const FINAL_SAVE_MS = 5_000;
 /** How long one save request may take before it is abandoned (and its batch sent again, under the same id). */
 export const SAVE_TIMEOUT_MS = 10_000;
 
+/** Why the voice call couldn't start, for the candidate. */
+function startFailure(error: unknown, problem: KeyProblem): string {
+  if (problem === "rejected") return "OpenAI didn't accept your key.";
+  if (problem === "missing") return "The live interviewer needs your OpenAI key, and this tab has none.";
+  if (error instanceof ApiError && error.status === 429)
+    return "You've reached the limit of live calls for now. Wait a while before trying again.";
+  if ((error as { name?: string } | null)?.name === "NotAllowedError")
+    return "The browser didn't allow the microphone. Allow it for this site, then try again.";
+  return "The voice interviewer couldn't start.";
+}
+
 /** Runs a request with a deadline: past it, the request is aborted and this rejects. */
 export async function withDeadline<T>(request: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const controller = new AbortController();
@@ -106,13 +120,22 @@ export async function withDeadline<T>(request: (signal: AbortSignal) => Promise<
   }
 }
 
-/** What the read-aloud call needs to carry on when the voice call can't. */
+/** What the interview needs to carry on when the voice call can't: in the read-aloud call, or in a new voice call. */
 export interface Handoff {
   /** Where the interview is, with the answers given so far. */
   state: CallState;
   /** When the interview began (ms). */
   startedAt: number;
+  /** Why the voice call stopped, for the candidate. */
   reason: string;
+  /** What is wrong with the student's OpenAI key, if that is why. */
+  problem: KeyProblem;
+  /** The key it was tried with. */
+  key: string | null;
+  /** For a new voice call: the candidate had muted, typed this and not sent it, and the interviewer had begun. */
+  muted: boolean;
+  typed: Record<number, string>;
+  started: boolean;
   /**
    * Unsent words to carry on from, by question: what was typed and not sent,
    * and for the current question what was said too.
@@ -134,7 +157,7 @@ function statusMessage(
   if (phase === "closing") return "Wrapping up…";
   if (phase === "ending" && s.placing)
     return s.dropped
-      ? "The voice call dropped. Choose a question for the answer above, or leave it out, to carry on in read-aloud mode."
+      ? "The voice call dropped. Choose a question for the answer above, or leave it out, to carry on."
       : "Choose a question for the answer above, or leave it out, to finish.";
   if (phase === "ending") return "Saving your answers…";
   if (s.candidate && !s.muted)
@@ -186,6 +209,7 @@ export function VoiceCallScreen({
   onFinish,
   onFallback,
   saved,
+  resume,
 }: {
   session: InterviewSession;
   label: string;
@@ -193,10 +217,12 @@ export function VoiceCallScreen({
   api: InterviewApi;
   connect: VoiceSessionFactory;
   onFinish: (result: CallResult) => void;
-  /** The voice call couldn't start or dropped: carry on in the read-aloud call. */
+  /** The voice call couldn't start or dropped: the candidate chooses how to carry on. */
   onFallback: (handoff: Handoff) => void;
   /** What the interview already saved, when it is reloaded mid-interview: the call carries on from it. */
   saved?: TurnIn[];
+  /** The voice call before this one, when the candidate tries again: `saved` has what was said in it. */
+  resume?: Handoff;
 }) {
   const questions = session.questions;
   const count = questions.length;
@@ -210,18 +236,18 @@ export function VoiceCallScreen({
   const [, rerender] = useReducer((n: number) => n + 1, 0);
 
   const [phase, setPhase] = useState<Phase>("connecting");
-  const [call, setCall] = useState<CallState>(() => resumeCall(count, log));
+  const [call, setCall] = useState<CallState>(() => resume?.state ?? resumeCall(count, log));
   const [agentSpeaking, setAgentSpeaking] = useState(false);
   const [candidateSpeaking, setCandidateSpeaking] = useState(false);
   // The latest reply, while it is under way and hasn't been heard yet.
   const [thinking, setThinking] = useState<string>();
-  const [muted, setMuted] = useState(false);
-  const mutedRef = useRef(false);
+  const [muted, setMuted] = useState(resume?.muted ?? false);
+  const mutedRef = useRef(muted);
   // The call dropped: the read-aloud call takes over once every turn is placed.
   const [dropped, setDropped] = useState(false);
-  const [typing, setTyping] = useState(false);
+  const [typing, setTyping] = useState(Boolean(resume?.typed[resume.state.current]));
   // Unsent typed answers, kept per question so moving on doesn't send or lose them.
-  const [typed, setTyped] = useState<Record<number, string>>({});
+  const [typed, setTyped] = useState<Record<number, string>>(resume?.typed ?? {});
   const [elapsed, setElapsed] = useState(0);
   // Some answers couldn't be saved: scoring waits for "Try again".
   const [unsaved, setUnsaved] = useState(false);
@@ -230,9 +256,9 @@ export function VoiceCallScreen({
   const stageRef = useRef<HTMLElement>(null);
   const callRef = useRef(call);
   const voiceRef = useRef<VoiceSession | null>(null);
-  const startedAt = useRef(0);
+  const startedAt = useRef(resume?.startedAt ?? 0);
   // A reloaded interview already under way is picked up, not started over.
-  const started = useRef(call.answers.some(Boolean) || call.seen.length > 1);
+  const started = useRef(resume?.started || call.answers.some(Boolean) || call.seen.length > 1);
   // Question 1 has been put to the candidate (its first attempt), once, before the first connection.
   const askedFirst = useRef(false);
   const ended = useRef(false);
@@ -600,8 +626,8 @@ export function VoiceCallScreen({
     if (items?.length && log.linesIn(items)) void finish();
   };
 
-  /** The voice call couldn't start or dropped: hand over to the read-aloud call. */
-  const fallback = (reason: string) => {
+  /** The voice call couldn't start or dropped: hand over what the interview has so far. */
+  const fallback = (reason: string, problem: KeyProblem = null) => {
     if (ended.current || disposed.current) return;
     // The goodbye was under way: the interview is over, so score it.
     if (closing.current) {
@@ -620,11 +646,11 @@ export function VoiceCallScreen({
       setPhase("ending");
       // What is complete ahead of it is saved meanwhile (the candidate may leave at the prompt).
       void save();
-      void log.placed().then(() => handOver(reason));
-    } else handOver(reason);
+      void log.placed().then(() => handOver(reason, problem));
+    } else handOver(reason, problem);
   };
 
-  const handOver = (reason: string) => {
+  const handOver = (reason: string, problem: KeyProblem) => {
     const state = callRef.current;
     // Late transcripts land in the log after the move: every question takes the
     // words of its latest attempt that has any, including one whose transcript
@@ -651,6 +677,11 @@ export function VoiceCallScreen({
       state: { ...state, answers },
       startedAt: startedAt.current,
       reason,
+      problem,
+      key: readOpenAIKey(),
+      muted: mutedRef.current,
+      typed,
+      started: started.current,
       drafts,
       saved: flush(),
       retrySave: flush,
@@ -1316,9 +1347,11 @@ export function VoiceCallScreen({
         started.current = true;
         tell(appMessages.ready(questions[0], count), open);
       }
-    })().catch(() => {
+    })().catch((error: unknown) => {
       clearTimeout(deadline);
-      if (!cancelled && !ended.current) fallbackRef.current("The voice interviewer couldn't start.");
+      if (cancelled || ended.current) return;
+      const problem = keyProblem(error);
+      fallbackRef.current(startFailure(error, problem), problem);
     });
     return () => {
       cancelled = true;

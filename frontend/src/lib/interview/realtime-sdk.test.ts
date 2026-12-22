@@ -364,6 +364,35 @@ describe("the WebRTC call the browser opens", () => {
     await vi.waitFor(() => expect(globalThis.fetch).toBe(fetch));
   });
 
+  it("an offer our API refuses fails with its status", async () => {
+    const track = { kind: "audio", enabled: true, stop: vi.fn() };
+    const refuse = vi.fn(async () => new Response('{"detail":"OpenAI didn\'t accept this API key"}', { status: 424 }));
+    vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
+    vi.stubGlobal("fetch", refuse);
+    vi.stubGlobal("navigator", {
+      ...navigator,
+      mediaDevices: { getUserMedia: vi.fn(async () => ({ getAudioTracks: () => [track] })) },
+    });
+    const error = vi.fn();
+    const voice = realtimeVoiceSession(VOICE_SETUP, { nextQuestion: vi.fn(), endInterview: vi.fn() }, { error });
+    await expect(voice.connect()).rejects.toMatchObject({ name: "ApiError", status: 424 });
+    expect(error).not.toHaveBeenCalled(); // it would end the call before the reason is known
+    expect(globalThis.fetch).toBe(refuse); // left as it was
+  });
+
+  it("a microphone the browser refuses fails as that, not as a dropped connection", async () => {
+    const denied = Object.assign(new Error("Permission denied"), { name: "NotAllowedError" });
+    vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
+    vi.stubGlobal("navigator", {
+      ...navigator,
+      mediaDevices: { getUserMedia: vi.fn(async () => Promise.reject(denied)) },
+    });
+    const error = vi.fn();
+    const voice = realtimeVoiceSession(VOICE_SETUP, { nextQuestion: vi.fn(), endInterview: vi.fn() }, { error });
+    await expect(voice.connect()).rejects.toMatchObject({ name: "NotAllowedError" });
+    expect(error).not.toHaveBeenCalled();
+  });
+
   it.each(["during the microphone prompt", "before the microphone is asked for"] as const)(
     "a call closed %s never sends an offer, and stops a microphone granted after",
     async (when) => {

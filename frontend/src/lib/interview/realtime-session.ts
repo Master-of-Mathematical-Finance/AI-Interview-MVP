@@ -14,6 +14,8 @@ import {
 } from "@openai/agents/realtime";
 import { z } from "zod";
 
+import { ApiError } from "@/lib/api";
+
 import type { VoiceAgentSetup } from "./api";
 import {
   END_INTERVIEW_TOOL,
@@ -219,17 +221,20 @@ export function voiceError(event: unknown): VoiceError {
   return { message: message(inner), fatal: !modelSlip };
 }
 
-/** The offers about to be posted, and the headers to add to each. */
-const offers = new Set<{ url: string; headers: VoiceAgentSetup["headers"] }>();
+/** The offers about to be posted, the headers to add to each, and the status of one our API refused. */
+type Offer = { url: string; headers: VoiceAgentSetup["headers"]; refused?: number };
+const offers = new Set<Offer>();
 
 /** Has `fetch` add the headers of any offer in `offers`; returns what puts it back. */
 function wrapFetch(): () => void {
   const plain = globalThis.fetch;
-  const withHeaders: typeof fetch = (input, init) => {
+  const withHeaders: typeof fetch = async (input, init) => {
     const offer = init?.method === "POST" && [...offers].find(({ url }) => url === String(input));
-    return offer
-      ? plain(input, { ...init, headers: { ...(init?.headers as Record<string, string>), ...offer.headers() } })
-      : plain(input, init);
+    if (!offer) return plain(input, init);
+    const headers = { ...(init?.headers as Record<string, string>), ...offer.headers() };
+    const response = await plain(input, { ...init, headers });
+    if (!response.ok) offer.refused = response.status;
+    return response;
   };
   globalThis.fetch = withHeaders;
   return () => {
@@ -241,9 +246,13 @@ let unwrapFetch = () => {};
 /**
  * The SDK posts its offer with the global `fetch` and has no way to add a
  * header, so while any call connects, `fetch` adds ours to that one request.
- * Every other request goes through untouched.
+ * Every other request goes through untouched. `failure` is why connecting
+ * failed; an offer our API refused has its status, which the SDK only puts in a
+ * message.
  */
 class OfferWithHeaders extends OpenAIRealtimeWebRTC {
+  failure: unknown = null;
+
   constructor(
     private setup: VoiceAgentSetup,
     options: ConstructorParameters<typeof OpenAIRealtimeWebRTC>[0],
@@ -252,11 +261,14 @@ class OfferWithHeaders extends OpenAIRealtimeWebRTC {
   }
 
   async connect(options: Parameters<OpenAIRealtimeWebRTC["connect"]>[0]) {
-    const offer = { url: new URL(this.setup.callUrl).href, headers: this.setup.headers };
+    const offer: Offer = { url: new URL(this.setup.callUrl).href, headers: this.setup.headers };
     if (!offers.size) unwrapFetch = wrapFetch();
     offers.add(offer);
     try {
       await super.connect(options);
+    } catch (error) {
+      this.failure = offer.refused ? new ApiError(offer.refused, "Our API refused the voice call") : error;
+      throw this.failure;
     } finally {
       offers.delete(offer);
       if (!offers.size) unwrapFetch();
@@ -476,6 +488,9 @@ function openSession(
         else if (refused && !owedAsk) owed = false;
       }
     }
+    // While connecting, the SDK also reports why connecting failed: `connect()` says so itself.
+    const fromServer = (e as { error?: { type?: unknown } } | null)?.error?.type === "error";
+    if (dropWhileConnecting && !fromServer) return;
     events.error?.(error);
   });
   let speaking = false;
@@ -624,6 +639,10 @@ function openSession(
       try {
         await Promise.race([session.connect({ apiKey: setup.token }), dropped]);
         if (droppedConnecting) throw new Error("The voice connection dropped while connecting");
+      } catch (error) {
+        // The SDK closes the connection before it says why connecting failed: that is the reason, not the drop.
+        await new Promise((r) => setTimeout(r));
+        throw (transport instanceof OfferWithHeaders && transport.failure) || error;
       } finally {
         dropWhileConnecting = null;
       }

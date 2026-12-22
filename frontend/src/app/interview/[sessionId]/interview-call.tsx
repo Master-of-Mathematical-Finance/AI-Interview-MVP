@@ -30,7 +30,7 @@ import {
   submitAnswer,
   type CallState,
 } from "@/lib/interview/call";
-import { keyHref, keyProblem, readOpenAIKey, useOpenAIKey } from "@/lib/openai-key";
+import { keyHref, keyProblem, readOpenAIKey, useOpenAIKey, type KeyProblem } from "@/lib/openai-key";
 import { browserSpeaker, type Speaker } from "@/lib/interview/speaker";
 import { browserRecognition, useDictation, type RecognitionConstructor } from "@/lib/interview/use-dictation";
 
@@ -38,7 +38,8 @@ import { callHref } from "../interview-setup";
 import { QuestionRail, QuestionText, StarBoard } from "./call-parts";
 import { SaveRetry } from "./save-retry";
 import { Unscored } from "./unscored";
-import { VoiceCallScreen, withDeadline } from "./voice-call";
+import { VoiceStopped } from "./voice-stopped";
+import { VoiceCallScreen, withDeadline, type Handoff } from "./voice-call";
 import { realtimeVoiceSession, voiceCallSupported, type VoiceSessionFactory } from "@/lib/interview/realtime-session";
 import { answersFromTurns } from "@/lib/interview/voice-agent";
 
@@ -621,7 +622,7 @@ type Phase =
   | { kind: "call" }
   | { kind: "scoring" }
   | { kind: "summary"; feedback: Feedback }
-  | { kind: "unscored"; problem: "rejected" | "missing" | null; key: string | null }
+  | { kind: "unscored"; problem: KeyProblem; key: string | null }
   | { kind: "error"; message: string; canRetry: boolean };
 
 /** `/interview/[sessionId]`: the call while the interview is active, then its summary. */
@@ -672,15 +673,13 @@ export function InterviewCall({
   const [retrying, setRetrying] = useState(false);
   /** What an active interview had saved when this page loaded. */
   const [saved, setSaved] = useState<TurnIn[]>([]);
-  /** Set when the read-aloud call takes over from the voice agent. */
-  const [classic, setClassic] = useState<{
-    initial?: CallState;
-    startedAt?: number;
-    drafts?: Record<number, string>;
-    pending?: Promise<boolean>;
-    retrySave?: () => Promise<boolean>;
-    spoke?: boolean;
-  } | null>(null);
+  // The voice call that couldn't start or dropped, while the candidate chooses how to carry on.
+  const [stopped, setStopped] = useState<Handoff | null>(null);
+  /** Set when they chose the read-aloud call instead. */
+  const [classic, setClassic] = useState<Handoff | null>(null);
+  /** Set when they chose to try the voice call again. */
+  const [resume, setResume] = useState<Handoff>();
+  const [reconnecting, setReconnecting] = useState(false);
   const agent = useMemo(
     () => (voiceSession !== undefined ? voiceSession : voiceCallSupported() ? realtimeVoiceSession : null),
     [voiceSession],
@@ -764,6 +763,37 @@ export function InterviewCall({
     }
   };
 
+  /** A new voice call, from what the last one saved: as a reload would, but where the candidate was. */
+  const retryVoice = async (last: Handoff) => {
+    setReconnecting(true);
+    try {
+      if (!(await last.saved) && !(await last.retrySave())) throw new Error("Some answers aren't saved yet.");
+      setSaved(await withDeadline((signal) => api.turns(sessionId, signal)));
+      setResume(last);
+      setStopped(null);
+    } catch {
+      toast("Couldn't reconnect. Check your connection and try again.", "error");
+    }
+    setReconnecting(false);
+  };
+
+  if (phase.kind === "call" && stopped) {
+    const newKey = stopped.problem !== null && key !== null && key !== stopped.key;
+    return (
+      <div className="iv-summary">
+        <VoiceStopped
+          reason={newKey ? "You've entered a new key. Try again to talk to the live interviewer." : stopped.reason}
+          keyHref={stopped.problem && !newKey ? keyHref(sessionId, voice) : null}
+          busy={reconnecting}
+          onRetry={() => void retryVoice(stopped)}
+          onContinue={() => {
+            setClassic(stopped);
+            setStopped(null);
+          }}
+        />
+      </div>
+    );
+  }
   if (phase.kind === "call" && session && agent && !classic) {
     return (
       <div className="iv-session">
@@ -774,11 +804,9 @@ export function InterviewCall({
           api={api}
           connect={agent}
           saved={saved}
+          resume={resume}
           onFinish={onFinish}
-          onFallback={({ state, startedAt, reason, drafts, saved, retrySave, spoke }) => {
-            toast(`${reason} Switched to read-aloud mode.`, "error");
-            setClassic({ initial: state, startedAt, drafts, pending: saved, retrySave, spoke });
-          }}
+          onFallback={setStopped}
         />
       </div>
     );
@@ -787,10 +815,10 @@ export function InterviewCall({
     return (
       <div className="iv-session">
         <CallScreen
-          initial={classic?.initial ?? (session ? resumedState(saved, session.questions) : undefined)}
+          initial={classic?.state ?? (session ? resumedState(saved, session.questions) : undefined)}
           startedAt={classic?.startedAt}
           drafts={classic?.drafts}
-          pending={classic?.pending}
+          pending={classic?.saved}
           retrySave={classic?.retrySave}
           // Reloaded straight into the read-aloud call: anything the candidate
           // said before counts, though a revisit left its latest attempt empty.
