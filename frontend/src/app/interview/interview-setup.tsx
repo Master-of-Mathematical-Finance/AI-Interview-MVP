@@ -4,13 +4,13 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { Icon } from "@/components/ui/icons";
+import { VoiceSamples } from "@/components/interview/voice-samples";
 import { Select } from "@/components/ui/select";
 import { useToast } from "@/components/ui/toast";
 import { MIXED, TOPICS, type BankTrack } from "@/lib/bank";
 import {
   MAX_QUESTIONS,
   DEFAULT_VOICE,
-  RECOMMENDED_VOICES,
   VOICES,
   interviewApi,
   type InterviewApi,
@@ -35,13 +35,11 @@ import {
 } from "@/lib/openai-key";
 import { ApiError } from "@/lib/api";
 import { voiceCallSupported } from "@/lib/interview/realtime-session";
+import { readVoice, rememberVoice, voiceName } from "@/lib/interview/voices";
 import { browserRecognition } from "@/lib/interview/use-dictation";
 
 const QUICK_PICKS = [3, 5, 8, 10];
-const VOICE_OPTIONS = VOICES.map((v) => ({
-  value: v,
-  label: `${v[0].toUpperCase()}${v.slice(1)}${RECOMMENDED_VOICES.includes(v) ? " (recommended)" : ""}`,
-}));
+const VOICE_OPTIONS = VOICES.map((v) => ({ value: v, label: voiceName(v) }));
 const SETUP_TOPICS = [MIXED, ...TOPICS];
 
 /** `pointsFrom` is an earlier interview, whose points on the question can be opened in this one. */
@@ -267,7 +265,14 @@ function Setup({
   const [topic, setTopic] = useState(MIXED.id);
   const [length, setLength] = useState(3);
   const [draft, setDraft] = useState<string | null>(null);
-  const [voice, setVoice] = useState<Voice>(DEFAULT_VOICE);
+  const remembered = useSyncExternalStore(noSubscribe, readVoice, () => DEFAULT_VOICE);
+  const [chosen, setChosen] = useState<Voice | null>(null);
+  const voice = chosen ?? remembered;
+  const setVoice = (next: Voice) => {
+    setChosen(next);
+    rememberVoice(next);
+  };
+  const [listening, setListening] = useState(false);
   const [starting, setStarting] = useState(false);
   // Where the key is kept; null until the server says whether it can keep one.
   const storage = useKeyStorage();
@@ -311,6 +316,7 @@ function Setup({
       setPractiseTried(false);
       setTypedKey(null);
       setReplacing(false);
+      setListening(false);
     },
     [],
   );
@@ -472,6 +478,7 @@ function Setup({
     // An attempt left behind leaves the one after it alone.
     const stop = () => latest() && setStarting(false);
     setPractiseTried(true);
+    setListening(false); // ends a sample that still plays
     setStarting(true);
     setKeyError(null);
     try {
@@ -632,8 +639,18 @@ function Setup({
               </div>
             )}
             <div className="setup__voice">
-              <h3 className="setup__h">Interviewer voice</h3>
+              <div className="setup__voicehead">
+                <h3 className="setup__h">Interviewer voice</h3>
+                {hasKey ? (
+                  <button type="button" className="link-btn" onClick={() => setListening(true)}>
+                    Hear the voices
+                  </button>
+                ) : null}
+              </div>
               <Select value={voice} options={VOICE_OPTIONS} onChange={setVoice} label="Interviewer voice" />
+              {listening ? (
+                <VoiceSamples voice={voice} onChange={setVoice} onClose={() => setListening(false)} />
+              ) : null}
             </div>
           </section>
 

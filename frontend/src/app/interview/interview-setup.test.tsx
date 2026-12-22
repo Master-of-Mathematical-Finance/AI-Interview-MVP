@@ -1,5 +1,6 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { statSync } from "node:fs";
 import { Activity } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -15,6 +16,8 @@ import {
   type SavedKey,
 } from "@/lib/openai-key";
 import type { InterviewApi, KeyStatus } from "@/lib/interview/api";
+import { VOICES } from "@/lib/interview/voices";
+import { config } from "@/proxy";
 import { fakeInterviewApi } from "@/test/fake-interview";
 
 import { InterviewSetup } from "./interview-setup";
@@ -43,6 +46,7 @@ describe("InterviewSetup", () => {
   beforeEach(() => {
     search = new URLSearchParams();
     Object.values(router).forEach((fn) => fn.mockReset());
+    localStorage.clear();
     keepOpenAIKeyFor("ada-1");
     saveOpenAIKey("sk-saved");
     vi.stubGlobal("SpeechRecognition", class {}); // jsdom has none
@@ -853,6 +857,116 @@ describe("InterviewSetup", () => {
     await userEvent.click(screen.getByRole("button", { name: /Start interview/ }));
     await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s-new?voice=cedar"));
     expect(api.createSession).toHaveBeenCalled();
+  });
+
+  describe("hearing the voices", () => {
+    let playing: string | null;
+    let players: FakeAudio[];
+    let broken: string | null;
+    class FakeAudio {
+      onended: (() => void) | null = null;
+      constructor(readonly src: string) {
+        players.push(this);
+      }
+      play = vi.fn(async () => {
+        if (broken && this.src.includes(broken)) throw new Error("NotSupportedError");
+        playing = this.src;
+      });
+      pause = vi.fn(() => {
+        if (playing === this.src) playing = null;
+      });
+    }
+    beforeEach(() => {
+      playing = broken = null;
+      players = [];
+      vi.stubGlobal("Audio", FakeAudio);
+    });
+    const button = (name: string) => screen.getByRole("button", { name });
+    const open = async () => {
+      await renderSetup();
+      await userEvent.click(button("Hear the voices"));
+    };
+
+    it("ships a recording of every voice", () => {
+      for (const voice of VOICES) expect(statSync(`public/voices/${voice}.mp3`).size).toBeGreaterThan(10_000);
+      // Like the pictures, they aren't sent through the sign-in check.
+      expect(new RegExp(`^${config.matcher[0]}$`).test("/voices/marin.mp3")).toBe(false);
+    });
+
+    it("is offered once there is a working key", async () => {
+      clearOpenAIKey();
+      await renderSetup();
+      await userEvent.type(keyField(), "sk-new");
+      expect(screen.queryByRole("button", { name: "Hear the voices" })).not.toBeInTheDocument();
+      await userEvent.click(button("Save key"));
+      expect(await screen.findByRole("button", { name: "Hear the voices" })).toBeInTheDocument();
+    });
+
+    it("plays and stops each voice, one at a time", async () => {
+      await open();
+      expect(screen.getAllByRole("button", { name: /^Play / })).toHaveLength(VOICES.length);
+      await userEvent.click(button("Play Coral"));
+      expect(playing).toBe("/voices/coral.mp3");
+      await userEvent.click(button("Play Echo"));
+      expect(players[0].pause).toHaveBeenCalled();
+      expect(playing).toBe("/voices/echo.mp3");
+      expect(screen.getAllByRole("button", { name: /^Stop / })).toHaveLength(1);
+      await userEvent.click(button("Stop Echo"));
+      expect(playing).toBeNull();
+      expect(button("Play Echo")).toBeInTheDocument();
+    });
+
+    it("a sample that ends can be played again", async () => {
+      await open();
+      await userEvent.click(button("Play Coral"));
+      act(() => players[0].onended!());
+      expect(button("Play Coral")).toBeInTheDocument();
+    });
+
+    it("starting the interview stops the sample", async () => {
+      await open();
+      await userEvent.click(button("Play Coral"));
+      expect(playing).not.toBeNull();
+      await pressStart(); // reached with Tab, the list still open
+      expect(playing).toBeNull();
+      await waitFor(() => expect(router.push).toHaveBeenCalled());
+    });
+
+    it("remembers the choice in this browser", async () => {
+      await open();
+      await userEvent.click(screen.getByRole("radio", { name: "Sage" }));
+      await userEvent.click(button("Use Sage"));
+      expect(screen.getByRole("combobox", { name: "Interviewer voice" })).toHaveTextContent("Sage");
+      cleanup();
+      await renderSetup();
+      expect(screen.getByRole("combobox", { name: "Interviewer voice" })).toHaveTextContent("Sage");
+      await pressStart();
+      await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s-new?voice=sage"));
+    });
+
+    it("works with the keyboard", async () => {
+      await open();
+      expect(screen.getByRole("dialog", { name: "Choose a voice" })).toHaveFocus();
+      await userEvent.tab(); // Close
+      await userEvent.tab();
+      expect(screen.getByRole("radio", { name: "Marin (recommended)" })).toHaveFocus();
+      await userEvent.tab();
+      await userEvent.keyboard("{Enter}");
+      expect(playing).toBe("/voices/marin.mp3");
+      await userEvent.keyboard("{Escape}");
+      expect(playing).toBeNull();
+      expect(button("Hear the voices")).toHaveFocus();
+    });
+
+    it("says when a sample can't be played", async () => {
+      broken = "coral";
+      await open();
+      await userEvent.click(button("Play Coral"));
+      expect(await screen.findByText(/Couldn't play Coral/)).toHaveAttribute("role", "status");
+      expect(button("Play Coral")).toBeInTheDocument();
+      await userEvent.click(button("Play Echo"));
+      expect(screen.queryByText(/Couldn't play/)).not.toBeInTheDocument();
+    });
   });
 
   it("caps the count at the topic's size and at 20", async () => {
