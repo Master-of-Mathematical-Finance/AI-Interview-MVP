@@ -645,6 +645,7 @@ def coached(content: str, visit: uuid.UUID) -> TurnIn:
         "Can the answer be fewer than ten flips?",
         "The flips share nothing.",
         "I can walk you through it.",
+        "Should I count those two outcomes separately?",
         "Would you like me to explain? First, is a flip independent of the last one?",
     ],
 )
@@ -674,6 +675,7 @@ async def test_just_agreeing_before_the_explanation_is_the_scorers_to_judge(
         "Would you like me to solve it for you?",
         "No worries, that one is tough. Shall I explain it?",
         "Okay, do you want me to go through it?",
+        "Can I explain the answer?",
     ],
 )
 async def test_saying_yes_when_asked_to_hear_the_explanation_is_not_an_answer(

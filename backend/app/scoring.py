@@ -404,9 +404,11 @@ _OPENS_WITH_ANSWER = re.compile(
 )
 _GIVES_ANSWER = re.compile(r"\b(?:answer|solution)(?:'s| is) \w")
 
-# The interviewer asking whether to do it for them: "yes" to that is never an answer.
+# The interviewer asking whether to explain or solve it: "yes" to that is never an answer.
 _ASKS_TO_HELP = re.compile(
-    r"^(?:\w+ )?(?:(?:(?:would you like|do you want|want) me to)|(?:shall|should) i)\b"
+    r"^(?:\w+ )?(?:(?:(?:would you like|do you want|want) me to)|(?:shall|should|can|could|may) i)"
+    r" (?:explain|solve|(?:go|walk|talk|take|work) (?:you )?(?:through|over)"
+    r"|(?:show|tell|give) you the (?:answer|solution))\b"
 )
 
 
