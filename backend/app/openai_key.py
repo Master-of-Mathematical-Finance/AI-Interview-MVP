@@ -3,7 +3,7 @@
 Each student enters their own key: the browser sends it with every request that
 calls OpenAI, in the `X-OpenAI-Key` header. It is used for that request only:
 never stored, logged or returned. The server's `OPENAI_API_KEY` stands in for a
-missing one outside production only, for local development.
+missing one in local development only (`ENVIRONMENT=development`).
 """
 
 import logging
@@ -39,14 +39,14 @@ def key_rejected() -> HTTPException:
 
 def request_settings(request: Request) -> Settings:
     """The app's settings with the OpenAI key this request runs on: the
-    student's, or the server's own outside production, or none."""
+    student's, or the server's own in local development, or none."""
     settings: Settings = request.app.state.settings
     sent = request.headers.get(KEY_HEADER, "").strip()
     if sent:
         if not _KEY.fullmatch(sent):
             raise KeyRejectedError
         return settings.model_copy(update={"openai_api_key": SecretStr(sent)})
-    if settings.environment == "production":
+    if settings.environment != "development":
         return settings.model_copy(update={"openai_api_key": None})
     return settings
 

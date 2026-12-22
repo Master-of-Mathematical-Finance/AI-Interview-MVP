@@ -42,7 +42,7 @@ class Settings(BaseSettings):
     allowed_email_domains: Annotated[list[str], NoDecode] = []
 
     # OpenAI: students send their own key with each request (app/openai_key.py). This
-    # one stands in when they send none, except in production; it never reaches browsers.
+    # one stands in when they send none, in development only; it never reaches browsers.
     openai_api_key: SecretStr | None = None
     openai_base_url: str = "https://api.openai.com/v1"
     scoring_model: str = "gpt-5.5"

@@ -176,7 +176,10 @@ def test_without_any_key_is_503(repo: FakeRepository, endpoint) -> None:
 
 
 @each_call
-def test_the_servers_key_stands_in_only_outside_production(repo: FakeRepository, endpoint) -> None:
+@pytest.mark.parametrize("environment", ["test", "production"])
+def test_the_servers_key_stands_in_only_in_development(
+    repo: FakeRepository, endpoint, environment: str
+) -> None:
     openai = OpenAI()
     local = make_client(repo, openai, server_key=SERVER_KEY, environment="development")
     response = endpoint(local, repo, start(local), {})
@@ -184,8 +187,10 @@ def test_the_servers_key_stands_in_only_outside_production(repo: FakeRepository,
     assert SERVER_KEY not in response.text + str(response.headers)
     assert openai.keys == {SERVER_KEY}
 
-    deployed = make_client(repo, OpenAI(), server_key=SERVER_KEY, environment="production")
+    unasked = OpenAI()
+    deployed = make_client(repo, unasked, server_key=SERVER_KEY, environment=environment)
     assert endpoint(deployed, repo, start(deployed), {}).status_code == 503
+    assert not unasked.requests
 
 
 @each_call
@@ -209,7 +214,7 @@ def test_a_rejected_key_whose_refusal_fails_to_close_is_still_424(repo: FakeRepo
 def test_an_unscored_interview_is_scored_with_a_replacement_key_and_no_key_is_kept(
     repo: FakeRepository,
 ) -> None:
-    """One running app: a rejected key, then a good one, then none at all."""
+    """One running app and session: a rejected key, then none, then a good one."""
     answer = OpenAI()
     seen: list[str] = []
 
@@ -221,6 +226,8 @@ def test_an_unscored_interview_is_scored_with_a_replacement_key_and_no_key_is_ke
     session_id = start(client)
     assert scoring(client, repo, session_id, {"X-OpenAI-Key": "sk-bad"}).status_code == 424
     assert repo.sessions[uuid.UUID(session_id)][1].status == "failed"
+    assert scoring(client, repo, session_id, {}).status_code == 503
+    assert seen == ["Bearer sk-bad"]
     assert scoring(client, repo, session_id, {"X-OpenAI-Key": "sk-good"}).status_code == 200
     assert seen == ["Bearer sk-bad", "Bearer sk-good"]
 
