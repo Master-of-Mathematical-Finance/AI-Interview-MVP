@@ -122,7 +122,9 @@ async def session_with_transcript(repo: FakeRepository, user=ALICE) -> uuid.UUID
         session_id=session.id,
         turns=[
             TurnIn(speaker="interviewer", content="Two heads in a row?", question_id=Q1.id),
-            TurnIn(speaker="candidate", content="Six, using states H and start."),
+            TurnIn(
+                speaker="candidate", content="Six, using states H and start.", question_id=Q1.id
+            ),
         ],
     )
     return session.id
@@ -188,7 +190,7 @@ async def test_scoring_request_uses_strict_schema_and_reference_answers(
     assert "Sets up states" in prompt
     assert {
         "speaker": "candidate",
-        "question_id": None,
+        "question_id": str(Q1.id),
         "content": "Six, using states H and start.",
     } in (transcript_records(prompt))
 
@@ -468,6 +470,9 @@ def test_anything_else_is_an_answer_for_the_scorer_to_judge(text: str) -> None:
         ("I don't know.", "The expected number of flips is six.", True),
         (None, "Time to wrap up. The answer is six.", True),
         ("I don't know.", "Six flips.", True),
+        ("I don't know.", "Six.", True),
+        ("I don't know.", "Think about whether it goes up or down.", False),
+        (None, "One quarter for heads.", True),
         (None, "The chance of two heads is one quarter.", True),
         (None, "Two heads in a row?", False),
         (None, "Hi, this is a practice session, so think out loud. Two heads in a row?", False),
@@ -493,7 +498,8 @@ async def test_even_a_short_explanation_is_reported(
         ("The answer is six.", "So it's six."),
         ("Six flips.", "So it's six."),
         ("Six flips.", "Okay, 6 flips, that makes sense."),
-        ("Condition on the first flip.", "Right, thanks."),
+        ("Six flips.", "So two heads in a row, that's six."),
+        ("Six.", "Right, thanks."),
     ],
 )
 async def test_repeating_the_answer_just_given_is_not_an_answer(
@@ -512,11 +518,14 @@ async def test_repeating_the_answer_just_given_is_not_an_answer(
     assert upstream.requests == []
     entry = response.json()["question_scores"][0]
     assert (entry["answered"], entry["help_given"]) == (False, True)
-    # Trying the question again later, or answering after a nudge, is an answer.
+    # Trying the question again later, or answering after a nudge, is an answer, also
+    # with a word of the nudge.
     again = said("candidate", "Six, from the two states.", uuid.uuid4())
-    nudge = said("interviewer", "Try naming the states first.", visit)
-    nudged = [turns[0], nudge, said("candidate", "So it's six.", visit)]
-    for tried in ([*turns, again], nudged):
+    nudge = said("interviewer", "Think about whether the price goes up or down.", visit)
+    nudged = [
+        [turns[0], nudge, said("candidate", words, visit)] for words in ("Down.", "Up.", "Yes.")
+    ]
+    for tried in ([*turns, again], *nudged):
         response, _ = await completed(repo, tried, [scored(Q1)])
         assert response.json()["question_scores"][0]["answered"]
 
@@ -526,7 +535,8 @@ async def test_an_untagged_answer_vouches_for_one_entry_and_no_skipped_question(
 ) -> None:
     aside = TurnIn(speaker="candidate", content="On your extra question, I'd say ten.")
     rest = TurnIn(speaker="candidate", content="Ten because of the spread.")
-    turns = [answer(Q1), answer(Q2, "Skip this one."), aside, rest]
+    follow_up = TurnIn(speaker="interviewer", content="Why ten?")
+    turns = [answer(Q1), answer(Q2, "Skip this one."), aside, follow_up, rest]
     scores = [scored(Q1), scored(Q2), scored(None), scored(None, topic="invented")]
     response, _ = await completed(repo, turns, scores)
     entries = response.json()["question_scores"]
@@ -541,6 +551,11 @@ async def test_an_untagged_answer_vouches_for_one_entry_and_no_skipped_question(
         (str(Q3.id), False),
         (None, True),
     ]
+    # Also when the questions' own turns are only the interviewer's.
+    asked = TurnIn(speaker="interviewer", content=Q1.prompt, question_id=Q1.id)
+    response, _ = await completed(repo, [asked, aside], [scored(Q1), scored(None)])
+    entries = response.json()["question_scores"]
+    assert [e["answered"] for e in entries] == [False, False, False, True]
     # In a session from before turns named their question, only the model can tell.
     response, _ = await completed(repo, [aside], [scored(Q3)])
     assert [e["answered"] for e in response.json()["question_scores"]] == [False, False, True]
@@ -648,7 +663,7 @@ async def test_progress_over_time_by_topic(repo: FakeRepository) -> None:
                 overall_score=8.0,
                 question_scores=[
                     {
-                        "question_id": None,
+                        "question_id": str(Q1.id),
                         "topic": "probability",
                         "score": 9.0,
                         "strengths": "Fast",
@@ -669,8 +684,7 @@ async def test_progress_over_time_by_topic(repo: FakeRepository) -> None:
 
     assert response.status_code == 200
     body = response.json()
-    # The second left a listed question unanswered: its overall is the answered one's score.
-    assert [p["overall_score"] for p in body["sessions"]] == [5.0, 9.0]
+    assert [p["overall_score"] for p in body["sessions"]] == [5.0, 8.0]
     assert [p["topic_scores"] for p in body["sessions"]] == [
         {"probability": 7.5},
         {"probability": 9.0},

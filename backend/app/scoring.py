@@ -318,7 +318,7 @@ question questions problem answer answers solution to of on for in at with from 
 how what where if do does solve approach topic start begin have haven't got be is just really
 honestly honest still
 even actually completely absolutely totally any anything all here there now yet later come back
-want think know afraid next go off up out
+want think know afraid next go
 """
 _SAYS_NOTHING = frozenset(_FILLER.split())
 # What an interviewer says around an answer without giving it.
@@ -338,6 +338,13 @@ _GREETING = _SAYS_NOTHING | frozenset(_WELCOME.split())
 _NUMBERS = "zero one two three four five six seven eight nine"
 _DIGITS = dict(zip("0123456789", _NUMBERS.split(), strict=True))
 _STATES = re.compile(r"\b(?:is|are|equals?|means|because)\b")
+# How a nudge starts: it points somewhere, and the answer is still the candidate's.
+_NUDGES = re.compile(
+    r"^(?:(?:so|well|okay|ok|sure|maybe|perhaps|just|please|hint|first|no|problem|and|then) )*"
+    r"(?:you (?:could|can|might|may) |let's |let us )?"
+    r"(?:think|try|consider|start|begin|remember|recall|look|suppose|imagine|picture|use|draw|focus"
+    r"|ask yourself|write|define|name|list|check|condition|work|break|note|notice|what|how|why)\b"
+)
 _GIVES_ANSWER = re.compile(r"\b(?:answer|solution)(?:'s| is) \w")
 
 
@@ -366,18 +373,20 @@ def _tells_answer(turn: TurnIn) -> bool:
 
 
 def _statements(text: str) -> list[str]:
-    """The words of each sentence that isn't a question."""
+    """The words of each sentence that isn't a question or a nudge."""
     sentences = re.findall(r"[^.!?]+(?:[.!?]+|$)", text)
-    return [_words(s) for s in sentences if not s.rstrip().endswith("?")]
+    said = [_words(s) for s in sentences if not s.rstrip().endswith("?")]
+    return [re.sub(r"\bquestion \w+", " ", w) for w in said if not _NUDGES.search(w)]
 
 
-def _answers(transcript: list[TurnIn]) -> list[TurnIn]:
-    """The candidate's turns that answer something. Once they gave up, saying back
-    what the interviewer then told them is not an answer, nor is anything after "the
-    answer is…", until they try the question again. Something new after a mere nudge
-    is an answer of their own."""
+def _answers(material: ScoringMaterial, transcript: list[TurnIn]) -> list[TurnIn]:
+    """The candidate's turns that answer something. Once they gave up and the
+    interviewer explained, saying it back (with the question's own words, or just
+    agreeing) is not an answer, nor is anything after "the answer is…", until they
+    try the question again. After a mere nudge, what they say is an answer."""
+    asked = {q.id: _content(_words(asked_text(q)), _SAYS_NOTHING) for q in material.questions}
     answers: list[TurnIn] = []
-    # Each visit the candidate gave up on, and the words they were told since.
+    # Each visit the candidate gave up on, and the words of the explanation since.
     heard: dict[tuple, set[str]] = {}
     told: set[tuple] = set()
     for turn in transcript:
@@ -385,29 +394,35 @@ def _answers(transcript: list[TurnIn]) -> list[TurnIn]:
         if turn.speaker == "interviewer":
             if visit in heard and turn.kind != "marker":
                 for words in _statements(turn.content):
-                    heard[visit] |= _content(words, _SAYS_NOTHING)
+                    if _content(words, _MOVES_ON):
+                        heard[visit] |= _content(words, _SAYS_NOTHING)
                 if _tells_answer(turn):
                     told.add(visit)
         elif not is_answer(turn.content):
             if has_words(turn.content):
                 heard.setdefault(visit, set())
-        elif visit not in told and not (
-            heard.get(visit) and _content(_words(turn.content), _AGREES) <= heard[visit]
-        ):
-            answers.append(turn)
+        elif visit not in told:
+            words = _words(turn.content)
+            if heard.get(visit):
+                known = heard[visit] | asked.get(turn.question_id, set())
+                said_back = _content(words, _AGREES) <= known
+            else:  # "Yes" may answer a nudge, "okay" doesn't
+                said_back = visit in heard and _SAYS_NOTHING.issuperset(words.split())
+            if not said_back:
+                answers.append(turn)
     return answers
 
 
-def answered_nothing(transcript: list[TurnIn]) -> bool:
-    return not _answers(transcript)
+def answered_nothing(material: ScoringMaterial, transcript: list[TurnIn]) -> bool:
+    return not _answers(material, transcript)
 
 
 def _explained(question: ScoringQuestion, transcript: list[TurnIn]) -> bool:
     """Whether the interviewer explained a question nobody answered. After the
     candidate gave up, which is when its prompt has it explain, that is any statement
-    beyond "let's move on". Before they said anything, it is one that gives the
-    answer, or says something new about the question: the greeting isn't about it,
-    and reading it out says nothing new or asks something."""
+    beyond "let's move on" or a nudge. Before they said anything, it is one that gives
+    the answer, or says something new about the question: the greeting isn't about it,
+    and a turn that reads it out asks something or has most of its words."""
     asked = _content(_words(asked_text(question)), _MOVES_ON)
     about = asked | _content(_words(plain_text(question.reference_answer or "")), _MOVES_ON)
     spoke = False
@@ -416,20 +431,19 @@ def _explained(question: ScoringQuestion, transcript: list[TurnIn]) -> bool:
             continue
         if turn.speaker == "candidate":
             spoke = spoke or has_words(turn.content)
-        elif turn.content not in marker_texts(question):
-            if _tells_answer(turn):
+            continue
+        if turn.content in marker_texts(question):
+            continue
+        reads = "?" in turn.content or (
+            2 * len(asked & _content(_words(turn.content), _MOVES_ON)) >= len(asked)
+        )
+        for words in _statements(turn.content):
+            said = _content(words, _MOVES_ON)
+            states = "?" not in turn.content and _STATES.search(words)
+            if _GIVES_ANSWER.search(words) or (spoke and said):
                 return True
-            for words in _statements(turn.content):
-                said = _content(words, _MOVES_ON)
-                if spoke and len(said) >= 2:
-                    return True
-                if (
-                    "?" not in turn.content
-                    and _STATES.search(words)
-                    and said & about
-                    and said - asked
-                ):
-                    return True
+            if said & about and said - asked and (not reads or states):
+                return True
     return False
 
 
@@ -467,15 +481,21 @@ def full_report(
     order, then any it graded outside the list, if something was answered there. A
     question with no answer saved is unanswered whatever the model says. The app
     names the question of every turn on one, so an answer under none belongs to no
-    listed question. If none of the candidate's turns names one, the session is from
-    before it did, and only the model can tell. Each entry backed by an answer under
-    none needs one of its own (turns in a row are one)."""
+    listed question. If no turn names one, the session is from before it did, and
+    only the model can tell. An entry outside the list needs an exchange of its own:
+    turns under no question, up to the next that names one."""
     listed = {q.id for q in material.questions}
-    answers = _answers(transcript)
+    answers = _answers(material, transcript)
     answered = {t.question_id for t in answers}
-    named = any(t.question_id for t in transcript if t.speaker == "candidate")
-    aside = [t in answers and t.question_id not in listed for t in transcript]
-    unplaced = sum(now and not before for before, now in zip([False, *aside], aside, strict=False))
+    named = any(t.question_id for t in transcript)
+    exchanges = 0
+    counted = False
+    for turn in transcript:
+        if turn.question_id in listed:
+            counted = False
+        elif not counted and turn in answers:
+            exchanges += 1
+            counted = True
     by_id: dict[uuid.UUID, QuestionScore] = {}
     extra: list[QuestionScore] = []
     for scored in draft.question_scores:
@@ -489,15 +509,12 @@ def full_report(
         if question.id in answered:
             if scored is None:
                 raise ScoringError("Model left out an answered question")
-        elif scored and scored.answered:
-            if unplaced > 0 and not named:
-                unplaced -= 1
-            else:
-                scored = scored.model_copy(update={"answered": False})
+        elif scored and scored.answered and (named or not answers):
+            scored = scored.model_copy(update={"answered": False})
         if scored is None or not scored.answered:
             scored = _unanswered(question, transcript, scored)
         entries.append(scored)
-    entries += extra[:unplaced]
+    entries += extra[:exchanges] if named else extra
     scores = [e.score for e in entries if e.answered]
     overall = draft.overall_score
     if len(scores) < len(entries):

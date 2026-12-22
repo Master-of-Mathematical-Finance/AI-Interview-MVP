@@ -764,7 +764,7 @@ async def complete_session(
 
     transcript = await repo.get_transcript(session_id=session.id)
     material = await repo.get_scoring_material(session_id=session.id)
-    if answered_nothing(transcript):
+    if answered_nothing(material, transcript):
         return await repo.save_feedback(
             session_id=session.id,
             draft=unanswered_report(material, transcript),
