@@ -156,11 +156,12 @@ def test_a_rejected_key_is_424_and_not_a_passing_failure(
     repo: FakeRepository, endpoint, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.DEBUG)
-    client = make_client(repo, OpenAI(401))
+    client = make_client(repo, OpenAI(401), server_key=SERVER_KEY)
     response = endpoint(client, repo, start(client), KEY)
     assert response.status_code == 424
     assert response.json() == {"detail": "OpenAI didn't accept this API key"}
-    assert STUDENT_KEY not in response.text + caplog.text
+    for key in (STUDENT_KEY, SERVER_KEY):
+        assert key not in response.text + str(response.headers) + caplog.text
     assert not repo.voice_calls  # a refused call gives its slot back
 
     failing = make_client(repo, OpenAI(500))
@@ -247,7 +248,8 @@ def test_a_key_can_be_checked_before_an_interview(
     openai = OpenAI(status)  # its errors echo the credential
     client = make_client(repo, openai, server_key=SERVER_KEY, environment="development")
     response = client.post("/api/v1/openai-key/check", headers=KEY)
-    assert STUDENT_KEY not in response.text + str(response.headers) + caplog.text
+    for key in (STUDENT_KEY, SERVER_KEY):
+        assert key not in response.text + str(response.headers) + caplog.text
     assert response.status_code == 200
     assert response.json() == {"status": answer}
     [request] = openai.requests
@@ -261,6 +263,22 @@ def test_a_check_that_cant_reach_openai_is_unknown(repo: FakeRepository) -> None
 
     response = make_client(repo, down).post("/api/v1/openai-key/check", headers=KEY)
     assert response.json() == {"status": "unknown"}
+
+
+def test_a_rejection_whose_connection_then_breaks_is_still_a_rejection(
+    repo: FakeRepository,
+) -> None:
+    class Breaks(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            raise httpx.ReadError("connection lost")
+            yield b""
+
+        async def aclose(self) -> None:
+            raise httpx.ReadError("connection lost")
+
+    client = make_client(repo, lambda request: httpx.Response(401, stream=Breaks()))
+    response = client.post("/api/v1/openai-key/check", headers=KEY)
+    assert response.json() == {"status": "rejected"}
 
 
 def test_checking_a_malformed_or_missing_key(repo: FakeRepository) -> None:

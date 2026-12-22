@@ -61,18 +61,23 @@ class KeyCheckClient:
         rejected. Any other failure says nothing about the key."""
         assert self.settings.openai_api_key is not None
         headers = {"Authorization": f"Bearer {self.settings.openai_api_key.get_secret_value()}"}
+        code: int | None = None
         try:
-            async with httpx.AsyncClient(
-                base_url=self.settings.openai_base_url, transport=self.transport, timeout=15
-            ) as client:
-                response = await client.get("/models", headers=headers)
+            async with (
+                httpx.AsyncClient(
+                    base_url=self.settings.openai_base_url, transport=self.transport, timeout=15
+                ) as client,
+                client.stream("GET", "/models", headers=headers) as response,
+            ):
+                code = response.status_code  # the answer: the body is never read
         except httpx.HTTPError:
-            return "unknown"
-        if response.status_code == 200:
+            if code is None:
+                return "unknown"
+        if code == 200:
             return "valid"
-        if response.status_code == 401:
+        if code == 401:
             return "rejected"
-        logger.warning("OpenAI key check failed with status %s", response.status_code)
+        logger.warning("OpenAI key check failed with status %s", code)
         return "unknown"
 
 
