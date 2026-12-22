@@ -189,6 +189,25 @@ describe("InterviewSetup", () => {
     await waitFor(() => expect(createSession).toHaveBeenCalledTimes(2));
   });
 
+  it("a practise question is still the one picked after the connection fails", async () => {
+    search = new URLSearchParams("practise=q2");
+    const checkKey = vi.fn<() => Promise<KeyStatus>>(async () => "valid");
+    checkKey.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    const api = fakeInterviewApi({ checkKey });
+    render(
+      <ToastProvider>
+        <InterviewSetup api={api} />
+      </ToastProvider>,
+    );
+    expect(await screen.findByText("One question, the one you picked")).toBeInTheDocument();
+    expect(screen.getByText(/Couldn't start the interview/)).toBeInTheDocument();
+    expect(router.replace).not.toHaveBeenCalled();
+    expect(api.createSession).not.toHaveBeenCalled();
+    await pressStart();
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/interview/s-new?voice=marin"));
+    expect(api.createSession).toHaveBeenCalledWith({ trackId: "track-quant", questionIds: ["q2"] });
+  });
+
   it("starts nothing if the student's sign-in ends while the question is looked up", async () => {
     search = new URLSearchParams("practise=q2");
     const lookUp = fakeInterviewApi().question;

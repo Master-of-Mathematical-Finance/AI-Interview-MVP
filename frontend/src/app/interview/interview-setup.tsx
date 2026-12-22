@@ -335,12 +335,11 @@ export function InterviewSetup({ api = interviewApi }: { api?: InterviewApi }) {
         return;
       }
       toast("That question isn't available for a mock interview.", "error");
+      router.replace("/interview");
     } catch {
-      if (!counts()) return stop();
-      toast("Couldn't start the interview. Check your connection and try again.", "error");
+      if (counts()) toast("Couldn't start the interview. Check your connection and try again.", "error");
     }
     stop();
-    if (practise) router.replace("/interview");
   };
 
   const startRef = useRef(start);
