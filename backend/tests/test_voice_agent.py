@@ -5393,6 +5393,8 @@ def test_the_coach_goes_forward_one_question_and_says_when_the_end_is_next() -> 
     tool = prompt_section("## next_question(reason)")
     assert "It only goes forward, one question" in tool
     assert "NEVER call it, whatever tools you have: use go_to_question" in tool
+    assert 'reason "answered" when they have tried the current question' in tool
+    assert '"skipped" when they haven\'t' in tool
     ending = prompt_section("## end_interview()")
     assert "call it only after a clear yes" in ending
     going = prompt_section("## 2) Keep the Conversation Going")
