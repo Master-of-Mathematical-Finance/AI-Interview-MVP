@@ -306,6 +306,10 @@ describe("InterviewSetup", () => {
     expect(await screen.findByText("One question, the one you picked")).toBeInTheDocument();
     expect(screen.queryByRole("radiogroup")).not.toBeInTheDocument();
     await userEvent.type(keyField(), "sk-good");
+    await userEvent.click(screen.getByRole("button", { name: "Save key" })); // only saves it
+    expect(await screen.findByText("Key saved for this tab")).toBeInTheDocument();
+    expect(api.checkKey).toHaveBeenCalledTimes(1);
+    expect(api.createSession).not.toHaveBeenCalled();
     await pressStart();
     await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/interview/s-new?voice=marin"));
     expect(api.createSession).toHaveBeenCalledTimes(1);

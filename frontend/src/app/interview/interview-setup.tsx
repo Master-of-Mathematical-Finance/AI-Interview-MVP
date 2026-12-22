@@ -204,7 +204,7 @@ export function InterviewSetup({ api = interviewApi }: { api?: InterviewApi }) {
   const keyInput = useRef<HTMLInputElement>(null);
   const key = (typedKey ?? storedKey ?? "").trim();
   // `?practise=<question id>`, from the question pages: a one-question interview,
-  // which starts by itself once there is a key.
+  // which starts by itself if there is a key already.
   const practise = useSearchParams().get("practise");
   const [practiseTried, setPractiseTried] = useState<string | null>(null);
   // Next.js keeps this route's state while another page is shown. Clear what
@@ -281,6 +281,7 @@ export function InterviewSetup({ api = interviewApi }: { api?: InterviewApi }) {
 
   const saveKey = async () => {
     const { latest, counts } = begin();
+    setPractiseTried(practise); // saving a key isn't starting
     setKeyError(null);
     setSavingKey(true);
     try {
