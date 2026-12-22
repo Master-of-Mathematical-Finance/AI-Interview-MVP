@@ -5388,6 +5388,12 @@ def test_the_coach_explains_the_answer_when_the_candidate_does_not_know() -> Non
     assert "grade or teach" not in prompt
 
 
+def test_the_coach_finishes_the_explanation_before_asking_again() -> None:
+    explain = prompt_section("## 3) Explain")
+    assert "carry on with the next step until you have given the whole answer" in explain
+    assert "you have explained the whole answer and they say they followed it" in explain
+
+
 def test_the_coach_moves_on_when_asked_even_if_the_candidate_does_not_know() -> None:
     rules = prompt_section("# Rules")
     assert "A request to move on or skip always comes first" in rules
