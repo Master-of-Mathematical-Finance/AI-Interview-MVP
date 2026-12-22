@@ -75,13 +75,6 @@ const rail = () => screen.getByRole("list", { name: "Questions" });
 const progress = () => screen.getByText(/^Question \d of \d$/);
 const lastSaid = (voice: FakeVoice) => voice.session.say.mock.lastCall?.[0] ?? "";
 
-/** The interviewer replies to what the candidate just said, and is heard to the end. */
-const hearsReply = (voice: FakeVoice) =>
-  act(() => {
-    voice.responds("resp_heard");
-    voice.audioDone("resp_heard");
-  });
-
 describe("the voice-agent interview", () => {
   beforeEach(() => {
     Object.values(router).forEach((fn) => fn.mockReset());
@@ -1203,7 +1196,6 @@ describe("the voice-agent interview", () => {
     await userEvent.click(within(rail()).getAllByRole("button")[0]);
     expect(voice.session.say.mock.calls.at(-1)?.[0]).toBe(appMessages.jumped(0, CALL_QUESTIONS[0], 3, true));
     act(() => voice.candidateSays("Answer again."));
-    hearsReply(voice);
     await userEvent.click(within(rail()).getAllByRole("button")[1]);
     expect(status()).toHaveAccessibleName("Answered");
     expect(screen.getByText("1/3")).toBeInTheDocument();
@@ -2135,7 +2127,6 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
       });
       await userEvent.click(within(rail()).getAllByRole("button")[0]); // back to question 1: a newer attempt
       act(() => voice.candidateSays("Newer answer."));
-      hearsReply(voice);
       await userEvent.click(within(rail()).getAllByRole("button")[2]); // leaves it: the retry goes first, then the newer attempt
       await waitFor(async () => expect((await api.turns("s1")).map((t) => t.content)).toContain("Newer answer."));
       const retried = vi.mocked(api.saveTurns).mock.calls;
@@ -2723,53 +2714,30 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     expect((await api.turns("s1")).map((t) => t.content)).not.toContain("Go to question two.");
   });
 
-  it.each(["before", "after"])(
-    "a click on the list while a request to move awaits its reply keeps the earlier answer (transcript %s it)",
-    async (when) => {
-      const { api, voice } = await connected();
-      act(() => voice.candidateSays("Answer one."));
-      await act(async () => void (await voice.handlers.nextQuestion("answered")));
-      await goes(voice, 1);
-      let asked = "";
-      act(() => {
-        asked = voice.candidateStarts();
-        voice.candidateStops(asked);
-        voice.responds("resp_asked");
-      });
-      if (when === "before") act(() => voice.transcribed(asked, "Go to question 2."));
-      fireEvent.click(within(rail()).getAllByRole("button")[1]);
-      if (when === "after") act(() => voice.transcribed(asked, "Go to question 2."));
-      await goes(voice, 2, { responseId: "resp_asked", onlyAsked: true });
-      expect(progress()).toHaveTextContent("Question 2 of 3");
-      await waitFor(async () => {
-        const answers = answersFromTurns(await api.turns("s1"), CALL_QUESTIONS);
-        expect(answers.q1).toMatch(/^Answer one\./);
-      });
-    },
-  );
-
-  it("a new answer left before the interviewer replies replaces the earlier one", async () => {
+  it.each([
+    ["Please jump straight to question 2.", "before", "I'd use the mean."],
+    ["Please jump straight to question 2.", "after", "I'd use the mean."],
+    ["I'd use the median.", "before", "I'd use the median."],
+    ["I'd use the median.", "after", "I'd use the median."],
+    ["I'd take the other one.", "after", "I'd take the other one."],
+  ])("clicking the list before the reply to %j (its words in %s the click) leaves %j", async (words, when, answer) => {
     const { api, voice } = await connected();
-    act(() => voice.candidateSays("Answer one."));
+    act(() => voice.candidateSays("I'd use the mean."));
     await act(async () => void (await voice.handlers.nextQuestion("answered")));
     await goes(voice, 1);
-    const better = "I led the pricing work on my team, and I would now start with what it changed for our clients.";
-    act(() => voice.candidateSays(better));
+    let said = "";
+    act(() => {
+      said = voice.candidateStarts();
+      voice.candidateStops(said);
+      voice.responds("resp_cut");
+    });
+    if (when === "before") act(() => voice.transcribed(said, words));
     fireEvent.click(within(rail()).getAllByRole("button")[1]);
-    await waitFor(async () => expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: better }));
-  });
-
-  it("a new answer the interviewer has replied to still replaces the earlier one", async () => {
-    const { api, voice } = await connected();
-    act(() => voice.candidateSays("Answer one."));
-    await act(async () => void (await voice.handlers.nextQuestion("answered")));
-    await goes(voice, 1);
-    act(() => voice.candidateSays("A better answer."));
-    hearsReply(voice);
-    fireEvent.click(within(rail()).getAllByRole("button")[1]);
-    await waitFor(async () =>
-      expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "A better answer." }),
-    );
+    if (when === "after") act(() => voice.transcribed(said, words));
+    expect(progress()).toHaveTextContent("Question 2 of 3");
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+    expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: answer });
   });
 
   it("goes back, or to a question by its number, when asked by voice, and answers and points stay", async () => {
@@ -4095,7 +4063,6 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
       await userEvent.click(within(rail()).getAllByRole("button")[2]); // and back: a fresh attempt
       clock.at(4000);
       act(() => voice.candidateSays("New answer."));
-      hearsReply(voice);
       clock.at(4500);
       await userEvent.click(within(rail()).getAllByRole("button")[0]); // left: question 3 is saved
       await waitFor(async () => expect((await api.turns("s1")).some((t) => t.content === "New answer.")).toBe(true));

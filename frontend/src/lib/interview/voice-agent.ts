@@ -371,11 +371,40 @@ function labelled(choices: TurnChoice[]): { question: number; label: string }[] 
   });
 }
 
-/** The most words a request to go to another question has ("sorry, could we go back to question two instead, please?"). */
-const REQUEST_WORDS = 12;
-
 /** The prefix of an attempt restored from rows saved with no attempt id. */
 const LEGACY_ATTEMPT = "legacy:";
+
+const NUMBER = "(?:\\d+|one|two|three|four|five|six|seven|eight|nine|ten|first|second|third|fourth|fifth)";
+/** "Question 2", "question number two", "back two questions": a number here names a question, and isn't an answer. */
+const NAMED = new RegExp(`\\b(?:question (?:number )?${NUMBER}|number ${NUMBER}|back ${NUMBER} questions?)\\b`, "g");
+/** What is said around a request to move. Any other word may be part of an answer, so the turn is kept. */
+const MOVE_WORDS = new Set(
+  (
+    "named question next previous last earlier other one back again instead first " +
+    "straight directly go going move jump return skip switch take bring get do try " +
+    "ok okay um uh so sorry please now actually well alright then just quickly maybe thanks thank " +
+    "can could may would should will want wanna like let let's lets we i you me us i'd we'd " +
+    "to the a that this it on for and if"
+  ).split(" "),
+);
+const MOVE =
+  /\b(?:named|(?:go|going|move|jump|return|skip|switch|take (?:me|us)|bring (?:me|us)|get) (?:.* )?(?:back|question)|(?:next|previous|last|earlier) question|(?:next|previous) one|move on|skip (?:this|that|it)|next(?: please)?$)\b/;
+
+/**
+ * Whether these words plainly do nothing but ask to go to another question ("go
+ * back", "can we do question two instead?"). The interviewer says so itself; this
+ * is only for when a click stopped it before it could.
+ */
+export function asksToMove(text: string): boolean {
+  const words = text
+    .toLowerCase()
+    .replace(/\u2019/g, "'")
+    .replace(/[^a-z0-9' ]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(NAMED, "named");
+  return MOVE.test(words) && words.split(" ").every((word) => MOVE_WORDS.has(word));
+}
 
 export class TranscriptLog {
   private lines = new Map<string, Line>();
@@ -820,30 +849,20 @@ export class TranscriptLog {
   }
 
   /**
-   * The candidate leaves the question before anything said whether this turn
-   * answers it or only asks to move. If it is as short as such a request and all
-   * they said on this visit, it joins their earlier answer rather than replace
-   * it: whichever it was, no words are lost. A longer one is a new answer.
+   * The candidate leaves the question on screen before the interviewer said
+   * whether this turn answers it: its words decide, once they are in.
    */
   leftUndecided(itemId: string) {
     this.undecided.add(itemId);
-    this.joinEarlier();
-    this.notify();
+    this.decide();
   }
 
-  /** Joins the undecided turns whose words are in. */
-  private joinEarlier() {
+  private decide() {
     for (const itemId of this.undecided) {
       const line = this.lines.get(itemId);
       if (line?.pending) continue;
       this.undecided.delete(itemId);
-      if (!line || line.choices || line.text.trim().split(/\s+/).length > REQUEST_WORDS) continue;
-      const said = this.own(this.ordered()).filter(
-        (l) => l.question === line.question && l.speaker === "candidate" && !l.choices && l.key !== itemId,
-      );
-      const earlier = said.filter((l) => l.seq < line.seq && l.text.trim()).at(-1);
-      if (!earlier || said.some((l) => l.attempt === line.attempt)) continue;
-      this.lines.set(itemId, { ...line, attempt: earlier.attempt });
+      if (line && asksToMove(line.text)) this.leaveOut(itemId);
     }
   }
 
@@ -958,7 +977,7 @@ export class TranscriptLog {
         sentAt: known?.sentAt,
       });
     }
-    this.joinEarlier();
+    this.decide();
     this.notify();
   }
 

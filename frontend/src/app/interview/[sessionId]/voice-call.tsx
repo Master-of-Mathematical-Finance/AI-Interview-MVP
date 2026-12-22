@@ -1084,7 +1084,7 @@ export function VoiceCallScreen({
   };
 
   /** The candidate moves on screen, which stops the reply that would tell what their last turn was. */
-  const keepEarlierAnswer = () => {
+  const leaveUndecided = () => {
     const turn = turnOrigin.current?.itemId ?? undecided.current;
     if (turn) log.leftUndecided(turn);
     undecided.current = null;
@@ -1560,7 +1560,7 @@ export function VoiceCallScreen({
     voiceSession.interrupt();
     const from = callRef.current.current;
     const next = skipQuestion(callRef.current);
-    keepEarlierAnswer();
+    leaveUndecided();
     show(next);
     if (next.finished) {
       // Only a reply begun once the server has this message is the goodbye.
@@ -1591,7 +1591,7 @@ export function VoiceCallScreen({
     if (!voiceSession || !live) return;
     voiceSession.interrupt();
     const answered = Boolean(answerOf(callRef.current, index));
-    keepEarlierAnswer();
+    leaveUndecided();
     show(goToQuestion(callRef.current, index));
     tell(appMessages.jumped(index, questions[index], count, answered));
   };
