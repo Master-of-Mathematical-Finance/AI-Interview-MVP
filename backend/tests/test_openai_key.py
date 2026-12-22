@@ -594,7 +594,8 @@ def test_another_student_with_the_same_key_doesnt_clear_its_rejection(
         broken.setattr(store, "delete", down)
         assert speech(client, repo, start(client), {}).status_code == 424
     client.app.dependency_overrides[current_user] = lambda: BOB
-    assert client.post(f"{URL}/check", headers=KEY).json() == {"status": "rejected"}
+    same = {"X-OpenAI-Key": SAVED_KEY}
+    assert client.post(f"{URL}/check", headers=same).json() == {"status": "rejected"}
     client.app.dependency_overrides[current_user] = lambda: ALICE
     openai.requests.clear()
     assert speech(client, repo, start(client), {}).status_code == 503
