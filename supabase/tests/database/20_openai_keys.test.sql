@@ -1,6 +1,6 @@
 -- A student's own OpenAI key is kept encrypted, for the backend only (issue #230).
 begin;
-select plan(19);
+select plan(22);
 
 select has_table('public', 'openai_keys', 'keys have a table');
 select columns_are(
@@ -19,6 +19,11 @@ select is(
 select table_privs_are('public', 'openai_keys', 'authenticated', array[]::text[], 'authenticated cannot touch keys');
 select table_privs_are('public', 'openai_keys', 'anon', array[]::text[], 'anon cannot touch keys');
 select table_privs_are('public', 'openai_keys', 'service_role', array[]::text[], 'nor can the secret API key');
+select is(
+  (select count(*)::int from unnest(array['anon', 'authenticated', 'service_role']) as api(name)
+   where has_any_column_privilege(name, 'public.openai_keys', 'select, insert, update, references')),
+  0, 'not even one column of them'
+);
 
 insert into auth.users (id, email) values
   ('acacacac-0000-0000-0000-000000000001', 'ann@mail.utoronto.ca'),
@@ -59,6 +64,9 @@ set local role authenticated;
 select set_config('request.jwt.claims', '{"sub":"acacacac-0000-0000-0000-000000000001","role":"authenticated"}', true);
 select throws_ok('select * from public.openai_keys', '42501', null, 'a signed-in student cannot read even their own row');
 select throws_ok('delete from public.openai_keys', '42501', null, 'or change it, except through the backend');
+set local role service_role;
+select throws_ok('select encrypted_key from public.openai_keys', '42501', null, 'the secret API key reads no encrypted key');
+select throws_ok($$update public.openai_keys set encrypted_key = 'v1:YmVu'$$, '42501', null, 'or replaces one');
 reset role;
 
 delete from auth.users where id = 'acacacac-0000-0000-0000-000000000001';
