@@ -288,37 +288,52 @@ def _output_text(data: dict) -> str:
 NOTHING_SCORED = "none"
 
 
-# Ways to give a question up. Only a turn made of nothing else is one: "I'd set up
-# states, but I don't know the rest" is an answer, and so is anything not listed.
-_GIVE_UP = "|".join(
-    [
-        r"(?:i )?(?:(?:really|just|still|honestly) )*"
-        r"(?:don't|dont|do not) (?:(?:really|even) )?know"
-        r"(?: (?:it|this|that|this one|that one|how|how to do (?:it|this|that)|the answer))?",
-        r"(?:(?:i have|i've got|i've) )?(?:absolutely )?no (?:idea|clue)",
-        r"(?:(?:i'm|i am) )?(?:really )?not sure",
-        r"i give up",
-        r"(?:(?:let's|let us|can we|could we|can i|could i|i'd like to|i want to|i'll|i will) )?"
-        r"(?:just )?(?:skip|pass|move on|go on)"
-        r"(?: (?:it|this|that|this one|that one|this question|that question))?"
-        r"(?: to the next(?: one| question)?)?",
-        r"(?:the )?next (?:one|question)",
-        r"(?:(?:can|could) you )?(?:explain|tell me)(?: (?:it|this|that|the answer))?(?: to me)?",
-        r"what(?:'s| is) the answer",
-    ]
+# Giving a question up, and the words that say nothing more around it. A turn is a
+# refusal when it gives up and nothing else is left: "I'd set up states, but I don't
+# know the rest" is an answer. So is a bare "no", or "I'd pass" on a bet.
+_GIVES_UP = re.compile(
+    r"\b(?:(?:don't|dont|do not|didn't|wouldn't) (?:\w+ )?(?:know|understand|remember)"
+    r"|(?:no|a) (?:idea|clue)|(?:i'd )?rather not|not (?:\w+ )?sure"
+    r"|unsure|clueless|(?:give|giving) up"
+    r"|(?:can't|cannot|can not) (?:\w+ )?(?:answer|solve|do|think|remember|figure)"
+    r"|(?:am|i'm|im) (?:\w+ )?(?:stuck|lost)|blanking|skip|pass|mov(?:e|ing) on|go on"
+    r"|next (?:one|question)|explain|(?:tell|show|give) me"
+    r"|what(?:'s| is) the (?:answer|solution))\b"
 )
-_FILLER = "um|uh|er|erm|hmm|oh|well|so|sorry|please|ok|okay|and|but|thanks|thank you"
-_ONLY_GIVES_UP = re.compile(rf"(?:(?:{_FILLER}) )*(?:(?:{_GIVE_UP}) (?:(?:{_FILLER}) )*)+")
-# Long enough to explain something, not just to say "No problem, let's take the next one."
-_EXPLANATION_WORDS = 20
+_ASKS = re.compile(
+    r"\b(?:(?:i'd|i would) (?:like|love|prefer|rather)|(?:can|could|would) (?:you|we|i)"
+    r"|(?:this|that|the) one)\b"
+)
+_FILLER = """
+um uh er erm hmm oh ah well so sorry please ok okay and but or because thanks thank you
+i i'm im am i'll i've me my we us let let's lets it it's its this that that's these the a an
+question questions problem answer answers solution to of on for in at with from about
+how what where if do does solve approach topic start begin have haven't got be is just really
+honestly honest still
+even actually completely absolutely totally any anything all here there now yet later come back
+want think know afraid next go off up out
+"""
+_SAYS_NOTHING = frozenset(_FILLER.split())
+# What an interviewer says around an answer without giving it.
+_COURTESY = """
+no worries fine great good alright sure course yes cool perfect moving move turn take read ready
+time your you're we'll we're can could will would here's one last another keep going continue skip
+"""
+_MOVES_ON = _SAYS_NOTHING | frozenset(_COURTESY.split())
+_GIVES_ANSWER = re.compile(r"\b(?:answer|solution)(?:'s| is) \w")
+
+
+def _words(text: str) -> str:
+    return " ".join(re.sub(r"[^\w']+", " ", text.lower().replace("’", "'")).split())
 
 
 def is_answer(text: str) -> bool:
     """Whether a candidate's turn is more than silence or giving the question up."""
-    if len(text) > 200:
-        return True
-    words = re.sub(r"[.,;:!?…—–-]+", " ", text.lower().replace("’", "'")).split()
-    return has_words(text) and not _ONLY_GIVES_UP.fullmatch(" ".join(words) + " ")
+    words = _words(text)
+    if len(text) > 300 or not _GIVES_UP.search(words):
+        return has_words(text)
+    rest = _ASKS.sub(" ", _GIVES_UP.sub(" ", words)).split()
+    return not _SAYS_NOTHING.issuperset(rest)
 
 
 def _answers(transcript: list[TurnIn]) -> list[TurnIn]:
@@ -330,28 +345,32 @@ def answered_nothing(transcript: list[TurnIn]) -> bool:
 
 
 def _explained(question: Question, transcript: list[TurnIn]) -> bool:
-    """Whether the interviewer explained a question the candidate gave up on, as
-    its prompt says to. Before they give up, a long turn is the greeting or the
-    question itself."""
+    """Whether the interviewer explained a question nobody answered: it gave the
+    answer in so many words, or said more than "let's move on" after the candidate
+    gave up, which is when its prompt has it explain. Its questions don't count,
+    nor what it says before then: that is the greeting and the question itself."""
     gave_up = False
     for turn in transcript:
         if turn.question_id != question.id or turn.kind == "marker":
             continue
         if turn.speaker == "candidate":
             gave_up = gave_up or has_words(turn.content)
-        elif (
-            gave_up
-            and len(turn.content.split()) >= _EXPLANATION_WORDS
-            and turn.content not in marker_texts(question)
-        ):
-            return True
+        elif turn.content not in marker_texts(question):
+            for sentence in re.findall(r"[^.!?]+(?:[.!?]+|$)", turn.content):
+                words = _words(sentence)
+                if sentence.rstrip().endswith("?"):
+                    continue
+                if _GIVES_ANSWER.search(words):
+                    return True
+                if gave_up and len([w for w in words.split() if w not in _MOVES_ON]) >= 3:
+                    return True
     return False
 
 
 def _unanswered(
     question: Question, transcript: list[TurnIn], scored: QuestionScore | None = None
 ) -> QuestionScore:
-    helped = (scored is not None and scored.help_given) or _explained(question, transcript)
+    helped = scored.help_given if scored else _explained(question, transcript)
     return QuestionScore(
         question_id=question.id,
         topic=question.topic,
@@ -381,26 +400,38 @@ def full_report(
     """The model's report with exactly one entry per question of the session, in
     order, then any it graded outside the list, if something was answered there. A
     question with no answer saved is unanswered whatever the model says, unless an
-    answer was saved under no question: only the model can tell which one it was for."""
-    answered = {t.question_id for t in _answers(transcript)}
+    answer was saved under no question: only the model can tell which one it was for.
+    That can't be a question the student gave up on, and each entry outside the list
+    needs such an answer of its own."""
     listed = {q.id for q in material.questions}
-    unplaced = not answered <= listed
+    answers = _answers(transcript)
+    answered = {t.question_id for t in answers}
+    given_up = {
+        t.question_id for t in transcript if t.speaker == "candidate" and has_words(t.content)
+    } - answered
+    unplaced = sum(t.question_id not in listed for t in answers)
     by_id: dict[uuid.UUID, QuestionScore] = {}
     extra: list[QuestionScore] = []
     for scored in draft.question_scores:
         if scored.question_id in listed:
             by_id.setdefault(scored.question_id, scored)
-        elif unplaced:
+        else:
             extra.append(scored)
     entries: list[QuestionScore] = []
     for question in material.questions:
         scored = by_id.get(question.id)
-        if scored is None and question.id in answered:
-            raise ScoringError("Model left out an answered question")
-        if scored is None or not scored.answered or not (question.id in answered or unplaced):
+        if question.id in answered:
+            if scored is None:
+                raise ScoringError("Model left out an answered question")
+        elif scored and scored.answered:
+            if unplaced > 0 and question.id not in given_up:
+                unplaced -= 1
+            else:
+                scored = scored.model_copy(update={"answered": False})
+        if scored is None or not scored.answered:
             scored = _unanswered(question, transcript, scored)
         entries.append(scored)
-    entries += extra
+    entries += extra[:unplaced]
     scores = [e.score for e in entries if e.answered]
     overall = draft.overall_score
     if len(scores) < len(entries):

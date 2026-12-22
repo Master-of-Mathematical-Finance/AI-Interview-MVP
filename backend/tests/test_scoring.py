@@ -422,7 +422,16 @@ async def test_an_explained_question_with_no_answer_says_help_was_given(
         "I have no clue",
         "Not sure. Next question.",
     ]
-    + ["Sorry, I really don't know how to do this. Could you explain the answer to me?"],
+    + [
+        "Sorry, I really don't know how to do this. Could you explain the answer to me?",
+        "I don't know the answer to this question.",
+        "Honestly, I have no idea how to solve this one.",
+        "I'm stuck. Can we come back to this later?",
+        "I can't answer that, I'd like to move on to the next question please.",
+        "I'm not really sure what to do here.",
+        "I haven't got a clue. I'd rather not answer.",
+        "I don't remember this topic, or how to approach it.",
+    ],
 )
 def test_giving_up_is_not_an_answer(text: str) -> None:
     assert not is_answer(text)
@@ -438,10 +447,53 @@ def test_giving_up_is_not_an_answer(text: str) -> None:
         "No.",
         "Not sure, maybe 6?",
     ]
-    + ["The next one is 13.", "I don't know. " * 40, "不知道"],
+    + [
+        "The next one is 13.",
+        "Not sure, one?",
+        "I'd pass on that bet.",
+        "The answer is no.",
+        "I don't know. " * 40,
+        "不知道",
+    ],
 )
 def test_anything_else_is_an_answer_for_the_scorer_to_judge(text: str) -> None:
     assert is_answer(text)
+
+
+@pytest.mark.parametrize(
+    ("before", "line", "helped"),
+    [
+        ("I don't know.", "The expected number of flips is six.", True),
+        (None, "Time to wrap up. The answer is six.", True),
+        ("I don't know.", "No problem, let's move on to the next one.", False),
+        ("I don't know.", "Would you like me to explain the first step?", False),
+        (None, "Welcome to your session, we have three questions.", False),
+    ],
+)
+async def test_even_a_short_explanation_is_reported(
+    repo: FakeRepository, before: str | None, line: str, helped: bool
+) -> None:
+    turns = [answer(Q1, before)] if before else []
+    turns.append(TurnIn(speaker="interviewer", content=line, question_id=Q1.id))
+    response, _ = await completed(repo, turns, None)
+    entry = response.json()["question_scores"][0]
+    assert (entry["answered"], entry["help_given"]) == (False, helped)
+
+
+async def test_an_untagged_answer_vouches_for_one_entry_and_no_skipped_question(
+    repo: FakeRepository,
+) -> None:
+    aside = TurnIn(speaker="candidate", content="On your extra question, I'd say ten.")
+    turns = [answer(Q1), answer(Q2, "Skip this one."), aside]
+    scores = [scored(Q1), scored(Q2), scored(None), scored(None, topic="invented")]
+    response, _ = await completed(repo, turns, scores)
+    entries = response.json()["question_scores"]
+    assert [e["answered"] for e in entries] == [True, False, False, True]
+    assert entries[-1]["topic"] == "other"
+    # It may instead be the answer to a listed question: then nothing is left for extras.
+    response, _ = await completed(repo, turns, [scored(Q1), scored(Q3), scored(None)])
+    entries = response.json()["question_scores"]
+    assert [e["answered"] for e in entries] == [True, False, True]
 
 
 async def test_a_question_outside_the_list_is_reported_only_if_something_was_said_on_it(
