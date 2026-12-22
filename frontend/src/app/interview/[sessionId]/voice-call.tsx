@@ -1243,6 +1243,8 @@ export function VoiceCallScreen({
         const turn = turnOrigin.current;
         if (!speaking && turn !== null) {
           endedTurns.current.push(turn);
+          // They spoke again before the reply to the turn before showed what that was.
+          if (undecided.current) log.leftUndecided(undecided.current);
           undecided.current = turn.itemId;
           turnOrigin.current = null;
         }

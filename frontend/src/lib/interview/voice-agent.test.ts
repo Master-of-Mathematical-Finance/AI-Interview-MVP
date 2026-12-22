@@ -1181,6 +1181,7 @@ describe("inSpokenOrder", () => {
 describe("asksToMove", () => {
   it.each([
     "Go back.",
+    "Sorry, can we go back, please?",
     "Go to question 2",
     "Okay, can we go back to question two, please?",
     "Let's move to the next question.",
@@ -1202,6 +1203,8 @@ describe("asksToMove", () => {
     "The first one",
     "I'd take the other one",
     "I'd skip it.",
+    "I'd go back to the first one.",
+    "I would go back.",
     "I would skip that question.",
     "Number three.",
     "I'd take the next one.",

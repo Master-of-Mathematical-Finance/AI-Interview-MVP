@@ -387,9 +387,9 @@ const MOVE_WORDS = new Set(
     "to the a that this it on for and if"
   ).split(" "),
 );
-// Only what can't be an answer: "I'd skip it" or "number three" may be one.
+// Only what can't be an answer: "I'd skip it" or "I'd go back to the first one" may be one.
 const MOVE =
-  /\b(?:(?:go|going|move|jump|return|switch|take (?:me|us)|bring (?:me|us)|get) (?:.* )?(?:named|question)|(?:go|jump|take (?:me|us)|bring (?:me|us)|get) back|(?:next|previous|last|earlier) question)\b|^(?:.* )?(?:do|try) (?:.* )?named\b|^named\b/;
+  /\b(?:(?:go|going|move|jump|return|switch|take (?:me|us)|bring (?:me|us)|get) (?:.* )?(?:named|question)|(?:next|previous|last|earlier) question)\b|^(?:.* )?(?:do|try) (?:.* )?named\b|^named\b|^(?!.*\b(?:i'd|would|should)\b).*\b(?:go|take (?:me|us)) back(?: (?:again|now|please|then|thanks|thank you))*$/;
 
 /**
  * Whether these words plainly do nothing but ask to go to another question ("go
