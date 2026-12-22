@@ -376,7 +376,7 @@ const LEGACY_ATTEMPT = "legacy:";
 
 const NUMBER = "(?:\\d+|one|two|three|four|five|six|seven|eight|nine|ten|first|second|third|fourth|fifth)";
 /** "Question 2", "question number two", "back two questions": a number here names a question, and isn't an answer. */
-const NAMED = new RegExp(`\\b(?:question (?:number )?${NUMBER}|number ${NUMBER}|back ${NUMBER} questions?)\\b`, "g");
+const NAMED = new RegExp(`\\b(?:question (?:number )?${NUMBER}|back ${NUMBER} questions?)\\b`, "g");
 /** What is said around a request to move. Any other word may be part of an answer, so the turn is kept. */
 const MOVE_WORDS = new Set(
   (
@@ -387,8 +387,9 @@ const MOVE_WORDS = new Set(
     "to the a that this it on for and if"
   ).split(" "),
 );
+// Only what can't be an answer: "I'd skip it" or "number three" may be one.
 const MOVE =
-  /\b(?:named|(?:go|going|move|jump|return|skip|switch|take (?:me|us)|bring (?:me|us)|get) (?:.* )?(?:back|question)|(?:next|previous|last|earlier) question|(?:next|previous) one|move on|skip (?:this|that|it)|next(?: please)?$)\b/;
+  /\b(?:(?:go|going|move|jump|return|switch|take (?:me|us)|bring (?:me|us)|get) (?:.* )?(?:named|question)|(?:go|jump|take (?:me|us)|bring (?:me|us)|get) back|(?:next|previous|last|earlier) question)\b|^(?:.* )?(?:do|try) (?:.* )?named\b|^named\b/;
 
 /**
  * Whether these words plainly do nothing but ask to go to another question ("go

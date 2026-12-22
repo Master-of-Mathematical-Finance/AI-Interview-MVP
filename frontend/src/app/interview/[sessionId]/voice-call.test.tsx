@@ -2719,7 +2719,10 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     ["Please jump straight to question 2.", "after", "I'd use the mean."],
     ["I'd use the median.", "before", "I'd use the median."],
     ["I'd use the median.", "after", "I'd use the median."],
-    ["I'd take the other one.", "after", "I'd take the other one."],
+    ["I'd skip it.", "before", "I'd skip it."],
+    ["I'd skip it.", "after", "I'd skip it."],
+    ["I'd take the next one.", "before", "I'd take the next one."],
+    ["I'd take the next one.", "after", "I'd take the next one."],
   ])("clicking the list before the reply to %j (its words in %s the click) leaves %j", async (words, when, answer) => {
     const { api, voice } = await connected();
     act(() => voice.candidateSays("I'd use the mean."));
