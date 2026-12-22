@@ -115,7 +115,8 @@ using the reference answer where there is one.
 covered the Situation, Task, Action and Result, saying plainly when a part was missing; \
 null for every other question.
 - answered: false when the candidate skipped the question or said nothing towards an answer \
-("I don't know" is not an answer). It then scores 0 on everything, with a model answer.
+("I don't know" is not an answer, nor is agreeing to have it explained). It then \
+scores 0 on everything, with a model answer.
 - help_given: true when the interviewer explained the answer or gave the solution. Say so in \
 improvements. A hint or a follow-up question is not help."""
 
@@ -187,7 +188,9 @@ def graded_transcript(questions: list[Question], transcript: list[TurnIn]) -> li
     (an earlier format) are whole answers, the latest replacing the others.
     Interviewer lines and turns under no question are kept as they are. What the
     candidate said after a recorded explanation goes first (`_own_words`), and a
-    visit with one replaces an earlier answer only with an answer (`_answers`)."""
+    visit with one replaces an earlier answer only with an answer (`_answers`). Just
+    agreeing there may answer a hint or accept the explanation: it replaces nothing,
+    and is kept beside the earlier answer for the scorer to tell which."""
     explained = _explained_visits(transcript)
     answers = {id(turn) for turn in _answers(questions, transcript)}
     transcript = _own_words(transcript)
@@ -203,6 +206,7 @@ def graded_transcript(questions: list[Question], transcript: list[TurnIn]) -> li
     # Each attempt's last turn with words: of answers under no marker (`before:`),
     # each replacing the last, only that one is graded; a blank one replaces nothing.
     last_of: dict[str, int] = {}
+    agreed: set[int] = set()  # the turns that only agree, on a visit with an explanation
     unnamed = 0
     for i, turn in enumerate(transcript):
         attempt = None
@@ -229,7 +233,10 @@ def graded_transcript(questions: list[Question], transcript: list[TurnIn]) -> li
                     else opened.get(turn.question_id, f"before:{turn.question_id}")
                 )
                 visit = (turn.question_id, turn.attempt_id)
-                if id(turn) in answers if visit in explained else has_words(turn.content):
+                counts = id(turn) in answers if visit in explained else has_words(turn.content)
+                if counts and visit in explained and not _content(_words(turn.content), _AGREES):
+                    agreed.add(i)
+                elif counts:
                     answered_at[attempt] = i
                     last_of[attempt] = i
                     with_words.setdefault(turn.question_id, set()).add(attempt)
@@ -242,10 +249,13 @@ def graded_transcript(questions: list[Question], transcript: list[TurnIn]) -> li
             if marked
             else max(candidates, key=answered_at.__getitem__)
         )
+    # Where each question's graded answer starts: what was only agreed to before it is replaced.
+    start = {q: marked_at.get(attempt, -1) for q, attempt in latest.items()}
     return [
         turn
         for i, (turn, attempt) in enumerate(zip(transcript, attempts, strict=True))
         if attempt is None
+        or (i in agreed and i > start.get(turn.question_id, -1))
         or (
             turn.question_id is not None
             and attempt == latest.get(turn.question_id)
@@ -394,18 +404,6 @@ _OPENS_WITH_ANSWER = re.compile(
 )
 _GIVES_ANSWER = re.compile(r"\b(?:answer|solution)(?:'s| is) \w")
 
-# An offer to explain, to which "yes" is consent and no answer: "I can walk you
-# through it", or as a question, "would you like me to explain?".
-_EXPLAINS = (
-    r"\b(?:explain|(?:go|walk|talk|work|take) (?:\w+ )?(?:through|over)|(?:tell|show|give) you"
-    r"|the (?:answer|solution))\b"
-)
-_OFFERS = re.compile(rf"\b(?:i|i'll|me|we|we'll|us|let's)\b.*{_EXPLAINS}")
-_ASKS_TO_EXPLAIN = re.compile(
-    r"^(?:(?:so|well|okay|ok|and|or|then) )*(?:would you like|do you want|want|shall|should|can"
-    rf"|could|may) .*{_EXPLAINS}"
-)
-
 
 def _words(text: str) -> str:
     return " ".join(re.sub(r"[^\w']+", " ", text.lower().replace("’", "'")).split())
@@ -442,36 +440,23 @@ def _statements(text: str) -> list[str]:
     ]
 
 
-def _offers_to_explain(text: str) -> bool:
-    """Whether the interviewer's turn ends by offering to explain, not on a hint."""
-    last = re.findall(r"[^.!?]*\w[^.!?]*[.!?]*", text)[-1:]
-    return any(
-        (_ASKS_TO_EXPLAIN if s.rstrip().endswith("?") else _OFFERS).search(_words(s)) for s in last
-    )
-
-
 def _answers(questions: list[Question], transcript: list[TurnIn]) -> list[TurnIn]:
     """The candidate's turns that answer something. Once they gave up and the
     interviewer explained, saying it back (with the question's own words, or just
     agreeing) is not an answer. Nor is anything after it said "the answer is…",
     until they try the question again. After a nudge, what they say is an answer.
     Where the app recorded the explanation, that alone says when it started: what the
-    interviewer said before it was a hint, whatever its words, or an offer to explain,
-    and agreeing to the offer is no answer."""
+    interviewer said before it was a hint, whatever its words."""
     recorded = _explained_visits(transcript)
     asked = {q.id: _content(_words(asked_text(q)), _SAYS_NOTHING) for q in questions}
     answers: list[TurnIn] = []
     # Each visit the candidate gave up on, and the words of the explanation since.
     heard: dict[tuple, set[str]] = {}
     told: set[tuple] = set()
-    offered: dict[tuple, bool] = {}  # whether the interviewer's last turn was an offer
     for turn in _own_words(transcript):
         visit = (turn.question_id, turn.attempt_id)
         if turn.speaker == "interviewer":
-            if turn.kind == "marker":
-                continue
-            if visit in recorded:
-                offered[visit] = _offers_to_explain(turn.content)
+            if turn.kind == "marker" or visit in recorded:
                 continue
             if any(_OPENS_WITH_ANSWER.search(words) for words in _statements(turn.content)):
                 told.add(visit)
@@ -486,9 +471,7 @@ def _answers(questions: list[Question], transcript: list[TurnIn]) -> list[TurnIn
                 heard.setdefault(visit, set())
         elif visit not in told:
             words = _words(turn.content)
-            if offered.get(visit):
-                said_back = not _content(words, _AGREES)
-            elif heard.get(visit):
+            if heard.get(visit):
                 known = heard[visit] | asked.get(turn.question_id, set())
                 said_back = _content(words, _AGREES) <= known
             else:  # "Yes" may answer a nudge, "okay" doesn't
