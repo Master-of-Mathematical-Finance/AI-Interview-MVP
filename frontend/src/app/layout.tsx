@@ -34,7 +34,9 @@ async function Nav() {
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html lang="en" className={plex.variable}>
-      <body>
+      {/* Browser extensions add attributes to <body> before React loads. This ignores
+          only this element's own attributes: mismatches inside the page still show. */}
+      <body suppressHydrationWarning>
         <IconSprite />
         <a className="skip-link" href="#main">
           Skip to content
