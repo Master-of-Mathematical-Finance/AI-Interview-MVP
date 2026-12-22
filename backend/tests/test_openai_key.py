@@ -5,19 +5,19 @@ import uuid
 
 import httpx
 import pytest
-from fastapi import Request
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
 from app.auth import current_user
 from app.config import Settings
 from app.main import create_app
-from app.openai_key import KeyCheckClient, get_key_check_client, request_settings
+from app.openai_key import get_key_check_client
 from app.repository import get_repository
 from app.schemas import Question, TurnIn
-from app.scoring import ScoringClient, get_scoring_client
-from app.speech import SpeechClient, get_speech_client
-from app.voice_agent import VoiceAgentClient, get_voice_agent_client
+from app.scoring import get_scoring_client
+from app.speech import get_speech_client
+from app.voice_agent import get_voice_agent_client
 from tests.fakes import FakeRepository
 from tests.test_scoring import model_output, responses_api_reply
 from tests.test_sessions_api import ALICE, TRADING
@@ -82,25 +82,27 @@ def make_client(
     app.dependency_overrides[get_repository] = lambda: repo
     if signed_in:
         app.dependency_overrides[current_user] = lambda: ALICE
-    transport = httpx.MockTransport(openai)
-    for dependency, kind in (
-        (get_voice_agent_client, VoiceAgentClient),
-        (get_speech_client, SpeechClient),
-        (get_scoring_client, ScoringClient),
-    ):
-        app.dependency_overrides[dependency] = _with_transport(kind, transport)
-
-    def check_client(request: Request):
-        client = get_key_check_client(request)
-        return client and KeyCheckClient(client.settings, transport)
-
-    app.dependency_overrides[get_key_check_client] = check_client
+    use_transport(app, httpx.MockTransport(openai))
     return TestClient(app)
 
 
-def _with_transport(kind, transport: httpx.MockTransport):
+def use_transport(app: FastAPI, transport: httpx.MockTransport) -> None:
+    """The app's own client factories, which choose the key, with only OpenAI mocked."""
+    for factory in (
+        get_voice_agent_client,
+        get_speech_client,
+        get_scoring_client,
+        get_key_check_client,
+    ):
+        app.dependency_overrides[factory] = _mocked(factory, transport)
+
+
+def _mocked(factory, transport: httpx.MockTransport):
     def client(request: Request):
-        return kind(request_settings(request), transport)
+        made = factory(request)
+        if made is not None:
+            made.transport = transport
+        return made
 
     return client
 
@@ -200,25 +202,30 @@ def test_a_key_that_cant_be_one_is_rejected_without_calling_openai(
 
 def test_a_rejected_key_whose_refusal_fails_to_close_is_still_424(repo: FakeRepository) -> None:
     client = make_client(repo, OpenAI())
-    transport = TransportFailsToClose(OpenAI(401))
-    client.app.dependency_overrides[get_voice_agent_client] = _with_transport(
-        VoiceAgentClient, transport
-    )
+    use_transport(client.app, TransportFailsToClose(OpenAI(401)))
     assert voice_call(client, repo, start(client), KEY).status_code == 424
 
 
-def test_an_interview_a_rejected_key_left_unscored_can_be_scored_with_a_good_one(
+def test_an_unscored_interview_is_scored_with_a_replacement_key_and_no_key_is_kept(
     repo: FakeRepository,
 ) -> None:
-    rejecting = make_client(repo, OpenAI(401))
-    session_id = start(rejecting)
-    assert scoring(rejecting, repo, session_id, KEY).status_code == 424
-    assert repo.sessions[uuid.UUID(session_id)][1].status == "failed"
+    """One running app: a rejected key, then a good one, then none at all."""
+    answer = OpenAI()
+    seen: list[str] = []
 
-    response = make_client(repo, OpenAI()).post(
-        f"/api/v1/sessions/{session_id}/complete", headers=KEY
-    )
-    assert response.status_code == 200
+    def openai(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers["authorization"])
+        return httpx.Response(401) if seen[-1] == "Bearer sk-bad" else answer(request)
+
+    client = make_client(repo, openai)
+    session_id = start(client)
+    assert scoring(client, repo, session_id, {"X-OpenAI-Key": "sk-bad"}).status_code == 424
+    assert repo.sessions[uuid.UUID(session_id)][1].status == "failed"
+    assert scoring(client, repo, session_id, {"X-OpenAI-Key": "sk-good"}).status_code == 200
+    assert seen == ["Bearer sk-bad", "Bearer sk-good"]
+
+    assert scoring(client, repo, start(client), {}).status_code == 503
+    assert len(seen) == 2
 
 
 @pytest.mark.parametrize(
