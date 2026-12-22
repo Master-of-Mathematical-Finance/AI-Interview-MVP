@@ -296,8 +296,8 @@ _GIVES_UP = re.compile(
     r"|(?:no|a) (?:idea|clue)|(?:i'd )?rather not|not (?:\w+ )?sure"
     r"|unsure|clueless|(?:give|giving) up"
     r"|(?:can't|cannot|can not) (?:\w+ )?(?:answer|solve|do|think|remember|figure)"
-    r"|(?:am|i'm|im) (?:\w+ )?(?:stuck|lost)|blanking|skip|pass|mov(?:e|ing) on|go on"
-    r"|next (?:one|question)|explain|(?:tell|show|give) me"
+    r"|(?:am|i'm|im) (?:\w+ )?(?:stuck|lost)|blanking|skip|pass|go on"
+    r"|mov(?:e|ing) (?:on|to|ahead|forward)|next (?:one|question)|explain|(?:tell|show|give) me"
     r"|what(?:'s| is) the (?:answer|solution))\b"
 )
 _ASKS = re.compile(
@@ -317,7 +317,9 @@ _SAYS_NOTHING = frozenset(_FILLER.split())
 # What an interviewer says around an answer without giving it.
 _COURTESY = """
 no worries fine great good alright sure course yes cool perfect moving move turn take read ready
-time your you're we'll we're can could will would here's one last another keep going continue skip
+understood normal happens tough hard being trying time
+your you're we'll we're can could will would here's one
+last another keep going continue skip
 """
 _MOVES_ON = _SAYS_NOTHING | frozenset(_COURTESY.split())
 _GIVES_ANSWER = re.compile(r"\b(?:answer|solution)(?:'s| is) \w")
@@ -336,8 +338,34 @@ def is_answer(text: str) -> bool:
     return not _SAYS_NOTHING.issuperset(rest)
 
 
+def _tells_answer(turn: TurnIn) -> bool:
+    return any(_GIVES_ANSWER.search(words) for words in _statements(turn.content))
+
+
+def _statements(text: str) -> list[str]:
+    """The words of each sentence that isn't a question."""
+    sentences = re.findall(r"[^.!?]+(?:[.!?]+|$)", text)
+    return [_words(s) for s in sentences if not s.rstrip().endswith("?")]
+
+
 def _answers(transcript: list[TurnIn]) -> list[TurnIn]:
-    return [t for t in transcript if t.speaker == "candidate" and is_answer(t.content)]
+    """The candidate's turns that answer something. Once they gave up and were told
+    the answer, repeating it is not one, until they try the question again. Only
+    "the answer is…" ends the attempt: after a mere nudge, an answer is their own."""
+    answers: list[TurnIn] = []
+    gave_up: set[tuple] = set()
+    told: set[tuple] = set()
+    for turn in transcript:
+        visit = (turn.question_id, turn.attempt_id)
+        if turn.speaker == "interviewer":
+            if visit in gave_up and turn.kind != "marker" and _tells_answer(turn):
+                told.add(visit)
+        elif is_answer(turn.content):
+            if visit not in told:
+                answers.append(turn)
+        elif has_words(turn.content):
+            gave_up.add(visit)
+    return answers
 
 
 def answered_nothing(transcript: list[TurnIn]) -> bool:
@@ -356,13 +384,10 @@ def _explained(question: Question, transcript: list[TurnIn]) -> bool:
         if turn.speaker == "candidate":
             gave_up = gave_up or has_words(turn.content)
         elif turn.content not in marker_texts(question):
-            for sentence in re.findall(r"[^.!?]+(?:[.!?]+|$)", turn.content):
-                words = _words(sentence)
-                if sentence.rstrip().endswith("?"):
-                    continue
-                if _GIVES_ANSWER.search(words):
-                    return True
-                if gave_up and len([w for w in words.split() if w not in _MOVES_ON]) >= 3:
+            if _tells_answer(turn):
+                return True
+            for words in _statements(turn.content):
+                if gave_up and len([w for w in words.split() if w not in _MOVES_ON]) >= 2:
                     return True
     return False
 
@@ -402,14 +427,15 @@ def full_report(
     question with no answer saved is unanswered whatever the model says, unless an
     answer was saved under no question: only the model can tell which one it was for.
     That can't be a question the student gave up on, and each entry outside the list
-    needs such an answer of its own."""
+    needs such an answer of its own (turns in a row are one)."""
     listed = {q.id for q in material.questions}
     answers = _answers(transcript)
     answered = {t.question_id for t in answers}
     given_up = {
         t.question_id for t in transcript if t.speaker == "candidate" and has_words(t.content)
     } - answered
-    unplaced = sum(t.question_id not in listed for t in answers)
+    aside = [t in answers and t.question_id not in listed for t in transcript]
+    unplaced = sum(now and not before for before, now in zip([False, *aside], aside, strict=False))
     by_id: dict[uuid.UUID, QuestionScore] = {}
     extra: list[QuestionScore] = []
     for scored in draft.question_scores:

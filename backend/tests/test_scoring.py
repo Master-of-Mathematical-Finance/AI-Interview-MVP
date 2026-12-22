@@ -429,6 +429,7 @@ async def test_an_explained_question_with_no_answer_says_help_was_given(
         "I'm stuck. Can we come back to this later?",
         "I can't answer that, I'd like to move on to the next question please.",
         "I'm not really sure what to do here.",
+        "Can we move to the next question?",
         "I haven't got a clue. I'd rather not answer.",
         "I don't remember this topic, or how to approach it.",
     ],
@@ -465,6 +466,8 @@ def test_anything_else_is_an_answer_for_the_scorer_to_judge(text: str) -> None:
     [
         ("I don't know.", "The expected number of flips is six.", True),
         (None, "Time to wrap up. The answer is six.", True),
+        ("I don't know.", "Six flips.", True),
+        ("I don't know.", "Understood, that happens.", False),
         ("I don't know.", "No problem, let's move on to the next one.", False),
         ("I don't know.", "Would you like me to explain the first step?", False),
         (None, "Welcome to your session, we have three questions.", False),
@@ -480,11 +483,34 @@ async def test_even_a_short_explanation_is_reported(
     assert (entry["answered"], entry["help_given"]) == (False, helped)
 
 
+async def test_repeating_the_answer_just_given_is_not_an_answer(repo: FakeRepository) -> None:
+    def said(who: str, words: str, visit: uuid.UUID) -> TurnIn:
+        return TurnIn(speaker=who, content=words, question_id=Q1.id, attempt_id=visit)
+
+    visit = uuid.uuid4()
+    turns = [
+        said("candidate", "I don't know.", visit),
+        said("interviewer", "The answer is six.", visit),
+        said("candidate", "So it's six.", visit),
+    ]
+    response, upstream = await completed(repo, turns, None)
+    assert upstream.requests == []
+    entry = response.json()["question_scores"][0]
+    assert (entry["answered"], entry["help_given"]) == (False, True)
+    # Trying the question again later, or answering after a nudge, is an answer.
+    again = said("candidate", "Six, from the two states.", uuid.uuid4())
+    nudged = [turns[0], said("interviewer", "Try naming the states first.", visit), turns[2]]
+    for tried in ([*turns, again], nudged):
+        response, _ = await completed(repo, tried, [scored(Q1)])
+        assert response.json()["question_scores"][0]["answered"]
+
+
 async def test_an_untagged_answer_vouches_for_one_entry_and_no_skipped_question(
     repo: FakeRepository,
 ) -> None:
     aside = TurnIn(speaker="candidate", content="On your extra question, I'd say ten.")
-    turns = [answer(Q1), answer(Q2, "Skip this one."), aside]
+    rest = TurnIn(speaker="candidate", content="Ten because of the spread.")
+    turns = [answer(Q1), answer(Q2, "Skip this one."), aside, rest]
     scores = [scored(Q1), scored(Q2), scored(None), scored(None, topic="invented")]
     response, _ = await completed(repo, turns, scores)
     entries = response.json()["question_scores"]
