@@ -14,6 +14,7 @@ import {
   VOICES,
   interviewApi,
   type InterviewApi,
+  type InterviewSession,
   type ProgressPoint,
   type Voice,
 } from "@/lib/interview/api";
@@ -194,6 +195,9 @@ export function InterviewSetup({ api = interviewApi }: { api?: InterviewApi }) {
   const setTypedKey = (key: string | null) => setTyped(key === null ? null : { key, signIn });
   // The latest attempt to save a key or start: one left behind does nothing more.
   const attempt = useRef(0);
+  // The practise interview being created, until it is opened: leaving the page and
+  // coming back to the same question uses it instead of making another.
+  const unopened = useRef<{ practise: string; signIn: string | null; session: Promise<InterviewSession> } | null>(null);
   const [savingKey, setSavingKey] = useState(false);
   const [keyError, setKeyError] = useState<string | null>(null);
   const keyInput = useRef<HTMLInputElement>(null);
@@ -287,10 +291,18 @@ export function InterviewSetup({ api = interviewApi }: { api?: InterviewApi }) {
 
   const createSession = async (counts: () => boolean) => {
     if (!practise) return api.createSession({ trackId: track!.id, questionCount: n });
+    const made = unopened.current;
+    if (made?.practise === practise && made.signIn === signIn) return made.session;
     const question = await api.question(practise);
     const own = question && trackFor(question.topic);
     if (!question || !own || !counts()) return null;
-    return api.createSession({ trackId: own.id, questionIds: [question.id] });
+    const session = api.createSession({ trackId: own.id, questionIds: [question.id] });
+    const making = { practise, signIn, session };
+    unopened.current = making;
+    session.catch(() => {
+      if (unopened.current === making) unopened.current = null;
+    });
+    return session;
   };
 
   const start = async () => {
@@ -314,6 +326,7 @@ export function InterviewSetup({ api = interviewApi }: { api?: InterviewApi }) {
       const session = accepted ? await createSession(counts) : null;
       if (!accepted || !counts()) return stop();
       if (session) {
+        unopened.current = null;
         if (practise) router.replace(callHref(session.id, voice));
         else router.push(callHref(session.id, voice));
         return;

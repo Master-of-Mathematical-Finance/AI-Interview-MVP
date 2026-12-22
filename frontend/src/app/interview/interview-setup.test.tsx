@@ -161,6 +161,34 @@ describe("InterviewSetup", () => {
     expect(api.createSession).toHaveBeenCalledTimes(1);
   });
 
+  it("a practise interview still being created when the page is left is the one used on return", async () => {
+    search = new URLSearchParams("practise=q2");
+    const made = await fakeInterviewApi().createSession({ trackId: "track-quant", questionIds: ["q2"] });
+    let create!: () => void;
+    const createSession = vi.fn(() => new Promise<typeof made>((resolve) => (create = () => resolve(made))));
+    const api = fakeInterviewApi({ createSession });
+    const view = (mode: "visible" | "hidden") => (
+      <ToastProvider>
+        <Activity mode={mode}>
+          <InterviewSetup api={api} />
+        </Activity>
+      </ToastProvider>
+    );
+    const { rerender } = render(view("visible"));
+    await waitFor(() => expect(createSession).toHaveBeenCalledTimes(1));
+    rerender(view("hidden"));
+    rerender(view("visible"));
+    await waitFor(() => expect(api.checkKey).toHaveBeenCalledTimes(2));
+    await act(async () => create());
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/interview/s-new?voice=marin"));
+    expect(createSession).toHaveBeenCalledTimes(1);
+
+    // Opened: practising the same question again is a new interview.
+    rerender(view("hidden"));
+    rerender(view("visible"));
+    await waitFor(() => expect(createSession).toHaveBeenCalledTimes(2));
+  });
+
   it("starts nothing if the student's sign-in ends while the question is looked up", async () => {
     search = new URLSearchParams("practise=q2");
     const lookUp = fakeInterviewApi().question;

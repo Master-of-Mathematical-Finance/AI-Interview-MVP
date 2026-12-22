@@ -226,7 +226,7 @@ const offers = new Set<{ url: string; headers: VoiceAgentSetup["headers"] }>();
 function wrapFetch(): () => void {
   const plain = globalThis.fetch;
   const withHeaders: typeof fetch = (input, init) => {
-    const offer = [...offers].find(({ url }) => url === String(input));
+    const offer = init?.method === "POST" && [...offers].find(({ url }) => url === String(input));
     return offer
       ? plain(input, { ...init, headers: { ...(init?.headers as Record<string, string>), ...offer.headers() } })
       : plain(input, init);

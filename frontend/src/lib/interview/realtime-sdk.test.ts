@@ -346,7 +346,7 @@ describe("the WebRTC call the browser opens", () => {
     };
     const keysSent = async () => {
       fetch.mockClear();
-      await Promise.all([globalThis.fetch("http://api.test/a"), globalThis.fetch("http://api.test/b")]);
+      await Promise.all(["a", "b"].map((id) => globalThis.fetch(`http://api.test/${id}`, { method: "POST" })));
       return fetch.mock.calls.map(([, init]) => new Headers(init?.headers).get("X-OpenAI-Key"));
     };
     const a = call("a").catch(() => "refused");
@@ -354,6 +354,8 @@ describe("the WebRTC call the browser opens", () => {
     const b = call("b").catch(() => "refused");
     await vi.waitFor(() => expect(refuse).toHaveLength(2));
     expect(await keysSent()).toEqual(["a", "b"]);
+    await globalThis.fetch("http://api.test/a"); // not the offer
+    expect(fetch.mock.lastCall).toEqual(["http://api.test/a", undefined]);
     refuse[0](); // in the order they started
     expect(await a).toBe("refused");
     await vi.waitFor(async () => expect(await keysSent()).toEqual([null, "b"]));
