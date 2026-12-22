@@ -147,6 +147,62 @@ def test_a_hint_that_fails_its_check_is_not_given_or_stored(
     assert again.json() == {"hint": "Hint 1: name the states."}
 
 
+@pytest.mark.parametrize(
+    ("verdict", "why"),
+    [
+        ({"gives_answer": True, "points_to_first_step": True}, "it gave the answer away"),
+        ({"gives_answer": False, "points_to_first_step": False}, "it gave nothing concrete"),
+    ],
+)
+def test_a_refused_hint_is_written_once_more(repo: FakeRepository, verdict: dict, why: str) -> None:
+    openai = OpenAI()
+
+    def refuses_the_first(request: httpx.Request) -> httpx.Response:
+        openai.check = None if openai.checks else responses_api_reply(verdict)
+        return openai(request)
+
+    client = make_client(repo, refuses_the_first)
+    session_id = start(client)
+    response = ask(client, session_id)
+    assert (response.status_code, response.json()) == (200, {"hint": "Hint 2: name the states."})
+    first, second = (json.loads(r.content)["input"] for r in openai.requests)
+    assert "refused" not in first
+    assert why in second and "Hint 1: name the states." in second
+    # The new one is checked on its own, and only it is stored; it counts as one request.
+    assert "Hint 1" not in json.loads(openai.checks[1].content)["input"]
+    assert ask(client, session_id).json() == response.json()
+    assert len(openai.requests) == 2 and len(repo.hint_requests) == 1
+
+
+def test_a_hint_refused_twice_is_not_given(repo: FakeRepository) -> None:
+    openai = OpenAI(check=responses_api_reply({"gives_answer": True, "points_to_first_step": True}))
+    client = make_client(repo, openai)
+    assert ask(client, start(client)).status_code == 502
+    assert len(openai.requests) == len(openai.checks) == 2
+
+
+async def test_the_second_hint_shares_the_time_left() -> None:
+    async def slow(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(0.06)
+        refused = {"gives_answer": True, "points_to_first_step": True}
+        return responses_api_reply(refused if is_check(request) else "The answer is 6.")
+
+    hints = HintClient(
+        Settings(environment="test", openai_api_key="sk-x"), httpx.MockTransport(slow)
+    )
+    with pytest.raises(HintError, match="reach OpenAI"):
+        await hints.write(PLAIN, seconds=0.16)
+
+
+def test_the_check_lets_a_hint_name_the_idea_to_start_from(repo: FakeRepository) -> None:
+    openai = OpenAI()
+    client = make_client(repo, openai)
+    ask(client, start(client))
+    rules = json.loads(openai.checks[0].content)["instructions"]
+    assert "That alone never gives the answer away" in rules
+    assert "states the conclusion, the result, a number or formula that settles it" in rules
+
+
 def test_asking_again_returns_the_same_hint_without_a_second_call(repo: FakeRepository) -> None:
     openai = OpenAI()
     client = make_client(repo, openai)
