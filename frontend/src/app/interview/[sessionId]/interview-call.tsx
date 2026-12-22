@@ -31,7 +31,7 @@ import {
   submitAnswer,
   type CallState,
 } from "@/lib/interview/call";
-import { keyHref, keyProblem, readKeyName, setKeyStorage, useKeyName, type KeyProblem } from "@/lib/openai-key";
+import { askKeyStorage, keyHref, keyProblem, readKeyName, useKeyName, type KeyProblem } from "@/lib/openai-key";
 import { browserSpeaker, type Speaker } from "@/lib/interview/speaker";
 import { browserRecognition, useDictation, type RecognitionConstructor } from "@/lib/interview/use-dictation";
 
@@ -737,7 +737,7 @@ export function InterviewCall({
 
   // Opened here directly, this tab doesn't know yet whether a key is saved.
   useEffect(() => {
-    if (!readKeyName()) api.keyStorage().then(setKeyStorage, () => {});
+    if (!readKeyName()) askKeyStorage(api.keyStorage).catch(() => {});
   }, [api]);
 
   useEffect(() => {

@@ -38,7 +38,7 @@ export type KeyProblem = "rejected" | "missing" | null;
  */
 export async function keyProblem(error: unknown, ask: () => Promise<KeyStorage>): Promise<KeyProblem> {
   if (!(error instanceof ApiError) || (error.status !== 424 && error.status !== 503)) return null;
-  if (!readOpenAIKey()) await ask().then(setKeyStorage, () => {});
+  if (!readOpenAIKey()) await askKeyStorage(ask).catch(() => {});
   if (error.status === 424) return "rejected";
   // 503 is also "busy" (it says when to retry): without a key, it is the key.
   return readKeyName() ? null : "missing";
@@ -56,8 +56,25 @@ export function setKeyStorage(next: KeyStorage | null): void {
   changed();
 }
 
-/** The server keeps no key for the student any more. */
-export const noSavedKey = () => storage && setKeyStorage({ ...storage, saved: null });
+/** Counts the saves and deletions: what the server was asked before one is out of date after it. */
+let changes = 0;
+/** The server keeps this key for the student now, or none any more. */
+export function savedKeyIs(saved: SavedKey | null): void {
+  changes += 1;
+  if (saved || storage) setKeyStorage({ can_save: true, ...storage, saved });
+}
+
+/** Asks the server what it keeps. `first` runs before an answer that is still up to date is taken over. */
+export async function askKeyStorage(
+  ask: () => Promise<KeyStorage>,
+  first: (now: KeyStorage) => void = () => {},
+): Promise<void> {
+  const before = changes;
+  const now = await ask();
+  if (changes !== before) return;
+  first(now);
+  setKeyStorage(now);
+}
 
 /** Tells the key our requests run on from any other, null when there is none. */
 export const readKeyName = (): string | null =>

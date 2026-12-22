@@ -8,7 +8,14 @@ import { ToastProvider } from "@/components/ui/toast";
 import { ApiError } from "@/lib/api";
 import type { Feedback, InterviewApi, SaveOptions, TurnIn } from "@/lib/interview/api";
 import { answersFromTurns, askedText } from "@/lib/interview/voice-agent";
-import { clearOpenAIKey, saveOpenAIKey, setKeyStorage } from "@/lib/openai-key";
+import {
+  clearOpenAIKey,
+  readKeyStorage,
+  savedKeyIs,
+  saveOpenAIKey,
+  setKeyStorage,
+  type KeyStorage,
+} from "@/lib/openai-key";
 import { answers, FakeRecognition, heard } from "@/test/fake-recognition";
 import { CALL_QUESTIONS, FEEDBACK, fakeInterviewApi, fakeSpeaker, session } from "@/test/fake-interview";
 
@@ -1081,6 +1088,18 @@ describe("InterviewCall", () => {
         });
         expect(await screen.findByRole("alert")).toHaveTextContent("couldn't score your interview just now");
         expect(keyLink()).not.toBeInTheDocument();
+      });
+
+      it("an answer from before a deletion doesn't bring the key back", async () => {
+        clearOpenAIKey();
+        let answer!: (now: KeyStorage) => void;
+        await renderCall({
+          api: fakeInterviewApi({ keyStorage: () => new Promise((resolve) => (answer = resolve)) }),
+        });
+        act(() => setKeyStorage(OLD)); // the setup page knows it already
+        act(() => savedKeyIs(null)); // and deletes it
+        await act(async () => answer(OLD));
+        expect(readKeyStorage()).toEqual(NONE);
       });
 
       it("one deleted since is asked for again", async () => {

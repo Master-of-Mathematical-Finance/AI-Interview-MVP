@@ -470,12 +470,41 @@ describe("InterviewSetup", () => {
 
     it("asks for a key when the saved one was deleted elsewhere", async () => {
       const gone = vi.fn(async () => Promise.reject(new ApiError(503, "No OpenAI API key")));
-      const api = await renderSetup(keepingApi(SAVED, { checkKey: gone }));
+      const api = keepingApi(SAVED, { checkKey: gone });
+      await renderSetup(api);
+      vi.mocked(api.keyStorage).mockResolvedValue({ can_save: true, saved: null });
       await pressStart();
       expect(await screen.findByRole("alert")).toHaveTextContent("Enter your OpenAI key to start");
       expect(keyField()).toHaveValue("");
       await waitFor(() => expect(keyField()).toHaveFocus());
       expect(api.createSession).not.toHaveBeenCalled();
+    });
+
+    it("keeps the saved key when our server is only busy, and starts once it isn't", async () => {
+      const api = await renderSetup(keepingApi());
+      vi.mocked(api.checkKey).mockRejectedValueOnce(new ApiError(503, "Busy"));
+      await pressStart();
+      expect(await screen.findByText(/Couldn't start the interview/)).toBeInTheDocument();
+      expect(screen.getByText(/ending in/)).toHaveTextContent("9xYz");
+      expect(api.createSession).not.toHaveBeenCalled();
+      await pressStart();
+      await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s-new?voice=marin"));
+    });
+
+    it("a key typed stays on screen when another turns out to be saved, and only what is on screen is used", async () => {
+      setKeyStorage({ can_save: true, saved: null });
+      let answer!: (now: KeyStorage) => void;
+      const api = keepingApi(null, { keyStorage: () => new Promise((resolve) => (answer = resolve)) });
+      await renderSetup(api);
+      await userEvent.type(keyField(), "sk-typed-5678");
+      await act(async () => answer({ can_save: true, saved: SAVED }));
+      expect(keyField()).toHaveValue("sk-typed-5678");
+      await userEvent.click(button("Keep the saved key"));
+      expect(screen.getByText(/ending in/)).toHaveTextContent("9xYz");
+      await pressStart();
+      await waitFor(() => expect(router.push).toHaveBeenCalled());
+      expect(api.checkKey).toHaveBeenCalledWith();
+      expect(api.saveKey).not.toHaveBeenCalled();
     });
 
     it("still knows the saved key when asking about it again fails", async () => {

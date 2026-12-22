@@ -21,7 +21,8 @@ import {
 import { estimateMinutes } from "@/lib/interview/call";
 import {
   clearOpenAIKey,
-  noSavedKey,
+  askKeyStorage,
+  savedKeyIs,
   readOpenAIKey,
   readKeyStorage,
   readSignIn,
@@ -275,6 +276,8 @@ function Setup({
   const storedKey = useOpenAIKey();
   // What is typed in the key field, until it is accepted (then it is the stored one).
   const [typedKey, setTypedKey] = useState<string | null>(null);
+  // Also when a saved key turns up (from another tab) while one is typed: Start uses what is on screen.
+  const editing = replacing || typedKey !== null;
   // The latest attempt to save a key or start: one left behind does nothing more.
   const attempt = useRef(0);
   const [savingKey, setSavingKey] = useState(false);
@@ -318,20 +321,14 @@ function Setup({
       .tracks()
       .then((t) => live && setTracks(t))
       .catch(() => live && setLoadError(true));
-    const before = attempt.current;
-    api.keyStorage().then(
-      (now) => {
-        // Saved or deleted since: that is newer than this answer.
-        if (!live || (readKeyStorage() && attempt.current !== before)) return;
-        const inTab = readOpenAIKey();
-        if (now.can_save && inTab) {
-          // Kept in the tab by the earlier version. It goes from there; the student sees
-          // it in the field, and it is saved when they start or press Save.
-          clearOpenAIKey();
-          if (!now.saved?.usable) setTypedKey(inTab);
-        }
-        setKeyStorage(now);
-      },
+    askKeyStorage(api.keyStorage, (now) => {
+      const inTab = readOpenAIKey();
+      if (!live || !now.can_save || !inTab) return;
+      // Kept in the tab by the earlier version. It goes from there; the student sees
+      // it in the field, and it is saved when they start or press Save.
+      clearOpenAIKey();
+      if (!now.saved?.usable) setTypedKey(inTab);
+    }).catch(
       // Not known: a key is kept for this tab only, as where the server can't keep one.
       () => live && !readKeyStorage() && setKeyStorage({ can_save: false, saved: null }),
     );
@@ -363,13 +360,9 @@ function Setup({
       if (storedKey === key) clearOpenAIKey();
       // The server deletes the one it keeps if that is the one.
       if (!key) {
-        noSavedKey();
+        savedKeyIs(null);
         moveFocus.current = true;
-      } else if (saved)
-        api.keyStorage().then(
-          (now) => counts() && setKeyStorage(now),
-          () => {},
-        );
+      } else if (saved) void askKeyStorage(api.keyStorage).catch(() => {});
       setTypedKey(key);
       setKeyError(KEY_REJECTED);
       return false;
@@ -380,7 +373,9 @@ function Setup({
       status = !key ? await api.checkKey() : /^[\x21-\x7e]+$/.test(key) ? await api.checkKey(key) : "rejected";
     } catch (error) {
       if (key || !(error instanceof ApiError) || error.status !== 503 || !counts()) throw error;
-      noSavedKey(); // deleted elsewhere since
+      // Deleted elsewhere since, or our server is only busy: then the key is still there.
+      await askKeyStorage(api.keyStorage);
+      if (readKeyStorage()?.saved?.usable || !counts()) throw error;
       moveFocus.current = true;
       setKeyError(KEY_MISSING);
       return false;
@@ -398,7 +393,7 @@ function Setup({
       try {
         const now = await api.saveKey(key);
         if (!counts()) return false;
-        setKeyStorage({ can_save: true, saved: now });
+        savedKeyIs(now);
       } catch (error) {
         if (error instanceof ApiError && error.status === 424 && counts()) return rejected();
         throw error;
@@ -435,7 +430,7 @@ function Setup({
     try {
       await api.deleteKey();
       if (counts()) {
-        noSavedKey();
+        savedKeyIs(null);
         moveFocus.current = true;
         toast("Key deleted");
       }
@@ -513,7 +508,7 @@ function Setup({
     <div className="iv-setup">
       <div className="setup">
         <div className="setup__form">
-          {saved && !replacing ? (
+          {saved && !editing ? (
             <SavedKeyField
               saved={saved}
               error={keyError}
