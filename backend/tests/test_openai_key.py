@@ -198,25 +198,36 @@ def test_the_servers_key_stands_in_only_in_development(
 @each_call
 @pytest.mark.parametrize("bad", ["sk-two words", "sk-caf\u00e9", "k" * 513])
 def test_a_key_that_cant_be_one_is_rejected_without_calling_openai(
-    repo: FakeRepository, endpoint, bad: str
+    repo: FakeRepository, endpoint, bad: str, caplog: pytest.LogCaptureFixture
 ) -> None:
+    caplog.set_level(logging.DEBUG)
     openai = OpenAI()
     client = make_client(repo, openai)
     headers = {"X-OpenAI-Key": bad.encode("latin-1")}
-    assert endpoint(client, repo, start(client), headers).status_code == 424
+    call = endpoint(client, repo, start(client), headers)
+    check = client.post("/api/v1/openai-key/check", headers=headers)
+    assert call.status_code == 424
+    assert check.json() == {"status": "rejected"}
+    for response in (call, check):
+        assert bad not in response.text + str(response.headers) + caplog.text
     assert not openai.requests
 
 
 @each_call
 def test_a_malformed_server_key_is_rejected_without_calling_openai(
-    repo: FakeRepository, endpoint
+    repo: FakeRepository, endpoint, caplog: pytest.LogCaptureFixture
 ) -> None:
+    caplog.set_level(logging.DEBUG)
     openai = OpenAI()
     client = make_client(
         repo, openai, server_key="\u201csk-quoted\u201d", environment="development"
     )
-    assert endpoint(client, repo, start(client), {}).status_code == 424
-    assert client.post("/api/v1/openai-key/check").json() == {"status": "rejected"}
+    call = endpoint(client, repo, start(client), {})
+    check = client.post("/api/v1/openai-key/check")
+    assert call.status_code == 424
+    assert check.json() == {"status": "rejected"}
+    for response in (call, check):
+        assert "sk-quoted" not in response.text + str(response.headers) + caplog.text
     assert not openai.requests
 
 
