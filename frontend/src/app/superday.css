@@ -6508,7 +6508,7 @@ a.card:hover,
 .iv-key__form {
   display: flex;
   gap: 10px;
-  margin-bottom: 10px;
+  margin-bottom: 2px;
 }
 .iv-key__form .input {
   flex: 1;
@@ -7611,7 +7611,23 @@ body.in-call .call {
 /* =========================================================
    MOCK INTERVIEW: start page
    One card: the choices on the left, a photo of the interviewer on the right.
+   With the title it fits a 1366 by 768 screen.
    ========================================================= */
+@media (min-width: 821px) {
+  [data-view="interview"]:has(.iv-setup) .page-head {
+    display: flex;
+    align-items: baseline;
+    gap: 16px;
+    padding: 6px 0 12px;
+  }
+  [data-view="interview"]:has(.iv-setup) .page-head h1 {
+    font-size: 28px;
+  }
+  [data-view="interview"]:has(.iv-setup) .page-head .lede {
+    margin: 0;
+    font-size: 16px;
+  }
+}
 .iv-setup {
   display: block;
 }
@@ -7627,12 +7643,12 @@ body.in-call .call {
 .setup__form {
   display: flex;
   flex-direction: column;
-  gap: 30px;
-  padding: 40px 44px 36px;
+  gap: 16px;
+  padding: 20px 32px 16px;
   min-width: 0;
 }
 .setup__h {
-  margin: 0 0 14px;
+  margin: 0 0 8px;
   font-size: 15px;
   font-weight: 600;
   letter-spacing: -0.005em;
@@ -7665,18 +7681,17 @@ body.in-call .call {
 .topic-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  gap: 8px;
 }
 .topic-opt {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
-  grid-template-areas: "icon name n" "icon blurb blurb";
+  grid-template-areas: "icon name n";
   align-items: center;
-  column-gap: 14px;
-  row-gap: 2px;
+  column-gap: 12px;
   text-align: left;
-  padding: 14px 18px 14px 14px;
-  border-radius: 14px;
+  padding: 6px 14px 6px 6px;
+  border-radius: 12px;
   border: 1px solid var(--line);
   background: var(--surface);
   transition:
@@ -7687,30 +7702,22 @@ body.in-call .call {
   grid-area: icon;
   align-self: center;
   box-sizing: content-box;
-  padding: 10px;
-  border-radius: 11px;
+  padding: 7px;
+  border-radius: 8px;
   background: color-mix(in srgb, var(--t, var(--accent)) 11%, transparent);
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
   color: var(--ink-3);
   flex: none;
   transition: color 0.15s;
 }
 .topic-opt__name {
   grid-area: name;
-  align-self: end;
   min-width: 0;
   font-size: 15px;
   font-weight: 600;
   line-height: 1.25;
   color: var(--ink);
-}
-.topic-opt__blurb {
-  grid-area: blurb;
-  align-self: start;
-  font-size: 13px;
-  line-height: 1.35;
-  color: var(--ink-3);
 }
 .topic-opt__n {
   grid-area: n;
@@ -7773,7 +7780,7 @@ body.in-call .call {
 }
 .setup__fine {
   margin: 0;
-  padding-top: 18px;
+  padding-top: 12px;
   border-top: 1px solid var(--line);
   display: flex;
   flex-direction: column;
@@ -7861,30 +7868,6 @@ body.in-call .call {
   font-weight: 600;
 }
 
-/* Recent interviews: a flat list under the card */
-.setup-history {
-  margin-top: 32px;
-}
-.setup-history__list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  border-top: 1px solid var(--line);
-}
-.setup-history__list li {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  padding: 12px 2px;
-  border-bottom: 1px solid var(--line);
-  font-size: 14.5px;
-}
-.setup-history__list small {
-  margin-left: auto;
-  font-size: 13px;
-  color: var(--ink-3);
-}
-
 @media (max-width: 1080px) {
   .setup {
     grid-template-columns: minmax(0, 1fr) 300px;
@@ -7899,8 +7882,13 @@ body.in-call .call {
   }
   .setup__photo {
     order: -1;
-    min-height: 0;
-    height: 280px;
+    min-height: 280px;
+    display: flex;
+    align-items: flex-end;
+  }
+  /* In the flow: with larger text the photo grows with it. */
+  .setup__photo figcaption {
+    position: relative;
   }
   .setup__photo img {
     object-position: center 60%;
@@ -7912,7 +7900,7 @@ body.in-call .call {
     gap: 26px;
   }
   .setup__photo {
-    height: 240px;
+    min-height: 240px;
   }
   .setup__photo figcaption {
     padding: 60px 18px 18px;
@@ -7929,9 +7917,6 @@ body.in-call .call {
   }
   .topic-grid {
     grid-template-columns: 1fr;
-  }
-  .topic-opt {
-    padding: 10px 14px 10px 10px;
   }
   .topic-opt__name {
     font-size: 14px;

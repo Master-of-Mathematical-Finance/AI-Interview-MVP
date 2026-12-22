@@ -167,7 +167,6 @@ export interface InterviewApi {
   /** Rejects if the student's sign-in ends or changes meanwhile. */
   checkKey(key: string): Promise<KeyStatus>;
   tracks(): Promise<BankTrack[]>;
-  progress(): Promise<Progress>;
   question(id: string): Promise<BankQuestion | null>;
   createSession(input: NewSession): Promise<InterviewSession>;
   session(id: string): Promise<InterviewSession>;
@@ -234,7 +233,6 @@ export const interviewApi: InterviewApi = {
     return status;
   },
   tracks: () => authedApiFetch<BankTrack[]>("/api/v1/tracks"),
-  progress: () => authedApiFetch<Progress>("/api/v1/me/progress"),
   async question(id) {
     const all = await authedApiFetch<BankQuestion[]>("/api/v1/questions");
     return all.find((q) => q.id === id) ?? null;
