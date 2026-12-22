@@ -59,8 +59,6 @@ class Settings(BaseSettings):
     realtime_calls_per_user_hour: int = Field(20, ge=1)
     # Requests forwarded to OpenAI per student per hour, refused ones included (#91).
     realtime_attempts_per_user_hour: int = Field(40, ge=1)
-    # Hints written by OpenAI per student per hour, failed ones included.
-    hints_per_user_hour: int = Field(20, ge=1)
 
     @field_validator("database_url")
     @classmethod

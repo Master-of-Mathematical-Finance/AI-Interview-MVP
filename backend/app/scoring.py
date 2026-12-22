@@ -281,15 +281,14 @@ def build_scoring_input(material: ScoringMaterial, transcript: list[TurnIn]) -> 
     return f"Track: {material.track.name}\n\n# Questions\n\n{questions}\n\n# Transcript\n\n{lines}"
 
 
-def output_text(data: dict) -> str | None:
-    """The text of a Responses API reply, or None if it holds none."""
+def _output_text(data: dict) -> str:
     for item in data.get("output", []):
         if item.get("type") != "message":
             continue
         for part in item.get("content", []):
             if part.get("type") == "output_text":
                 return part["text"]
-    return None
+    raise ScoringError("No text output from the model")
 
 
 # The model name stored with a report nobody had to score.
@@ -575,10 +574,7 @@ class ScoringClient:
             raise ScoringError(f"OpenAI returned {response.status_code}")
 
         try:
-            reply = output_text(response.json())
-            if reply is None:
-                raise ScoringError("No text output from the model")
-            draft = FeedbackDraft.model_validate(json.loads(reply))
+            draft = FeedbackDraft.model_validate(json.loads(_output_text(response.json())))
         except (ValueError, ValidationError) as exc:
             logger.warning("Scoring model returned invalid feedback: %s", exc)
             raise ScoringError("Model returned invalid feedback") from exc

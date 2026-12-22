@@ -62,26 +62,6 @@ async def reserve(engine: AsyncEngine, user_id: uuid.UUID, session_id: uuid.UUID
         )
 
 
-async def test_two_processes_share_one_hint_cap(engines, interview) -> None:
-    user_id, session_id = interview
-    async with engines[0].connect() as conn:
-        questions = (await conn.scalars(text("select id from public.questions limit 12"))).all()
-
-    async def ask(engine: AsyncEngine, question_id: uuid.UUID):
-        async with AsyncSession(engine) as db:
-            return await SqlRepository(db).reserve_hint(
-                user_id=user_id, session_id=session_id, question_id=question_id, per_hour=3
-            )
-
-    # Two clicks on one question, one in each process: only one of them writes it.
-    same = await asyncio.gather(*(ask(engine, questions[0]) for engine in engines))
-    assert sorted((r.id is not None, r.pending) for r in same) == [(False, True), (True, False)]
-    results = await asyncio.gather(
-        *(ask(engines[n % 2], question) for n, question in enumerate(questions[1:]))
-    )
-    assert sum(r.id is not None for r in results) == 2
-
-
 async def test_two_processes_share_one_cap(engines, interview) -> None:
     user_id, session_id = interview
     # Twelve concurrent attempts, split over both "processes".

@@ -9,7 +9,7 @@ from typing import Annotated, Protocol
 
 from fastapi import Depends
 from sqlalchemy import text
-from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_db
@@ -17,7 +17,6 @@ from app.schemas import (
     CatalogSummary,
     Feedback,
     FeedbackDraft,
-    HintReservation,
     InterviewMaterial,
     Profile,
     Progress,
@@ -104,10 +103,6 @@ async def _commit_in_time(db: AsyncSession) -> None:
     """Commits, giving up (TimeoutError: the outcome is unknown) after VOICE_CALL_SECONDS."""
     async with asyncio.timeout(VOICE_CALL_SECONDS):
         await db.commit()
-
-
-# A hint not written by then never will be: OpenAI is given a minute.
-HINT_LAPSES_SECONDS = 70
 
 
 class Repository(Protocol):
@@ -229,28 +224,6 @@ class Repository(Protocol):
         """Whether the interview is still active once its call has opened, read
         under the interview row's lock: a completion that commits after the
         reservation is seen here, and one still in progress is waited for."""
-        ...
-
-    async def get_hint(
-        self, *, user_id: uuid.UUID, session_id: uuid.UUID, question_id: uuid.UUID
-    ) -> str | None:
-        """The hint already written for this question of the session, if any."""
-        ...
-
-    async def reserve_hint(
-        self, *, user_id: uuid.UUID, session_id: uuid.UUID, question_id: uuid.UUID, per_hour: int
-    ) -> HintReservation:
-        """Counts a hint generation against the student's hourly cap, or refuses it.
-        Only one at a time is given out for a question of a session: until it is
-        saved, fails or lapses (`HINT_LAPSES_SECONDS`), others find it pending."""
-        ...
-
-    async def fail_hint(self, *, user_id: uuid.UUID, hint_id: int) -> None:
-        """Lapses a reservation whose generation failed. It still counts."""
-        ...
-
-    async def save_hint(self, *, user_id: uuid.UUID, hint_id: int, hint: str) -> bool:
-        """Stores a reserved hint. False if another request's was stored first."""
         ...
 
 
@@ -989,99 +962,6 @@ class SqlRepository:
         )
         await self.db.commit()
         return status == "active"
-
-    async def get_hint(
-        self, *, user_id: uuid.UUID, session_id: uuid.UUID, question_id: uuid.UUID
-    ) -> str | None:
-        return await self.db.scalar(
-            text("""
-                select hint from public.question_hints
-                where user_id = :user_id and session_id = :session_id
-                  and question_id = :question_id and hint is not null
-                """),
-            {"user_id": user_id, "session_id": session_id, "question_id": question_id},
-        )
-
-    async def reserve_hint(
-        self, *, user_id: uuid.UUID, session_id: uuid.UUID, question_id: uuid.UUID, per_hour: int
-    ) -> HintReservation:
-        # One at a time per student, so two requests can't both take the last one.
-        await self.db.execute(
-            text("""
-                select pg_advisory_xact_lock(
-                  hashtextextended('question_hints:' || cast(:user_id as text), 0))
-                """),
-            {"user_id": str(user_id)},
-        )
-        pending = await self.db.scalar(
-            text("""
-                select exists (
-                  select 1 from public.question_hints
-                  where user_id = :user_id and session_id = :session_id
-                    and question_id = :question_id
-                    and (hint is not null
-                      or requested_at > clock_timestamp() - :lapses * interval '1 second'))
-                """),
-            {
-                "user_id": user_id,
-                "session_id": session_id,
-                "question_id": question_id,
-                "lapses": HINT_LAPSES_SECONDS,
-            },
-        )
-        if pending:
-            await self.db.commit()
-            return HintReservation(pending=True)
-        # With a cap of c, one is free when the c-th newest leaves the hour.
-        retry_after = await self.db.scalar(
-            text("""
-                select greatest(1, ceil(extract(
-                  epoch from requested_at + interval '1 hour' - clock_timestamp())))::int
-                from public.question_hints
-                where user_id = :user_id and requested_at > clock_timestamp() - interval '1 hour'
-                order by requested_at desc offset :others limit 1
-                """),
-            {"user_id": user_id, "others": per_hour - 1},
-        )
-        hint_id = None
-        if retry_after is None:
-            hint_id = await self.db.scalar(
-                text("""
-                    insert into public.question_hints (user_id, session_id, question_id)
-                    values (:user_id, :session_id, :question_id) returning id
-                    """),
-                {"user_id": user_id, "session_id": session_id, "question_id": question_id},
-            )
-        await self.db.commit()
-        return HintReservation(id=hint_id, retry_after=retry_after)
-
-    async def fail_hint(self, *, user_id: uuid.UUID, hint_id: int) -> None:
-        # Dated back to where it has lapsed: it leaves the hour that much sooner.
-        await self.db.execute(
-            text("""
-                update public.question_hints
-                set requested_at = requested_at - :lapses * interval '1 second'
-                where id = :id and user_id = :user_id and hint is null
-                """),
-            {"id": hint_id, "user_id": user_id, "lapses": HINT_LAPSES_SECONDS},
-        )
-        await self.db.commit()
-
-    async def save_hint(self, *, user_id: uuid.UUID, hint_id: int, hint: str) -> bool:
-        try:
-            await self.db.execute(
-                text("""
-                    update public.question_hints set hint = :hint
-                    where id = :id and user_id = :user_id
-                    """),
-                {"id": hint_id, "user_id": user_id, "hint": hint},
-            )
-            await self.db.commit()
-        except IntegrityError:
-            # The one written hint per question is there already (a unique index).
-            await self.db.rollback()
-            return False
-        return True
 
 
 def get_repository(db: Annotated[AsyncSession, Depends(get_db)]) -> Repository:
