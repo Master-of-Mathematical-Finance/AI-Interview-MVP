@@ -327,7 +327,7 @@ function Setup({
       // Kept in the tab by the earlier version. It goes from there; the student sees
       // it in the field, and it is saved when they start or press Save.
       clearOpenAIKey();
-      setTypedKey(inTab);
+      setTypedKey((typed) => typed ?? inTab);
     }).catch(
       // Not known: a key is kept for this tab only, as where the server can't keep one.
       () => live && !readKeyStorage() && setKeyStorage({ can_save: false, saved: null }),

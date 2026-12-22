@@ -1115,6 +1115,26 @@ describe("InterviewCall", () => {
         expect(keyLink()).toBeInTheDocument();
       });
 
+      it("a rejection is told at once, before our server says what it keeps now", async () => {
+        clearOpenAIKey();
+        setKeyStorage(OLD);
+        renderFailed(async () => Promise.reject(new ApiError(424, "OpenAI didn't accept this API key")), {
+          keyStorage: () => new Promise(() => {}),
+        });
+        expect(await screen.findByRole("alert")).toHaveTextContent("OpenAI didn't accept your key");
+        expect(keyLink()).toBeInTheDocument();
+      });
+
+      it("a 503 is a passing failure while it isn't known whether a key is saved", async () => {
+        clearOpenAIKey();
+        renderFailed(async () => Promise.reject(new ApiError(503, "Busy")), {
+          keyStorage: async () => Promise.reject(new Error("offline")),
+        });
+        expect(await screen.findByRole("alert")).toHaveTextContent("couldn't score your interview just now");
+        expect(keyLink()).not.toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "Try scoring again" })).toBeInTheDocument();
+      });
+
       it("one deleted since is asked for again", async () => {
         clearOpenAIKey();
         setKeyStorage(OLD);

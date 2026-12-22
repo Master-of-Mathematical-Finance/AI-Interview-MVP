@@ -11,7 +11,7 @@ import type { ToolCall } from "@/lib/interview/realtime-session";
 import { CALL_QUESTIONS, FEEDBACK, VOICE_SETUP, fakeInterviewApi, fakeSpeaker } from "@/test/fake-interview";
 import { answers, FakeRecognition, heard } from "@/test/fake-recognition";
 import { answersFromTurns, appMessages, askedText, toolResults } from "@/lib/interview/voice-agent";
-import { clearOpenAIKey, saveOpenAIKey } from "@/lib/openai-key";
+import { clearOpenAIKey, saveOpenAIKey, setKeyStorage } from "@/lib/openai-key";
 import { FakeVoice } from "@/test/fake-voice";
 
 import { InterviewCall } from "./interview-call";
@@ -1319,6 +1319,25 @@ describe("the voice-agent interview: when the live interviewer can't start or dr
     await renderVoiceCall({ api });
     expect(await screen.findByRole("alert")).toHaveTextContent("needs your OpenAI key");
     expect(keyLink()).toBeInTheDocument();
+  });
+
+  it.each([
+    ["a rejected one leads to entering a new one, at once", 424, () => new Promise<never>(() => {}), true],
+    ["a 503 is a passing failure while it isn't known", 503, async () => Promise.reject(new Error("offline")), false],
+  ])("with a key our server keeps, %s", async (_, status, keyStorage, asksForKey) => {
+    clearOpenAIKey();
+    const saved = { last_four: "9xYz", saved_at: "2026-12-01T10:00:00Z", usable: true };
+    setKeyStorage(asksForKey ? { can_save: true, saved } : null);
+    try {
+      const voiceAgent = vi.fn(async () => Promise.reject(new ApiError(status, "No")));
+      await renderVoiceCall({ api: fakeInterviewApi({ voiceAgent, keyStorage }) });
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        asksForKey ? "OpenAI didn't accept your key." : "The live interviewer is unavailable just now",
+      );
+      expect(Boolean(keyLink())).toBe(asksForKey);
+    } finally {
+      act(() => setKeyStorage(null));
+    }
   });
 
   it("after a drop, Try again picks up on the same question with everything said kept, unmuted", async () => {

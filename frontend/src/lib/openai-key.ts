@@ -38,10 +38,15 @@ export type KeyProblem = "rejected" | "missing" | null;
  */
 export async function keyProblem(error: unknown, ask: () => Promise<KeyStorage>): Promise<KeyProblem> {
   if (!(error instanceof ApiError) || (error.status !== 424 && error.status !== 503)) return null;
-  if (!readOpenAIKey()) await askKeyStorage(ask).catch(() => {});
+  const asked = readOpenAIKey()
+    ? null
+    : askKeyStorage(ask).then(
+        () => true,
+        () => false,
+      );
   if (error.status === 424) return "rejected";
-  // 503 is also "busy" (it says when to retry): without a key, it is the key.
-  return readKeyName() ? null : "missing";
+  // 503 is also "busy" (it says when to retry): it is the key only once we know there is none.
+  return asked && (await asked) && !readKeyName() ? "missing" : null;
 }
 
 const listeners = new Set<() => void>();

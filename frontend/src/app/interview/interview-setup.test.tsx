@@ -529,6 +529,21 @@ describe("InterviewSetup", () => {
       expect(api.saveKey).not.toHaveBeenCalled();
     });
 
+    it("a copy left in the tab doesn't replace what is being typed", async () => {
+      saveOpenAIKey("sk-old-0000");
+      setKeyStorage({ can_save: false, saved: null }); // it couldn't be asked before
+      let answer!: (now: KeyStorage) => void;
+      const api = keepingApi(null, { keyStorage: () => new Promise((resolve) => (answer = resolve)) });
+      await renderSetup(api);
+      await userEvent.clear(keyField());
+      await userEvent.type(keyField(), "sk-typed-5678");
+      await act(async () => answer({ can_save: true, saved: null }));
+      expect(keyField()).toHaveValue("sk-typed-5678");
+      expect(readOpenAIKey()).toBeNull();
+      await pressStart();
+      await waitFor(() => expect(api.saveKey).toHaveBeenCalledWith("sk-typed-5678"));
+    });
+
     it("still knows the saved key when asking about it again fails", async () => {
       setKeyStorage({ can_save: true, saved: SAVED });
       await renderSetup(keepingApi(SAVED, { keyStorage: vi.fn(async () => Promise.reject(new Error("offline"))) }));
