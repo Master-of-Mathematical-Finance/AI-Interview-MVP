@@ -92,6 +92,7 @@ const FINAL_SAVE_MS = 5_000;
 /** How long one save request may take before it is abandoned (and its batch sent again, under the same id). */
 export const SAVE_TIMEOUT_MS = 10_000;
 
+export const SIGNED_OUT = "You've been signed out. Sign in again to go on.";
 const OFFLINE = "We couldn't reach the interview service. Check your internet connection, then try again.";
 /** Causes known by the error's name: the browser's for the microphone, and `fetch`'s when offline (a TypeError). */
 const CAUSES: Record<string, string> = {
@@ -108,7 +109,7 @@ function startFailure(error: unknown, problem: KeyProblem): string {
   if (problem === "missing") return "The live interviewer needs your OpenAI key, and this tab has none.";
   const status = error instanceof ApiError ? error.status : 0;
   if (status === 429) return "You've reached the limit of live calls for now. Wait a while before trying again.";
-  if (status === 401) return "You've been signed out. Sign in again to go on.";
+  if (status === 401) return SIGNED_OUT;
   if (status >= 500) return "The live interviewer is unavailable just now. Try again in a moment.";
   return CAUSES[(error as Error | null)?.name ?? ""] ?? "The voice interviewer couldn't start.";
 }

@@ -1090,6 +1090,34 @@ describe("the voice-agent interview: when the live interviewer can't start or dr
     expect(screen.getByRole("textbox", { name: "Type your answer" })).toHaveValue("Not sent yet");
   });
 
+  it("Try again keeps a sentence that was still being heard when the call dropped", async () => {
+    const { api, voice } = await connected();
+    act(() => voice.heard(voice.candidateStarts(), "I would hedge with")); // no final transcript ever comes
+    act(() => voice.events.disconnected?.());
+    await screen.findByRole("alert");
+    voice.session.say.mockClear();
+    voice.history = []; // a new call
+    await retry();
+    await waitFor(() => expect(voice.session.say).toHaveBeenCalled());
+    act(() => voice.candidateSays("futures."));
+    await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+    expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "I would hedge with futures." });
+  });
+
+  it.each(["saved", "not saved yet"])("Try again says when the student is signed out: answers %s", async (kept) => {
+    const { api, voice } = await connected();
+    const signedOut = async () => Promise.reject(new ApiError(401, "Not signed in"));
+    if (kept !== "saved") vi.mocked(api.saveTurns).mockImplementation(signedOut);
+    act(() => voice.candidateSays("Answer one."));
+    act(() => voice.events.disconnected?.());
+    await screen.findByRole("alert");
+    vi.mocked(api.turns).mockImplementation(signedOut);
+    await retry();
+    expect(await screen.findByText(/You've been signed out. Sign in again/)).toBeInTheDocument();
+    expect(stopped()).toBeInTheDocument();
+  });
+
   it("going to enter a key and coming back keeps what was said, the unsent words and the mute", async () => {
     const { api, voice, hide, show } = await connected();
     act(() => voice.candidateSays("Answer one."));

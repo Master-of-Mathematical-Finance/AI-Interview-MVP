@@ -8,6 +8,7 @@ import { Orb, type OrbMode } from "@/components/interview/orb";
 import { MathText } from "@/components/math-text";
 import { Icon } from "@/components/ui/icons";
 import { useToast } from "@/components/ui/toast";
+import { ApiError } from "@/lib/api";
 import { topicName } from "@/lib/bank";
 import {
   interviewApi,
@@ -39,7 +40,7 @@ import { QuestionRail, QuestionText, StarBoard } from "./call-parts";
 import { SaveRetry } from "./save-retry";
 import { Unscored } from "./unscored";
 import { VoiceStopped } from "./voice-stopped";
-import { VoiceCallScreen, withDeadline, type Handoff } from "./voice-call";
+import { SIGNED_OUT, VoiceCallScreen, withDeadline, type Handoff } from "./voice-call";
 import { realtimeVoiceSession, voiceCallSupported, type VoiceSessionFactory } from "@/lib/interview/realtime-session";
 import { answersFromTurns } from "@/lib/interview/voice-agent";
 
@@ -767,12 +768,15 @@ export function InterviewCall({
   const retryVoice = async (last: Handoff) => {
     setReconnecting(true);
     try {
-      if (!(await last.saved) && !(await last.retrySave())) throw new Error("Some answers aren't saved yet.");
-      setSaved(await withDeadline((signal) => api.turns(sessionId, signal)));
+      const kept = (await last.saved) || (await last.retrySave());
+      const turns = await withDeadline((signal) => api.turns(sessionId, signal)); // says if the student is signed out
+      if (!kept) throw new Error("Some answers aren't saved yet.");
+      setSaved(turns);
       setResume(last);
       setStopped(null);
-    } catch {
-      toast("Couldn't reconnect. Check your connection and try again.", "error");
+    } catch (error) {
+      const signedOut = error instanceof ApiError && error.status === 401;
+      toast(signedOut ? SIGNED_OUT : "Couldn't reconnect. Check your connection and try again.", "error");
     }
     setReconnecting(false);
   };
