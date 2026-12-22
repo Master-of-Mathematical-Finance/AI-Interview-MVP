@@ -2,6 +2,8 @@
 
 import logging
 import uuid
+from collections.abc import Iterator
+from typing import ClassVar
 
 import httpx
 import pytest
@@ -26,6 +28,9 @@ from tests.test_voice_agent import ANSWER, OFFER, TransportFailsToClose
 STUDENT_KEY = "sk-student-own-key"
 SERVER_KEY = "sk-server-key"
 KEY = {"X-OpenAI-Key": STUDENT_KEY}
+CANT_BE_KEYS = ["sk-two words", "sk-caf\u00e9", "k" * 513]
+QUOTED_KEY = "\u201csk-quoted\u201d"
+EVERY_KEY = [STUDENT_KEY, SERVER_KEY, "sk-bad", "sk-good", "sk-quoted", *CANT_BE_KEYS]
 QUESTION = Question(id=uuid.uuid4(), topic="quant", difficulty=None, prompt="Coin flips")
 
 
@@ -35,6 +40,29 @@ def repo() -> FakeRepository:
     repo.tracks = [TRADING]
     repo.questions = [(QUESTION, {"trading"})]
     return repo
+
+
+class WatchedClient(TestClient):
+    """Keeps every response, for `no_key_leaks`."""
+
+    responses: ClassVar[list[httpx.Response]] = []
+
+    def request(self, *args, **kwargs) -> httpx.Response:
+        response = super().request(*args, **kwargs)
+        self.responses.append(response)
+        return response
+
+
+@pytest.fixture(autouse=True)
+def no_key_leaks(caplog: pytest.LogCaptureFixture) -> Iterator[None]:
+    """In every test here, no key is in any response (body or headers) or log,
+    whatever the outcome. OpenAI's own errors echo the key they were sent."""
+    caplog.set_level(logging.DEBUG)
+    WatchedClient.responses.clear()
+    yield
+    seen = [r.text + str(r.headers) for r in WatchedClient.responses]
+    seen += [record.getMessage() + str(record.exc_text) for record in caplog.get_records("call")]
+    assert not [text for text in seen if any(key in text for key in EVERY_KEY)]
 
 
 class OpenAI:
@@ -83,7 +111,7 @@ def make_client(
     if signed_in:
         app.dependency_overrides[current_user] = lambda: ALICE
     use_transport(app, httpx.MockTransport(openai))
-    return TestClient(app)
+    return WatchedClient(app)
 
 
 def use_transport(app: FastAPI, transport: httpx.MockTransport) -> None:
@@ -139,29 +167,20 @@ each_call = pytest.mark.parametrize("endpoint", [voice_call, speech, scoring])
 
 @each_call
 @pytest.mark.parametrize("environment", ["development", "test", "production"])
-def test_each_call_uses_the_students_key_and_keeps_it_out_of_responses_and_logs(
-    repo: FakeRepository, endpoint, environment: str, caplog: pytest.LogCaptureFixture
-) -> None:
-    caplog.set_level(logging.DEBUG)
+def test_each_call_uses_the_students_key(repo: FakeRepository, endpoint, environment: str) -> None:
     openai = OpenAI()
     client = make_client(repo, openai, server_key=SERVER_KEY, environment=environment)
     response = endpoint(client, repo, start(client), KEY)
     assert response.is_success
     assert openai.keys == {STUDENT_KEY}
-    assert STUDENT_KEY not in response.text + str(response.headers) + caplog.text
 
 
 @each_call
-def test_a_rejected_key_is_424_and_not_a_passing_failure(
-    repo: FakeRepository, endpoint, caplog: pytest.LogCaptureFixture
-) -> None:
-    caplog.set_level(logging.DEBUG)
+def test_a_rejected_key_is_424_and_not_a_passing_failure(repo: FakeRepository, endpoint) -> None:
     client = make_client(repo, OpenAI(401), server_key=SERVER_KEY)
     response = endpoint(client, repo, start(client), KEY)
     assert response.status_code == 424
     assert response.json() == {"detail": "OpenAI didn't accept this API key"}
-    for key in (STUDENT_KEY, SERVER_KEY):
-        assert key not in response.text + str(response.headers) + caplog.text
     assert not repo.voice_calls  # a refused call gives its slot back
 
     failing = make_client(repo, OpenAI(500))
@@ -186,7 +205,6 @@ def test_the_servers_key_stands_in_only_in_development(
     local = make_client(repo, openai, server_key=SERVER_KEY, environment="development")
     response = endpoint(local, repo, start(local), {})
     assert response.is_success
-    assert SERVER_KEY not in response.text + str(response.headers)
     assert openai.keys == {SERVER_KEY}
 
     unasked = OpenAI()
@@ -196,11 +214,10 @@ def test_the_servers_key_stands_in_only_in_development(
 
 
 @each_call
-@pytest.mark.parametrize("bad", ["sk-two words", "sk-caf\u00e9", "k" * 513])
+@pytest.mark.parametrize("bad", CANT_BE_KEYS)
 def test_a_key_that_cant_be_one_is_rejected_without_calling_openai(
-    repo: FakeRepository, endpoint, bad: str, caplog: pytest.LogCaptureFixture
+    repo: FakeRepository, endpoint, bad: str
 ) -> None:
-    caplog.set_level(logging.DEBUG)
     openai = OpenAI()
     client = make_client(repo, openai)
     headers = {"X-OpenAI-Key": bad.encode("latin-1")}
@@ -208,26 +225,19 @@ def test_a_key_that_cant_be_one_is_rejected_without_calling_openai(
     check = client.post("/api/v1/openai-key/check", headers=headers)
     assert call.status_code == 424
     assert check.json() == {"status": "rejected"}
-    for response in (call, check):
-        assert bad not in response.text + str(response.headers) + caplog.text
     assert not openai.requests
 
 
 @each_call
 def test_a_malformed_server_key_is_rejected_without_calling_openai(
-    repo: FakeRepository, endpoint, caplog: pytest.LogCaptureFixture
+    repo: FakeRepository, endpoint
 ) -> None:
-    caplog.set_level(logging.DEBUG)
     openai = OpenAI()
-    client = make_client(
-        repo, openai, server_key="\u201csk-quoted\u201d", environment="development"
-    )
+    client = make_client(repo, openai, server_key=QUOTED_KEY, environment="development")
     call = endpoint(client, repo, start(client), {})
     check = client.post("/api/v1/openai-key/check")
     assert call.status_code == 424
     assert check.json() == {"status": "rejected"}
-    for response in (call, check):
-        assert "sk-quoted" not in response.text + str(response.headers) + caplog.text
     assert not openai.requests
 
 
@@ -266,14 +276,11 @@ def test_an_unscored_interview_is_scored_with_a_replacement_key_and_no_key_is_ke
     [(None, "valid"), (401, "rejected"), (403, "unknown"), (429, "unknown"), (500, "unknown")],
 )
 def test_a_key_can_be_checked_before_an_interview(
-    repo: FakeRepository, status: int | None, answer: str, caplog: pytest.LogCaptureFixture
+    repo: FakeRepository, status: int | None, answer: str
 ) -> None:
-    caplog.set_level(logging.DEBUG)
     openai = OpenAI(status)  # its errors echo the credential
     client = make_client(repo, openai, server_key=SERVER_KEY, environment="development")
     response = client.post("/api/v1/openai-key/check", headers=KEY)
-    for key in (STUDENT_KEY, SERVER_KEY):
-        assert key not in response.text + str(response.headers) + caplog.text
     assert response.status_code == 200
     assert response.json() == {"status": answer}
     [request] = openai.requests
