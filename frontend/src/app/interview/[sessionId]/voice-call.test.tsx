@@ -990,7 +990,7 @@ describe("the voice-agent interview: when the live interviewer can't start or dr
 
   it("a failed start says why and switches to nothing by itself; Try again connects, unmuted", async () => {
     const voice = new FakeVoice();
-    voice.connectError = new Error("offline");
+    voice.connectError = new Error("something nobody foresaw");
     const { api, speaker } = await renderVoiceCall({ voice });
     expect(await screen.findByRole("alert")).toHaveTextContent("The voice interviewer couldn't start.");
     expect(keyLink()).not.toBeInTheDocument();
@@ -1007,14 +1007,22 @@ describe("the voice-agent interview: when the live interviewer can't start or dr
     expect(api.complete).not.toHaveBeenCalled();
   });
 
-  it("says when the browser didn't allow the microphone, or the call limit is reached", async () => {
+  it.each([
+    ["the microphone isn't allowed", new DOMException("", "NotAllowedError"), "didn't allow the microphone. Allow it"],
+    ["there is no microphone", new DOMException("", "NotFoundError"), "No microphone was found. Connect one"],
+    ["the microphone is taken", new DOMException("", "NotReadableError"), "Another app may be using it"],
+    ["our API can't be reached", new TypeError("Failed to fetch"), "Check your internet connection"],
+    ["the line drops while connecting", new DOMException("", "NetworkError"), "Check your internet connection"],
+    ["the call limit is reached", new ApiError(429, "Too many voice calls"), "You've reached the limit of live calls"],
+    ["the service is busy", new ApiError(503, "Busy"), "The live interviewer is unavailable just now"],
+    ["OpenAI fails", new ApiError(502, "Bad gateway"), "The live interviewer is unavailable just now"],
+    ["the student is signed out", new ApiError(401, "Not signed in"), "You've been signed out. Sign in again"],
+  ])("says so when %s", async (_, error, reason) => {
     const voice = new FakeVoice();
-    voice.connectError = new DOMException("Permission denied", "NotAllowedError");
+    voice.connectError = error;
     await renderVoiceCall({ voice });
-    expect(await screen.findByRole("alert")).toHaveTextContent("The browser didn't allow the microphone.");
-    voice.connectError = new ApiError(429, "Too many voice calls");
-    await retry();
-    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("You've reached the limit of live calls"));
+    expect(await screen.findByRole("alert")).toHaveTextContent(reason);
+    expect(keyLink()).not.toBeInTheDocument();
   });
 
   it.each([
@@ -1080,6 +1088,29 @@ describe("the voice-agent interview: when the live interviewer can't start or dr
     expect(await screen.findByRole("button", { name: "Unmute" })).toBeInTheDocument();
     await waitFor(() => expect(voice.session.mute).toHaveBeenCalledWith(true));
     expect(screen.getByRole("textbox", { name: "Type your answer" })).toHaveValue("Not sent yet");
+  });
+
+  it("going to enter a key and coming back keeps what was said, the unsent words and the mute", async () => {
+    const { api, voice, hide, show } = await connected();
+    act(() => voice.candidateSays("Answer one."));
+    await userEvent.click(screen.getByRole("button", { name: /Type instead/ })); // mutes
+    await userEvent.type(screen.getByRole("textbox", { name: "Type your answer" }), "Not sent yet");
+    act(() => voice.events.disconnected?.());
+    await screen.findByRole("alert");
+    voice.connectError = new ApiError(424, "Rejected");
+    await retry();
+    await waitFor(() => expect(keyLink()).toBeInTheDocument());
+
+    hide(); // to the key field: Next.js hides this page, it doesn't unmount it
+    act(() => saveOpenAIKey("sk-replaced"));
+    show();
+    voice.connectError = null;
+    voice.session.mute.mockClear();
+    await retry();
+    expect(await screen.findByRole("button", { name: "Unmute" })).toBeInTheDocument();
+    await waitFor(() => expect(voice.session.mute).toHaveBeenCalledWith(true));
+    expect(screen.getByRole("textbox", { name: "Type your answer" })).toHaveValue("Not sent yet");
+    expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "Answer one." });
   });
 
   it("Try again waits until what was said is saved", async () => {

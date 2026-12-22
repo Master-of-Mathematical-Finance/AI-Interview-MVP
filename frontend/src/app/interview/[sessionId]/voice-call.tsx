@@ -92,15 +92,25 @@ const FINAL_SAVE_MS = 5_000;
 /** How long one save request may take before it is abandoned (and its batch sent again, under the same id). */
 export const SAVE_TIMEOUT_MS = 10_000;
 
+const OFFLINE = "We couldn't reach the interview service. Check your internet connection, then try again.";
+/** Causes known by the error's name: the browser's for the microphone, and `fetch`'s when offline (a TypeError). */
+const CAUSES: Record<string, string> = {
+  NotAllowedError: "The browser didn't allow the microphone. Allow it for this site, then try again.",
+  NotFoundError: "No microphone was found. Connect one, then try again.",
+  NotReadableError: "The microphone couldn't be opened. Another app may be using it: close that, then try again.",
+  TypeError: OFFLINE,
+  NetworkError: OFFLINE,
+};
+
 /** Why the voice call couldn't start, for the candidate. */
 function startFailure(error: unknown, problem: KeyProblem): string {
   if (problem === "rejected") return "OpenAI didn't accept your key.";
   if (problem === "missing") return "The live interviewer needs your OpenAI key, and this tab has none.";
-  if (error instanceof ApiError && error.status === 429)
-    return "You've reached the limit of live calls for now. Wait a while before trying again.";
-  if ((error as { name?: string } | null)?.name === "NotAllowedError")
-    return "The browser didn't allow the microphone. Allow it for this site, then try again.";
-  return "The voice interviewer couldn't start.";
+  const status = error instanceof ApiError ? error.status : 0;
+  if (status === 429) return "You've reached the limit of live calls for now. Wait a while before trying again.";
+  if (status === 401) return "You've been signed out. Sign in again to go on.";
+  if (status >= 500) return "The live interviewer is unavailable just now. Try again in a moment.";
+  return CAUSES[(error as Error | null)?.name ?? ""] ?? "The voice interviewer couldn't start.";
 }
 
 /** Runs a request with a deadline: past it, the request is aborted and this rejects. */

@@ -243,6 +243,8 @@ function wrapFetch(): () => void {
 }
 let unwrapFetch = () => {};
 
+const droppedError = () => new DOMException("The voice connection dropped while connecting", "NetworkError");
+
 /**
  * The SDK posts its offer with the global `fetch` and has no way to add a
  * header, so while any call connects, `fetch` adds ours to that one request.
@@ -633,12 +635,12 @@ function openSession(
   return {
     async connect() {
       const dropped = new Promise<never>((_, reject) => {
-        dropWhileConnecting = () => reject(new Error("The voice connection dropped while connecting"));
+        dropWhileConnecting = () => reject(droppedError());
       });
       dropped.catch(() => {});
       try {
         await Promise.race([session.connect({ apiKey: setup.token }), dropped]);
-        if (droppedConnecting) throw new Error("The voice connection dropped while connecting");
+        if (droppedConnecting) throw droppedError();
       } catch (error) {
         // The SDK closes the connection before it says why connecting failed: that is the reason, not the drop.
         await new Promise((r) => setTimeout(r));

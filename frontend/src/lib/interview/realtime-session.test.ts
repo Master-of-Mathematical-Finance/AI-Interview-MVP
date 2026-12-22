@@ -1062,7 +1062,7 @@ describe("realtimeVoiceSession", () => {
     session.connect.mockImplementation(() => new Promise(() => {})); // never settles
     const connecting = voice.connect();
     session.transportListeners.connection_change("disconnected"); // speech may already have flowed
-    await expect(connecting).rejects.toThrow(/dropped while connecting/);
+    await expect(connecting).rejects.toMatchObject({ name: "NetworkError" });
     expect(events.disconnected).not.toHaveBeenCalled(); // the failed connect reports it, once
   });
 
@@ -1073,7 +1073,7 @@ describe("realtimeVoiceSession", () => {
     const connecting = voice.connect();
     session.transportListeners.connection_change("disconnected");
     open(); // resolves afterwards: the connection still isn't live
-    await expect(connecting).rejects.toThrow(/dropped while connecting/);
+    await expect(connecting).rejects.toMatchObject({ name: "NetworkError" });
   });
 
   it("fails the connect when the connection drops after the SDK's connect settled, before the connect finished", async () => {
@@ -1083,7 +1083,7 @@ describe("realtimeVoiceSession", () => {
     const connecting = voice.connect();
     open(); // the SDK's connect has settled...
     session.transportListeners.connection_change("disconnected"); // ...and the connection drops before the wrapper resumes
-    await expect(connecting).rejects.toThrow(/dropped while connecting/);
+    await expect(connecting).rejects.toMatchObject({ name: "NetworkError" });
     expect(events.disconnected).not.toHaveBeenCalled(); // the failed connect reports it, once
   });
 

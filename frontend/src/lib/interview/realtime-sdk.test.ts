@@ -364,9 +364,20 @@ describe("the WebRTC call the browser opens", () => {
     await vi.waitFor(() => expect(globalThis.fetch).toBe(fetch));
   });
 
-  it("an offer our API refuses fails with its status", async () => {
+  it.each([
+    [
+      "our API refuses fails with its status",
+      async () => new Response('{"detail":"OpenAI didn\'t accept this API key"}', { status: 424 }),
+      { name: "ApiError", status: 424 },
+    ],
+    [
+      "that can't be sent fails as that",
+      async () => Promise.reject(new TypeError("Failed to fetch")),
+      { name: "TypeError" },
+    ],
+  ])("an offer %s", async (_, answer, failure) => {
     const track = { kind: "audio", enabled: true, stop: vi.fn() };
-    const refuse = vi.fn(async () => new Response('{"detail":"OpenAI didn\'t accept this API key"}', { status: 424 }));
+    const refuse = vi.fn(answer);
     vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
     vi.stubGlobal("fetch", refuse);
     vi.stubGlobal("navigator", {
@@ -375,7 +386,7 @@ describe("the WebRTC call the browser opens", () => {
     });
     const error = vi.fn();
     const voice = realtimeVoiceSession(VOICE_SETUP, { nextQuestion: vi.fn(), endInterview: vi.fn() }, { error });
-    await expect(voice.connect()).rejects.toMatchObject({ name: "ApiError", status: 424 });
+    await expect(voice.connect()).rejects.toMatchObject(failure);
     expect(error).not.toHaveBeenCalled(); // it would end the call before the reason is known
     expect(globalThis.fetch).toBe(refuse); // left as it was
   });
