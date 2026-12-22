@@ -70,9 +70,11 @@ export function Board({
             <button type="button" className="btn btn--ghost btn--sm" disabled={helpDisabled} onClick={onHint}>
               <Icon name="bulb" /> Show hint
             </button>
-            <button type="button" className="btn btn--ghost btn--sm" disabled={helpDisabled} onClick={onExplain}>
-              <Icon name="book" /> Explain it
-            </button>
+            {onExplain ? (
+              <button type="button" className="btn btn--ghost btn--sm" disabled={helpDisabled} onClick={onExplain}>
+                <Icon name="book" /> Explain it
+              </button>
+            ) : null}
           </div>
         ) : null}
       </div>

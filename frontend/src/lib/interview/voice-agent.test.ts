@@ -109,6 +109,7 @@ describe("what the app tells the agent", () => {
   it("says where the candidate went and what to read", () => {
     expect(appMessages.skipped(0, 1, Q[1], 3)).toContain("skipped question 1");
     expect(appMessages.skipped(0, 1, Q[1], 3)).toContain("Read question 2 of 3 now, as written: «Tell me about");
+    expect(appMessages.explain(1, 3)).toMatch(/explain the answer to question 2 of 3\. .*call explaining_answer first/);
     expect(appMessages.skippedLast(2)).toContain("The interview is over");
     expect(appMessages.jumped(2, Q[2], 3, true)).toContain("picked question 3 of 3 on screen to answer it again");
     for (const answered of [true, false]) {
