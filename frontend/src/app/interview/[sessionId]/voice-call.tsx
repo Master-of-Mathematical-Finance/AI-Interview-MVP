@@ -117,6 +117,17 @@ function startFailure(error: unknown, problem: KeyProblem): string {
   return CAUSES[(error as Error | null)?.name ?? ""] ?? "The voice interviewer couldn't start.";
 }
 
+/**
+ * The id a visit's explanation is saved under: always the same one, also after a
+ * reload, so the server stores one record however often it is sent.
+ */
+export async function explanationBatchId(questionId: string, attempt: string): Promise<string> {
+  const bytes = new TextEncoder().encode(`explained:${questionId}:${attempt}`);
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  const hex = [...hash.slice(0, 16)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return hex.replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-");
+}
+
 /** Runs a request with a deadline: past it, the request is aborted and this rejects. */
 export async function withDeadline<T>(request: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const controller = new AbortController();
@@ -377,8 +388,7 @@ export function VoiceCallScreen({
   // again, unchanged and under the same id, before anything newer, so the server
   // stores it once.
   const unsent = useRef<{ turns: TurnIn[]; batchId: string } | null>(null);
-  // By attempt: the id an explanation's record is sent under, and how many tries failed.
-  const explanationBatches = useRef(new Map<string, string>());
+  // How many tries to record an explanation failed, by question and attempt.
   const unsavedExplanations = useRef(new Map<string, number>());
   // The spoken lines each reply added (by response id), so the goodbye is known by its own words.
   const responseItems = useRef(new Map<string, string[]>());
@@ -482,25 +492,16 @@ export function VoiceCallScreen({
         withDeadline((signal) => api.turns(session.id, signal)).then((turns) =>
           turns.find((t) => t.kind === "explained" && t.attempt_id === attempt && t.question_id === record.question_id),
         );
-      const tried = explanationBatches.current.get(attempt);
-      const batchId = tried ?? crypto.randomUUID();
-      explanationBatches.current.set(attempt, batchId);
-      try {
-        let found = tried ? await stored() : undefined;
-        if (!found) {
-          if (!wanted()) return false;
-          record.began_at = Math.round(performance.timeOrigin + performance.now()); // what was said while it waited counts
-          const landed = await withDeadline((signal) => api.saveTurns(session.id, [record], { signal, batchId })).then(
-            () => true,
-            () => false,
-          );
-          found = landed && !tried ? record : await stored();
-        }
-        if (found) log.recorded(question, found);
-        return !!found;
-      } catch {
-        return false; // the server can't say: asked again on the next try
-      }
+      const batchId = await explanationBatchId(record.question_id!, attempt);
+      if (!wanted()) return false;
+      record.began_at = Math.round(performance.timeOrigin + performance.now()); // what was said while it waited counts
+      const landed = await withDeadline((signal) => api.saveTurns(session.id, [record], { signal, batchId })).then(
+        () => true,
+        () => false,
+      );
+      const found = (await stored().catch(() => undefined)) ?? (landed ? record : undefined);
+      if (found) log.recorded(question, found);
+      return !!found;
     });
     saveQueue.current = run;
     return run;
@@ -1131,8 +1132,9 @@ export function VoiceCallScreen({
         return toolResults.stale(now, questions[now], count);
       }
       if (saved) return toolResults.explaining();
-      const failed = (unsavedExplanations.current.get(attempt) ?? 0) + 1;
-      unsavedExplanations.current.set(attempt, failed);
+      const visit = `${at}:${attempt}`;
+      const failed = (unsavedExplanations.current.get(visit) ?? 0) + 1;
+      unsavedExplanations.current.set(visit, failed);
       return failed < EXPLANATION_SAVES ? toolResults.notRecorded() : toolResults.cannotExplain();
     },
   };

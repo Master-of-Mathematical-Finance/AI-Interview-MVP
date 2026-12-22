@@ -12,7 +12,7 @@ import { clearOpenAIKey, saveOpenAIKey } from "@/lib/openai-key";
 import { FakeVoice } from "@/test/fake-voice";
 
 import { InterviewCall } from "./interview-call";
-import { SAVE_TIMEOUT_MS, endTiming } from "./voice-call";
+import { explanationBatchId, SAVE_TIMEOUT_MS, endTiming } from "./voice-call";
 
 /** A saved turn, with the attempt it belongs to. */
 const turn = (speaker: TurnIn["speaker"], content: string, question_id: string) =>
@@ -482,6 +482,57 @@ describe("the voice-agent interview", () => {
         "Wait: I led the migration.",
       ]),
     );
+  });
+
+  it("explains once a retry is stored, though the server can't be read back", async () => {
+    const api = fakeInterviewApi();
+    const { voice } = await connected({ api });
+    const store = api.saveTurns;
+    let down = true;
+    api.saveTurns = vi.fn(async (...args: Parameters<typeof store>) => {
+      if (down && args[1].some((t) => t.kind === "explained")) throw new Error("offline");
+      return store(...args);
+    });
+    let result = "";
+    const call = () => act(async () => void (result = await voice.handlers.explainingAnswer()));
+    await call();
+    expect(result).toBe(toolResults.notRecorded());
+    down = false;
+    const read = api.turns;
+    api.turns = vi.fn(async () => {
+      throw new Error("offline");
+    });
+    await call();
+    expect(result).toBe(toolResults.explaining());
+    expect((await read("s1")).filter((t) => t.kind === "explained")).toHaveLength(1);
+  });
+
+  it("stores one record when a save lands after a reload", async () => {
+    const api = fakeInterviewApi();
+    const { voice, unmount } = await connected({ api });
+    const store = api.saveTurns;
+    let late: Parameters<typeof store> | undefined;
+    api.saveTurns = vi.fn(async (...args: Parameters<typeof store>) => {
+      if (!args[1].some((t) => t.kind === "explained")) return store(...args);
+      late = args;
+      throw new Error("timed out");
+    });
+    await act(async () => void (await voice.handlers.explainingAnswer()));
+    unmount();
+    api.saveTurns = store;
+    const again = await connected({ api });
+    await act(async () => void (await again.voice.handlers.explainingAnswer()));
+    await store(...late!);
+    expect((await api.turns("s1")).filter((t) => t.kind === "explained")).toHaveLength(1);
+  });
+
+  it("sends a visit's record under the same id every time, and another question's under its own", async () => {
+    const attempt = crypto.randomUUID();
+    const id = await explanationBatchId("q1", attempt);
+    expect(id).toMatch(/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
+    expect(await explanationBatchId("q1", attempt)).toBe(id);
+    expect(await explanationBatchId("q2", attempt)).not.toBe(id);
+    expect(await explanationBatchId("q1", crypto.randomUUID())).not.toBe(id);
   });
 
   it("counts failed saves for each visit apart", async () => {
