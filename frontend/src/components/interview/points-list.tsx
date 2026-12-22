@@ -51,3 +51,15 @@ export function PointsList({ points }: { points: BoardPoint[] }) {
     </ul>
   );
 }
+
+/** The points of an interview couldn't be read back. */
+export function PointsUnloaded({ onRetry }: { onRetry: () => void }) {
+  return (
+    <div className="call__unsaved" role="alert">
+      <span>The hints and key points from the board couldn&apos;t be loaded.</span>
+      <button type="button" className="btn btn--ghost btn--sm" onClick={onRetry}>
+        Try again
+      </button>
+    </div>
+  );
+}

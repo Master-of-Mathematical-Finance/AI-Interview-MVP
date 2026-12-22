@@ -7015,6 +7015,7 @@ a.card:hover,
   height: 16px;
 }
 /* For screen readers only. */
+.sr-only,
 .board__label {
   position: absolute;
   width: 1px;
@@ -7404,6 +7405,75 @@ a.card:hover,
   padding: 56px 20px;
   text-align: center;
 }
+/* The end of the interview, while the report is written; the report then takes its place */
+.closing h2 {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.closing h2:focus,
+.iv-unscored:focus,
+.iv-report:focus {
+  outline: none;
+}
+.closing__lede {
+  margin: 6px 0 20px;
+  font-size: 15px;
+  color: var(--ink-2);
+}
+.closing__steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 28px;
+  font-size: 15px;
+  color: var(--ink-2);
+}
+.closing__steps li {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.closing__steps li[aria-current] {
+  font-weight: 600;
+  color: var(--ink);
+}
+.closing__steps .i {
+  width: 17px;
+  height: 17px;
+  color: var(--pos);
+}
+.closing__steps .spinner {
+  width: 15px;
+  height: 15px;
+  border-width: 2px;
+}
+.closing__todo {
+  width: 15px;
+  height: 15px;
+  border: 2px solid var(--line-2);
+  border-radius: 50%;
+}
+.closing__slow {
+  margin: 0;
+  font-size: 14px;
+  color: var(--ink-2);
+}
+.closing__slow:not(:empty) {
+  margin-top: 12px;
+}
+.iv-report {
+  animation: report-in 0.5s var(--ease) both;
+}
+@keyframes report-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+}
 .sum-wait .btns {
   display: flex;
   flex-wrap: wrap;
@@ -7557,6 +7627,7 @@ a.card:hover,
 @media (prefers-reduced-motion: reduce) {
   .sweep,
   .sweep-shimmer,
+  .iv-report,
   .qlist__draw,
   .call__rec {
     animation: none !important;
