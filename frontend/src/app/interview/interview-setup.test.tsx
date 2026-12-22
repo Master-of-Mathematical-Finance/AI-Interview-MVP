@@ -562,6 +562,56 @@ describe("InterviewSetup", () => {
       expect(api.createSession).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ["one is saved: that one is used", SAVED],
+      ["none is saved: it goes to the field", null],
+    ])("the tab's key, checked while our server says that %s", async (_, found) => {
+      search = new URLSearchParams("practise=q2");
+      saveOpenAIKey("sk-tab-0000");
+      setKeyStorage({ can_save: false, saved: null }); // it couldn't be asked before
+      let answer!: (now: KeyStorage) => void;
+      let check!: (status: "valid") => void;
+      const api = keepingApi(found, {
+        keyStorage: () => new Promise((resolve) => (answer = resolve)),
+        checkKey: vi.fn(() => new Promise<"valid">((resolve) => (check = resolve))),
+      });
+      render(
+        <ToastProvider>
+          <InterviewSetup api={api} />
+        </ToastProvider>,
+      );
+      await waitFor(() => expect(api.checkKey).toHaveBeenCalledWith("sk-tab-0000"));
+      await act(async () => answer({ can_save: true, saved: found }));
+      await act(async () => check("valid"));
+      expect(api.saveKey).not.toHaveBeenCalled();
+      expect(readOpenAIKey()).toBeNull();
+      if (found) await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/interview/s-new?voice=marin"));
+      else {
+        expect(keyField()).toHaveValue("sk-tab-0000");
+        expect(api.createSession).not.toHaveBeenCalled();
+      }
+    });
+
+    it("doesn't wait for long to hear what is saved: a key can be entered, and Start works again", async () => {
+      const never = () => new Promise<never>(() => {});
+      const { unmount } = render(
+        <ToastProvider>
+          <InterviewSetup api={keepingApi(null, { keyStorage: never })} />
+        </ToastProvider>,
+      );
+      expect(keyField()).toBeDisabled();
+      await waitFor(() => expect(keyField()).toBeEnabled(), { timeout: 4_500 });
+      unmount();
+
+      setKeyStorage({ can_save: true, saved: SAVED });
+      const busy = async () => Promise.reject(new ApiError(503, "Busy"));
+      await renderSetup(keepingApi(SAVED, { keyStorage: never, checkKey: busy }));
+      await pressStart();
+      expect(await screen.findByText(/Couldn't start the interview/, {}, { timeout: 4_500 })).toBeInTheDocument();
+      expect(screen.getByText(/ending in/)).toHaveTextContent("9xYz");
+      expect(screen.getByRole("button", { name: /Start interview/ })).toBeEnabled();
+    }, 12_000);
+
     it("still knows the saved key when asking about it again fails", async () => {
       setKeyStorage({ can_save: true, saved: SAVED });
       await renderSetup(keepingApi(SAVED, { keyStorage: vi.fn(async () => Promise.reject(new Error("offline"))) }));

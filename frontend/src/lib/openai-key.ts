@@ -32,9 +32,6 @@ export const keyHref = (sessionId: string, voice: Voice, pointsFrom?: string) =>
 
 export type KeyProblem = "rejected" | "missing" | null;
 
-/** The student waits this long (ms) to hear whether the key is what is wrong. */
-const ASK_FOR = 3_000;
-
 /**
  * Why OpenAI couldn't be used, when it is the key: our API answers 424 to a rejected one.
  * The server may have deleted the key it kept since we last heard, so `ask` finds out.
@@ -48,8 +45,7 @@ export async function keyProblem(error: unknown, ask: () => Promise<KeyStorage>)
   );
   if (error.status === 424) return "rejected";
   // 503 is also "busy" (it says when to retry): it is the key only once we know there is none.
-  const late = new Promise<boolean>((resolve) => setTimeout(resolve, ASK_FOR, false));
-  return (await Promise.race([answered, late])) && !readKeyName() ? "missing" : null;
+  return (await answered) && !readKeyName() ? "missing" : null;
 }
 
 const listeners = new Set<() => void>();
@@ -75,17 +71,29 @@ export function savedKeyIs(saved: SavedKey | null): void {
   if (saved || storage) setKeyStorage({ can_save: true, ...storage, saved });
 }
 
-/** Asks the server what it keeps. `first` runs before an answer that is still up to date is taken over. */
-export async function askKeyStorage(
+/** Nobody waits longer than this (ms) to hear what the server keeps. */
+const ASK_FOR = 3_000;
+
+/**
+ * Asks the server what it keeps. `first` runs before an answer that is still up to date is
+ * taken over. Rejects when the answer is late; it is taken over all the same once it comes.
+ */
+export function askKeyStorage(
   ask: () => Promise<KeyStorage>,
   first: (now: KeyStorage) => void = () => {},
 ): Promise<void> {
   const asked = ++clock;
-  const now = await ask();
-  if (asked < known) return;
-  known = asked;
-  first(now);
-  setKeyStorage(now);
+  const answer = ask().then((now) => {
+    if (asked < known) return;
+    known = asked;
+    first(now);
+    setKeyStorage(now);
+  });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("No answer about the key")), ASK_FOR);
+  });
+  return Promise.race([answer, late]).finally(() => clearTimeout(timer));
 }
 
 /** Tells the key our requests run on from any other, null when there is none. */

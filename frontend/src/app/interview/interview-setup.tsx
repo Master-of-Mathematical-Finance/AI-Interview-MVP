@@ -389,7 +389,12 @@ function Setup({
       setKeyError(KEY_UNCHECKED);
       return false;
     }
-    if (key && readKeyStorage()?.can_save) {
+    const kept = readKeyStorage();
+    if (key && typedKey === null) {
+      // The tab's own key, which nobody just entered: it never replaces one our server keeps.
+      // It is gone if our server was found to keep keys meanwhile: to the field, if the server has none.
+      if (!readOpenAIKey() && !kept?.saved?.usable) return false;
+    } else if (key && kept?.can_save) {
       try {
         const now = await api.saveKey(key);
         if (!counts()) return false;
