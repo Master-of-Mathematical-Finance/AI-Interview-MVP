@@ -265,6 +265,15 @@ describe("InterviewSetup", () => {
       },
     );
 
+    it("says so when the question bank can't be loaded this time", async () => {
+      const api = fakeInterviewApi();
+      const goTo = await show(api);
+      vi.mocked(api.tracks).mockRejectedValue(new Error("down"));
+      goTo("practise=q2");
+      expect(await screen.findByText(/Couldn't load the question bank/)).toBeInTheDocument();
+      expect(screen.queryByText("Starting your interview…")).not.toBeInTheDocument();
+    });
+
     it("asks again about a key OpenAI couldn't check", async () => {
       const api = fakeInterviewApi({ checkKey: vi.fn(async () => "unknown" as const) });
       const goTo = await show(api);

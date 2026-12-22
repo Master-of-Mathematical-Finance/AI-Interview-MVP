@@ -362,7 +362,7 @@ function Setup({
     if (practise && tracks && storedKey && !practiseTried) void startRef.current();
   }, [practise, tracks, storedKey, practiseTried]);
 
-  if (practise && (starting || (storedKey && !practiseTried))) {
+  if (practise && (starting || (storedKey && !practiseTried && !loadError))) {
     return (
       <div className="card sum-wait">
         <div className="spinner" />
