@@ -177,6 +177,32 @@ function KeyField({
 
 /** Pick a topic, how many questions and a voice, then start. */
 export function InterviewSetup({ api = interviewApi }: { api?: InterviewApi }) {
+  const signIn = useKeySignIn();
+  // `?practise=<question id>`, from the question pages: a one-question interview,
+  // which starts by itself if there is a key already.
+  const practise = useSearchParams().get("practise");
+  // Practise interviews being created, by sign-in and question, until they are opened:
+  // leaving a question and coming back to it uses its own instead of making another.
+  const [unopened] = useState(() => new Map<string, Promise<InterviewSession>>());
+  // Another question, or a new sign-in (in another tab, say), starts afresh:
+  // nothing typed, agreed to or under way carries over.
+  const id = `${signIn} ${practise}`;
+  return <Setup key={id} id={id} api={api} signIn={signIn} practise={practise} unopened={unopened} />;
+}
+
+function Setup({
+  id,
+  api,
+  signIn,
+  practise,
+  unopened,
+}: {
+  id: string;
+  api: InterviewApi;
+  signIn: string | null;
+  practise: string | null;
+  unopened: Map<string, Promise<InterviewSession>>;
+}) {
   const router = useRouter();
   const toast = useToast();
   const [tracks, setTracks] = useState<BankTrack[] | null>(null);
@@ -188,41 +214,29 @@ export function InterviewSetup({ api = interviewApi }: { api?: InterviewApi }) {
   const [voice, setVoice] = useState<Voice>(DEFAULT_VOICE);
   const [starting, setStarting] = useState(false);
   const storedKey = useOpenAIKey();
-  const signIn = useKeySignIn();
-  // What is typed in the key field, until it is accepted (then it is the stored one),
-  // or until its sign-in ends (in another tab, say).
-  const [typed, setTyped] = useState<{ key: string; signIn: string | null } | null>(null);
-  const typedKey = typed && typed.signIn === signIn ? typed.key : null;
-  const setTypedKey = (key: string | null) => setTyped(key === null ? null : { key, signIn });
+  // What is typed in the key field, until it is accepted (then it is the stored one).
+  const [typedKey, setTypedKey] = useState<string | null>(null);
   // The latest attempt to save a key or start: one left behind does nothing more.
   const attempt = useRef(0);
-  // Practise interviews being created, by sign-in and question, until they are opened:
-  // leaving the page and coming back to a question uses its own instead of making another.
-  const unopened = useRef(new Map<string, Promise<InterviewSession>>());
   const [savingKey, setSavingKey] = useState(false);
   const [keyError, setKeyError] = useState<string | null>(null);
   const keyInput = useRef<HTMLInputElement>(null);
   const key = (typedKey ?? storedKey ?? "").trim();
-  // `?practise=<question id>`, from the question pages: a one-question interview,
-  // which starts by itself if there is a key already.
-  const practise = useSearchParams().get("practise");
-  const [practiseTried, setPractiseTried] = useState<string | null>(null);
-  const practiseId = `${signIn} ${practise}`;
+  const [practiseTried, setPractiseTried] = useState(false);
   // Next.js keeps this route's state while another page is shown. Clear what
   // was in flight when the view is hidden, so Start (or the same practise
   // question again) works when the student returns, and a key typed but not
-  // saved, which would outlive a sign-out. So does another
-  // question, or a new sign-in (in another tab, say): what was started is left behind.
+  // saved, which would outlive a sign-out.
   useEffect(
     () => () => {
       attempt.current += 1;
       setStarting(false);
       setSavingKey(false);
       setKeyError(null);
-      setPractiseTried(null);
-      setTyped(null);
+      setPractiseTried(false);
+      setTypedKey(null);
     },
-    [signIn, practise],
+    [],
   );
 
   useEffect(() => {
@@ -282,7 +296,7 @@ export function InterviewSetup({ api = interviewApi }: { api?: InterviewApi }) {
 
   const saveKey = async () => {
     const { latest, counts } = begin();
-    setPractiseTried(practise); // saving a key isn't starting
+    setPractiseTried(true); // saving a key isn't starting
     setKeyError(null);
     setSavingKey(true);
     try {
@@ -295,14 +309,14 @@ export function InterviewSetup({ api = interviewApi }: { api?: InterviewApi }) {
 
   const createSession = async (counts: () => boolean) => {
     if (!practise) return api.createSession({ trackId: track!.id, questionCount: n });
-    const making = unopened.current.get(practiseId);
+    const making = unopened.get(id);
     if (making) return making;
     const question = await api.question(practise);
     const own = question && trackFor(question.topic);
     if (!question || !own || !counts()) return null;
     const session = api.createSession({ trackId: own.id, questionIds: [question.id] });
-    unopened.current.set(practiseId, session);
-    session.catch(() => unopened.current.delete(practiseId));
+    unopened.set(id, session);
+    session.catch(() => unopened.delete(id));
     return session;
   };
 
@@ -319,7 +333,7 @@ export function InterviewSetup({ api = interviewApi }: { api?: InterviewApi }) {
     const { latest, counts } = begin();
     // An attempt left behind leaves the one after it alone.
     const stop = () => latest() && setStarting(false);
-    setPractiseTried(practise);
+    setPractiseTried(true);
     setStarting(true);
     setKeyError(null);
     try {
@@ -327,7 +341,7 @@ export function InterviewSetup({ api = interviewApi }: { api?: InterviewApi }) {
       const session = accepted ? await createSession(counts) : null;
       if (!accepted || !counts()) return stop();
       if (session) {
-        unopened.current.delete(practiseId);
+        unopened.delete(id);
         if (practise) router.replace(callHref(session.id, voice));
         else router.push(callHref(session.id, voice));
         return;
@@ -345,10 +359,10 @@ export function InterviewSetup({ api = interviewApi }: { api?: InterviewApi }) {
     startRef.current = start;
   });
   useEffect(() => {
-    if (practise && tracks && storedKey && practiseTried !== practise) void startRef.current();
+    if (practise && tracks && storedKey && !practiseTried) void startRef.current();
   }, [practise, tracks, storedKey, practiseTried]);
 
-  if (practise && (starting || (storedKey && practiseTried !== practise))) {
+  if (practise && (starting || (storedKey && !practiseTried))) {
     return (
       <div className="card sum-wait">
         <div className="spinner" />

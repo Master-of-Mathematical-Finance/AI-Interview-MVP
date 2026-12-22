@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/components/ui/toast";
 import { ApiError } from "@/lib/api";
 import { clearOpenAIKey, keepOpenAIKeyFor, readOpenAIKey, saveOpenAIKey } from "@/lib/openai-key";
-import type { KeyStatus } from "@/lib/interview/api";
+import type { InterviewApi, KeyStatus } from "@/lib/interview/api";
 import { fakeInterviewApi } from "@/test/fake-interview";
 
 import { InterviewSetup } from "./interview-setup";
@@ -233,6 +233,48 @@ describe("InterviewSetup", () => {
     expect(router.replace).not.toHaveBeenCalled();
     expect(router.push).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: /start/i })).toBeEnabled();
+  });
+
+  describe("a practise question opened from the general setup", () => {
+    const show = async (api: InterviewApi) => {
+      const view = (mode: "visible" | "hidden" = "visible") => (
+        <ToastProvider>
+          <Activity mode={mode}>
+            <InterviewSetup api={api} />
+          </Activity>
+        </ToastProvider>
+      );
+      const { rerender } = render(view());
+      await screen.findByRole("radiogroup", { name: /practise/ });
+      return (query: string, mode?: "visible" | "hidden") => {
+        search = new URLSearchParams(query);
+        rerender(view(mode));
+      };
+    };
+
+    it.each(["shown", "hidden in between"])(
+      "starts with the saved key, not the emptied field: page %s",
+      async (how) => {
+        const api = fakeInterviewApi();
+        const goTo = await show(api);
+        await userEvent.clear(keyField());
+        if (how !== "shown") goTo("", "hidden");
+        goTo("practise=q2");
+        await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/interview/s-new?voice=marin"));
+        expect(api.checkKey).toHaveBeenCalledWith("sk-saved");
+      },
+    );
+
+    it("asks again about a key OpenAI couldn't check", async () => {
+      const api = fakeInterviewApi({ checkKey: vi.fn(async () => "unknown" as const) });
+      const goTo = await show(api);
+      await pressStart();
+      await waitFor(() => expect(keyField()).toHaveAccessibleDescription(/couldn't check this key/));
+      goTo("practise=q2");
+      await waitFor(() => expect(api.checkKey).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(keyField()).toHaveAccessibleDescription(/couldn't check this key/));
+      expect(api.createSession).not.toHaveBeenCalled();
+    });
   });
 
   it("starts nothing if the student's sign-in ends while the question is looked up", async () => {
