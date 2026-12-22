@@ -27,6 +27,8 @@ class FakeRecognition implements Recognition {
   onresult: ((event: RecognitionEvent) => void) | null = null;
   onerror: ((event: { error: string }) => void) | null = null;
   onend: (() => void) | null = null;
+  onspeechstart: (() => void) | null = null;
+  onspeechend: (() => void) | null = null;
   start = vi.fn();
   stop = vi.fn(() => this.onend?.());
   constructor() {
@@ -723,6 +725,57 @@ describe("InterviewCall", () => {
     await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/interview"));
     expect(api.complete).not.toHaveBeenCalled();
   });
+
+  it("offers a hint after 30 seconds without typing, and carries on when it can't be loaded", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const api = fakeInterviewApi({ hint: vi.fn(async () => Promise.reject(new ApiError(502, "No hint"))) });
+      await renderCall({ api });
+      const wait = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+      await wait(20_000);
+      fireEvent.change(answerBox(), { target: { value: "I" } });
+      await wait(20_000);
+      expect(screen.queryByRole("button", { name: "Show hint" })).not.toBeInTheDocument();
+      await wait(11_000);
+      fireEvent.click(screen.getByRole("button", { name: "Show hint" }));
+      expect(await screen.findByText(/Couldn't load the hint/)).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: /Submit answer/ }));
+      await waitFor(() => expect(progress()).toHaveTextContent("Question 2 of 3"));
+      expect(screen.queryByText(/Couldn't load the hint/)).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["the browser says so", "its last phrase is final", "recognition ends"])(
+    "offers no hint while the student speaks, before any words come back either; speech over once %s",
+    async (over) => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        await renderCall({ recognition: FakeRecognition });
+        const wait = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+        const hint = () => screen.queryByRole("button", { name: "Show hint" });
+        fireEvent.click(screen.getByRole("button", { name: /Unmute/ }));
+        const heard = FakeRecognition.last!;
+        await wait(25_000);
+        act(() => heard.onspeechstart?.());
+        await wait(10_000); // past the first 30 seconds, and no words yet
+        expect(hint()).not.toBeInTheDocument();
+        heard.say("I would hedge", false);
+        await wait(40_000); // still speaking
+        expect(hint()).not.toBeInTheDocument();
+        if (over === "its last phrase is final") heard.say("I would hedge");
+        else act(() => (over === "recognition ends" ? heard.onend?.() : heard.onspeechend?.()));
+        await wait(29_000);
+        expect(hint()).not.toBeInTheDocument();
+        await wait(2_000);
+        expect(hint()).toBeInTheDocument();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   describe("when the interview can't be scored", () => {
     const savedTurns = async () => [

@@ -70,6 +70,31 @@ describe("interviewApi and the student's OpenAI key", () => {
     ]);
   });
 
+  it("asks for a question's hint with the key", async () => {
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify({ hint: "Draw a tree." }), { status: 200 }));
+    await expect(interviewApi.hint("s1", "q 1")).resolves.toBe("Draw a tree.");
+    expect(fetchMock.mock.calls[0][1]?.method).toBe("POST");
+    expect(sentKeys()).toEqual([["/api/v1/sessions/s1/questions/q%201/hint", "sk-student"]]);
+  });
+
+  it("gives up on a stalled hint after 65 seconds, so that it can be retried", async () => {
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+    fetchMock.mockImplementation(
+      (_url, init) =>
+        new Promise((_, reject) => init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason))),
+    );
+    const settled = vi.fn();
+    const hint = interviewApi.hint("s1", "q1").catch(settled);
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    expect(timeout).toHaveBeenCalledWith(65_000);
+    expect(settled).not.toHaveBeenCalled();
+    deadline.abort(new DOMException("Timed out", "TimeoutError"));
+    await hint;
+    expect(settled).toHaveBeenCalledWith(expect.objectContaining({ name: "TimeoutError" }));
+    timeout.mockRestore();
+  });
+
   it("checks a key before it is kept", async () => {
     clearOpenAIKey();
     fetchMock.mockImplementation(async () => new Response(JSON.stringify({ status: "rejected" }), { status: 200 }));

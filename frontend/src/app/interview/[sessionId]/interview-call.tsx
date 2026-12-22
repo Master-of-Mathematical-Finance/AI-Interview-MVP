@@ -37,6 +37,7 @@ import { browserRecognition, useDictation, type RecognitionConstructor } from "@
 
 import { callHref } from "../interview-setup";
 import { QuestionRail, QuestionText, StarBoard } from "./call-parts";
+import { Hint, useHints, type Hints } from "./hint";
 import { SaveRetry } from "./save-retry";
 import { Unscored } from "./unscored";
 import { VoiceStopped } from "./voice-stopped";
@@ -98,6 +99,7 @@ export function CallScreen({
   pending,
   retrySave,
   spoke,
+  hints,
 }: {
   session: InterviewSession;
   label: string;
@@ -118,6 +120,7 @@ export function CallScreen({
   retrySave?: () => Promise<boolean>;
   /** The candidate spoke in the voice call before it dropped (in any attempt). */
   spoke?: boolean;
+  hints: Hints;
 }) {
   const toast = useToast();
   const questions = session.questions;
@@ -510,6 +513,14 @@ export function CallScreen({
 
         <div className="call__screen">
           <QuestionText key={question.id} question={question} />
+          <Hint
+            key={`hint ${question.id}`}
+            hints={hints}
+            questionId={question.id}
+            speaking={dictation.speaking}
+            answer={`${typedText}${dictation.finalText}${dictation.interim}`}
+            disabled={busy}
+          />
           {question.topic === "behavioral" ? <StarBoard text={answerText} /> : null}
         </div>
 
@@ -657,6 +668,7 @@ export function InterviewCall({
   const router = useRouter();
   const toast = useToast();
   const key = useOpenAIKey();
+  const hints = useHints(api, sessionId);
   const voiceOut = useMemo(() => speaker ?? browserSpeaker(), [speaker]);
   const [session, setSession] = useState<InterviewSession | null>(null);
   const [label, setLabel] = useState("Mock interview");
@@ -809,6 +821,7 @@ export function InterviewCall({
           connect={agent}
           saved={saved}
           resume={resume}
+          hints={hints}
           onFinish={onFinish}
           onFallback={setStopped}
         />
@@ -833,6 +846,7 @@ export function InterviewCall({
           api={api}
           recognition={recognition}
           speaker={voiceOut}
+          hints={hints}
           onFinish={onFinish}
         />
       </div>

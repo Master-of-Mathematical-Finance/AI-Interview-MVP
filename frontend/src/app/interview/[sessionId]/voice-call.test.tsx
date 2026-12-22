@@ -2295,6 +2295,52 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     expect(api.complete).not.toHaveBeenCalled();
   });
 
+  it("offers a hint after 30 quiet seconds, and keeps an opened one through a new connection", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { voice } = await connected();
+      const wait = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+      const show = () => screen.queryByRole("button", { name: "Show hint" });
+      expect(show()).not.toBeInTheDocument();
+      await wait(20_000);
+      let turn = "";
+      act(() => void (turn = voice.candidateStarts())); // speaking starts the wait again
+      act(() => voice.transcribed(turn, "Let me think."));
+      await wait(20_000);
+      expect(show()).not.toBeInTheDocument();
+      await wait(11_000);
+      fireEvent.click(show()!);
+      expect(await screen.findByText(/Hint for q1/)).toBeInTheDocument();
+
+      act(() => voice.events.disconnected?.());
+      fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+      expect(await screen.findByText(/Hint for q1/)).toBeInTheDocument();
+      act(() => voice.events.disconnected?.());
+      await carryOn();
+      expect(await screen.findByText(/Hint for q1/)).toBeInTheDocument(); // in the read-aloud call too
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("typing in the live call starts the hint's 30 seconds again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await connected();
+      const wait = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+      const show = () => screen.queryByRole("button", { name: "Show hint" });
+      fireEvent.click(screen.getByRole("button", { name: /Type instead/ }));
+      await wait(20_000);
+      fireEvent.change(screen.getByRole("textbox", { name: "Type your answer" }), { target: { value: "I" } });
+      await wait(28_000);
+      expect(show()).not.toBeInTheDocument();
+      await wait(3_000);
+      expect(show()).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("falls back if the connection never opens (an unanswered microphone prompt)", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {

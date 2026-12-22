@@ -25,6 +25,8 @@ export interface Recognition {
   onresult: ((event: RecognitionEvent) => void) | null;
   onerror: ((event: { error: string }) => void) | null;
   onend: (() => void) | null;
+  onspeechstart: (() => void) | null;
+  onspeechend: (() => void) | null;
   start(): void;
   stop(): void;
 }
@@ -51,6 +53,8 @@ const FATAL = new Set(["not-allowed", "service-not-allowed", "audio-capture", "n
 export interface Dictation {
   supported: boolean;
   listening: boolean;
+  /** Speech is being heard, before any words of it have come back too. */
+  speaking: boolean;
   finalText: string;
   interim: string;
   /** Starts, going on from `carried` (words already in the answer box), if any. */
@@ -69,6 +73,7 @@ export function useDictation(
   onFatalError: (error: string, dictated: string) => void,
 ): Dictation {
   const [listening, setListening] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
   const [finalText, setFinalText] = useState("");
   const [interim, setInterim] = useState("");
   const rec = useRef<Recognition | null>(null);
@@ -107,6 +112,8 @@ export function useDictation(
       r.continuous = true;
       r.interimResults = true;
       r.lang = "en-US";
+      r.onspeechstart = () => setSpeaking(true);
+      r.onspeechend = () => setSpeaking(false);
       r.onresult = (event) => {
         let live = "";
         let done = "";
@@ -116,6 +123,8 @@ export function useDictation(
           else live += result[0].transcript;
         }
         if (done) appendFinal(done);
+        // A finished phrase: some browsers say speech ended only when recognition does.
+        if (done && !live) setSpeaking(false);
         interimRef.current = live;
         setInterim(live);
       };
@@ -134,6 +143,7 @@ export function useDictation(
       };
       // Browsers end recognition after a pause; keep going until muted.
       r.onend = () => {
+        setSpeaking(false);
         if (!wanted.current) return;
         try {
           r.start();
@@ -143,6 +153,7 @@ export function useDictation(
       };
       rec.current = r;
       wanted.current = true;
+      setSpeaking(false);
       setListening(true);
       try {
         r.start();
@@ -188,5 +199,14 @@ export function useDictation(
     [],
   );
 
-  return { supported: Boolean(Ctor), listening, finalText, interim, start, stop, reset };
+  return {
+    supported: Boolean(Ctor),
+    listening,
+    speaking: listening && speaking,
+    finalText,
+    interim,
+    start,
+    stop,
+    reset,
+  };
 }
