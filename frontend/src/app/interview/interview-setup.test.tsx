@@ -542,8 +542,16 @@ describe("InterviewSetup", () => {
   );
 
   it("shows no recent interviews: they are on the account page", async () => {
-    await renderSetup();
+    const past = { session_id: "a", track_name: "Past quant", started_at: "2026-12-01T10:00:00Z", overall_score: 6.2 };
+    const progress = vi.fn(async () => ({
+      sessions: [{ ...past, topic_scores: {}, question_count: 5, answered_count: 4 }],
+      topics: [],
+    }));
+    await renderSetup(Object.assign(fakeInterviewApi(), { progress }));
+    await act(async () => {});
+    expect(progress).not.toHaveBeenCalled();
     expect(screen.queryByText("Recent interviews")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Past quant/)).not.toBeInTheDocument();
   });
 
   it("starts a one-question interview for ?practise=<id>", async () => {
