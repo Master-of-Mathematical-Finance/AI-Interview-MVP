@@ -907,7 +907,13 @@ describe("InterviewCall", () => {
       const { ready } = renderWaiting();
       await over();
       await ready();
-      expect(screen.getByRole("heading", { name: "Strong answer" })).toBeInTheDocument();
+      const steps = screen.getAllByRole("listitem").filter((li) => li.closest(".closing__steps"));
+      expect(steps.map((li) => li.textContent?.trim())).toEqual([
+        "Answers saved (done)",
+        "Report written (done)",
+        "Report ready (done)",
+      ]);
+      expect(await screen.findByRole("heading", { name: "Strong answer" })).toBeInTheDocument();
       expect(screen.queryByText("That's the end of your interview")).not.toBeInTheDocument();
       expect(screen.getByRole("region", { name: "Your report" })).toHaveFocus();
       expect(scrollTo).toHaveBeenCalledWith({ top: 0, behavior: "instant" });
@@ -948,7 +954,7 @@ describe("InterviewCall", () => {
       await userEvent.click(screen.getByRole("button", { name: "Try again" }));
       expect(await over()).toBeInTheDocument();
       await ready();
-      expect(screen.getByRole("heading", { name: "Strong answer" })).toBeInTheDocument();
+      expect(await screen.findByRole("heading", { name: "Strong answer" })).toBeInTheDocument();
     });
   });
 
@@ -1159,7 +1165,7 @@ describe("InterviewCall", () => {
     expect(await screen.findByText(/points from the board couldn't be loaded/)).toBeInTheDocument();
     expect(screen.queryByText("From the board")).not.toBeInTheDocument();
     online = true;
-    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await userEvent.click(screen.getByRole("button", { name: "Load them again" }));
     expect(await screen.findByText("From the board")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Practise again/ })).toBeInTheDocument();
     expect(screen.queryByText(/couldn't be loaded/)).not.toBeInTheDocument();
@@ -1180,12 +1186,19 @@ describe("InterviewCall", () => {
     });
     await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
     expect(await screen.findByText(/points from the board couldn't be loaded/)).toBeInTheDocument();
+    const reload = () => screen.getByRole("button", { name: "Load them again" });
     await act(async () => fail(new Error("offline")));
     expect(screen.getByRole("heading", { name: "Not scored yet" })).toBeInTheDocument();
+    expect(reload()).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument(); // to score
+    // And while it is scored again.
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("heading", { name: "That's the end of your interview" })).toBeInTheDocument();
     online = true;
-    const alert = screen.getByText(/points from the board couldn't be loaded/).closest<HTMLElement>("[role=alert]")!;
-    await userEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+    await userEvent.click(reload());
     expect(await screen.findByText("From the board")).toBeInTheDocument();
+    expect(screen.queryByText(/couldn't be loaded/)).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "That's the end of your interview" })).toBeInTheDocument();
   });
 
   it("practising again, the points from last time start hidden and can be shown and hidden", async () => {

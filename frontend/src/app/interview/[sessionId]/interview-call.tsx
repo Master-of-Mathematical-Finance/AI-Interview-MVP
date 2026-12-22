@@ -40,7 +40,7 @@ import { Board } from "./board";
 import { QuestionRail, QuestionText } from "./call-parts";
 import { Hint, useHints, type Hints } from "./hint";
 import { LastPoints } from "./last-points";
-import { Closing } from "./closing";
+import { Closing, READY_FOR } from "./closing";
 import { SaveRetry } from "./save-retry";
 import { Unscored } from "./unscored";
 import { VoiceStopped } from "./voice-stopped";
@@ -637,7 +637,7 @@ export function CallScreen({
 type Phase =
   | { kind: "loading" }
   | { kind: "call" }
-  | { kind: "scoring" }
+  | { kind: "scoring"; ready?: boolean }
   | { kind: "summary"; feedback: Feedback }
   | { kind: "unscored"; problem: KeyProblem; key: string | null }
   | { kind: "error"; message: string; canRetry: boolean };
@@ -726,7 +726,10 @@ export function InterviewCall({
     setPhase({ kind: "scoring" });
     const sent = readOpenAIKey(); // the one a rejection is about, if it is replaced meanwhile
     try {
-      setPhase({ kind: "summary", feedback: await api.complete(sessionId) });
+      const feedback = await api.complete(sessionId);
+      setPhase({ kind: "scoring", ready: true });
+      await new Promise((resolve) => setTimeout(resolve, READY_FOR));
+      setPhase({ kind: "summary", feedback });
     } catch (error) {
       setPhase({ kind: "unscored", problem: keyProblem(error), key: sent });
     }
@@ -951,6 +954,7 @@ export function InterviewCall({
     return (
       <div className="iv-summary">
         <Closing
+          ready={phase.ready ?? false}
           questions={session.questions}
           answers={answers}
           boards={boards}

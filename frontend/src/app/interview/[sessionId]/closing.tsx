@@ -8,11 +8,14 @@ import { Icon } from "@/components/ui/icons";
 /** After this long (ms) the student is told it is taking longer than usual. */
 const SLOW_AFTER = 20_000;
 
+/** How long (ms) the finished steps show before the report takes their place. */
+export const READY_FOR = 600;
+
 /**
  * The end of the interview, while its report is written. Shown once every
  * answer is saved; the report takes its place.
  */
-export function Closing(saved: React.ComponentProps<typeof SavedAnswers>) {
+export function Closing({ ready, ...saved }: { ready: boolean } & React.ComponentProps<typeof SavedAnswers>) {
   const heading = useRef<HTMLHeadingElement>(null);
   const [slow, setSlow] = useState(false);
   useEffect(() => {
@@ -31,16 +34,29 @@ export function Closing(saved: React.ComponentProps<typeof SavedAnswers>) {
         <li className="is-done">
           <Icon name="check" /> Answers saved<span className="sr-only"> (done)</span>
         </li>
-        <li aria-current="step">
-          <span className="spinner" aria-hidden="true" /> Writing your report
-        </li>
-        <li>
-          <span className="closing__todo" aria-hidden="true" /> Report ready
-          <span className="sr-only"> (not yet)</span>
-        </li>
+        {ready ? (
+          <>
+            <li className="is-done">
+              <Icon name="check" /> Report written<span className="sr-only"> (done)</span>
+            </li>
+            <li className="is-done">
+              <Icon name="check" /> Report ready<span className="sr-only"> (done)</span>
+            </li>
+          </>
+        ) : (
+          <>
+            <li aria-current="step">
+              <span className="spinner" aria-hidden="true" /> Writing your report
+            </li>
+            <li>
+              <span className="closing__todo" aria-hidden="true" /> Report ready
+              <span className="sr-only"> (not yet)</span>
+            </li>
+          </>
+        )}
       </ol>
       <p className="closing__slow" role="status">
-        {slow ? "This is taking longer than usual. Your answers are safe; keep this page open." : ""}
+        {slow && !ready ? "This is taking longer than usual. Your answers are safe; keep this page open." : ""}
       </p>
       <h3 className="sum-sub">Your questions</h3>
       <SavedAnswers {...saved} />
