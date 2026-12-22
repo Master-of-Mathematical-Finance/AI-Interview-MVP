@@ -9,10 +9,10 @@ import re
 from typing import Annotated
 
 import httpx
-from fastapi import Depends, Request
+from fastapi import Depends
 
 from app.config import Settings
-from app.openai_key import post_to_openai, request_settings
+from app.openai_key import RequestSettingsDep, post_to_openai
 from app.schemas import Question, SpeechIntro, Voice
 
 logger = logging.getLogger(__name__)
@@ -77,8 +77,8 @@ class SpeechClient:
         return response.content
 
 
-def get_speech_client(request: Request) -> SpeechClient:
-    return SpeechClient(request_settings(request))
+def get_speech_client(settings: RequestSettingsDep) -> SpeechClient:
+    return SpeechClient(settings)
 
 
 SpeechClientDep = Annotated[SpeechClient, Depends(get_speech_client)]

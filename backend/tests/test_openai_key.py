@@ -1,5 +1,7 @@
-"""Interviews run on the student's own OpenAI key, sent with each request (#173)."""
+"""Interviews run on the student's own OpenAI key: sent with each request (#173), or
+saved once and kept encrypted (#228)."""
 
+import base64
 import logging
 import uuid
 from collections.abc import Iterator
@@ -11,26 +13,42 @@ from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
-from app.auth import current_user
+from app.auth import CurrentUser, CurrentUserDep, current_user
 from app.config import Settings
+from app.hints import get_hint_client
+from app.key_encryption import decrypt_key, encrypt_key
+from app.key_store import KeyStoreDep, get_key_store
 from app.main import create_app
-from app.openai_key import get_key_check_client
+from app.openai_key import RequestSettingsDep, get_key_check_client
 from app.repository import get_repository
 from app.schemas import Question, TurnIn
 from app.scoring import get_scoring_client
 from app.speech import get_speech_client
 from app.voice_agent import get_voice_agent_client
-from tests.fakes import FakeRepository
+from tests.fakes import FakeKeyStore, FakeRepository
 from tests.test_scoring import model_output, responses_api_reply
 from tests.test_sessions_api import ALICE, TRADING
 from tests.test_voice_agent import ANSWER, OFFER, TransportFailsToClose
 
 STUDENT_KEY = "sk-student-own-key"
 SERVER_KEY = "sk-server-key"
+SAVED_KEY = "sk-saved-" + "0123456789wxyz"
+OTHER_KEY = "sk-other-" + "0123456789abcd"
+ENCRYPTION_KEY = base64.b64encode(bytes(range(32))).decode()
 KEY = {"X-OpenAI-Key": STUDENT_KEY}
 CANT_BE_KEYS = ["sk-two words", "sk-caf\u00e9", "k" * 513]
 QUOTED_KEY = "\u201csk-quoted\u201d"
-EVERY_KEY = [STUDENT_KEY, SERVER_KEY, "sk-bad", "sk-good", "sk-quoted", *CANT_BE_KEYS]
+EVERY_KEY = [
+    STUDENT_KEY,
+    SERVER_KEY,
+    SAVED_KEY,
+    OTHER_KEY,
+    ENCRYPTION_KEY,
+    "sk-bad",
+    "sk-good",
+    "sk-quoted",
+    *CANT_BE_KEYS,
+]
 QUESTION = Question(id=uuid.uuid4(), topic="quant", difficulty=None, prompt="Coin flips")
 
 
@@ -100,14 +118,19 @@ def make_client(
     server_key: str | None = None,
     environment: str = "test",
     signed_in: bool = True,
+    store: FakeKeyStore | None = None,
+    encryption_key: str | None = ENCRYPTION_KEY,
 ) -> TestClient:
     app = create_app(
         Settings(
             environment=environment,
+            openai_key_encryption_key=encryption_key,
             openai_api_key=SecretStr(server_key) if server_key else None,
         )
     )
     app.dependency_overrides[get_repository] = lambda: repo
+    store = store or FakeKeyStore()
+    app.dependency_overrides[get_key_store] = lambda: store
     if signed_in:
         app.dependency_overrides[current_user] = lambda: ALICE
     use_transport(app, httpx.MockTransport(openai))
@@ -120,16 +143,23 @@ def use_transport(app: FastAPI, transport: httpx.MockTransport) -> None:
         get_voice_agent_client,
         get_speech_client,
         get_scoring_client,
-        get_key_check_client,
+        get_hint_client,
     ):
         app.dependency_overrides[factory] = _mocked(factory, transport)
 
-
-def _mocked(factory, transport: httpx.MockTransport):
-    def client(request: Request):
-        made = factory(request)
+    async def key_check(request: Request, user: CurrentUserDep, store: KeyStoreDep):
+        made = await get_key_check_client(request, user, store)
         if made is not None:
             made.transport = transport
+        return made
+
+    app.dependency_overrides[get_key_check_client] = key_check
+
+
+def _mocked(factory, transport: httpx.MockTransport):
+    def client(settings: RequestSettingsDep):
+        made = factory(settings)
+        made.transport = transport
         return made
 
     return client
@@ -344,3 +374,214 @@ def test_the_browser_may_send_the_key_header(repo: FakeRepository) -> None:
         },
     )
     assert response.status_code == 200
+
+
+# Saved keys (#228)
+
+URL = "/api/v1/openai-key"
+BOB = CurrentUser(id=uuid.uuid4(), email="bob@mail.utoronto.ca")
+
+
+@pytest.fixture
+def store() -> FakeKeyStore:
+    return FakeKeyStore()
+
+
+def save(client: TestClient, key: str = SAVED_KEY) -> httpx.Response:
+    return client.put(URL, headers={"X-OpenAI-Key": key})
+
+
+@each_call
+def test_a_saved_key_is_there_at_the_next_sign_in(
+    repo: FakeRepository, store: FakeKeyStore, endpoint
+) -> None:
+    saved = save(make_client(repo, OpenAI(), store=store))
+    assert saved.status_code == 200
+
+    openai = OpenAI()
+    later = make_client(repo, openai, store=store, server_key=SERVER_KEY, environment="development")
+    assert later.get(URL).json() == {"can_save": True, "saved": saved.json()}
+    assert endpoint(later, repo, start(later), {}).is_success
+    assert openai.keys == {SAVED_KEY}
+
+
+def test_a_written_hint_runs_on_the_saved_key(repo: FakeRepository, store: FakeKeyStore) -> None:
+    openai = OpenAI()
+    client = make_client(repo, openai, store=store)
+    save(client)
+    openai.requests.clear()
+    client.post(f"/api/v1/sessions/{start(client)}/questions/{QUESTION.id}/hint")
+    assert openai.keys == {SAVED_KEY}
+
+
+def test_the_browser_learns_only_the_last_four_characters(
+    repo: FakeRepository, store: FakeKeyStore
+) -> None:
+    """`no_key_leaks` checks every response and log here for the whole key."""
+    client = make_client(repo, OpenAI(), store=store)
+    assert client.get(URL).json() == {"can_save": True, "saved": None}
+    body = save(client).json()
+    assert body.keys() == {"last_four", "saved_at"} and body["last_four"] == "wxyz"
+
+
+def test_the_database_has_only_the_encrypted_key(repo: FakeRepository, store: FakeKeyStore) -> None:
+    client = make_client(repo, OpenAI(), store=store)
+    save(client)
+    first = store.rows[ALICE.id].encrypted_key
+    assert first.startswith("v1:") and SAVED_KEY not in first
+    assert SAVED_KEY.encode() not in base64.b64decode(first.removeprefix("v1:"))
+    save(client)
+    assert store.rows[ALICE.id].encrypted_key != first  # nothing to compare keys by
+
+
+def test_an_encrypted_key_opens_only_with_its_secret_and_for_its_student() -> None:
+    encrypted = encrypt_key(ENCRYPTION_KEY, SAVED_KEY, ALICE.id)
+    another = base64.b64encode(bytes(32)).decode()
+    assert decrypt_key(ENCRYPTION_KEY, encrypted, ALICE.id) == SAVED_KEY
+    assert decrypt_key(another, encrypted, ALICE.id) is None
+    assert decrypt_key(ENCRYPTION_KEY, encrypted, BOB.id) is None
+
+
+@each_call
+def test_only_its_owners_requests_use_a_saved_key(
+    repo: FakeRepository, store: FakeKeyStore, endpoint
+) -> None:
+    openai = OpenAI()
+    client = make_client(repo, openai, store=store)
+    save(client)
+    openai.requests.clear()
+    client.app.dependency_overrides[current_user] = lambda: BOB
+    assert client.get(URL).json()["saved"] is None
+    assert endpoint(client, repo, start(client), {}).status_code == 503
+    client.delete(URL)
+    assert not openai.requests and ALICE.id in store.rows
+
+
+def test_a_saved_key_can_be_replaced_and_deleted(repo: FakeRepository, store: FakeKeyStore) -> None:
+    openai = OpenAI()
+    client = make_client(repo, openai, store=store)
+    save(client)
+    assert save(client, OTHER_KEY).json()["last_four"] == "abcd"
+    openai.requests.clear()
+    assert client.post(f"{URL}/check").json() == {"status": "valid"}
+    assert openai.keys == {OTHER_KEY}
+
+    assert client.delete(URL).status_code == 204
+    assert not store.rows
+    assert client.get(URL).json()["saved"] is None
+    assert client.post(f"{URL}/check").status_code == 503
+    assert client.delete(URL).status_code == 204  # nothing left to delete is fine
+
+
+def test_a_rejected_key_is_not_saved_and_the_earlier_one_stays(
+    repo: FakeRepository, store: FakeKeyStore
+) -> None:
+    save(make_client(repo, OpenAI(), store=store))
+    client = make_client(repo, OpenAI(401), store=store)
+    for key in (OTHER_KEY, "two words", "short"):
+        assert save(client, key).status_code == 424
+    assert client.get(URL).json()["saved"]["last_four"] == "wxyz"
+
+
+def test_a_key_openai_cant_check_now_is_saved(repo: FakeRepository, store: FakeKeyStore) -> None:
+    assert save(make_client(repo, OpenAI(500), store=store)).status_code == 200
+
+
+def check(client: TestClient, repo: FakeRepository, session_id: str, headers: dict):
+    return client.post(f"{URL}/check", headers=headers)
+
+
+def hint(client: TestClient, repo: FakeRepository, session_id: str, headers: dict):
+    return client.post(
+        f"/api/v1/sessions/{session_id}/questions/{QUESTION.id}/hint", headers=headers
+    )
+
+
+@pytest.mark.parametrize("endpoint", [voice_call, speech, scoring, hint, check])
+def test_a_saved_key_openai_rejects_is_no_longer_used(
+    repo: FakeRepository, store: FakeKeyStore, endpoint
+) -> None:
+    save(make_client(repo, OpenAI(), store=store))
+    failing = make_client(repo, OpenAI(500), store=store)
+    endpoint(failing, repo, start(failing), {})
+    assert store.rows  # a passing failure says nothing about the key
+
+    openai = OpenAI(401)
+    client = make_client(repo, openai, store=store)
+    endpoint(client, repo, start(client), KEY)
+    assert store.rows  # nor does a rejected key that isn't the saved one
+
+    openai.requests.clear()
+    refused = endpoint(client, repo, start(client), {})
+    assert refused.status_code == 424 or refused.json() == {"status": "rejected"}
+    assert not store.rows
+    assert endpoint(client, repo, start(client), {}).status_code == 503
+    assert len(openai.requests) == 1
+
+
+@pytest.mark.parametrize("endpoint", [voice_call, speech, scoring, hint, check])
+def test_a_rejected_key_that_cant_be_deleted_is_still_reported(
+    repo: FakeRepository, store: FakeKeyStore, endpoint
+) -> None:
+    save(make_client(repo, OpenAI(), store=store))
+
+    async def down(**_: object) -> None:
+        raise ConnectionError
+
+    store.delete = down
+    client = make_client(repo, OpenAI(401), store=store)
+    refused = endpoint(client, repo, start(client), {})
+    assert refused.status_code == 424 or refused.json() == {"status": "rejected"}
+
+
+def test_a_key_replaced_while_the_earlier_one_is_rejected_stays(
+    repo: FakeRepository, store: FakeKeyStore
+) -> None:
+    save(make_client(repo, OpenAI(), store=store))
+    newer = make_client(repo, OpenAI(), store=store)
+
+    def openai(request: httpx.Request) -> httpx.Response:
+        save(newer, OTHER_KEY)  # saved in another tab, meanwhile
+        return httpx.Response(401)
+
+    client = make_client(repo, openai, store=store)
+    assert speech(client, repo, start(client), {}).status_code == 424
+    assert store.rows[ALICE.id].last_four == "abcd"
+
+
+def test_a_saved_key_that_cant_be_decrypted_is_as_good_as_none(
+    repo: FakeRepository, store: FakeKeyStore
+) -> None:
+    save(make_client(repo, OpenAI(), store=store))
+    openai = OpenAI()
+    changed = base64.b64encode(bytes(32)).decode()
+    client = make_client(repo, openai, store=store, encryption_key=changed)
+    assert speech(client, repo, start(client), {}).status_code == 503
+    assert client.post(f"{URL}/check").status_code == 503
+    assert not openai.requests
+    assert store.rows  # kept: the change may be put right
+    assert save(client, OTHER_KEY).status_code == 200
+
+
+def test_without_an_encryption_key_none_is_saved(repo: FakeRepository, store: FakeKeyStore) -> None:
+    client = make_client(repo, OpenAI(), store=store, encryption_key=None)
+    assert client.get(URL).json() == {"can_save": False, "saved": None}
+    assert save(client).status_code == 503
+    assert not store.rows
+    # One saved before the setting was removed is still shown, and can be deleted.
+    save(make_client(repo, OpenAI(), store=store))
+    assert client.get(URL).json()["saved"]["last_four"] == "wxyz"
+    assert client.delete(URL).status_code == 204 and not store.rows
+    assert speech(client, repo, start(client), KEY).is_success  # sent each time still works
+
+
+def test_saving_needs_a_key(repo: FakeRepository, store: FakeKeyStore) -> None:
+    client = make_client(repo, OpenAI(), server_key=SERVER_KEY, environment="development")
+    assert client.put(URL).status_code == 422
+
+
+@pytest.mark.parametrize("method", ["GET", "PUT", "DELETE"])
+def test_a_saved_key_needs_sign_in(repo: FakeRepository, store: FakeKeyStore, method: str) -> None:
+    client = make_client(repo, OpenAI(), store=store, signed_in=False)
+    assert client.request(method, URL, headers=KEY).status_code == 401
+    assert not store.rows

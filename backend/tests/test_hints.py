@@ -6,13 +6,13 @@ import uuid
 
 import httpx
 import pytest
-from fastapi import Request
 from fastapi.testclient import TestClient
 
 from app.auth import current_user
 from app.config import Settings
 from app.hints import HintClient, HintError, get_hint_client
 from app.main import create_app
+from app.openai_key import RequestSettingsDep
 from app.repository import get_repository
 from app.schemas import Question
 from tests.fakes import FakeRepository
@@ -71,8 +71,8 @@ def make_client(repo: FakeRepository, openai, *, user=ALICE, **settings) -> Test
     app.dependency_overrides[get_repository] = lambda: repo
     app.dependency_overrides[current_user] = lambda: user
 
-    def client(request: Request):
-        made = get_hint_client(request)
+    def client(settings: RequestSettingsDep):
+        made = get_hint_client(settings)
         made.transport = httpx.MockTransport(openai)
         return made
 

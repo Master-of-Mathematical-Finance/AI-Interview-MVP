@@ -9,11 +9,11 @@ import logging
 from typing import Annotated
 
 import httpx
-from fastapi import Depends, Request
+from fastapi import Depends
 from pydantic import BaseModel, ConfigDict
 
 from app.config import Settings
-from app.openai_key import post_to_openai, request_settings
+from app.openai_key import RequestSettingsDep, post_to_openai
 from app.schemas import Question
 from app.scoring import output_text
 
@@ -151,8 +151,8 @@ class HintClient:
             raise HintError("OpenAI returned no text") from exc
 
 
-def get_hint_client(request: Request) -> HintClient:
-    return HintClient(request_settings(request))
+def get_hint_client(settings: RequestSettingsDep) -> HintClient:
+    return HintClient(settings)
 
 
 HintClientDep = Annotated[HintClient, Depends(get_hint_client)]

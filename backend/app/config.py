@@ -1,3 +1,5 @@
+import base64
+import binascii
 from functools import lru_cache
 from typing import Annotated, Literal
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -27,7 +29,7 @@ def to_asyncpg_url(url: str) -> str:
 class Settings(BaseSettings):
     """Backend settings, read from environment variables or backend/.env."""
 
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore", hide_input_in_errors=True)
 
     environment: Literal["development", "test", "production"] = "development"
     frontend_origin: str = "http://localhost:3000"
@@ -44,6 +46,9 @@ class Settings(BaseSettings):
     # OpenAI: students send their own key with each request (app/openai_key.py). This
     # one stands in when they send none, in development only; it never reaches browsers.
     openai_api_key: SecretStr | None = None
+    # Encrypts the keys students save (app/key_encryption.py): 32 random bytes in base64.
+    # Without it no key can be saved, and each is sent with every request instead.
+    openai_key_encryption_key: SecretStr | None = None
     openai_base_url: str = "https://api.openai.com/v1"
     scoring_model: str = "gpt-5.5"
     # Reads each question aloud in the turn-based mock interview.
@@ -67,12 +72,24 @@ class Settings(BaseSettings):
     def use_asyncpg(cls, value: str) -> str:
         return to_asyncpg_url(value)
 
-    @field_validator("openai_api_key", mode="before")
+    @field_validator("openai_api_key", "openai_key_encryption_key", mode="before")
     @classmethod
     def blank_key_is_unset(cls, value: object) -> object:
         # A fresh copy of .env.example has "OPENAI_API_KEY=" with nothing after it.
         if isinstance(value, str) and not value.strip():
             return None
+        return value
+
+    @field_validator("openai_key_encryption_key")
+    @classmethod
+    def is_an_aes_256_key(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is not None:
+            try:
+                size = len(base64.b64decode(value.get_secret_value(), validate=True))
+            except binascii.Error:
+                size = 0
+            if size != 32:
+                raise ValueError("must be 32 bytes in base64: openssl rand -base64 32")
         return value
 
     @field_validator("realtime_reasoning_effort", mode="before")
