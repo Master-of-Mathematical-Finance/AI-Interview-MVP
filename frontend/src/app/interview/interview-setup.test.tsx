@@ -164,8 +164,8 @@ describe("InterviewSetup", () => {
   it("a practise interview still being created when the page is left is the one used on return", async () => {
     search = new URLSearchParams("practise=q2");
     const made = await fakeInterviewApi().createSession({ trackId: "track-quant", questionIds: ["q2"] });
-    let create!: () => void;
-    const createSession = vi.fn(() => new Promise<typeof made>((resolve) => (create = () => resolve(made))));
+    const create: (() => void)[] = [];
+    const createSession = vi.fn(() => new Promise<typeof made>((resolve) => create.push(() => resolve(made))));
     const api = fakeInterviewApi({ createSession });
     const view = (mode: "visible" | "hidden") => (
       <ToastProvider>
@@ -176,17 +176,23 @@ describe("InterviewSetup", () => {
     );
     const { rerender } = render(view("visible"));
     await waitFor(() => expect(createSession).toHaveBeenCalledTimes(1));
-    rerender(view("hidden"));
-    rerender(view("visible"));
-    await waitFor(() => expect(api.checkKey).toHaveBeenCalledTimes(2));
-    await act(async () => create());
+    // Another question in between is an interview of its own.
+    const goTo = (question: string) => {
+      rerender(view("hidden"));
+      search = new URLSearchParams(`practise=${question}`);
+      rerender(view("visible"));
+    };
+    goTo("q1");
+    await waitFor(() => expect(createSession).toHaveBeenCalledTimes(2));
+    goTo("q2");
+    await waitFor(() => expect(api.checkKey).toHaveBeenCalledTimes(3));
+    await act(async () => create[0]());
     await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/interview/s-new?voice=marin"));
-    expect(createSession).toHaveBeenCalledTimes(1);
+    expect(createSession).toHaveBeenCalledTimes(2);
 
     // Opened: practising the same question again is a new interview.
-    rerender(view("hidden"));
-    rerender(view("visible"));
-    await waitFor(() => expect(createSession).toHaveBeenCalledTimes(2));
+    goTo("q2");
+    await waitFor(() => expect(createSession).toHaveBeenCalledTimes(3));
   });
 
   it("a practise question is still the one picked after the connection fails", async () => {
