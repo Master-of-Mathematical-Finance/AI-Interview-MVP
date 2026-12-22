@@ -213,8 +213,8 @@ export function VoiceCallScreen({
   const [call, setCall] = useState<CallState>(() => resumeCall(count, log));
   const [agentSpeaking, setAgentSpeaking] = useState(false);
   const [candidateSpeaking, setCandidateSpeaking] = useState(false);
-  // A reply is under way and hasn't been heard yet.
-  const [thinking, setThinking] = useState(false);
+  // The latest reply, while it is under way and hasn't been heard yet.
+  const [thinking, setThinking] = useState<string>();
   const [muted, setMuted] = useState(false);
   const mutedRef = useRef(false);
   // The call dropped: the read-aloud call takes over once every turn is placed.
@@ -1041,12 +1041,12 @@ export function VoiceCallScreen({
         if (c?.reply && interrupted) c.cut.add(c.reply);
         setAgentSpeaking(speaking);
         // Not when it stops: another reply (after a tool call) may be under way by then.
-        if (speaking) setThinking(false);
+        if (speaking) setThinking(undefined);
         checkClosed();
       },
       candidateSpeaking(speaking, audioMs) {
         setCandidateSpeaking(speaking);
-        if (speaking) setThinking(false);
+        if (speaking) setThinking(undefined);
         // A turn ended: the server's reply to it begins next.
         const turn = turnOrigin.current;
         if (!speaking && turn !== null) {
@@ -1086,8 +1086,11 @@ export function VoiceCallScreen({
         log.interim(id, text, callRef.current.current);
         rerender();
       },
+      responseUnheard(id) {
+        setThinking((reply) => (reply === id ? undefined : reply));
+      },
       responseStarted(id, requested, afterMessage, stamp, mixed, continuation) {
-        setThinking(true);
+        setThinking(id);
         if (!opened.current) beforeOpening.current.add(id);
         // One reply for requests from different screens (a typed answer, then a
         // jump): it may answer the earlier one, so it can't move the screen.
@@ -1238,6 +1241,7 @@ export function VoiceCallScreen({
       candidateDraft: (id, t) => events().candidateDraft?.(id, t),
       responseStarted: (id, requested, afterMessage, stamp, mixed, continuation) =>
         events().responseStarted?.(id, requested, afterMessage, stamp, mixed, continuation),
+      responseUnheard: (id) => events().responseUnheard?.(id),
       responseAudioDone: (id) => events().responseAudioDone?.(id),
       responseItem: (r, i) => events().responseItem?.(r, i),
       disconnected: () => events().disconnected?.(),
@@ -1327,7 +1331,7 @@ export function VoiceCallScreen({
       speakingRef.current = false;
       setAgentSpeaking(false);
       setCandidateSpeaking(false);
-      setThinking(false);
+      setThinking(undefined);
       // The goodbye's fallback timer must not end the interview from a page that's gone.
       if (closing.current) clearTimeout(closing.current.timer);
       clearTimeout(deadline);
@@ -1507,7 +1511,7 @@ export function VoiceCallScreen({
                   muted,
                   agent: agentSpeaking,
                   candidate: candidateSpeaking,
-                  thinking,
+                  thinking: thinking !== undefined,
                   placing: Boolean(toPlace),
                   dropped,
                 })}

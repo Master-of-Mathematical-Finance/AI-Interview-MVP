@@ -103,6 +103,8 @@ export interface VoiceEvents {
   ): void;
   /** A response added a message (a spoken line) to the conversation. */
   responseItem(responseId: string, itemId: string): void;
+  /** A response ended and nothing (more) of it will be heard: it failed, was cancelled or said nothing. */
+  responseUnheard(responseId: string): void;
   /** A response's audio played to the end in the browser (`output_audio_buffer.stopped`). */
   responseAudioDone(responseId: string): void;
   disconnected(): void;
@@ -470,7 +472,12 @@ function openSession(
       // A reply that failed (not one cut short by an interruption: that is
       // "cancelled") leaves the candidate waiting for an interviewer who won't
       // speak: reported like any other server error.
-      const response = (event as { response?: { status?: string; status_details?: unknown } }).response;
+      const response = (
+        event as { response?: { id?: string; status?: string; status_details?: unknown; output?: unknown[] } }
+      ).response;
+      // One that is complete is heard, or goes on after its tool call's result.
+      if (response?.id && (response.status !== "completed" || response.output?.length === 0))
+        events.responseUnheard?.(response.id);
       if (response?.status === "failed") {
         const details = response.status_details as { error?: unknown } | undefined;
         // As the SDK's error event carries a server error: { type: "error", error }.

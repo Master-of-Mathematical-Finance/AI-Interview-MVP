@@ -283,6 +283,11 @@ export class FakeVoice {
     this.events.responseStarted?.(responseId, false);
   }
 
+  /** The model's response ends (failed, cancelled) and none of it will be heard. */
+  respondsUnheard(responseId: string) {
+    this.events.responseUnheard?.(responseId);
+  }
+
   /**
    * The model continues on its own after a tool's result (the SDK asked for the
    * reply), stamped with the screen the latest tool's result left.

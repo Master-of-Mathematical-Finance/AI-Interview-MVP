@@ -97,6 +97,7 @@ function build() {
   const events = {
     history: vi.fn(),
     agentSpeaking: vi.fn(),
+    responseUnheard: vi.fn(),
     responseAudioDone: vi.fn(),
     responseItem: vi.fn(),
     candidateSpeaking: vi.fn(),
@@ -529,6 +530,20 @@ describe("realtimeVoiceSession", () => {
     expect(session.interrupt).toHaveBeenCalled();
     expect(session.mute).toHaveBeenCalledWith(true);
     expect(session.close).toHaveBeenCalled();
+  });
+
+  it.each([
+    ["failed", [], true],
+    ["cancelled", [], true],
+    ["incomplete", [], true],
+    ["completed", [], true], // it had nothing to say
+    ["completed", [{ type: "message" }], false], // heard soon, if not yet
+    ["completed", [{ type: "function_call" }], false], // goes on after the tool's result
+  ])("reports a reply that will not be heard: %s with %j", (status, output, unheard) => {
+    const { session, events } = build();
+    session.listeners.transport_event({ type: "response.created", response: { id: "resp_1" } });
+    session.listeners.transport_event({ type: "response.done", response: { id: "resp_1", status, output } });
+    expect(events.responseUnheard.mock.calls).toEqual(unheard ? [["resp_1"]] : []);
   });
 
   it("reports speaking, drafts, history and errors", () => {

@@ -113,6 +113,20 @@ describe("the voice-agent interview", () => {
     expect(call).toHaveAttribute("data-state", "listening");
   });
 
+  it("stops thinking when the reply ends without being heard, unless a newer one is under way", async () => {
+    const { voice } = await connected();
+    const call = screen.getByRole("region", { name: "Mock interview" });
+    act(() => voice.candidateSays("I led a team."));
+    act(() => voice.responds("resp_1"));
+    act(() => voice.respondsUnheard("resp_1"));
+    expect(call).toHaveAttribute("data-state", "idle");
+    expect(screen.queryByText("Interviewer thinking…")).not.toBeInTheDocument();
+    act(() => voice.responds("resp_2"));
+    act(() => voice.responds("resp_3"));
+    act(() => voice.respondsUnheard("resp_2"));
+    expect(call).toHaveAttribute("data-state", "thinking");
+  });
+
   it("starts unmuted, and shows when the candidate is muted", async () => {
     const { voice } = await connected();
     expect(voice.session.mute).not.toHaveBeenCalled();
