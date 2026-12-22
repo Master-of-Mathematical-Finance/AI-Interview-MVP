@@ -142,4 +142,26 @@ describe("InterviewSummary", () => {
     expect(props.onRetry).toHaveBeenCalled();
     expect(props.onNew).toHaveBeenCalled();
   });
+
+  it("shows each question's hints and key points, and practises it again", async () => {
+    const onPractise = vi.fn();
+    const boards = {
+      q1: [
+        { key: "h", kind: "hint" as const, text: "Lead with your role" },
+        { key: "p", kind: "point" as const, text: "Action: split the work" },
+      ],
+      q5: [{ key: "p", kind: "point" as const, text: "Average the faces: $3.5$" }], // skipped, but explained
+    };
+    renderSummary({ boards, onPractise });
+    const first = within(row("01"));
+    expect(first.getByText("Lead with your role").closest("li")).toHaveTextContent("Hint 1: Lead with your role");
+    expect(first.getByText("Action: split the work").closest("li")).toHaveTextContent("Key point 1:");
+    await userEvent.click(row("03").querySelector("summary")!);
+    expect(row("03").querySelector(".katex")).toBeInTheDocument();
+    await userEvent.click(within(row("03")).getByRole("button", { name: /Practise again/ }));
+    expect(onPractise).toHaveBeenCalledWith("q5");
+    // A question with no points looks as it did.
+    expect(within(row("02")).queryByText("From the board")).not.toBeInTheDocument();
+    expect(within(row("02")).queryByRole("button", { name: /Practise again/, hidden: true })).not.toBeInTheDocument();
+  });
 });

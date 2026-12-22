@@ -30,8 +30,9 @@ const VOICE_OPTIONS = VOICES.map((v) => ({
 }));
 const SETUP_TOPICS = [MIXED, ...TOPICS];
 
-export const callHref = (sessionId: string, voice: Voice) =>
-  `/interview/${sessionId}?voice=${encodeURIComponent(voice)}`;
+/** `pointsFrom` is an earlier interview, whose points on the question can be opened in this one. */
+export const callHref = (sessionId: string, voice: Voice, pointsFrom?: string) =>
+  `/interview/${sessionId}?voice=${encodeURIComponent(voice)}${pointsFrom ? `&points=${encodeURIComponent(pointsFrom)}` : ""}`;
 
 const noSubscribe = () => () => {};
 /** Whether this browser can take spoken answers: the live interviewer needs WebRTC and a mic, the read-aloud call speech recognition. */

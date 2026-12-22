@@ -235,6 +235,7 @@ export function VoiceCallScreen({
   onFallback,
   saved,
   resume,
+  lastPoints,
 }: {
   session: InterviewSession;
   label: string;
@@ -248,6 +249,8 @@ export function VoiceCallScreen({
   saved?: TurnIn[];
   /** The voice call before this one, when the candidate tries again: `saved` has what was said in it. */
   resume?: Handoff;
+  /** The question's points from an earlier interview, to open. */
+  lastPoints?: React.ReactNode;
 }) {
   const questions = session.questions;
   const count = questions.length;
@@ -1637,6 +1640,7 @@ export function VoiceCallScreen({
             onHint={askForHint}
             hintDisabled={!live}
           />
+          {lastPoints}
         </div>
 
         <div className="call__bottom">

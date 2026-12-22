@@ -37,6 +37,7 @@ async function renderVoiceCall({
   voice = new FakeVoice(),
   speaker = fakeSpeaker(),
   recognition = FakeRecognition as typeof FakeRecognition | null,
+  pointsFrom = undefined as string | undefined,
 } = {}) {
   // Next.js keeps a route's state while it is hidden (Activity) and shows it again on return.
   const ui = (mode: "visible" | "hidden") => (
@@ -49,6 +50,7 @@ async function renderVoiceCall({
           speaker={speaker}
           recognition={recognition}
           voiceSession={voice.factory}
+          pointsFrom={pointsFrom}
         />
       </Activity>
     </ToastProvider>
@@ -4503,6 +4505,27 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     });
     expect(result).toEqual(toolResults.stale(1, CALL_QUESTIONS[1], 3));
     expect(progress()).toHaveTextContent("Question 2 of 3");
+  });
+
+  it("practising again, the live interview offers the points from last time", async () => {
+    const api = fakeInterviewApi();
+    const mine: (id: string) => Promise<TurnIn[]> = api.turns;
+    api.turns = vi.fn(async (id: string) =>
+      id === "s-old"
+        ? [
+            {
+              speaker: "interviewer" as const,
+              content: "Pick a team project",
+              question_id: "q1",
+              kind: "hint" as const,
+            },
+          ]
+        : mine(id),
+    );
+    await connected({ api, pointsFrom: "s-old" });
+    await userEvent.click(await screen.findByRole("button", { name: "Show points from last time" }));
+    expect(screen.getByText("Pick a team project")).toBeVisible();
+    expect(within(screen.getByRole("region", { name: "Board" })).queryByText("Pick a team project")).toBeNull(); // apart from what this interview's board has
   });
 
   it("without the live interviewer, a browser that can't record says where to go on", async () => {

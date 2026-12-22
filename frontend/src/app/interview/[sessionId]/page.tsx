@@ -19,7 +19,8 @@ async function Call({
 }) {
   const [{ sessionId }, query] = await Promise.all([params, searchParams]);
   const voice = isVoice(query.voice) ? query.voice : DEFAULT_VOICE;
-  return <InterviewCall key={sessionId} sessionId={sessionId} voice={voice} />;
+  const pointsFrom = typeof query.points === "string" ? query.points : undefined;
+  return <InterviewCall key={sessionId} sessionId={sessionId} voice={voice} pointsFrom={pointsFrom} />;
 }
 
 export default function InterviewSessionPage({ params, searchParams }: PageProps<"/interview/[sessionId]">) {

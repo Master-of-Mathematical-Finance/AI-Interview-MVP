@@ -7065,6 +7065,30 @@ a.card:hover,
   gap: 10px;
   font-size: 17px;
 }
+/* The points read again: in the report, and from last time. */
+.points {
+  position: relative;
+  margin: 8px 0 14px;
+}
+.fb__body .points {
+  margin: 0;
+}
+.fb__body > .btn {
+  justify-self: start;
+}
+.points .board__item {
+  padding: 4px 0;
+  font-size: 15px;
+}
+.last-points {
+  max-width: 860px;
+  margin-top: 14px;
+}
+.last-points__failed {
+  margin: 10px 0 0;
+  font-size: 15px;
+  color: var(--ink-2);
+}
 @media (prefers-reduced-motion: no-preference) {
   .board__item.is-new {
     animation: board-drop 0.45s var(--ease) both;

@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 
-import { MathText } from "@/components/math-text";
+import { numbered, PointItem, pointLabel } from "@/components/interview/points-list";
 import { Icon } from "@/components/ui/icons";
 import { STAR_PARTS, starCoverage, starPart } from "@/lib/interview/call";
 import type { BoardPoint } from "@/lib/interview/voice-agent";
@@ -37,29 +37,21 @@ export function Board({
     if (added) latestRef.current?.scrollIntoView?.({ block: "nearest", behavior: reducedMotion() ? "auto" : "smooth" });
   }, [added, points.length]);
 
-  const counts = { hint: 0, point: 0 };
-  const shown = points.map((point, i) => {
-    const number = ++counts[point.kind];
+  const shown = numbered(points).map(({ point, number }, i) => {
     const { part, text } = behavioral ? starPart(point.text) : { text: point.text };
     const latest = i === points.length - 1;
-    const label = `${point.kind === "point" ? "Key point" : "Hint"} ${number}`;
     return {
       part,
-      label,
+      label: pointLabel(point.kind, number),
       item: (
-        <li
+        <PointItem
           key={point.key}
           ref={latest ? latestRef : undefined}
-          className={`board__item board__item--${point.kind}${latest ? " is-latest" : ""}${i >= before ? " is-new" : ""}`}
-        >
-          <span className="board__mark" aria-hidden="true">
-            {point.kind === "point" ? number : <Icon name="bulb" />}
-          </span>
-          <p>
-            <span className="board__label">{label}: </span>
-            <MathText text={text} />
-          </p>
-        </li>
+          kind={point.kind}
+          number={number}
+          text={text}
+          className={`${latest ? "is-latest" : ""}${i >= before ? " is-new" : ""}`}
+        />
       ),
     };
   });
