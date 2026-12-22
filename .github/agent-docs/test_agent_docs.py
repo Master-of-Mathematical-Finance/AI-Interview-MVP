@@ -124,6 +124,16 @@ class AgentsMdContent(unittest.TestCase):
         self.assertIn("npm run test", AGENTS)
         self.assertIn("frontend/AGENTS.md", AGENTS)
 
+    def test_ci_and_the_docs_build_the_frontend(self):
+        # Lint, types and unit tests all pass on code that Next.js refuses to build (issue #210).
+        ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        frontend = ci.split("\n  frontend:\n", 1)[1].split("\n  database:\n", 1)[0]
+        self.assertIn("\n      - run: npm run build\n", frontend)
+        self.assertNotIn("continue-on-error", frontend)
+        for doc in ("AGENTS.md", "README.md", ".claude/skills/superday-workflow/SKILL.md"):
+            text = (ROOT / doc).read_text(encoding="utf-8")
+            self.assertIn("npm run typecheck && npm run build && npm run test", text, doc)
+
     def test_warns_that_integration_tests_skip_without_a_database(self):
         self.assertIn("skipped, not failed", AGENTS)
         self.assertIn("TEST_DATABASE_URL=", AGENTS)

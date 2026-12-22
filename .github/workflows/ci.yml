@@ -146,6 +146,8 @@ jobs:
       - run: npm run format:check
       - run: npm run lint
       - run: npm run typecheck
+      # Needs no settings. Catches what the other checks can't, such as browser-only code in a Server Component.
+      - run: npm run build
       - run: npm run test
 
   database:
