@@ -649,7 +649,7 @@ describe("the voice-agent interview", () => {
     await userEvent.click(within(rail()).getAllByRole("button")[2]);
     expect(voice.session.interrupt).toHaveBeenCalled();
     expect(lastSaid(voice)).toContain(
-      `picked question 3 of 3 on screen. Read it now, as written: «${CALL_QUESTIONS[2].prompt}»`,
+      `picked question 3 of 3 on screen. Acknowledge the move in a few words, then read it as written: «${CALL_QUESTIONS[2].prompt}»`,
     );
     expect(progress()).toHaveTextContent("Question 3 of 3");
   });

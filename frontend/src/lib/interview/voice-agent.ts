@@ -66,9 +66,10 @@ export const TOOL_NAMES = { next: "next_question", end: "end_interview" } as con
 export const NEXT_QUESTION_TOOL = {
   name: TOOL_NAMES.next,
   description:
-    "Move to the next interview question. Call it when the candidate has finished answering the " +
-    "current question, including any follow-ups (reason: answered), or asks to skip it (reason: " +
-    "skipped). Returns the next question to read word for word, or says the interview is over.",
+    "Move to the next interview question. Call it only when the candidate asks to move on, or " +
+    "agrees to when you offer; never just because an answer is finished. Reason: answered if they " +
+    "tried the current question, skipped if they didn't. Returns the next question to read word " +
+    "for word, or says the interview is over.",
 };
 
 export const END_INTERVIEW_TOOL = {
@@ -96,9 +97,9 @@ const APP = "[Interview app]";
 const of = (index: number, count: number) => `question ${index + 1} of ${count}`;
 
 export const appMessages = {
-  /** Sent once the call is connected; the agent greets and asks question 1. */
+  /** Sent once the call is connected; the agent opens (its prompt says how) and asks question 1. */
   ready: (question: BankQuestion, count: number) =>
-    `${APP} The candidate is connected and ready. Greet them in one short sentence, then read ${of(0, count)} as written: ${spokenQuestion(question)}`,
+    `${APP} The candidate is connected and ready. Open the session as in step 1, then read ${of(0, count)} as written: ${spokenQuestion(question)}`,
   /** The candidate pressed Skip. */
   skipped: (from: number, to: number, question: BankQuestion, count: number) =>
     `${APP} The candidate skipped question ${from + 1} using the on-screen button. Don't comment on it. Read ${of(to, count)} now, as written: ${spokenQuestion(question)}`,
@@ -107,7 +108,7 @@ export const appMessages = {
     `${APP} The candidate skipped question ${from + 1}, the last one. The interview is over: close it now as in step 5, and do not ask anything else.`,
   /** The candidate picked a question in the list. */
   jumped: (to: number, question: BankQuestion, count: number, answered: boolean) =>
-    `${APP} The candidate picked ${of(to, count)} on screen${answered ? " to answer it again (their earlier answer stands unless they give a new one)" : ""}. Read it now, as written: ${spokenQuestion(question)}`,
+    `${APP} The candidate picked ${of(to, count)} on screen${answered ? " to answer it again (their earlier answer stands unless they give a new one)" : ""}. Acknowledge the move in a few words, then read it as written: ${spokenQuestion(question)}`,
   /** The call reconnected (the page was hidden and shown again) mid-interview. */
   resumed: (index: number, question: BankQuestion, count: number) =>
     `${APP} The call reconnected. Briefly say you're back, then read ${of(index, count)} again, as written: ${spokenQuestion(question)}`,
