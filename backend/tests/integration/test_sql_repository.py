@@ -436,10 +436,11 @@ async def test_turns_keep_their_kind_and_the_database_refuses_another(
         TurnIn(speaker="interviewer", content="Q.", kind="marker"),
         TurnIn(speaker="interviewer", content="Q.", kind="line"),
         TurnIn(speaker="candidate", content="A."),
+        TurnIn(speaker="interviewer", content="Explained.", kind="explained"),
     ]
-    assert await repo.add_turns(user_id=alice, session_id=session.id, turns=turns) == 3
+    assert await repo.add_turns(user_id=alice, session_id=session.id, turns=turns) == 4
     transcript = await repo.get_transcript(session_id=session.id)
-    assert [t.kind for t in transcript] == ["marker", "line", None]
+    assert [t.kind for t in transcript] == ["marker", "line", None, "explained"]
 
     with pytest.raises(IntegrityError):
         await db.execute(

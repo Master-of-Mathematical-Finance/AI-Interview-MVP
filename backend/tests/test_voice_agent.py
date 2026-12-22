@@ -5258,6 +5258,7 @@ SECTIONS = [
     "# Tools",
     "## next_question(reason) — ONLY WHEN THE CANDIDATE WANTS TO MOVE ON",
     "## end_interview() — CONFIRMATION FIRST",
+    "## explaining_answer() — BEFORE YOU EXPLAIN THE ANSWER",
     "# Messages From the Interview App",
     "# Rules",
     "# Conversation Flow",
@@ -5389,6 +5390,15 @@ def test_the_coach_explains_the_answer_when_the_candidate_does_not_know() -> Non
     assert "says they don't know, gives up or asks for the answer, explain it (step 3)" in rules
     prompt = interviewer_instructions(material(PRICE))
     assert "grade or teach" not in prompt
+
+
+def test_the_coach_reports_an_explanation_before_it_starts_and_never_a_hint() -> None:
+    tool = prompt_section("## explaining_answer()")
+    assert "FIRST, before you say any of the explanation" in tool
+    assert "A hint, a nudge, a follow-up question or a clarification is NOT an explanation" in tool
+    assert "First call explaining_answer" in prompt_section("## 3) Explain")
+    # A browser loaded before the tool existed doesn't have it.
+    assert "If you don't have this tool, explain without it" in tool
 
 
 def test_the_coach_finishes_the_explanation_before_asking_again() -> None:
@@ -5720,6 +5730,9 @@ def test_a_first_call_has_no_earlier_conversation(repo: FakeRepository, endpoint
     marker = said("interviewer", "Price a call", kind="marker")
     old_marker = said("interviewer", asked_text(PRICE))  # saved before turns had a kind
     assert EARLIER not in instructions_from(repo, endpoint, [marker, old_marker])
+    # Nor is the app's record that the interviewer started explaining something said.
+    record = said("interviewer", "Explained.", kind="explained", attempt_id=uuid.uuid4())
+    assert EARLIER not in instructions_from(repo, endpoint, [marker, record])
 
 
 def instructions_from(repo: FakeRepository, endpoint: str, turns: list[TurnIn]) -> str:

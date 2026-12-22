@@ -617,6 +617,95 @@ async def test_an_explained_answer_is_scored_on_what_came_before_and_says_help_w
     )
 
 
+# The app's record that the interviewer started explaining (`kind` explained, #206).
+
+
+def explained(visit: uuid.UUID, **turn) -> TurnIn:
+    return TurnIn(
+        speaker="interviewer",
+        content="The interviewer started explaining the answer.",
+        question_id=Q1.id,
+        attempt_id=visit,
+        kind="explained",
+        **turn,
+    )
+
+
+def coached(content: str, visit: uuid.UUID) -> TurnIn:
+    return TurnIn(
+        speaker="interviewer", content=content, question_id=Q1.id, attempt_id=visit, kind="line"
+    )
+
+
+@pytest.mark.parametrize("before", [[], ["I don't know."]])
+async def test_a_recorded_explanation_is_help_and_nothing_after_it_is_an_answer(
+    repo: FakeRepository, before: list[str]
+) -> None:
+    visit = uuid.uuid4()
+    turns = [
+        *(said(words, visit) for words in before),
+        explained(visit),
+        coached("Picture a ladder, and climb it.", visit),  # none of the question's words
+        said("Right, so I set up a recursion over states and it comes to six.", visit),
+    ]
+    response, upstream = await completed(repo, turns, None)
+    assert upstream.requests == []
+    entry = response.json()["question_scores"][0]
+    assert (entry["answered"], entry["help_given"]) == (False, True)
+    assert entry["improvements"] == "Not answered. The interviewer explained the answer."
+
+
+async def test_an_answer_before_the_record_is_scored_alone_and_says_help_was_given(
+    repo: FakeRepository,
+) -> None:
+    visit = uuid.uuid4()
+    turns = [
+        said("I don't know.", visit),
+        # A hint said as a statement, and an answer that uses only its words.
+        coached("The answer is a number of flips below ten.", visit),
+        said("A number of flips below ten.", visit),
+        explained(visit),
+        said("So it's six.", visit),
+    ]
+    # Whatever the model says about help.
+    response, upstream = await completed(repo, turns, [scored(Q1, 3.0, help_given=False)])
+    entry = response.json()["question_scores"][0]
+    assert (entry["answered"], entry["help_given"], entry["score"]) == (True, True, 3.0)
+    sent = json.loads(upstream.requests[0].content)["input"]
+    assert candidate_lines(sent) == [on("I don't know."), on("A number of flips below ten.")]
+
+
+def test_what_follows_an_explanation_does_not_replace_an_earlier_answer() -> None:
+    first, second, third = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    turns = [marker(first), said("First try.", first), marker(second), explained(second)]
+    turns.append(said("So it's six.", second))
+    assert candidate_lines(build_scoring_input(material(), turns)) == [on("First try.")]
+    # A new visit is the candidate's own again.
+    turns += [marker(third), said("Six, from two states.", third)]
+    assert candidate_lines(build_scoring_input(material(), turns)) == [on("Six, from two states.")]
+
+
+async def test_the_record_only_covers_its_own_visit_and_question(repo: FakeRepository) -> None:
+    visit = uuid.uuid4()
+    turns = [explained(visit), said("Six.", uuid.uuid4()), said("Ten.", visit, Q2)]
+    response, _ = await completed(repo, turns, [scored(Q1), scored(Q2)])
+    entries = response.json()["question_scores"]
+    assert [e["answered"] for e in entries] == [True, True, False]
+    assert [e["help_given"] for e in entries] == [True, False, False]
+
+
+@pytest.mark.parametrize(("began_at", "kept"), [(999, True), (1000, False), (1001, False)])
+def test_a_turn_saved_late_counts_by_when_it_began(began_at: int, kept: bool) -> None:
+    visit = uuid.uuid4()
+    late = said("Maybe six.", visit).model_copy(update={"began_at": began_at})
+    for turns in (
+        [marker(visit), explained(visit, began_at=1000), late],
+        [marker(visit), late, explained(visit, began_at=1000)],
+    ):
+        lines = candidate_lines(build_scoring_input(material(), turns))
+        assert lines == ([on("Maybe six.")] if kept else [])
+
+
 def test_the_summary_covers_strengths_weak_areas_and_communication() -> None:
     assert "about the session as a whole" in SCORING_INSTRUCTIONS
     for part in ("the main strengths", "the weak areas", "how the candidate communicated"):

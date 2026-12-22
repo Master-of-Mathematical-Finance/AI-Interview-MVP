@@ -10,8 +10,8 @@ server process). The browser gets the same config to apply when it connects.
 
 The interviewer's system prompt (``prompts/voice_interviewer.md``) follows OpenAI's realtime
 prompting guide: short labelled sections, bullet rules, sample phrases with a
-variety rule, explicit unclear-audio handling and per-tool usage rules. The two
-tools it names, ``next_question`` and ``end_interview``, are defined in the browser
+variety rule, explicit unclear-audio handling and per-tool usage rules. The tools it
+names (``next_question``, ``end_interview``, ``explaining_answer``) are defined in the browser
 (``frontend/src/lib/interview/voice-agent.ts``), which also sends the messages that
 start with ``[Interview app]``.
 """
@@ -222,17 +222,17 @@ EARLIER_RULES = """
 
 def earlier_conversation(material: InterviewMaterial, turns: Sequence[TurnIn]) -> str:
     """The session's saved conversation for a call that continues it, or "" when
-    nothing has been said yet. The app's question markers are left out (the plan
-    holds the questions). Over the limit, the oldest lines go, but the questions
-    the candidate has talked about are always named, and each keeps the latest of
-    what they said on it, shortened."""
+    nothing has been said yet. The app's own records are left out: question markers
+    (the plan holds the questions) and explanations started. Over the limit, the
+    oldest lines go, but the questions the candidate has talked about are always
+    named, and each keeps the latest of what they said on it, shortened."""
     numbers = {q.id: n for n, q in enumerate(material.questions, start=1)}
     markers = {q.id: marker_texts(q) for q in material.questions}
     said = [
         turn
         for turn in turns
         if has_words(turn.content)
-        and turn.kind != "marker"
+        and turn.kind not in ("marker", "explained")
         and not (
             turn.kind is None
             and turn.speaker == "interviewer"

@@ -185,7 +185,9 @@ def graded_transcript(questions: list[Question], transcript: list[TurnIn]) -> li
     belongs to it wherever it was saved, one that doesn't belongs to the attempt
     open where it was saved; rows with no attempt under no marker we recognise
     (an earlier format) are whole answers, the latest replacing the others.
-    Interviewer lines and turns under no question are kept as they are."""
+    Interviewer lines and turns under no question are kept as they are. What the
+    candidate said after a recorded explanation goes first (`_own_words`)."""
+    transcript = _own_words(transcript)
     asked = {q.id: marker_texts(q) for q in questions}
     # Each question's latest marker's attempt: turns that name none join it.
     opened: dict[uuid.UUID, str] = {}
@@ -246,6 +248,32 @@ def graded_transcript(questions: list[Question], transcript: list[TurnIn]) -> li
             and (not attempt.startswith("before:") or last_of.get(attempt) == i)
         )
     ]
+
+
+def _own_words(transcript: list[TurnIn]) -> list[TurnIn]:
+    """The transcript without what the candidate said on a visit once the app
+    recorded that the interviewer started explaining (`explained`): it is never an
+    answer. When each began decides, if both say, as a turn may be saved late."""
+    starts: dict[tuple, tuple[int, TurnIn]] = {}
+    for i, turn in enumerate(transcript):
+        if turn.kind == "explained":
+            starts.setdefault((turn.question_id, turn.attempt_id), (i, turn))
+
+    def own(i: int, turn: TurnIn) -> bool:
+        start = starts.get((turn.question_id, turn.attempt_id))
+        if turn.speaker == "interviewer" or start is None:
+            return True
+        at, record = start
+        if turn.began_at is not None and record.began_at is not None:
+            return turn.began_at < record.began_at
+        return i < at
+
+    return [turn for i, turn in enumerate(transcript) if own(i, turn)]
+
+
+def _recorded(question_id: uuid.UUID, transcript: list[TurnIn]) -> bool:
+    """Whether the app recorded that the interviewer explained the question."""
+    return any(t.kind == "explained" and t.question_id == question_id for t in transcript)
 
 
 def transcript_line(turn: TurnIn) -> str:
@@ -393,16 +421,19 @@ def _answers(material: ScoringMaterial, transcript: list[TurnIn]) -> list[TurnIn
     """The candidate's turns that answer something. Once they gave up and the
     interviewer explained, saying it back (with the question's own words, or just
     agreeing) is not an answer. Nor is anything after it said "the answer is…",
-    until they try the question again. After a nudge, what they say is an answer."""
+    until they try the question again. After a nudge, what they say is an answer.
+    Where the app recorded the explanation, that alone says when it started: what
+    the interviewer said before it was a hint, whatever its words."""
+    recorded = {(t.question_id, t.attempt_id) for t in transcript if t.kind == "explained"}
     asked = {q.id: _content(_words(asked_text(q)), _SAYS_NOTHING) for q in material.questions}
     answers: list[TurnIn] = []
     # Each visit the candidate gave up on, and the words of the explanation since.
     heard: dict[tuple, set[str]] = {}
     told: set[tuple] = set()
-    for turn in transcript:
+    for turn in _own_words(transcript):
         visit = (turn.question_id, turn.attempt_id)
         if turn.speaker == "interviewer":
-            if turn.kind == "marker":
+            if turn.kind == "marker" or visit in recorded:
                 continue
             if any(_OPENS_WITH_ANSWER.search(words) for words in _statements(turn.content)):
                 told.add(visit)
@@ -464,7 +495,9 @@ def _explained(question: ScoringQuestion, transcript: list[TurnIn]) -> bool:
 def _unanswered(
     question: ScoringQuestion, transcript: list[TurnIn], scored: QuestionScore | None = None
 ) -> QuestionScore:
-    helped = scored.help_given if scored else _explained(question, transcript)
+    helped = _recorded(question.id, transcript) or (
+        scored.help_given if scored else _explained(question, transcript)
+    )
     return QuestionScore(
         question_id=question.id,
         topic=question.topic,
@@ -527,6 +560,8 @@ def full_report(
             scored = scored.model_copy(update={"answered": False})
         if scored is None or not scored.answered:
             scored = _unanswered(question, transcript, scored)
+        elif _recorded(question.id, transcript):
+            scored = scored.model_copy(update={"help_given": True})
         entries.append(scored)
     entries += extra[:exchanges] if named else extra
     scores = [e.score for e in entries if e.answered]
