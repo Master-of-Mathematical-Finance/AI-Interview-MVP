@@ -5259,6 +5259,7 @@ SECTIONS = [
     "## next_question(reason) — ONLY WHEN THE CANDIDATE WANTS TO MOVE ON",
     "## end_interview() — CONFIRMATION FIRST",
     "## explaining_answer() — BEFORE YOU EXPLAIN THE ANSWER",
+    "## show_point(kind, text) — BEFORE EACH HINT AND EACH STEP OF AN EXPLANATION",
     "# Messages From the Interview App",
     "# Rules",
     "# Conversation Flow",
@@ -5420,6 +5421,32 @@ def test_the_coach_reports_an_explanation_before_it_starts_and_never_a_hint() ->
     assert "First call explaining_answer" in prompt_section("## 3) Explain")
     # A browser loaded before the tool existed doesn't have it.
     assert "If you don't have this tool, explain without it" in tool
+
+
+def test_the_coach_puts_each_hint_and_step_on_the_board_then_says_it() -> None:
+    tool = prompt_section("## show_point(kind, text)")
+    assert "call show_point FIRST, then say that same point in one sentence" in tool
+    assert "What is on the board and what you say must match" in tool
+    assert "ONE short bullet, 12 words at most" in tool
+    assert 'kind "hint": a nudge' in tool and 'kind "point": one step' in tool
+    # A browser loaded before the tool existed doesn't have it.
+    assert "If you don't have this tool, say the hint or the step without it" in tool
+
+
+def test_the_coach_gives_the_hint_asked_for_by_voice_or_with_the_button() -> None:
+    assert "If they ask for a hint, or are stuck" in prompt_section("# Rules")
+    assert "give ONE small nudge with show_point" in prompt_section("# Rules")
+    app = prompt_section("# Messages From the Interview App")
+    assert "the candidate wants a hint, give one straight away with show_point" in app
+
+
+def test_the_points_on_the_board_add_up_to_a_good_answer() -> None:
+    explain = prompt_section("## 3) Explain")
+    assert "the points together must give the full structure of a good answer" in explain
+    assert "these four instead, in this order: Situation, Task, Action, Result" in explain
+    tool = prompt_section("## show_point(kind, text)")
+    assert '"Situation:", "Task:", "Action:" or "Result:"' in tool
+    assert "when you explain it again in other words, do not add it again" in tool
 
 
 def test_the_coach_finishes_the_explanation_before_asking_again() -> None:
@@ -5754,6 +5781,25 @@ def test_a_first_call_has_no_earlier_conversation(repo: FakeRepository, endpoint
     # Nor is the app's record that the interviewer started explaining something said.
     record = said("interviewer", "Explained.", kind="explained", attempt_id=uuid.uuid4())
     assert EARLIER not in instructions_from(repo, endpoint, [marker, record])
+
+
+@pytest.mark.parametrize("endpoint", ["setup", "call"])
+def test_a_reconnect_is_reminded_of_the_board(repo: FakeRepository, endpoint: str) -> None:
+    visit = uuid.uuid4()
+    prompt = instructions_from(
+        repo,
+        endpoint,
+        [
+            said("interviewer", "Use $S_0$ first.", kind="hint", attempt_id=visit),
+            said("interviewer", "Discount at $r$.", kind="point", attempt_id=visit),
+        ],
+    )
+    earlier = prompt[prompt.index(EARLIER) :]
+    assert "- On the board, your hint (question 1): «Use $S_0$ first.»" in earlier
+    assert "- On the board, your key point (question 1): «Discount at $r$.»" in earlier
+    assert "do not put them on it again" in earlier
+    # The candidate said none of it.
+    assert "already talked about: none." in earlier
 
 
 def instructions_from(repo: FakeRepository, endpoint: str, turns: list[TurnIn]) -> str:

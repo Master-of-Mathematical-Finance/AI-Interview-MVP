@@ -237,9 +237,13 @@ def test_turns_keep_their_kind(client: TestClient) -> None:
             "attempt_id": str(uuid.uuid4()),
         },
     ]
+    turns += [{**turns[-1], "content": "A bullet.", "kind": kind} for kind in ("hint", "point")]
     url = f"/api/v1/sessions/{created['id']}/turns"
     assert client.post(url, json={"turns": turns}).status_code == 201
-    assert [t["kind"] for t in client.get(url).json()] == ["marker", "line", None, "explained"]
+    saved = client.get(url).json()
+    assert [t["kind"] for t in saved] == ["marker", "line", None, "explained", "hint", "point"]
+    assert saved[-1]["content"] == "A bullet."
+    assert saved[-1]["attempt_id"] == turns[-1]["attempt_id"]
 
 
 @pytest.mark.parametrize("kind", ["question", "", "MARKER", 1])
@@ -263,15 +267,16 @@ def test_a_marker_grading_would_ignore_is_422(
     assert response.status_code == 422
 
 
+@pytest.mark.parametrize("kind", ["explained", "hint", "point"])
 @pytest.mark.parametrize("wrong", ["speaker", "question_id", "attempt_id"])
-def test_an_explanation_that_is_not_the_interviewers_on_an_attempt_is_422(
-    client: TestClient, wrong: str
+def test_an_explanation_or_point_that_is_not_the_interviewers_on_an_attempt_is_422(
+    client: TestClient, wrong: str, kind: str
 ) -> None:
     created = client.post("/api/v1/sessions", json={"track_id": str(TRADING.id)}).json()
     record = {
         "speaker": "interviewer",
         "content": "Explained.",
-        "kind": "explained",
+        "kind": kind,
         "question_id": created["question_ids"][0],
         "attempt_id": str(uuid.uuid4()),
     }
