@@ -420,7 +420,7 @@ def test_without_an_openai_key_is_503(repo: FakeRepository, endpoint) -> None:
 @pytest.mark.parametrize(
     "handler",
     [
-        lambda r: httpx.Response(401, json={"error": {"message": f"bad key {API_KEY}"}}),
+        lambda r: httpx.Response(403, json={"error": {"message": f"bad key {API_KEY}"}}),
         lambda r: httpx.Response(500, text="upstream"),
         lambda r: httpx.Response(302, headers={"Location": "https://example.com/"}),
         # A success without a usable answer is a failure too.
@@ -5463,21 +5463,23 @@ def test_the_student_cap_spans_their_interviews(repo: FakeRepository) -> None:
 
 
 @pytest.mark.parametrize(
-    "handler",
+    ("handler", "answer"),
     [
-        lambda r: (_ for _ in ()).throw(httpx.ConnectError("down", request=r)),
-        lambda r: httpx.Response(400, json={"error": {"message": "bad offer"}}),
-        lambda r: httpx.Response(401),
-        lambda r: httpx.Response(429),
-        lambda r: httpx.Response(302, headers={"Location": "https://example.com/"}),
+        (lambda r: (_ for _ in ()).throw(httpx.ConnectError("down", request=r)), 502),
+        (lambda r: httpx.Response(400, json={"error": {"message": "bad offer"}}), 502),
+        (lambda r: httpx.Response(401), 424),
+        (lambda r: httpx.Response(429), 502),
+        (lambda r: httpx.Response(302, headers={"Location": "https://example.com/"}), 502),
     ],
     ids=["never reached OpenAI", "400", "401", "429 from OpenAI", "redirect"],
 )
-def test_a_call_that_surely_failed_does_not_count(repo: FakeRepository, handler) -> None:
+def test_a_call_that_surely_failed_does_not_count(
+    repo: FakeRepository, handler, answer: int
+) -> None:
     attempts = iter([handler, ok])
     client = make_client(repo, lambda r: next(attempts)(r), realtime_calls_per_session_hour=1)
     session_id = start(client)
-    assert call(client, session_id).status_code == 502  # no call was created
+    assert call(client, session_id).status_code == answer  # no call was created
     assert repo.voice_calls == {}  # the slot was given back
     assert call(client, session_id).status_code == 201
 

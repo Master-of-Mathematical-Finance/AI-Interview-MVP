@@ -15,6 +15,7 @@ from fastapi import Depends, Request
 from pydantic import ValidationError
 
 from app.config import Settings
+from app.openai_key import post_to_openai, request_settings
 from app.schemas import FeedbackDraft, Question, ScoringMaterial, TurnIn
 
 logger = logging.getLogger(__name__)
@@ -296,12 +297,10 @@ class ScoringClient:
                 }
             },
         }
-        headers = {"Authorization": f"Bearer {self.settings.openai_api_key.get_secret_value()}"}
         try:
-            async with httpx.AsyncClient(
-                base_url=self.settings.openai_base_url, transport=self.transport, timeout=120
-            ) as client:
-                response = await client.post("/responses", json=payload, headers=headers)
+            response = await post_to_openai(
+                self.settings, self.transport, "/responses", payload, seconds=120
+            )
         except httpx.HTTPError as exc:
             raise ScoringError("Could not reach OpenAI") from exc
 
@@ -317,7 +316,7 @@ class ScoringClient:
 
 
 def get_scoring_client(request: Request) -> ScoringClient:
-    return ScoringClient(request.app.state.settings)
+    return ScoringClient(request_settings(request))
 
 
 ScoringClientDep = Annotated[ScoringClient, Depends(get_scoring_client)]

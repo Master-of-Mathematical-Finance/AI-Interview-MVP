@@ -1,10 +1,10 @@
 """The live voice interviewer: an OpenAI Realtime voice agent.
 
 The browser runs the Agents SDK's ``RealtimeSession`` over WebRTC, but it never
-holds an OpenAI credential, not even a short-lived one. It sends its WebRTC offer
-to this server, which opens the call with the server's key and the session config
-below (OpenAI's unified interface, ``POST /v1/realtime/calls``) and returns
-OpenAI's answer. So every call starts here, where it is authorised and counted
+talks to OpenAI's API itself. It sends its WebRTC offer to this server, which opens
+the call with the request's key (``app/openai_key.py``) and the session config below
+(OpenAI's unified interface, ``POST /v1/realtime/calls``) and returns OpenAI's
+answer. So every call starts here, where it is authorised and counted
 against hourly caps kept in Postgres (``public.reserve_pending_voice_call``, shared by every
 server process). The browser gets the same config to apply when it connects.
 
@@ -33,6 +33,7 @@ import httpx
 from fastapi import Depends, Request
 
 from app.config import Settings
+from app.openai_key import KeyRejectedError, request_settings
 from app.schemas import InterviewMaterial, Question, Voice
 
 logger = logging.getLogger(__name__)
@@ -115,6 +116,10 @@ class VoiceAgentError(Exception):
         super().__init__(message)
         # True when a billed call might have started anyway (so it still counts).
         self.call_may_exist = call_may_exist
+
+
+class VoiceAgentKeyRejectedError(VoiceAgentError, KeyRejectedError):
+    """OpenAI refused the call because of its key (401): no call started."""
 
 
 # Any line break (those str.splitlines knows), with the blanks around it.
@@ -1609,6 +1614,8 @@ class VoiceAgentClient:
                                     if not _surely_refused(response.status_code):
                                         location = response.headers.get("location")
                                         await self._hang_up_at(client, location)
+                                    if response.status_code == 401:
+                                        raise VoiceAgentKeyRejectedError("OpenAI returned 401")
                                     raise VoiceAgentError(
                                         f"OpenAI returned {response.status_code}",
                                         call_may_exist=not _surely_refused(response.status_code),
@@ -1635,6 +1642,8 @@ class VoiceAgentClient:
                         if refusal is not None:
                             # Refused, then closing that response failed: still no call.
                             logger.warning("OpenAI realtime call failed with status %s", refusal)
+                            if refusal == 401:
+                                raise VoiceAgentKeyRejectedError("OpenAI returned 401") from exc
                             raise VoiceAgentError(f"OpenAI returned {refusal}") from exc
                         # Failed before sending anything to OpenAI: no call. A
                         # connect-class error says so only until the request may
@@ -1769,7 +1778,7 @@ class VoiceAgentClient:
 
 
 def get_voice_agent_client(request: Request) -> VoiceAgentClient:
-    return VoiceAgentClient(request.app.state.settings)
+    return VoiceAgentClient(request_settings(request))
 
 
 VoiceAgentClientDep = Annotated[VoiceAgentClient, Depends(get_voice_agent_client)]
