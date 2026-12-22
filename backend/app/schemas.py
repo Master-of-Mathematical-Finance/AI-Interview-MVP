@@ -299,6 +299,18 @@ class KeyCheck(BaseModel):
     status: KeyStatus
 
 
+class Hint(BaseModel):
+    hint: str
+
+
+class HintReservation(BaseModel):
+    """A hint generation counted against the student's hourly cap (``id``), or a
+    refusal with the seconds until one frees up (``retry_after``)."""
+
+    id: int | None = None
+    retry_after: int | None = None
+
+
 class VoiceAgentRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
