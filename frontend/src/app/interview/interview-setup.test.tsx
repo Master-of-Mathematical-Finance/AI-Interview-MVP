@@ -902,6 +902,15 @@ describe("InterviewSetup", () => {
       expect(await screen.findByRole("button", { name: "Hear the voices" })).toBeInTheDocument();
     });
 
+    it("isn't offered with a key OpenAI rejects", async () => {
+      clearOpenAIKey();
+      await renderSetup(fakeInterviewApi({ checkKey: vi.fn(async () => "rejected" as const) }));
+      await userEvent.type(keyField(), "sk-bad");
+      await userEvent.click(button("Save key"));
+      expect(await screen.findByRole("alert")).toHaveTextContent("OpenAI didn't accept");
+      expect(screen.queryByRole("button", { name: "Hear the voices" })).not.toBeInTheDocument();
+    });
+
     it("plays and stops each voice, one at a time", async () => {
       await open();
       expect(screen.getAllByRole("button", { name: /^Play / })).toHaveLength(VOICES.length);
@@ -944,15 +953,34 @@ describe("InterviewSetup", () => {
       await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s-new?voice=sage"));
     });
 
-    it("works with the keyboard", async () => {
+    it("a voice can be chosen though the browser won't remember it", async () => {
+      vi.stubGlobal("localStorage", undefined); // reading or writing it throws
       await open();
+      await userEvent.click(screen.getByRole("radio", { name: "Sage" }));
+      await userEvent.click(button("Use Sage"));
+      await pressStart();
+      await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s-new?voice=sage"));
+    });
+
+    it("works with the keyboard alone", async () => {
+      await renderSetup();
+      button("Hear the voices").focus();
+      await userEvent.keyboard("{Enter}");
       expect(screen.getByRole("dialog", { name: "Choose a voice" })).toHaveFocus();
       await userEvent.tab(); // Close
       await userEvent.tab();
       expect(screen.getByRole("radio", { name: "Marin (recommended)" })).toHaveFocus();
+      await userEvent.keyboard("{ArrowDown}");
+      expect(screen.getByRole("radio", { name: "Cedar (recommended)" })).toBeChecked();
       await userEvent.tab();
+      expect(button("Play Cedar (recommended)")).toHaveFocus();
       await userEvent.keyboard("{Enter}");
-      expect(playing).toBe("/voices/marin.mp3");
+      expect(playing).toBe("/voices/cedar.mp3");
+      expect(button("Stop Cedar (recommended)")).toHaveFocus();
+      await userEvent.keyboard("{Enter}");
+      expect(playing).toBeNull();
+      await userEvent.keyboard("{Enter}");
+      expect(playing).toBe("/voices/cedar.mp3");
       await userEvent.keyboard("{Escape}");
       expect(playing).toBeNull();
       expect(button("Hear the voices")).toHaveFocus();

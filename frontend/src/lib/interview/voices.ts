@@ -21,6 +21,16 @@ export const voiceName = (voice: Voice) =>
   `${voice[0].toUpperCase()}${voice.slice(1)}${RECOMMENDED_VOICES.includes(voice) ? " (recommended)" : ""}`;
 
 const CHOSEN = "superday.voice";
-/** The voice the student chose last in this browser. */
-export const readVoice = (): Voice => VOICES.find((v) => v === localStorage.getItem(CHOSEN)) ?? DEFAULT_VOICE;
-export const rememberVoice = (voice: Voice) => localStorage.setItem(CHOSEN, voice);
+/** The voice the student chose last in this browser, if it lets us remember. */
+export const readVoice = (): Voice => {
+  try {
+    return VOICES.find((v) => v === localStorage.getItem(CHOSEN)) ?? DEFAULT_VOICE;
+  } catch {
+    return DEFAULT_VOICE;
+  }
+};
+export const rememberVoice = (voice: Voice) => {
+  try {
+    localStorage.setItem(CHOSEN, voice);
+  } catch {}
+};
