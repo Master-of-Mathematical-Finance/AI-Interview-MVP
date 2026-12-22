@@ -3,7 +3,14 @@ from fastapi import APIRouter, HTTPException, Request, status
 from app.auth import CurrentUserDep
 from app.key_encryption import encrypt_key
 from app.key_store import KeyStoreDep
-from app.openai_key import KeyCheckClientDep, forget_rejected, key_rejected, sent_key
+from app.openai_key import (
+    KeyCheckClientDep,
+    forget_rejected,
+    key_digest,
+    key_rejected,
+    open_saved,
+    sent_key,
+)
 from app.schemas import KeyCheck, KeyStorage, SavedKey
 
 router = APIRouter(prefix="/api/v1/openai-key", tags=["openai-key"])
@@ -16,8 +23,13 @@ SHORTEST_KEY = 20
 async def read_saved_key(request: Request, user: CurrentUserDep, store: KeyStoreDep) -> KeyStorage:
     """Whether the student has saved a key, and its last four characters."""
     stored = await store.get(user_id=user.id)
-    saved = SavedKey(last_four=stored.last_four, saved_at=stored.saved_at) if stored else None
-    can_save = request.app.state.settings.openai_key_encryption_key is not None
+    settings = request.app.state.settings
+    saved = stored and SavedKey(
+        last_four=stored.last_four,
+        saved_at=stored.saved_at,
+        usable=open_saved(settings, stored, user) is not None,
+    )
+    can_save = settings.openai_key_encryption_key is not None
     return KeyStorage(can_save=can_save, saved=saved)
 
 
@@ -33,14 +45,18 @@ async def save_key(
     key = sent_key(request)
     if not key:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="No OpenAI API key")
-    if client is None or len(key) < SHORTEST_KEY or await client.check() == "rejected":
+    if client is None or len(key) < SHORTEST_KEY:
         raise key_rejected()
+    if await client.check() == "rejected":
+        await forget_rejected(request, user, store, key)
+        raise key_rejected()
+    request.app.state.rejected_keys.discard(key_digest(key))  # accepted since
     stored = await store.save(
         user_id=user.id,
         encrypted_key=encrypt_key(secret.get_secret_value(), key, user.id),
         last_four=key[-4:],
     )
-    return SavedKey(last_four=stored.last_four, saved_at=stored.saved_at)
+    return SavedKey(last_four=stored.last_four, saved_at=stored.saved_at, usable=True)
 
 
 @router.delete("", status_code=status.HTTP_204_NO_CONTENT)
@@ -51,7 +67,7 @@ async def delete_key(user: CurrentUserDep, store: KeyStoreDep) -> None:
 
 @router.post("/check")
 async def check_key(
-    user: CurrentUserDep, store: KeyStoreDep, client: KeyCheckClientDep
+    request: Request, user: CurrentUserDep, store: KeyStoreDep, client: KeyCheckClientDep
 ) -> KeyCheck:
     """Whether OpenAI accepts the key sent in `X-OpenAI-Key`, or else the saved one,
     before an interview starts: valid, rejected, or unknown when OpenAI couldn't say."""
@@ -60,6 +76,8 @@ async def check_key(
     if client.settings.openai_api_key is None:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail="No OpenAI API key")
     answer = await client.check()
-    if answer == "rejected" and client.saved is not None:
-        await forget_rejected(store, user, client.saved)
+    if answer == "rejected":
+        await forget_rejected(
+            request, user, store, client.settings.openai_api_key.get_secret_value()
+        )
     return KeyCheck(status=answer)

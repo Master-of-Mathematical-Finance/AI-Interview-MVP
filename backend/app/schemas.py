@@ -321,6 +321,7 @@ class SavedKey(BaseModel):
 
     last_four: str
     saved_at: datetime
+    usable: bool  # False if this server can't open it: the student enters it again
 
 
 class KeyStorage(BaseModel):

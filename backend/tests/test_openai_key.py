@@ -421,7 +421,7 @@ def test_the_browser_learns_only_the_last_four_characters(
     client = make_client(repo, OpenAI(), store=store)
     assert client.get(URL).json() == {"can_save": True, "saved": None}
     body = save(client).json()
-    assert body.keys() == {"last_four", "saved_at"} and body["last_four"] == "wxyz"
+    assert body.keys() == {"last_four", "saved_at", "usable"} and body["last_four"] == "wxyz"
 
 
 def test_the_database_has_only_the_encrypted_key(repo: FakeRepository, store: FakeKeyStore) -> None:
@@ -534,6 +534,47 @@ def test_a_rejected_key_that_cant_be_deleted_is_still_reported(
     assert refused.status_code == 424 or refused.json() == {"status": "rejected"}
 
 
+@each_call
+def test_a_saved_key_rejected_when_sent_by_the_browser_is_no_longer_used(
+    repo: FakeRepository, store: FakeKeyStore, endpoint
+) -> None:
+    save(make_client(repo, OpenAI(), store=store))
+    client = make_client(repo, OpenAI(401), store=store)
+    endpoint(client, repo, start(client), {"X-OpenAI-Key": SAVED_KEY})
+    assert not store.rows
+
+
+def test_a_saved_key_rejected_when_saved_again_is_no_longer_used(
+    repo: FakeRepository, store: FakeKeyStore
+) -> None:
+    save(make_client(repo, OpenAI(), store=store))
+    assert save(make_client(repo, OpenAI(401), store=store)).status_code == 424
+    assert not store.rows
+
+
+def test_a_rejected_key_that_couldnt_be_deleted_is_not_used_again(
+    repo: FakeRepository, store: FakeKeyStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    save(make_client(repo, OpenAI(), store=store))
+    openai = OpenAI(401)
+    client = make_client(repo, openai, store=store)
+
+    async def down(**_: object) -> None:
+        raise ConnectionError
+
+    with monkeypatch.context() as broken:
+        broken.setattr(store, "delete", down)
+        assert speech(client, repo, start(client), {}).status_code == 424
+        assert speech(client, repo, start(client), {}).status_code == 503
+    assert store.rows and len(openai.requests) == 1
+    assert speech(client, repo, start(client), {}).status_code == 503  # the database is back
+    assert not store.rows and len(openai.requests) == 1
+
+    openai.status = None
+    assert save(client).is_success  # OpenAI accepts it again
+    assert speech(client, repo, start(client), {}).status_code != 503
+
+
 def test_a_key_replaced_while_the_earlier_one_is_rejected_stays(
     repo: FakeRepository, store: FakeKeyStore
 ) -> None:
@@ -559,6 +600,7 @@ def test_a_saved_key_that_cant_be_decrypted_is_as_good_as_none(
     assert speech(client, repo, start(client), {}).status_code == 503
     assert client.post(f"{URL}/check").status_code == 503
     assert not openai.requests
+    assert client.get(URL).json()["saved"]["usable"] is False  # so the page asks for one
     assert store.rows  # kept: the change may be put right
     assert save(client, OTHER_KEY).status_code == 200
 
