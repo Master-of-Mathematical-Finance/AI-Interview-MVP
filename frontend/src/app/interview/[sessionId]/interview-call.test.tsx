@@ -777,7 +777,7 @@ describe("InterviewCall", () => {
 
     expect(api.complete).toHaveBeenCalledWith("s1");
     expect(await screen.findByRole("heading", { name: "Strong answer" })).toBeInTheDocument();
-    expect(screen.getByText("7.4")).toBeInTheDocument();
+    expect(document.querySelector(".sum-head .ring")).toHaveTextContent("74/100");
     expect(screen.getByText(/Interview complete · Mixed/)).toBeInTheDocument();
     expect(screen.getByText("I lead with results.")).toBeInTheDocument();
     expect(document.body).not.toHaveClass("in-call");

@@ -8,7 +8,7 @@ import { DisplayTitle } from "@/components/ui/display-title";
 import { questionHref, questionLabel, topicName, type BankQuestion, type QuestionMark } from "@/lib/bank";
 import { accountApi, type AccountApi, type Profile } from "@/lib/account-api";
 import type { ProgressPoint } from "@/lib/interview/api";
-import { plainText } from "@/lib/interview/call";
+import { outOf100, plainText } from "@/lib/interview/call";
 
 interface Prep {
   profile: Profile;
@@ -101,7 +101,7 @@ function PrepView({ prep }: { prep: Prep }) {
                       <span>{s.track_name}</span>
                       <span className="muted small">
                         {n} question{n === 1 ? "" : "s"} · {shortDate.format(new Date(s.started_at))} ·{" "}
-                        <b>{s.overall_score.toFixed(1)}</b>/10
+                        <b>{outOf100(s.overall_score)}</b>/100
                       </span>
                     </Link>
                   </li>
