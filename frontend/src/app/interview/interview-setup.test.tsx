@@ -40,7 +40,7 @@ async function renderSetup(api = fakeInterviewApi()) {
 }
 
 const topics = () => screen.getByRole("radiogroup", { name: "What do you want to practise?" });
-const count = () => screen.getByRole("spinbutton", { name: "Number of questions" });
+const counts = () => screen.getByRole("group", { name: "Number of questions" });
 
 describe("InterviewSetup", () => {
   beforeEach(() => {
@@ -61,9 +61,7 @@ describe("InterviewSetup", () => {
     const api = await renderSetup();
     expect(keyField()).toHaveValue("");
     expect(keyField()).toHaveAttribute("type", "password"); // masked
-    expect(screen.getByText(/OpenAI bills you/)).toHaveTextContent(
-      "It runs the interviewer's voice, the transcript and the scoring",
-    );
+    expect(screen.getByText(/OpenAI bills you/)).toHaveTextContent("It runs the interviewer and the scoring");
     await pressStart();
     expect(screen.getByRole("alert")).toHaveTextContent("Enter your OpenAI key to start");
     expect(keyField()).toHaveFocus();
@@ -824,15 +822,13 @@ describe("InterviewSetup", () => {
   it("creates a session with the chosen track and question count, then opens the call", async () => {
     const api = await renderSetup();
     await userEvent.click(within(topics()).getByRole("radio", { name: /Quant/ }));
-    await userEvent.click(screen.getByRole("button", { name: "5" }));
-    await userEvent.click(screen.getByRole("button", { name: "More questions" }));
-    expect(count()).toHaveValue(6);
+    await userEvent.click(within(counts()).getByRole("button", { name: "5" }));
     await userEvent.click(screen.getByRole("combobox", { name: "Interviewer voice" }));
     await userEvent.click(screen.getByRole("option", { name: "Coral" }));
 
     await userEvent.click(screen.getByRole("button", { name: /Start interview/ }));
 
-    expect(api.createSession).toHaveBeenCalledWith({ trackId: "track-quant", questionCount: 6 });
+    expect(api.createSession).toHaveBeenCalledWith({ trackId: "track-quant", questionCount: 5 });
     await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s-new?voice=coral"));
   });
 
@@ -997,21 +993,40 @@ describe("InterviewSetup", () => {
     });
   });
 
-  it("caps the count at the topic's size and at 20", async () => {
-    await renderSetup();
-    await userEvent.clear(count());
-    await userEvent.type(count(), "50{Enter}");
-    expect(count()).toHaveValue(20);
+  it("asks how many questions with one control, and uses all a topic has when it has fewer", async () => {
+    const api = await renderSetup();
+    expect(
+      within(counts())
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+    ).toEqual(["3", "5", "8", "10"]);
+    expect(screen.queryByRole("spinbutton")).not.toBeInTheDocument();
+    expect(within(counts()).getByRole("button", { pressed: true })).toHaveTextContent("3");
 
-    await userEvent.click(within(topics()).getByRole("radio", { name: /Brain teasers/ }));
-    expect(count()).toHaveValue(2);
-    expect(screen.getByRole("button", { name: "3" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "More questions" })).toBeDisabled();
+    await userEvent.click(within(topics()).getByRole("radio", { name: /Brain teasers/ })); // it has 2
+    expect(screen.getByText(/About/)).toHaveTextContent(/for 2 questions$/);
+    await pressStart();
+    expect(api.createSession).toHaveBeenCalledWith(expect.objectContaining({ questionCount: 2 }));
+  });
+
+  it("keeps to the choices: no photo, no how-to list, and the microphone only when something is wrong", async () => {
+    vi.stubGlobal("navigator", { ...navigator, mediaDevices: { getUserMedia: () => {} } });
+    await renderSetup();
+    expect(screen.queryByRole("img")).not.toBeInTheDocument();
+    expect(screen.queryByRole("list")).not.toBeInTheDocument();
+    expect(screen.queryByText(/microphone|Mic and/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/Your voice is sent to OpenAI during the call/)).toBeInTheDocument();
+  });
+
+  it("says when the browser has no microphone to offer", async () => {
+    vi.stubGlobal("navigator", { ...navigator, mediaDevices: undefined });
+    await renderSetup();
+    expect(screen.getByText("Allow microphone access when your browser asks")).toBeInTheDocument();
   });
 
   it("estimates the time", async () => {
     await renderSetup();
-    expect(screen.getByText(/About/)).toHaveTextContent("About 8 minutes");
+    expect(screen.getByText(/About/)).toHaveTextContent("About 8 minutes for 3 questions");
   });
 
   it.each([null, "q2"])(

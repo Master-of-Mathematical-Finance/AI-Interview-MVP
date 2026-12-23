@@ -9,7 +9,6 @@ import { Select } from "@/components/ui/select";
 import { useToast } from "@/components/ui/toast";
 import { MIXED, TOPICS, type BankTrack } from "@/lib/bank";
 import {
-  MAX_QUESTIONS,
   DEFAULT_VOICE,
   VOICES,
   interviewApi,
@@ -38,7 +37,7 @@ import { voiceCallSupported } from "@/lib/interview/realtime-session";
 import { readVoice, rememberVoice, voiceName } from "@/lib/interview/voices";
 import { browserRecognition } from "@/lib/interview/use-dictation";
 
-const QUICK_PICKS = [3, 5, 8, 10];
+const COUNTS = [3, 5, 8, 10];
 const VOICE_OPTIONS = VOICES.map((v) => ({ value: v, label: voiceName(v) }));
 const SETUP_TOPICS = [MIXED, ...TOPICS];
 
@@ -54,30 +53,18 @@ const micHere = () => Boolean(navigator.mediaDevices?.getUserMedia);
 const NO_RECORDING =
   "This browser can't record your answers, and interviews are answered out loud. Open Superday in Chrome, Edge, Safari or Firefox to start one.";
 
-/** Mic and transcription readiness; only mentions the browser when something is missing. */
-function SupportChecks() {
+/** What stops this browser from recording an answer; nothing when all is well. */
+function SupportCheck() {
   // Unknown until the page is in the browser.
   const records = useSyncExternalStore(noSubscribe, recordsHere, () => null);
   const mic = useSyncExternalStore(noSubscribe, micHere, () => null);
-  if (records === null) return <ul className="setup__checks" />;
-  const issues = [!records && NO_RECORDING, records && !mic && "Allow microphone access when your browser asks"].filter(
-    (x): x is string => Boolean(x),
-  );
-  return (
-    <ul className="setup__checks">
-      {issues.length ? (
-        issues.map((text) => (
-          <li key={text} className="is-warn">
-            <Icon name="x" /> {text}
-          </li>
-        ))
-      ) : (
-        <li>
-          <Icon name="check" /> Mic and transcription ready
-        </li>
-      )}
-    </ul>
-  );
+  const issue =
+    records === null ? null : !records ? NO_RECORDING : !mic ? "Allow microphone access when your browser asks" : null;
+  return issue ? (
+    <p className="setup__check">
+      <Icon name="x" /> {issue}
+    </p>
+  ) : null;
 }
 
 const KEY_REJECTED = "OpenAI didn't accept this key";
@@ -88,7 +75,7 @@ const KEY_UNUSABLE = "Your saved key can't be used any more. Enter it again";
 
 const KeyHint = ({ kept }: { kept: string }) => (
   <span className="field__hint" id="openai-key-hint">
-    It runs the interviewer&apos;s voice, the transcript and the scoring, and OpenAI bills you for them. {kept}
+    It runs the interviewer and the scoring, and OpenAI bills you for them. {kept}
   </span>
 );
 const KEPT_BY_US = "We keep the key encrypted in our database, only for your account, until you delete it here.";
@@ -264,7 +251,6 @@ function Setup({
   const [loadError, setLoadError] = useState(false);
   const [topic, setTopic] = useState(MIXED.id);
   const [length, setLength] = useState(3);
-  const [draft, setDraft] = useState<string | null>(null);
   const remembered = useSyncExternalStore(noSubscribe, readVoice, () => DEFAULT_VOICE);
   const [chosen, setChosen] = useState<Voice | null>(null);
   const voice = chosen ?? remembered;
@@ -346,12 +332,8 @@ function Setup({
   const trackFor = (id: string) => tracks?.find((t) => t.slug === id) ?? null;
   const count = (id: string) => trackFor(id)?.question_count ?? 0;
   const track = trackFor(topic);
-  const max = Math.max(1, Math.min(MAX_QUESTIONS, track?.question_count ?? MAX_QUESTIONS));
-  const n = Math.max(1, Math.min(max, length));
-  const commit = (value: number) => {
-    setLength(Math.max(1, Math.min(max, Math.round(value) || 1)));
-    setDraft(null);
-  };
+  // A topic with fewer questions than asked for uses all it has.
+  const n = Math.min(length, track?.question_count || length);
 
   /** Begins an attempt: `latest` until another begins or the page is left, and it `counts` while the sign-in lasts too. */
   const begin = () => {
@@ -519,195 +501,143 @@ function Setup({
   return (
     <div className="iv-setup">
       <div className="setup">
-        <div className="setup__form">
-          {saved && !editing ? (
-            <SavedKeyField
-              saved={saved}
-              error={keyError}
-              disabled={starting || savingKey}
-              replaceRef={replaceButton}
-              onReplace={() => {
-                moveFocus.current = true;
-                setReplacing(true);
-                setKeyError(null);
-              }}
-              onDelete={() => void deleteKey()}
-              onReturn={returnTo ? () => void saveKey() : undefined}
-            />
-          ) : (
-            <KeyField
-              value={typedKey ?? storedKey ?? ""}
-              kept={storage?.can_save ? KEPT_BY_US : storage ? KEPT_IN_TAB : ""}
-              error={keyError ?? (storage?.saved && !saved ? KEY_UNUSABLE : null)}
-              disabled={starting || savingKey || !storage}
-              saveLabel={returnTo ? "Save key and go back" : "Save key"}
-              onSave={key && (returnTo || key !== storedKey) ? () => void saveKey() : undefined}
-              inputRef={keyInput}
-              onChange={(value) => {
-                setTypedKey(value);
-                setKeyError(null);
-              }}
-              removeLabel={saved ? "Keep the saved key" : storage?.saved ? "Delete key" : "Remove key"}
-              onRemove={
-                storage?.saved && !saved
-                  ? () => void deleteKey()
-                  : saved || typedKey || storedKey
-                    ? () => {
-                        clearOpenAIKey();
-                        setTypedKey(null);
-                        setKeyError(null);
-                        setReplacing(false);
-                        moveFocus.current = true;
-                      }
-                    : undefined
-              }
-            />
-          )}
+        {saved && !editing ? (
+          <SavedKeyField
+            saved={saved}
+            error={keyError}
+            disabled={starting || savingKey}
+            replaceRef={replaceButton}
+            onReplace={() => {
+              moveFocus.current = true;
+              setReplacing(true);
+              setKeyError(null);
+            }}
+            onDelete={() => void deleteKey()}
+            onReturn={returnTo ? () => void saveKey() : undefined}
+          />
+        ) : (
+          <KeyField
+            value={typedKey ?? storedKey ?? ""}
+            kept={storage?.can_save ? KEPT_BY_US : storage ? KEPT_IN_TAB : ""}
+            error={keyError ?? (storage?.saved && !saved ? KEY_UNUSABLE : null)}
+            disabled={starting || savingKey || !storage}
+            saveLabel={returnTo ? "Save key and go back" : "Save key"}
+            onSave={key && (returnTo || key !== storedKey) ? () => void saveKey() : undefined}
+            inputRef={keyInput}
+            onChange={(value) => {
+              setTypedKey(value);
+              setKeyError(null);
+            }}
+            removeLabel={saved ? "Keep the saved key" : storage?.saved ? "Delete key" : "Remove key"}
+            onRemove={
+              storage?.saved && !saved
+                ? () => void deleteKey()
+                : saved || typedKey || storedKey
+                  ? () => {
+                      clearOpenAIKey();
+                      setTypedKey(null);
+                      setKeyError(null);
+                      setReplacing(false);
+                      moveFocus.current = true;
+                    }
+                  : undefined
+            }
+          />
+        )}
 
-          {practise ? null : (
-            <section className="setup__sec">
-              <h3 className="setup__h" id="setup-topic">
-                What do you want to practise?
-              </h3>
-              <div className="topic-grid" role="radiogroup" aria-labelledby="setup-topic">
-                {SETUP_TOPICS.map((t) => {
-                  const on = t.id === topic;
-                  const c = count(t.id);
-                  return (
-                    <button
-                      key={t.id}
-                      type="button"
-                      className={`topic-opt${on ? " is-active" : ""}`}
-                      data-topic={t.id === MIXED.id ? "all" : t.id}
-                      role="radio"
-                      aria-checked={on}
-                      onClick={() => setTopic(t.id)}
-                    >
-                      <Icon name={t.icon} />
-                      <span className="topic-opt__name">{t.name}</span>
-                      <span className="topic-opt__n" title={`${c} questions`}>
-                        {tracks ? c : ""}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
-          )}
-
-          <section className="setup__sec setup__row">
-            {practise ? null : (
-              <div>
-                <h3 className="setup__h">How many questions?</h3>
-                <div className="qcount">
-                  <div className="stepper">
-                    <button type="button" aria-label="Fewer questions" disabled={n <= 1} onClick={() => commit(n - 1)}>
-                      &minus;
-                    </button>
-                    <input
-                      type="number"
-                      min={1}
-                      max={max}
-                      value={draft ?? n}
-                      inputMode="numeric"
-                      aria-label="Number of questions"
-                      onChange={(e) => setDraft(e.target.value)}
-                      onBlur={() => draft != null && commit(parseInt(draft, 10))}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" && draft != null) commit(parseInt(draft, 10));
-                      }}
-                    />
-                    <button type="button" aria-label="More questions" disabled={n >= max} onClick={() => commit(n + 1)}>
-                      +
-                    </button>
-                  </div>
-                  <div className="segmented" role="group" aria-label="Quick picks">
-                    {QUICK_PICKS.map((v) => (
-                      <button
-                        key={v}
-                        type="button"
-                        className={v === n ? "is-active" : undefined}
-                        aria-pressed={v === n}
-                        disabled={v > max}
-                        onClick={() => commit(v)}
-                      >
-                        {v}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            )}
-            <div className="setup__voice">
-              <div className="setup__voicehead">
-                <h3 className="setup__h">Interviewer voice</h3>
-                {hasKey ? (
-                  <button type="button" className="link-btn" onClick={() => setListening(true)}>
-                    Hear the voices
+        {practise ? null : (
+          <section className="setup__sec">
+            <h3 className="setup__h" id="setup-topic">
+              What do you want to practise?
+            </h3>
+            <div className="topic-grid" role="radiogroup" aria-labelledby="setup-topic">
+              {SETUP_TOPICS.map((t) => {
+                const on = t.id === topic;
+                const c = count(t.id);
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    className={`topic-opt${on ? " is-active" : ""}`}
+                    data-topic={t.id === MIXED.id ? "all" : t.id}
+                    role="radio"
+                    aria-checked={on}
+                    onClick={() => setTopic(t.id)}
+                  >
+                    <Icon name={t.icon} />
+                    <span className="topic-opt__name">{t.name}</span>
+                    <span className="topic-opt__n" title={`${c} questions`}>
+                      {tracks ? c : ""}
+                    </span>
                   </button>
-                ) : null}
-              </div>
-              <Select value={voice} options={VOICE_OPTIONS} onChange={setVoice} label="Interviewer voice" />
-              {listening ? (
-                <VoiceSamples voice={voice} onChange={setVoice} onClose={() => setListening(false)} />
-              ) : null}
+                );
+              })}
             </div>
           </section>
+        )}
 
-          <div className="setup__go">
-            <button
-              type="button"
-              className="btn btn--primary btn--lg"
-              onClick={start}
-              disabled={starting || savingKey || !tracks || !storage || !canRecord}
-            >
-              <Icon name="mic" /> {starting ? "Starting…" : "Start interview"}
-            </button>
-            <div className="setup__meta">
-              <p className="setup__estimate">
-                {loadError ? (
-                  "Couldn't load the question bank. Refresh to try again."
-                ) : practise ? (
-                  "One question, the one you picked"
-                ) : track?.question_count ? (
-                  <>
-                    <Icon name="clock" /> About <b>{estimateMinutes(n, topic)} minutes</b>
-                  </>
-                ) : tracks ? (
-                  "No questions match these settings yet"
-                ) : null}
-              </p>
-              <SupportChecks />
+        <section className="setup__sec setup__row">
+          {practise ? null : (
+            <div>
+              <h3 className="setup__h">How many questions?</h3>
+              <div className="segmented" role="group" aria-label="Number of questions">
+                {COUNTS.map((v) => (
+                  <button
+                    key={v}
+                    type="button"
+                    className={v === length ? "is-active" : undefined}
+                    aria-pressed={v === length}
+                    onClick={() => setLength(v)}
+                  >
+                    {v}
+                  </button>
+                ))}
+              </div>
             </div>
+          )}
+          <div className="setup__voice">
+            <div className="setup__voicehead">
+              <h3 className="setup__h">Interviewer voice</h3>
+              {hasKey ? (
+                <button type="button" className="link-btn" onClick={() => setListening(true)}>
+                  Hear the voices
+                </button>
+              ) : null}
+            </div>
+            <Select value={voice} options={VOICE_OPTIONS} onChange={setVoice} label="Interviewer voice" />
+            {listening ? <VoiceSamples voice={voice} onChange={setVoice} onClose={() => setListening(false)} /> : null}
           </div>
-          <p className="setup__fine">
-            <span>
-              The interview runs on OpenAI&apos;s realtime voice model, so your voice is sent to OpenAI during the call.
-              Your transcript is saved and graded after it.
-            </span>
-          </p>
-        </div>
+        </section>
 
-        <figure className="setup__photo">
-          {/* eslint-disable-next-line @next/next/no-img-element -- remote photo, as in the prototype */}
-          <img
-            src="https://images.unsplash.com/photo-1497366811353-6870744d04b2?auto=format&fit=crop&q=80&w=1000"
-            alt="An empty meeting room with a long table"
-          />
-          <figcaption>
-            <ol className="setup__how">
-              <li>
-                <b>A live conversation.</b> The interviewer asks, listens and follows up. Talk any time to interrupt.
-              </li>
-              <li>
-                <b>Jump around freely.</b> Pick any question from the list to go back.
-              </li>
-              <li>
-                <b>Feedback at the end.</b> Scores, a summary and model answers.
-              </li>
-            </ol>
-          </figcaption>
-        </figure>
+        <div className="setup__go">
+          <button
+            type="button"
+            className="btn btn--primary btn--lg"
+            onClick={start}
+            disabled={starting || savingKey || !tracks || !storage || !canRecord}
+          >
+            <Icon name="mic" /> {starting ? "Starting…" : "Start interview"}
+          </button>
+          <div className="setup__meta">
+            <p className="setup__estimate">
+              {loadError ? (
+                "Couldn't load the question bank. Refresh to try again."
+              ) : practise ? (
+                "One question, the one you picked"
+              ) : track?.question_count ? (
+                <>
+                  About <b>{estimateMinutes(n, topic)} minutes</b> for {n} {n === 1 ? "question" : "questions"}
+                </>
+              ) : tracks ? (
+                "No questions match these settings yet"
+              ) : null}
+            </p>
+            <SupportCheck />
+          </div>
+        </div>
+        <p className="setup__fine">
+          Your voice is sent to OpenAI during the call. The transcript is saved and graded after it.
+        </p>
       </div>
     </div>
   );
