@@ -89,10 +89,11 @@ describe("call helpers", () => {
     expect(plainText("I pay you $5 if $X = 1$, or \\$1 if not.")).toBe("I pay you $5 if X = 1, or $1 if not.");
     // An amount beside maths, and maths that starts with a number.
     expect(plainText("The fee is $30+$X$.")).toBe("The fee is $30+X.");
-    for (const sign of "+-−–—*×·/÷±=<>≤≥≈≠(:,;~")
+    for (const sign of [..."+-−–—*×·/÷±=<>≤≥≈≠(:,;~", "<=", ">=", "==", "=>", " <= ("])
       expect(plainText(`It is $30${sign}$X$, or $5${sign}$Y$.`)).toBe(`It is $30${sign}X, or $5${sign}Y.`);
     for (const [text, plain] of [
       ["The fee is $30+X$.", "The fee is 30+X."],
+      ["Pay if $30<=X$, or $1 < x$.", "Pay if 30<=X, or 1 < x."],
       ["Use the $30+$ bucket, not $X$.", "Use the 30+ bucket, not X."],
       ["Between $2$-$X$ and $50%$/$Y$.", "Between 2-X and 50%/Y."],
       ["Either $f(2)$+$X$ or $3!$-$Y$.", "Either f(2)+X or 3!-Y."],

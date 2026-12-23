@@ -3,13 +3,13 @@ type Segment = { kind: "text" | "math"; value: string; /** On a line of its own.
 /**
  * Splits text on maths: `$…$` and `\(…\)` inline, `$$…$$` and `\[…\]` displayed. `\$` is a literal dollar sign.
  * So are the dollars of amounts ("$110 for $12"): inline maths has no space just inside its dollars and no number
- * after them, and an amount, with no sign of maths after it, doesn't end at a sign or bracket where other inline maths
+ * after them, and an amount, with no power or index in it, doesn't end at a sign or bracket where other inline maths
  * opens ("$5 ($X$)", "$5-$X$", "$30:$X$").
  */
 export function splitMath(text: string): Segment[] {
   const segments: Segment[] = [];
   const pattern =
-    /(?<!\\)\$\$((?:\\[^]|[^$\\])+)\$\$|(?<![\\$])\$(?!\s|\.?\d[^$\\=<^_]*[^\w\s$\\)\]}%!'’|]\$(?!\s)(?:\\[^]|[^$\\])+(?<!\s)\$(?!\$|\.?\d))((?:\\[^]|[^$\\])+)(?<!\s)\$(?!\$|\.?\d)|(?<!\\)\\\[([^]+?)(?<!\\)\\\]|(?<!\\)\\\(([^]+?)(?<!\\)\\\)/g;
+    /(?<!\\)\$\$((?:\\[^]|[^$\\])+)\$\$|(?<![\\$])\$(?!\s|\.?\d[^$\\^_]*[^\w\s$\\)\]}%!'’|]\$(?!\s)(?:\\[^]|[^$\\])+(?<!\s)\$(?!\$|\.?\d))((?:\\[^]|[^$\\])+)(?<!\s)\$(?!\$|\.?\d)|(?<!\\)\\\[([^]+?)(?<!\\)\\\]|(?<!\\)\\\(([^]+?)(?<!\\)\\\)/g;
   let last = 0;
   for (const match of text.matchAll(pattern)) {
     if (match.index > last) segments.push({ kind: "text", value: text.slice(last, match.index) });
