@@ -100,7 +100,7 @@ describe("Combobox", () => {
     vi.stubGlobal("visualViewport", visible);
     render(<Harness />);
     const menu = screen.getByRole("listbox", { hidden: true });
-    vi.spyOn(menu, "offsetHeight", "get").mockReturnValue(300);
+    const height = vi.spyOn(menu, "offsetHeight", "get").mockReturnValue(300);
     vi.spyOn(menu, "getBoundingClientRect").mockReturnValue({ top: 130 } as DOMRect);
 
     await userEvent.click(field());
@@ -110,6 +110,14 @@ describe("Combobox", () => {
     visible.height = 270;
     visible.dispatchEvent(new Event("resize"));
     expect(scrolled.mock.contexts.at(-1)).toBe(field());
+    expect(menu.style.maxHeight).toBe("132px");
+
+    // One choice fits; clearing the field brings the long list back, on the same small screen.
+    height.mockReturnValue(50);
+    await userEvent.type(field(), "x");
+    expect(menu.style.maxHeight).toBe("");
+    height.mockReturnValue(300);
+    await userEvent.clear(field());
     expect(menu.style.maxHeight).toBe("132px");
     Reflect.deleteProperty(Element.prototype, "scrollIntoView");
     vi.unstubAllGlobals();
