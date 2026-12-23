@@ -46,6 +46,26 @@ class InterviewNotActiveError(Exception):
     """The interview finished (or was scored) before a voice call or turns could be recorded."""
 
 
+class DuplicateQuestionError(Exception):
+    """The bank already has this question for this firm."""
+
+
+class SubmissionLimitError(Exception):
+    """The student has added as many questions as they can in 24 hours."""
+
+    def __init__(self, retry_after: int) -> None:
+        super().__init__(retry_after)
+        self.retry_after = retry_after
+
+
+def same_text(text: str) -> str:
+    """What two firms or questions are compared by: capitals and spacing don't count."""
+    return " ".join(text.split()).casefold()
+
+
+# Bank difficulty (1 to 5) for the form's three levels, as in supabase/content.
+DIFFICULTY = {"easy": 1, "medium": 3, "hard": 5}
+
 # Postgres' object_not_in_prerequisite_state: the reservation's "not active".
 NOT_ACTIVE = "55000"
 
@@ -143,8 +163,11 @@ class Repository(Protocol):
     ) -> QuestionMark: ...
 
     async def create_submission(
-        self, *, user_id: uuid.UUID, submission: SubmissionCreate
-    ) -> Submission: ...
+        self, *, user_id: uuid.UUID, submission: SubmissionCreate, per_day: int
+    ) -> Submission:
+        """Publishes the question in the shared bank and keeps the submission, together.
+        Raises `DuplicateQuestionError` or `SubmissionLimitError`, saving neither."""
+        ...
 
     async def track_exists(self, track_id: uuid.UUID) -> bool: ...
 
@@ -446,22 +469,99 @@ class SqlRepository:
         return mark
 
     async def create_submission(
-        self, *, user_id: uuid.UUID, submission: SubmissionCreate
+        self, *, user_id: uuid.UUID, submission: SubmissionCreate, per_day: int
     ) -> Submission:
-        data = submission.model_dump()
+        # One at a time, so two at once can't both add a question, or a firm spelled two
+        # ways, or take a student's last place for the day.
+        await self.db.execute(
+            text("select pg_advisory_xact_lock(hashtextextended('question_submissions', 0))")
+        )
+        firms = await self.db.scalars(
+            text("select distinct firm from public.questions where source = 'interview'")
+        )
+        firm = " ".join(submission.firm.split())
+        firm = next((f for f in firms if f and same_text(f) == same_text(firm)), firm)
+        asked = await self.db.scalars(
+            text("""
+                select prompt from public.questions
+                where source = 'interview' and firm = :firm
+                """),
+            {"firm": firm},
+        )
+        if same_text(submission.prompt) in {same_text(prompt) for prompt in asked}:
+            raise DuplicateQuestionError
+        # With a limit of n, a place is free when the n-th newest is a day old.
+        retry_after = await self.db.scalar(
+            text("""
+                select greatest(1, ceil(extract(
+                  epoch from created_at + interval '1 day' - statement_timestamp())))::int
+                from public.question_submissions
+                where user_id = :user_id
+                  and created_at > statement_timestamp() - interval '1 day'
+                order by created_at desc offset :others limit 1
+                """),
+            {"user_id": user_id, "others": per_day - 1},
+        )
+        if retry_after is not None:
+            raise SubmissionLimitError(retry_after)
+
+        data = submission.model_dump() | {"firm": firm}
+        follow_ups = json.dumps(data["follow_ups"])
         result = await self.db.execute(
             text("""
                 insert into public.question_submissions
                   (user_id, title, prompt, topic, firm, role, round, difficulty, solution,
-                   follow_ups, year_asked, cohort, anonymous)
+                   follow_ups, year_asked, cohort, anonymous, status)
                 values
                   (:user_id, :title, :prompt, :topic, :firm, :role, :round, :difficulty,
-                   :solution, cast(:follow_ups as jsonb), :year_asked, :cohort, :anonymous)
+                   :solution, cast(:follow_ups as jsonb), :year_asked, :cohort, :anonymous,
+                   'accepted')
                 returning id, status, created_at
                 """),
-            {**data, "user_id": user_id, "follow_ups": json.dumps(data["follow_ups"])},
+            {**data, "user_id": user_id, "follow_ups": follow_ups},
         )
         created = Submission.model_validate(result.mappings().one())
+        # Same id as the submission: that is how a bad question is traced and removed
+        # (`delete from public.questions where id = ...`, or `askable = false`). The
+        # student's own answer isn't published or used for marking: nobody checked it.
+        await self.db.execute(
+            text("""
+                insert into public.questions
+                  (id, source, topic, difficulty, prompt, firm, role, round, title, follow_ups)
+                values
+                  (:id, 'interview', :topic, :level, :prompt, :firm, :role, :round, :title,
+                   cast(:follow_ups as jsonb))
+                """),
+            {
+                "id": created.id,
+                "topic": submission.topic,
+                "level": DIFFICULTY.get(submission.difficulty or ""),
+                "prompt": submission.prompt,
+                "firm": firm,
+                # The bank has null, never blank, for what isn't known.
+                "role": submission.role or None,
+                "round": submission.round or None,
+                "title": submission.title,
+                "follow_ups": follow_ups,
+            },
+        )
+        # In its topic's track and Mixed, at the place of its firm's last question there: the
+        # bank lists questions in Mixed's order, a firm's together. A new firm goes last.
+        await self.db.execute(
+            text("""
+                insert into public.track_questions (track_id, question_id, position)
+                select t.id, :id, coalesce(
+                  (select max(tq.position) from public.track_questions tq
+                   join public.questions q on q.id = tq.question_id
+                   where tq.track_id = t.id and q.source = 'interview' and q.firm = :firm),
+                  (select max(tq.position) + 1 from public.track_questions tq
+                   where tq.track_id = t.id),
+                  1)
+                from public.tracks t
+                where t.kind = 'topic' and t.slug in ('mixed', :topic)
+                """),
+            {"id": created.id, "firm": firm, "topic": submission.topic},
+        )
         await self.db.commit()
         return created
 

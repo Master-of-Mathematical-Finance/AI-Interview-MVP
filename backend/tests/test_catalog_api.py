@@ -244,15 +244,46 @@ SUBMISSION = {
 }
 
 
-def test_submission_is_stored_for_review(client: TestClient, repo: FakeRepository) -> None:
+def test_a_submission_joins_the_bank_at_once(client: TestClient, repo: FakeRepository) -> None:
     response = client.post("/api/v1/submissions", json=SUBMISSION)
 
     assert response.status_code == 201
-    assert response.json()["status"] == "pending"
+    assert response.json()["status"] == "accepted"
     owner, stored = repo.submissions[0]
     assert owner == ALICE.id
     assert stored.firm == "RBC Capital Markets"
     assert stored.follow_ups == ["What about HT?"]
+    listed = client.get("/api/v1/questions?source=interview").json()
+    [added] = [q for q in listed if q["id"] == response.json()["id"]]
+    assert (added["prompt"], added["firm"]) == (SUBMISSION["prompt"], SUBMISSION["firm"])
+
+
+def test_neither_the_response_nor_the_bank_says_who_sent_it(client: TestClient) -> None:
+    created = client.post("/api/v1/submissions", json=SUBMISSION | {"anonymous": False})
+    assert set(created.json()) == {"id", "status", "created_at"}
+    listed = client.get("/api/v1/questions")
+    for sent in (str(ALICE.id), ALICE.email, SUBMISSION["cohort"], SUBMISSION["solution"]):
+        assert sent not in created.text
+        assert sent not in listed.text
+
+
+def test_a_question_already_in_the_bank_is_409(client: TestClient, repo: FakeRepository) -> None:
+    client.post("/api/v1/submissions", json=SUBMISSION)
+    again = client.post("/api/v1/submissions", json=SUBMISSION)
+    assert again.status_code == 409
+    assert again.json()["detail"] == "This question is already in the bank for this firm."
+    assert len(repo.submissions) == 1
+
+
+def test_a_student_can_add_ten_questions_a_day(client: TestClient, repo: FakeRepository) -> None:
+    for n in range(10):
+        sent = client.post("/api/v1/submissions", json=SUBMISSION | {"prompt": f"Question {n}?"})
+        assert sent.status_code == 201
+    refused = client.post("/api/v1/submissions", json=SUBMISSION)
+    assert refused.status_code == 429
+    assert refused.json()["detail"] == "You can add 10 questions a day. Try again later."
+    assert refused.headers["Retry-After"] == "3600"
+    assert len(repo.submissions) == 10
 
 
 @pytest.mark.parametrize(
