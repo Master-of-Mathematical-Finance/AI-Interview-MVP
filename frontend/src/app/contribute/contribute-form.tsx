@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { DifficultyPill } from "@/components/bank-ui";
@@ -59,7 +60,6 @@ interface Values {
   /** null until edited: the current year. */
   year: string | null;
   cohort: string;
-  anonymous: boolean;
 }
 
 const REQUIRED = ["title", "prompt", "topic", "firm"] as const;
@@ -77,7 +77,6 @@ const blank = (cohort: string): Values => ({
   followUps: "",
   year: null,
   cohort,
-  anonymous: true,
 });
 
 const orNull = (s: string) => s.trim() || null;
@@ -102,7 +101,6 @@ export function toSubmission(v: Values, year: number | null): SubmissionInput {
     follow_ups: lines(v.followUps).slice(0, 10),
     year_asked: Number.isFinite(asked) ? asked : v.year == null ? year : null,
     cohort: orNull(v.cohort),
-    anonymous: v.anonymous,
   };
 }
 
@@ -167,14 +165,6 @@ function Preview({ input, onClose }: { input: SubmissionInput; onClose: () => vo
           <div className="qd__prompt" style={{ whiteSpace: "pre-line" }}>
             <MathText text={input.prompt} />
           </div>
-          <div className="reveal">
-            <div className="reveal__head">
-              <Icon name="check" /> Solution
-            </div>
-            <div className="reveal__body" style={{ whiteSpace: "pre-line" }}>
-              <MathText text={input.solution ?? "—"} />
-            </div>
-          </div>
           <FollowUps items={input.follow_ups} />
         </div>
       </article>
@@ -182,7 +172,7 @@ function Preview({ input, onClose }: { input: SubmissionInput; onClose: () => vo
   );
 }
 
-/** `/contribute`: send in a question you were asked, for review. */
+/** `/contribute`: add a question you were asked to the shared bank. */
 export function ContributeForm({ api = contributeApi }: { api?: ContributeApi }) {
   const toast = useToast();
   const year = useSyncExternalStore(noSubscribe, thisYear, () => null);
@@ -192,10 +182,21 @@ export function ContributeForm({ api = contributeApi }: { api?: ContributeApi })
   const [firms, setFirms] = useState<string[]>([]);
   const [preview, setPreview] = useState<SubmissionInput | null>(null);
   const [sending, setSending] = useState(false);
+  /** The question just added, until the next one is sent. */
+  const [added, setAdded] = useState<string | null>(null);
 
   useEffect(() => {
-    api.firms().then(setFirms, () => {});
-  }, [api]);
+    // Again once a question is added: a new firm is one to choose from then. A slower, older
+    // list doesn't replace it.
+    let stale = false;
+    api.firms().then(
+      (list) => !stale && setFirms(list),
+      () => {},
+    );
+    return () => {
+      stale = true;
+    };
+  }, [api, added]);
 
   const cohort = values.cohort || cohorts[0];
   const set = <K extends keyof Values>(key: K, value: Values[K]) => {
@@ -227,13 +228,19 @@ export function ContributeForm({ api = contributeApi }: { api?: ContributeApi })
     const input = collect();
     if (!input) return;
     setSending(true);
+    setAdded(null);
     try {
-      await api.submit(input);
+      const { id } = await api.submit(input);
       setValues(blank(""));
-      toast("Thanks! Your submission is in the review queue.", "success");
+      setAdded(id);
     } catch (error) {
-      const detail = error instanceof ApiError && error.status === 422 ? " Check the fields and try again." : "";
-      toast(`Submission failed.${detail || " Check your connection and try again."}`, "error");
+      const status = error instanceof ApiError ? error.status : null;
+      // Already in the bank, or the day's limit reached: the API says which.
+      if (error instanceof ApiError && (status === 409 || status === 429)) toast(error.message, "error");
+      else {
+        const detail = status === 422 ? "Check the fields" : "Check your connection";
+        toast(`Your question wasn't added. ${detail} and try again.`, "error");
+      }
     } finally {
       setSending(false);
     }
@@ -310,7 +317,12 @@ export function ContributeForm({ api = contributeApi }: { api?: ContributeApi })
                 label="Difficulty"
               />
             </Field>
-            <Field name="solution" label="Your answer / solution" full>
+            <Field
+              name="solution"
+              label="Your answer / solution"
+              full
+              hint="Kept private: nobody has checked it, so other students don't see it."
+            >
               {area("solution", 5, "How you answered, and the correct approach if different…")}
             </Field>
             <Field name="followUps" label="Follow-up questions" full>
@@ -334,16 +346,7 @@ export function ContributeForm({ api = contributeApi }: { api?: ContributeApi })
             </Field>
           </div>
           <div className="form__actions">
-            <label className="switch">
-              <input
-                type="checkbox"
-                name="anonymous"
-                checked={values.anonymous}
-                onChange={(e) => set("anonymous", e.target.checked)}
-              />
-              <span className="switch__track" />
-              <span>Post anonymously (shown as your cohort, e.g. &quot;{cohort}&quot;)</span>
-            </label>
+            <p className="muted small">Every student can see the question. Your name and cohort aren&apos;t shown.</p>
             <div className="form__btns">
               <button
                 type="button"
@@ -356,9 +359,20 @@ export function ContributeForm({ api = contributeApi }: { api?: ContributeApi })
                 <Icon name="eye" /> Preview
               </button>
               <button type="submit" className="btn btn--primary" disabled={sending}>
-                <Icon name="send" /> {sending ? "Sending…" : "Submit for review"}
+                <Icon name="send" /> {sending ? "Adding…" : "Add to the question bank"}
               </button>
             </div>
+          </div>
+          <div role="status">
+            {added ? (
+              <p className="form__added">
+                <Icon name="check" />
+                <span>
+                  Thanks! Your question is in the bank for every student to see.{" "}
+                  <Link href={`/questions/${added}`}>Open your question</Link>
+                </span>
+              </p>
+            ) : null}
           </div>
         </form>
       </div>
