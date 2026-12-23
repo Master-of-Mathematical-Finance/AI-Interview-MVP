@@ -5,6 +5,7 @@ import type { TurnIn } from "@/lib/interview/api";
 import { VOICE_SETUP } from "@/test/fake-interview";
 
 import {
+  END_INTERVIEW_TOOL,
   EXPLAINING_ANSWER_TOOL,
   NEXT_QUESTION_TOOL,
   TranscriptLog,
@@ -117,6 +118,13 @@ describe("what the app tells the agent", () => {
       "Call it only when the candidate asks to move on, or agrees to when you offer; never just because an answer is finished.",
     );
     expect(appMessages.repeat(1, Q[1], 3)).toContain("Read question 2 of 3 again, word for word");
+  });
+
+  it("ends the interview as soon as the candidate clearly asks, without asking them to confirm", () => {
+    expect(END_INTERVIEW_TOOL.description).toContain(
+      "Call it as soon as the candidate clearly asks to end, without asking them to confirm",
+    );
+    expect(END_INTERVIEW_TOOL.description).not.toMatch(/has confirmed/);
   });
 
   it("returns the next question, flags the last one, and closes", () => {
