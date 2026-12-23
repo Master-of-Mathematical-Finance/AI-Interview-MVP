@@ -5,6 +5,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { DifficultyPill } from "@/components/bank-ui";
 import { MathText } from "@/components/math-text";
 import { FollowUps } from "@/components/question-modal";
+import { Combobox } from "@/components/ui/combobox";
 import { Icon } from "@/components/ui/icons";
 import { Modal } from "@/components/ui/modal";
 import { Select } from "@/components/ui/select";
@@ -284,12 +285,16 @@ export function ContributeForm({ api = contributeApi }: { api?: ContributeApi })
               <Select value={values.topic} options={TOPIC_OPTIONS} onChange={(v) => set("topic", v)} label="Topic" />
             </Field>
             <Field name="firm" label="Firm" required error={errors.has("firm")}>
-              {text("firm", { placeholder: "Start typing…", list: "firmList", autoComplete: "off", maxLength: 200 })}
-              <datalist id="firmList">
-                {firms.map((f) => (
-                  <option key={f} value={f} />
-                ))}
-              </datalist>
+              <Combobox
+                id="cf-firm"
+                value={values.firm}
+                options={firms}
+                onChange={(v) => set("firm", v)}
+                label="Firm"
+                placeholder="Choose a firm or type a new one"
+                maxLength={200}
+                invalid={errors.has("firm")}
+              />
             </Field>
             <Field name="role" label="Role">
               {text("role", { placeholder: "e.g. Quant Trader Intern", maxLength: 200 })}
