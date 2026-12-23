@@ -57,6 +57,7 @@ describe("dollar amounts", () => {
     "If HH occurs, I pay you $5 and the game ends. If HT occurs, you pay me $1 and the game ends.",
     "Suppose GameStop's stock price drops from $30 to $20, but the price of its call option increases.",
     "Pay $5-$10, or ($5) or ($10).",
+    "Premiums range from $.50-$.75.",
   ])("are text: %s", (text) => {
     expect(splitMath(text)).toEqual([{ kind: "text", value: text }]);
   });
@@ -80,6 +81,11 @@ describe("dollar amounts", () => {
       { kind: "text", value: ". Finally " },
       { kind: "math", value: "y" },
       { kind: "text", value: "." },
+    ]);
+    expect(splitMath("Pay $5 [$X$].")).toEqual([
+      { kind: "text", value: "Pay $5 [" },
+      { kind: "math", value: "X" },
+      { kind: "text", value: "]." },
     ]);
     expect(splitMath("Up $40\\%$, as $r = i - \\pi$")).toEqual([
       { kind: "text", value: "Up " },
