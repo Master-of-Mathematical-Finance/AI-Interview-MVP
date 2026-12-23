@@ -9,7 +9,7 @@ type Segment = { kind: "text" | "math"; value: string; /** On a line of its own.
 export function splitMath(text: string): Segment[] {
   const segments: Segment[] = [];
   const pattern =
-    /(?<!\\)\$\$((?:\\[^]|[^$\\])+)\$\$|(?<![\\$])\$(?!\s|\.?\d[^$\\^_]*[^\w\s$\\)\]}%!'’|]\$(?!\s)(?:\\[^]|[^$\\])+(?<!\s)\$(?!\$|\.?\d))((?:\\[^]|[^$\\])+)(?<!\s)\$(?!\$|\.?\d)|(?<!\\)\\\[([^]+?)(?<!\\)\\\]|(?<!\\)\\\(([^]+?)(?<!\\)\\\)/g;
+    /(?<!\\)\$\$((?:\\[^]|[^$\\])+)\$\$|(?<![\\$])\$(?!\s|\.?\d[^$\\^_]*[^\p{L}\p{M}\p{N}_\s$\\)\]}%°!'’|]\$(?!\s)(?:\\[^]|[^$\\])+(?<!\s)\$(?!\$|\.?\d))((?:\\[^]|[^$\\])+)(?<!\s)\$(?!\$|\.?\d)|(?<!\\)\\\[([^]+?)(?<!\\)\\\]|(?<!\\)\\\(([^]+?)(?<!\\)\\\)/gu;
   let last = 0;
   for (const match of text.matchAll(pattern)) {
     if (match.index > last) segments.push({ kind: "text", value: text.slice(last, match.index) });
