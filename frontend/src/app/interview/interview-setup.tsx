@@ -59,7 +59,13 @@ function SupportCheck() {
   const records = useSyncExternalStore(noSubscribe, recordsHere, () => null);
   const mic = useSyncExternalStore(noSubscribe, micHere, () => null);
   const issue =
-    records === null ? null : !records ? NO_RECORDING : !mic ? "Allow microphone access when your browser asks" : null;
+    records === null
+      ? null
+      : !records
+        ? NO_RECORDING
+        : !mic
+          ? "This browser doesn't let this page use a microphone"
+          : null;
   return issue ? (
     <p className="setup__check">
       <Icon name="x" /> {issue}

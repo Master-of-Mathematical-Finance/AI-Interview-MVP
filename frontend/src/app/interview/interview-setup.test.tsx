@@ -1003,10 +1003,18 @@ describe("InterviewSetup", () => {
     expect(screen.queryByRole("spinbutton")).not.toBeInTheDocument();
     expect(within(counts()).getByRole("button", { pressed: true })).toHaveTextContent("3");
 
+    await userEvent.click(within(counts()).getByRole("button", { name: "10" }));
     await userEvent.click(within(topics()).getByRole("radio", { name: /Brain teasers/ })); // it has 2
     expect(screen.getByText(/About/)).toHaveTextContent(/for 2 questions$/);
     await pressStart();
     expect(api.createSession).toHaveBeenCalledWith(expect.objectContaining({ questionCount: 2 }));
+  });
+
+  it.each([3, 5, 8, 10])("asks for %i questions when that many are chosen", async (count) => {
+    const api = await renderSetup();
+    await userEvent.click(within(counts()).getByRole("button", { name: String(count) }));
+    await pressStart();
+    expect(api.createSession).toHaveBeenCalledWith(expect.objectContaining({ questionCount: count }));
   });
 
   it("keeps to the choices: no photo, no how-to list, and the microphone only when something is wrong", async () => {
@@ -1021,7 +1029,7 @@ describe("InterviewSetup", () => {
   it("says when the browser has no microphone to offer", async () => {
     vi.stubGlobal("navigator", { ...navigator, mediaDevices: undefined });
     await renderSetup();
-    expect(screen.getByText("Allow microphone access when your browser asks")).toBeInTheDocument();
+    expect(screen.getByText("This browser doesn't let this page use a microphone")).toBeInTheDocument();
   });
 
   it("estimates the time", async () => {
