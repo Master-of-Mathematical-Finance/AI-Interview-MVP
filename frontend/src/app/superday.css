@@ -6971,6 +6971,39 @@ a.card:hover,
   overflow-x: auto;
   overflow-y: hidden;
 }
+.board__text {
+  flex: 1;
+  min-width: 0;
+}
+/* No wider than it is, so that displayed maths starts at the left. */
+.board__text > p {
+  width: fit-content;
+  max-width: 100%;
+}
+.board__code {
+  max-width: 76ch;
+  margin: 0.4em 0 0.2em;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink);
+}
+.board__code figcaption {
+  padding: 6px 14px 0;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.board__code pre {
+  margin: 0;
+  padding: 6px 14px 12px;
+  overflow-x: auto;
+  font-size: max(13px, 0.76em);
+  line-height: 1.5;
+  tab-size: 4;
+}
+.board__code code {
+  font: inherit;
+}
 .board__item .katex-display {
   margin: 0.2em 0;
   overflow-x: auto;
@@ -7133,7 +7166,7 @@ a.card:hover,
     --write: 18px;
   }
   .board__star > li {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 

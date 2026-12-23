@@ -163,7 +163,17 @@ describe("realtimeVoiceSession", () => {
     expect(handlers.explainingAnswer).toHaveBeenLastCalledWith({ responseId: "resp_9" });
     const point = { kind: "point", text: "Condition on the first flip" };
     await expect(show.execute(point, {}, { toolCall: { callId: "c4", responseId: "resp_10" } })).resolves.toBe("shown");
-    expect(handlers.showPoint).toHaveBeenLastCalledWith(point.kind, point.text, { responseId: "resp_10" });
+    expect(handlers.showPoint).toHaveBeenLastCalledWith(point.kind, point.text, { responseId: "resp_10" }, undefined);
+    const coded = { kind: "hint", text: "What does this print?", code: "print(1)", language: "python" };
+    await show.execute(coded, {}, { toolCall: { callId: "c4b", responseId: "resp_10b" } });
+    expect(handlers.showPoint).toHaveBeenLastCalledWith(
+      "hint",
+      coded.text,
+      { responseId: "resp_10b" },
+      { source: "print(1)", language: "python" },
+    );
+    const shape = show.parameters as { safeParse: (v: unknown) => { success: boolean } };
+    expect(shape.safeParse({ ...point, code: null, language: null }).success).toBe(true);
     await expect(
       goTo.execute({ number: 2, only_asked: true }, {}, { toolCall: { callId: "c5", responseId: "resp_11" } }),
     ).resolves.toBe("gone");

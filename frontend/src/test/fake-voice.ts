@@ -77,7 +77,8 @@ export class FakeVoice {
       endInterview: (call) => stamped(handlers.endInterview(call ?? this.freshResponse())),
       explainingAnswer: (call) => stamped(handlers.explainingAnswer(call ?? this.freshResponse())),
       goToQuestion: (number, call) => stamped(handlers.goToQuestion(number, this.from(call))),
-      showPoint: (kind, text, call) => stamped(handlers.showPoint(kind, text, call ?? this.freshResponse())),
+      showPoint: (kind, text, call, code) =>
+        stamped(handlers.showPoint(kind, text, call ?? this.freshResponse(), code)),
     };
     this.events = events;
     return this.session;

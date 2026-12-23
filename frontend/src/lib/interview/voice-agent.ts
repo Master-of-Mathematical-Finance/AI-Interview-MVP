@@ -13,6 +13,7 @@ import type { RealtimeSessionConfig } from "@openai/agents/realtime";
 
 import type { BankQuestion } from "../bank";
 import type { BoardKind, RealtimeSessionPayload, TurnIn } from "./api";
+import { type BoardCode, splitCode, withCode } from "./board-code";
 import { withoutMarkup } from "./call";
 
 // ---------------------------------------------------------------------------
@@ -98,8 +99,9 @@ export const SHOW_POINT_TOOL = {
   description:
     "Write one short bullet on the board beside the question, before you speak: what a guiding follow-up asks " +
     "them to think about, or a hint (both kind hint), or one step of an explanation (kind point). text: 12 words " +
-    "at most, maths as LaTeX between dollar signs. Then say that same point in one sentence, or ask your question " +
-    "about it.",
+    "at most, maths as LaTeX between dollar signs. code: only when you talk about specific code, that code over " +
+    "several lines, 12 at most, without a Markdown fence, and its language (python, sql, cpp); otherwise both null. Then say that same point " +
+    "in one sentence, or ask your question about it.",
 };
 
 export const GO_TO_QUESTION_TOOL = {
@@ -174,6 +176,10 @@ export const toolResults = {
   shown: () =>
     "On the board. Now say that same point in one sentence, or ask your question about it. If they got something wrong, say so first.",
   badPoint: () => "Not on the board: write one short bullet, 12 words at most, then call show_point again.",
+  badCode: () =>
+    "Not on the board: the code is too long. Cut it to what this point is about, 12 lines and 1,200 characters at most, then call show_point again.",
+  noLanguage: () =>
+    'Not on the board: name the code\'s language in language ("python", "sql", "cpp"), then call show_point again.',
   /** Each point goes up as it is said, so a reply puts up one. */
   onePoint: () =>
     "Not on the board: one point at a time. Say the one you just put up first, then call show_point for the next.",
@@ -230,6 +236,7 @@ export interface BoardPoint {
   key: string;
   kind: BoardKind;
   text: string;
+  code?: BoardCode;
 }
 
 const isBoardKind = (kind: TurnIn["kind"]): kind is BoardKind => kind === "hint" || kind === "point";
@@ -240,7 +247,7 @@ export function boardFromTurns(turns: TurnIn[], questionId: string): BoardPoint[
   for (const { kind, question_id, content } of turns) {
     if (question_id !== questionId || !isBoardKind(kind)) continue;
     const key = `${kind}:${content}`;
-    if (!points.has(key)) points.set(key, { key, kind, text: content });
+    if (!points.has(key)) points.set(key, { key, kind, ...splitCode(content) });
   }
   return [...points.values()];
 }
@@ -480,11 +487,15 @@ export class TranscriptLog {
     return this.explanations.has(visitOf({ question: index, attempt: this.attemptOf(index) }));
   }
 
-  /** The interviewer puts a hint or key point on `index`'s board. False if it isn't one short bullet. */
-  putUp(index: number, kind: BoardKind, content: string): boolean {
-    const text = content.replace(/\s+/g, " ").trim();
-    if (!text || text.length > MAX_POINT_CHARS) return false;
-    if (this.board(index).some((p) => p.kind === kind && p.text === text)) return true; // there already
+  /**
+   * The interviewer puts a hint or key point on `index`'s board, with the code
+   * it is about, if any. False if it isn't one short bullet.
+   */
+  putUp(index: number, kind: BoardKind, content: string, code?: BoardCode): boolean {
+    const bullet = content.replace(/\s+/g, " ").trim();
+    if (!bullet || bullet.length > MAX_POINT_CHARS) return false;
+    const text = code ? withCode(bullet, code) : bullet;
+    if (this.ordered().some((l) => l.question === index && l.board === kind && l.text === text)) return true; // there already
     const key = `board:${this.seq}`;
     this.lines.set(key, {
       key,
@@ -504,7 +515,7 @@ export class TranscriptLog {
   /** What is on a question's board, from every visit to it, oldest first. */
   board(index: number): BoardPoint[] {
     return this.ordered().flatMap(({ question, board, key, text }) =>
-      board && question === index ? [{ key, kind: board, text }] : [],
+      board && question === index ? [{ key, kind: board, ...splitCode(text) }] : [],
     );
   }
 
