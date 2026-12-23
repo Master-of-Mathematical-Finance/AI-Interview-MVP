@@ -4,6 +4,12 @@ Interview practice for students in the University of Toronto Master of Mathemati
 
 See [`PRODUCT.md`](PRODUCT.md) for who it's for and [`docs/architecture.md`](docs/architecture.md) for how it's built.
 
+| Home | Question bank |
+|---|---|
+| ![Home page: "Get the quant offer.", with buttons to start a mock interview or browse questions, and the firms the questions come from](docs/images/home.webp) | ![Question bank: real interview questions grouped by firm, with filters by topic and firm](docs/images/question-bank.webp) |
+| **Live interview** | **Score report** |
+| ![Live mock interview: the question on screen, a hint from the AI interviewer, and the voice controls](docs/images/live-interview.webp) | ![Score report: an overall score of 86 out of 100, a summary with next steps, and marks for content, structure, delivery and concision](docs/images/score-report.webp) |
+
 ## Repository layout
 
 | Path | What |
