@@ -89,14 +89,14 @@ def test_sslmode_becomes_asyncpg_ssl_and_keeps_other_params(
     )
 
 
-def test_engine_fits_the_supabase_session_pooler() -> None:
+def test_engine_fits_the_supabase_poolers() -> None:
     from app.db import create_engine
 
     engine = create_engine(Settings(_env_file=None))
 
     assert engine.pool.size() == 3
     assert engine.pool._max_overflow == 2
-    assert engine.pool._recycle == 1800
+    assert engine.pool._recycle == 300
     assert engine.pool._pre_ping is True
 
 
