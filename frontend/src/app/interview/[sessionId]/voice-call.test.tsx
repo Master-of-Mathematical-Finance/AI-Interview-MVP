@@ -2809,6 +2809,32 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     expect(board()).toEqual(["Key point 1: What you did yourself"]);
   });
 
+  it("has every bullet of a long conversation again after a reload, and in the report", async () => {
+    const { api, voice, unmount } = await connected();
+    const hints = ["Which tail?", "Over how long?", "Quantile or worst case?", "What lies beyond?"]; // on question 2
+    const steps = ["Loss quantile", "One day", "Says nothing of the tail", "Expected shortfall"];
+    fireEvent.click(within(rail()).getAllByRole("button")[1]);
+    for (const text of hints) await shows(voice, "hint", text);
+    await explains(voice);
+    for (const text of steps) await shows(voice, "point", text);
+    const all = [...hints.map((t, i) => `Hint ${i + 1}: ${t}`), ...steps.map((t, i) => `Key point ${i + 1}: ${t}`)];
+    await waitFor(async () =>
+      expect((await api.turns("s1")).filter((t) => ["hint", "point"].includes(t.kind!))).toHaveLength(8),
+    );
+    unmount();
+    const again = await connected({ api, voice: new FakeVoice() });
+    fireEvent.click(within(rail()).getAllByRole("button")[1]);
+    expect(board()).toEqual(all);
+    act(() => again.voice.candidateSays("My answer."));
+    await act(async () => {
+      await again.voice.handlers.endInterview();
+    });
+    act(() => again.voice.saysGoodbye());
+    const label = await screen.findByText("From the board");
+    const items = label.closest("details")!.querySelectorAll(".points .board__item p");
+    expect([...items].map((p) => p.textContent)).toEqual(all);
+  });
+
   it("has a hint again after a reload while what the student said before it is still being transcribed", async () => {
     const { api, voice, unmount } = await connected();
     act(() => void voice.candidateStarts()); // no transcript ever comes
