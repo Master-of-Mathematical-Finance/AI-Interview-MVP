@@ -27,7 +27,7 @@ const row = (n: string) => screen.getByText(n, { selector: ".n" }).closest("deta
 describe("InterviewSummary", () => {
   it("shows the overall score, verdict, counts and AI summary", () => {
     renderSummary();
-    expect(screen.getByText("7.4")).toBeInTheDocument();
+    expect(document.querySelector(".sum-head .ring")).toHaveTextContent("74/100");
     expect(screen.getByRole("heading", { name: "Strong answer" })).toBeInTheDocument();
     expect(screen.getByText("2 answered of 3 · 5:12 total")).toBeInTheDocument();
     expect(screen.getByText(FEEDBACK.summary)).toBeInTheDocument();
@@ -37,7 +37,7 @@ describe("InterviewSummary", () => {
   it("averages each sub-score over the scored answers", () => {
     renderSummary();
     const metrics = [...document.querySelectorAll(".sum-rubric .metric")].map((m) => m.textContent);
-    expect(metrics).toEqual(["7.5Content", "7.5Structure", "7.5Delivery", "8.0Concision"]);
+    expect(metrics).toEqual(["75Content", "75Structure", "75Delivery", "80Concision"]);
   });
 
   it("gives full feedback on each answer: rubric, STAR, notes and model answer", () => {
@@ -47,11 +47,13 @@ describe("InterviewSummary", () => {
     expect(first.getByText("I led a project at my internship.")).toBeInTheDocument();
     expect(first.getByText("7 words · graded by OpenAI")).toBeInTheDocument();
     expect([...row("01").querySelectorAll(".rubric__row")].map((r) => r.textContent)).toEqual([
-      "Content7.0",
-      "Structure8.0",
-      "Delivery6.5",
-      "Concision7.5",
+      "Content70",
+      "Structure80",
+      "Delivery65",
+      "Concision75",
     ]);
+    const bars = [...row("01").querySelectorAll<HTMLElement>(".rubric__bar span")].map((bar) => bar.style.width);
+    expect(bars).toEqual(["70%", "80%", "65%", "75%"]);
     expect(first.getByText("STAR breakdown")).toBeInTheDocument();
     expect(first.getByText("No numbers.")).toBeInTheDocument();
     expect(first.getAllByRole("listitem").map((li) => li.textContent)).toEqual(
@@ -90,9 +92,9 @@ describe("InterviewSummary", () => {
     expect(screen.getByText("2 answered of 3 · 5:12 total")).toBeInTheDocument();
     expect(within(row("03")).getByText("Not answered")).toBeInTheDocument();
     expect(within(row("03")).getByText("—")).toBeInTheDocument();
-    expect(within(row("03")).queryByText("0.0")).not.toBeInTheDocument();
+    expect(within(row("03")).queryByText("0")).not.toBeInTheDocument();
     const metrics = [...document.querySelectorAll(".sum-rubric .metric")].map((m) => m.textContent);
-    expect(metrics[0]).toBe("7.5Content");
+    expect(metrics[0]).toBe("75Content");
     // Its model answer can still be opened.
     expect(row("03")).not.toHaveAttribute("open");
     await userEvent.click(within(row("03")).getByText("Not answered"));
@@ -113,7 +115,7 @@ describe("InterviewSummary", () => {
     expect(
       within(row("02")).getByText("The interviewer explained the answer · State the assumptions."),
     ).toBeInTheDocument();
-    expect(within(row("02")).getByText("8.0", { selector: ".score-badge" })).toBeInTheDocument();
+    expect(within(row("02")).getByText("80", { selector: ".score-badge" })).toHaveClass("good");
     expect(within(row("03")).getByText("The interviewer explained the answer · Not answered")).toBeInTheDocument();
   });
 
@@ -130,7 +132,7 @@ describe("InterviewSummary", () => {
     expect(screen.getByRole("heading", { name: "No questions answered" })).toBeInTheDocument();
     expect(screen.getByText("0 answered of 3 · 5:12 total")).toBeInTheDocument();
     expect(screen.getByText("You didn't answer any questions.")).toBeInTheDocument();
-    expect(screen.queryByText("0.0")).not.toBeInTheDocument();
+    expect(document.querySelector(".ring")).not.toBeInTheDocument();
     expect(document.querySelector(".ring, .sum-rubric")).toBeNull();
     expect(screen.getAllByText("Not answered")).toHaveLength(3);
   });

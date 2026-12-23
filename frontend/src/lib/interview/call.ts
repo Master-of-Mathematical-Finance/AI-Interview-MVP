@@ -96,17 +96,23 @@ export function formatClock(seconds: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
+/** A score as it is shown. Scores are stored from 0 to 10; the student reads them out of 100. */
+export const outOf100 = (score: number) => Math.round(score * 10);
+
+// By the number shown, so a 70 always reads as one.
 export function verdict(score: number): string {
-  if (score >= 8.5) return "Excellent";
-  if (score >= 7) return "Strong answer";
-  if (score >= 5.5) return "Solid foundation";
-  if (score >= 3.5) return "Needs work";
+  const shown = outOf100(score);
+  if (shown >= 85) return "Excellent";
+  if (shown >= 70) return "Strong answer";
+  if (shown >= 55) return "Solid foundation";
+  if (shown >= 35) return "Needs work";
   return "Keep practising";
 }
 
 export function scoreClass(score: number): "good" | "mid" | "low" {
-  if (score >= 7) return "good";
-  return score >= 5 ? "mid" : "low";
+  const shown = outOf100(score);
+  if (shown >= 70) return "good";
+  return shown >= 50 ? "mid" : "low";
 }
 
 /** About how long an interview takes: answer time plus the reading and a pause. */

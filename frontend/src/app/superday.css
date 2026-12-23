@@ -2737,7 +2737,13 @@ input[type="range"] {
   height: 120px;
 }
 .sum-head .ring span {
+  align-content: center;
   font-size: 30px;
+}
+.sum-head .ring span small {
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--ink-3);
 }
 .sum-head h2 {
   font-family: var(--font-serif);
