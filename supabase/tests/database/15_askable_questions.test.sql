@@ -1,5 +1,5 @@
 begin;
-select plan(10);
+select plan(11);
 
 -- The flag exists, is required and defaults to askable.
 select has_column('public', 'questions', 'askable', 'questions has askable');
@@ -7,7 +7,8 @@ select col_type_is('public', 'questions', 'askable', 'boolean', 'askable is a bo
 select col_not_null('public', 'questions', 'askable', 'askable is not null');
 select col_default_is('public', 'questions', 'askable', 'true', 'askable defaults to true');
 
--- Every reviewed note-style row is not askable, and nothing else is.
+-- Every reviewed note-style row (#88) and every row that needs material the student never
+-- sees (#276) is not askable, and nothing else is.
 select set_eq(
   $$select slug from public.questions where not askable$$,
   $$values
@@ -19,8 +20,17 @@ select set_eq(
     ('iq-optrust-130'), ('iq-picton-investments-170'),
     ('iq-rbc-216'), ('iq-rbc-249'), ('iq-rbc-252'), ('iq-rbc-257'),
     ('iq-rbc-capital-markets-265'), ('iq-rbc-capital-markets-281'),
-    ('iq-rbc-capital-markets-285')$$,
-  'exactly the reviewed note-style rows are not askable'
+    ('iq-rbc-capital-markets-285'),
+    ('iq-bmo-capital-markets-016'), ('iq-cortland-credit-046'),
+    ('iq-manulife-081'), ('iq-manulife-083'), ('iq-manulife-085'),
+    ('iq-national-bank-088'), ('iq-optrust-115'), ('iq-rbc-235')$$,
+  'exactly the reviewed rows are not askable'
+);
+select is(
+  (select count(*)::int from public.questions
+   where prompt ~* 'given (a |an )?(python )?(code snippet|function|class definition|table)' and askable),
+  0,
+  'no question about unseen code or a table is askable'
 );
 
 -- No row is deleted: the bank keeps all of its questions.
