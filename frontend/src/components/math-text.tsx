@@ -4,11 +4,15 @@ import "katex/dist/katex.min.css";
 
 type Segment = { kind: "text" | "math"; value: string; /** On a line of its own. */ display?: true };
 
-/** Splits text on maths: `$…$` and `\(…\)` inline, `$$…$$` and `\[…\]` displayed. `\$` is a literal dollar sign. */
+/**
+ * Splits text on maths: `$…$` and `\(…\)` inline, `$$…$$` and `\[…\]` displayed. `\$` is a literal dollar sign.
+ * So are the dollars of amounts ("$110 for $12"): inline maths has no space just inside its dollars and no number
+ * after them, and an amount, with no sign of maths after it, doesn't end where maths opens ("$5 ($X$)", "$5-$X$").
+ */
 export function splitMath(text: string): Segment[] {
   const segments: Segment[] = [];
   const pattern =
-    /(?<!\\)\$\$((?:\\[^]|[^$\\])+)\$\$|(?<![\\$])\$((?:\\[^]|[^$\\])+)\$(?!\$)|(?<!\\)\\\[([^]+?)(?<!\\)\\\]|(?<!\\)\\\(([^]+?)(?<!\\)\\\)/g;
+    /(?<!\\)\$\$((?:\\[^]|[^$\\])+)\$\$|(?<![\\$])\$(?!\s|\.?\d[^$\\=<^_]*[([/"“-]\$)((?:\\[^]|[^$\\])+)(?<!\s)\$(?!\$|\.?\d)|(?<!\\)\\\[([^]+?)(?<!\\)\\\]|(?<!\\)\\\(([^]+?)(?<!\\)\\\)/g;
   let last = 0;
   for (const match of text.matchAll(pattern)) {
     if (match.index > last) segments.push({ kind: "text", value: text.slice(last, match.index) });
