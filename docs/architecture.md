@@ -74,15 +74,17 @@ The browser uses Supabase only for sign-in; all app data goes through the backen
 
 ### Removing a question a student added
 
-A submission and its question share one id, which is also in the question's address (`/questions/<id>`). In the SQL editor, with that id:
+A submission and its question share one id, which is also in the question's address (`/questions/<id>`). To see who sent it, and when, run this in the SQL editor with that id. It changes nothing:
 
 ```sql
--- Who sent it, and when.
 select u.email, s.firm, s.prompt, s.created_at
 from question_submissions s join auth.users u on u.id = s.user_id
 where s.id = '<id>';
+```
 
--- Remove it from the bank and from interviews. The submission stays, as rejected.
+Only once you are sure it should go, run this to delete it from the bank and from interviews. It can't be undone. The submission stays, as `rejected`:
+
+```sql
 begin;
 update session_turns set question_id = null where question_id = '<id>';
 delete from questions where id = '<id>';
