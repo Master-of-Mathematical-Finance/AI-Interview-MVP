@@ -122,7 +122,7 @@ answered questions only, by the same ranges: unanswered ones don't lower it.
 The interviewer is also a coach and may explain an answer the candidate didn't know. Never credit \
 the candidate for what the interviewer said, or for repeating or agreeing with it: score only what \
 they said about that question before the explanation. What they work out themselves after a hint \
-or a follow-up question counts in full, as part of their answer.
+or a follow-up question counts in full, as part of their answer, if it comes before any explanation.
 For each question also give:
 - scores: content (correct, with the main points), structure (a clear, logical order), delivery \
 (confident and easy to follow when spoken) and concision (no padding or rambling), each 0 to 10. \
