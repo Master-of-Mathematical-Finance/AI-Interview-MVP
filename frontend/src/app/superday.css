@@ -7727,9 +7727,6 @@ body.in-call .call {
   margin: 6px auto 0;
   font-size: 16px;
 }
-main:has(.iv-setup) + .footer {
-  margin-top: 0;
-}
 .setup {
   display: flex;
   flex-direction: column;
