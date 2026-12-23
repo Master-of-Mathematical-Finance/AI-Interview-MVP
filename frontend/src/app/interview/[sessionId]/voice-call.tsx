@@ -310,9 +310,10 @@ export function VoiceCallScreen({
   const closing = useRef<{
     timer: ReturnType<typeof setTimeout>;
     goodbye?: string;
-    /** Its audio has started, and has played to the end. */
-    heard: boolean;
+    /** Its audio has played to the end. */
     played: boolean;
+    /** The screen's move count once the interview was ending: a reply to an earlier tool's result has a lower one. */
+    moves: number;
   } | null>(null);
   // The reply whose audio plays now, or played last.
   const playing = useRef<string | undefined>(undefined);
@@ -648,7 +649,12 @@ export function VoiceCallScreen({
    */
   const startClosing = () => {
     if (closing.current) return;
-    closing.current = { timer: setTimeout(() => void finish(), CLOSING_TIMEOUT_MS), heard: false, played: false };
+    bump();
+    closing.current = {
+      timer: setTimeout(() => void finish(), CLOSING_TIMEOUT_MS),
+      played: false,
+      moves: moves.current,
+    };
     voiceRef.current?.mute(true);
     voiceRef.current?.endTurn();
     mutedRef.current = true;
@@ -1173,10 +1179,8 @@ export function VoiceCallScreen({
         if (speaking) setThinking((reply) => (responseId && reply !== responseId ? reply : undefined));
         if (speaking) playing.current = responseId;
         const c = closing.current;
-        const goodbye = c?.goodbye !== undefined && c.goodbye === playing.current;
-        if (goodbye && speaking) c.heard = true;
         // Speech already on its way when the microphone went off cut the goodbye short: that was it.
-        if (goodbye && interrupted) void finish();
+        if (interrupted && c?.goodbye !== undefined && c.goodbye === playing.current) void finish();
         else checkClosed();
       },
       candidateSpeaking(speaking, audioMs) {
@@ -1218,8 +1222,9 @@ export function VoiceCallScreen({
       },
       responseUnheard(id) {
         setThinking((reply) => (reply === id ? undefined : reply));
-        // The goodbye failed, or was stopped before it was heard: none is coming.
-        if (closing.current?.goodbye === id) void finish();
+        // Stopped before it was heard, it was no goodbye: the closing timer ends the call.
+        const c = closing.current;
+        if (c?.goodbye === id && playing.current !== id) c.goodbye = undefined;
       },
       responseStarted(id, requested, _afterMessage, stamp, continuation) {
         setThinking(id);
@@ -1248,7 +1253,9 @@ export function VoiceCallScreen({
         settleResponse(id);
         const c = closing.current;
         if (!c) return;
-        if (continuation && !c.heard) c.goodbye = id;
+        // The first to say anything: one that only called a tool goes on in another.
+        const said = c.goodbye !== undefined && responseItems.current.has(c.goodbye);
+        if (continuation && !said && (stamp ?? c.moves) >= c.moves) c.goodbye = id;
         // Any other reply (to speech that ended just before, or to Try again) is stopped, so that only
         // the goodbye is heard. While that plays, this one waits behind it: `responseAudioDone` stops it.
         // A tick later: the SDK can cancel a reply only once it has handled its start.

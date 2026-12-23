@@ -145,8 +145,8 @@ export class FakeVoice {
   }
 
   /** A line announced earlier shows up in the history, complete. */
-  agentLineShows(itemId: string, text: string) {
-    this.events.agentSpeaking?.(true);
+  agentLineShows(itemId: string, text: string, responseId?: string) {
+    this.events.agentSpeaking?.(true, false, responseId);
     this.push({
       itemId,
       type: "message",

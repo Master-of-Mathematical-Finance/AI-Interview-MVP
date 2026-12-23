@@ -2280,18 +2280,7 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     expect((await api.turns("s1")).map((t) => t.content)).toContain("Thanks a lot.");
   });
 
-  it("a goodbye that is stopped before it is heard doesn't keep the student waiting", async () => {
-    const { api, voice } = await connected();
-    act(() => voice.candidateSays("I'd like to stop here."));
-    await act(async () => {
-      await voice.handlers.endInterview();
-    });
-    act(() => voice.continues("resp_bye"));
-    act(() => voice.respondsUnheard("resp_bye"));
-    await waitFor(() => expect(api.complete).toHaveBeenCalled());
-  });
-
-  it("a goodbye that never plays ends the call after the time limit", async () => {
+  it.each([false, true])("a goodbye that never plays (begun: %s) ends the call after the time limit", async (begun) => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       const { api, voice } = await connected();
@@ -2299,9 +2288,14 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
       await act(async () => {
         await voice.handlers.endInterview();
       });
+      if (begun) {
+        act(() => voice.continues("resp_bye"));
+        act(() => voice.respondsUnheard("resp_bye")); // stopped before it was heard
+      }
       await act(async () => {
         await vi.advanceTimersByTimeAsync(10_000);
       });
+      expect(voice.session.close).not.toHaveBeenCalled();
       expect(api.complete).not.toHaveBeenCalled();
       await act(async () => {
         await vi.advanceTimersByTimeAsync(10_000);
@@ -4537,6 +4531,65 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
       voice.audioDone("resp_bye");
     });
     expect(voice.session.interrupt).toHaveBeenCalled(); // before it is heard
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+  });
+
+  it("a reply to an earlier tool's result isn't the goodbye: it is stopped", async () => {
+    const { api, voice } = await connected();
+    act(() => voice.candidateSays("I'd like to stop."));
+    await act(async () => {
+      await voice.handlers.showPoint("hint", "Pick a project");
+    });
+    const earlier = voice.toolStamp;
+    await act(async () => {
+      await voice.handlers.endInterview();
+    });
+    voice.session.interrupt.mockClear();
+    act(() => voice.continues("resp_hint", earlier)); // asked for before the interview ended
+    await waitFor(() => expect(voice.session.interrupt).toHaveBeenCalledTimes(1));
+    act(() => voice.respondsUnheard("resp_hint"));
+    expect(voice.session.close).not.toHaveBeenCalled();
+    act(() => voice.saysGoodbye());
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+  });
+
+  it.each(["before", "after"] as const)(
+    "a second tool told that the interview is over, its reply begun %s the first's audio, brings no second goodbye",
+    async (when) => {
+      const { api, voice } = await connected();
+      act(() => voice.candidateSays("I'd like to stop."));
+      await act(async () => {
+        await voice.handlers.endInterview();
+        await voice.handlers.explainingAnswer(); // late: told that the interview is over
+      });
+      voice.session.interrupt.mockClear();
+      act(() => voice.continues("resp_bye"));
+      const line = voice.agentLineAnnounced("resp_bye");
+      if (when === "before") act(() => voice.continues("resp_bye_2"));
+      act(() => {
+        voice.agentLineShows(line, "Thanks for your time, good luck.", "resp_bye");
+      });
+      if (when === "after") act(() => voice.continues("resp_bye_2"));
+      act(() => {
+        voice.agentStops();
+        voice.audioDone("resp_bye");
+      });
+      expect(voice.session.interrupt).toHaveBeenCalled(); // the second is stopped before it is heard
+      await waitFor(() => expect(api.complete).toHaveBeenCalled());
+    },
+  );
+
+  it("a goodbye that only called a tool goes on in the next reply", async () => {
+    const { api, voice } = await connected();
+    act(() => voice.candidateSays("I'd like to stop."));
+    await act(async () => {
+      await voice.handlers.endInterview();
+    });
+    act(() => voice.continues("resp_tool"));
+    await act(async () => {
+      await voice.handlers.endInterview({ responseId: "resp_tool" });
+    });
+    act(() => voice.saysGoodbye());
     await waitFor(() => expect(api.complete).toHaveBeenCalled());
   });
 
