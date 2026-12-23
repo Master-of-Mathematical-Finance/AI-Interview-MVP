@@ -1194,6 +1194,8 @@ export function VoiceCallScreen({
       candidateTurn(id, audioStartMs) {
         flowing.current = true;
         reserveTurn(id, audioStartMs);
+        // Sent before the microphone went off, reported only now: ended here, it gets no reply.
+        if (closing.current) voiceRef.current?.endTurn();
       },
       transcriptFailed(id) {
         log.drop(id);

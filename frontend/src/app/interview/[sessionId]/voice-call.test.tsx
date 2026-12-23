@@ -2262,6 +2262,24 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     expect((await api.turns("s1")).map((t) => t.content)).toContain("Thank you, bye.");
   });
 
+  it("speech reported only after the microphone went off is ended, so it gets no reply of its own", async () => {
+    const { api, voice } = await connected();
+    act(() => voice.candidateSays("I'd like to stop here."));
+    await act(async () => {
+      await voice.handlers.endInterview();
+    });
+    voice.session.endTurn.mockClear();
+    let turn = "";
+    act(() => {
+      turn = voice.candidateStarts(); // sent before the microphone went off
+    });
+    expect(voice.session.endTurn).toHaveBeenCalledTimes(1);
+    act(() => voice.transcribed(turn, "Thanks a lot."));
+    act(() => voice.agentReplies("resp_bye", "Thanks for your time, good luck."));
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+    expect((await api.turns("s1")).map((t) => t.content)).toContain("Thanks a lot.");
+  });
+
   it("a goodbye that is stopped before it is heard doesn't keep the student waiting", async () => {
     const { api, voice } = await connected();
     act(() => voice.candidateSays("I'd like to stop here."));
