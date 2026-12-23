@@ -5565,7 +5565,9 @@ def test_the_coach_shows_the_code_it_talks_about() -> None:
     # A browser loaded before the field existed doesn't have it.
     assert "If show_point has no code field, say in words what the code does" in tool
     explain = prompt_section("## 3) Explain")
-    assert "your second step at the latest MUST carry a small code example" in explain
+    # Only where there is a field to put it in.
+    assert "- If show_point has a code field: for a question about a language feature" in explain
+    assert "your second step at the latest MUST carry a small code example in it" in explain
 
 
 def test_a_call_that_goes_on_knows_the_code_on_the_board() -> None:
