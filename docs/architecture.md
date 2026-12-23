@@ -34,7 +34,7 @@ Browser (Next.js app)
 | Interviewer control | The backend picks the question set (a random draw of the chosen size, or a chosen list) and serves the spoken audio | Students can't change the questions or the interviewer's words client-side. |
 | Transcripts | On Submit, the frontend posts the question and the answer as turns to `POST /api/v1/sessions/{id}/turns`; `POST /api/v1/sessions/{id}/complete` scores the session | The backend holds the record; a failed save keeps the answer on screen to retry. |
 | Scoring | OpenAI Responses API with a JSON schema per rubric, run inside the request | A few seconds per session is acceptable at this scale. |
-| Hosting | Deferred. Likely Vercel (frontend) and Render or Fly (backend) | Not needed until the first deploy. |
+| Hosting | Vercel, one project with two services (`vercel.json`): `/api/…` goes to FastAPI, everything else to Next.js | One address, so no CORS between the two, and one place to deploy. The frontend's server reaches the backend through a service binding (`BACKEND_URL`). |
 
 Model names are settings (`SCORING_MODEL`, `TTS_MODEL`); check OpenAI's model docs before changing them.
 

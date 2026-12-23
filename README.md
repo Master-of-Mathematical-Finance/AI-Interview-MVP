@@ -133,7 +133,34 @@ Every change goes through the [workflow skill](.claude/skills/superday-workflow/
 ## Setup outside the code
 
 - **Hosted Supabase project:** `supabase/config.jsonc` only configures local Supabase. Follow "With a hosted Supabase project" above: paste the Confirm signup code template (new Free-plan projects need custom SMTP first) and set the email OTP length and expiry as described there. Set the site URL and the `http://localhost:3000/**` redirect URL, and set up custom SMTP before real students sign up: Supabase's built-in email reaches only your organisation's members.
-- **Hosting:** not set up yet (see `docs/architecture.md`).
+- **Hosting:** see "Deploy to Vercel" below.
+
+## Deploy to Vercel
+
+`vercel.json` runs the frontend and the backend as two [services](https://vercel.com/docs/services) of one Vercel project, at one address: `/api/…` goes to the backend, everything else to the frontend.
+
+**1. Import.** In Vercel, import this repository and keep the root directory as the repository root.
+
+**2. Environment variables.** Add these for **Production** only, so previews of pull requests never reach the real database:
+
+| Name | Value |
+|---|---|
+| `ENVIRONMENT` | `production` |
+| `FRONTEND_ORIGIN` | the site's address, e.g. `https://<project>.vercel.app` |
+| `SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_URL` | `https://<project-ref>.supabase.co` |
+| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Supabase → Settings → API Keys |
+| `DATABASE_URL` | Supabase → Connect → **Session pooler**, with the database password. Mark it Sensitive. |
+| `OPENAI_KEY_ENCRYPTION_KEY` | `openssl rand -base64 32`. Mark it Sensitive, and keep the same value: keys already saved can't be read with another. |
+
+Don't set `NEXT_PUBLIC_API_URL` or `BACKEND_URL`: `vercel.json` provides both. No `OPENAI_API_KEY` is needed: in production each student uses their own.
+
+**3. Supabase.** Apply the migrations ("With a hosted Supabase project" above). In **Auth → URL Configuration**, set the site URL to the site's address and add `https://<site>/**` to the redirect URLs.
+
+**4. Deploy.** Every push to `main` deploys. Check that `https://<site>/api/v1/catalog/summary` answers. The home page's counts appear about a minute after a deploy.
+
+To run both services together on your computer: `npx vercel dev --local`, with the variables above in the shell and `NEXT_PUBLIC_API_URL=/`.
+
+Each running copy of the backend holds up to 5 database connections (`backend/app/db.py`), and small Supabase projects allow about 15 to 20, so revisit the pool before heavy use.
 
 ## Content
 
