@@ -2,7 +2,7 @@ import type { Ref } from "react";
 
 import { MathText } from "@/components/math-text";
 import { Icon } from "@/components/ui/icons";
-import { languageName, splitCode } from "@/lib/interview/board-code";
+import { type BoardCode, languageName } from "@/lib/interview/board-code";
 import type { BoardPoint } from "@/lib/interview/voice-agent";
 
 /** "Hint 2", "Key point 1": what a point is called, with its number among its kind. */
@@ -20,16 +20,17 @@ export function PointItem({
   kind,
   number,
   text,
+  code,
   className = "",
   ref,
 }: {
   kind: BoardPoint["kind"];
   number: number;
   text: string;
+  code?: BoardCode;
   className?: string;
   ref?: Ref<HTMLLIElement>;
 }) {
-  const { text: bullet, code } = splitCode(text);
   return (
     <li ref={ref} className={`board__item board__item--${kind} ${className}`}>
       <span className="board__mark" aria-hidden="true">
@@ -38,7 +39,7 @@ export function PointItem({
       <div className="board__text">
         <p>
           <span className="board__label">{pointLabel(kind, number)}: </span>
-          <MathText text={bullet} />
+          <MathText text={text} />
         </p>
         {code ? (
           <figure className="board__code">
@@ -59,7 +60,7 @@ export function PointsList({ points }: { points: BoardPoint[] }) {
   return (
     <ul className="board__list points">
       {numbered(points).map(({ point, number }) => (
-        <PointItem key={point.key} kind={point.kind} number={number} text={point.text} />
+        <PointItem key={point.key} kind={point.kind} number={number} text={point.text} code={point.code} />
       ))}
     </ul>
   );

@@ -13,7 +13,7 @@ import type { RealtimeSessionConfig } from "@openai/agents/realtime";
 
 import type { BankQuestion } from "../bank";
 import type { BoardKind, RealtimeSessionPayload, TurnIn } from "./api";
-import { type BoardCode, withCode } from "./board-code";
+import { type BoardCode, splitCode, withCode } from "./board-code";
 import { withoutMarkup } from "./call";
 
 // ---------------------------------------------------------------------------
@@ -177,7 +177,9 @@ export const toolResults = {
     "On the board. Now say that same point in one sentence, or ask your question about it. If they got something wrong, say so first.",
   badPoint: () => "Not on the board: write one short bullet, 12 words at most, then call show_point again.",
   badCode: () =>
-    "Not on the board: the code is too long. Cut it to 12 lines at most, only what this point is about, then call show_point again.",
+    "Not on the board: the code is too long. Cut it to what this point is about, 12 lines and 1,200 characters at most, then call show_point again.",
+  noLanguage: () =>
+    'Not on the board: name the code\'s language in language ("python", "sql", "cpp"), then call show_point again.',
   /** Each point goes up as it is said, so a reply puts up one. */
   onePoint: () =>
     "Not on the board: one point at a time. Say the one you just put up first, then call show_point for the next.",
@@ -233,8 +235,8 @@ interface Line {
 export interface BoardPoint {
   key: string;
   kind: BoardKind;
-  /** Its code, if any, is at the end (`splitCode`). */
   text: string;
+  code?: BoardCode;
 }
 
 const isBoardKind = (kind: TurnIn["kind"]): kind is BoardKind => kind === "hint" || kind === "point";
@@ -245,7 +247,7 @@ export function boardFromTurns(turns: TurnIn[], questionId: string): BoardPoint[
   for (const { kind, question_id, content } of turns) {
     if (question_id !== questionId || !isBoardKind(kind)) continue;
     const key = `${kind}:${content}`;
-    if (!points.has(key)) points.set(key, { key, kind, text: content });
+    if (!points.has(key)) points.set(key, { key, kind, ...splitCode(content) });
   }
   return [...points.values()];
 }
@@ -493,7 +495,7 @@ export class TranscriptLog {
     const bullet = content.replace(/\s+/g, " ").trim();
     if (!bullet || bullet.length > MAX_POINT_CHARS) return false;
     const text = code ? withCode(bullet, code) : bullet;
-    if (this.board(index).some((p) => p.kind === kind && p.text === text)) return true; // there already
+    if (this.ordered().some((l) => l.question === index && l.board === kind && l.text === text)) return true; // there already
     const key = `board:${this.seq}`;
     this.lines.set(key, {
       key,
@@ -513,7 +515,7 @@ export class TranscriptLog {
   /** What is on a question's board, from every visit to it, oldest first. */
   board(index: number): BoardPoint[] {
     return this.ordered().flatMap(({ question, board, key, text }) =>
-      board && question === index ? [{ key, kind: board, text }] : [],
+      board && question === index ? [{ key, kind: board, ...splitCode(text) }] : [],
     );
   }
 

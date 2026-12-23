@@ -8,7 +8,7 @@ import { Icon } from "@/components/ui/icons";
 import { ApiError } from "@/lib/api";
 import { topicName } from "@/lib/bank";
 import type { BoardKind, InterviewApi, InterviewSession, TurnIn, Voice } from "@/lib/interview/api";
-import { type BoardCode, tidyCode } from "@/lib/interview/board-code";
+import { type BoardCode, tidyCode, tidyLanguage } from "@/lib/interview/board-code";
 import { goToQuestion, starPart, skipQuestion, startCall, submitAnswer, type CallState } from "@/lib/interview/call";
 import type {
   ToolCall,
@@ -1151,8 +1151,9 @@ export function VoiceCallScreen({
       if (call && call.responseId === pointFrom.current) return toolResults.onePoint();
       const source = code ? tidyCode(code.source) : "";
       if (source === null) return toolResults.badCode();
-      if (!log.putUp(at, kind, text, source ? { source, language: code!.language } : undefined))
-        return toolResults.badPoint();
+      const language = tidyLanguage(code?.language ?? "");
+      if (source && !language) return toolResults.noLanguage();
+      if (!log.putUp(at, kind, text, source ? { source, language } : undefined)) return toolResults.badPoint();
       if (call) pointFrom.current = call.responseId;
       rerender();
       // Now, whatever is still being transcribed: a reload in between keeps it. One

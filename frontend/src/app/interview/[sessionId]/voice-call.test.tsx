@@ -2946,6 +2946,13 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     expect(await shows(voice, "hint", " ", undefined, code)).toBe(toolResults.badPoint());
     const long = { ...code, source: "x = 1\n".repeat(30) };
     expect(await shows(voice, "hint", "Too long", undefined, long)).toBe(toolResults.badCode());
+    const wide = { ...code, source: "x".repeat(1201) };
+    expect(await shows(voice, "hint", "Too long", undefined, wide)).toBe(toolResults.badCode());
+    expect(toolResults.badCode()).toContain("12 lines and 1,200 characters at most");
+    for (const language of ["", " ? "])
+      expect(await shows(voice, "hint", "What language?", undefined, { ...code, language })).toBe(
+        toolResults.noLanguage(),
+      );
     expect(board()).toEqual([]);
   });
 

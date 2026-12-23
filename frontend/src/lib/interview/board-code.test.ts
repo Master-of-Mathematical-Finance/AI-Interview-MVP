@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { languageName, splitCode, tidyCode, withCode } from "./board-code";
+import { languageName, splitCode, tidyCode, tidyLanguage, withCode } from "./board-code";
 
 describe("code on the board", () => {
   it("comes back from a saved point as it went in", () => {
@@ -9,7 +9,7 @@ describe("code on the board", () => {
       "SELECT '$5' AS a, '<b>' AS b -- $x$",
       'doc = """\n```\nfenced\n```\n"""',
     ])
-      expect(splitCode(withCode("What does it do?", { language: "Python", source }))).toEqual({
+      expect(splitCode(withCode("What does it do?", { language: "python", source }))).toEqual({
         text: "What does it do?",
         code: { language: "python", source },
       });
@@ -20,7 +20,10 @@ describe("code on the board", () => {
   });
 
   it("keeps its indentation, and loses blank edges and a fence the interviewer added", () => {
-    expect(tidyCode("\r\n    a = 1  \r\n    b = 2\r\n\r\n")).toBe("    a = 1\n    b = 2");
+    expect(tidyCode("\r\n    a = 1\r\n    b = 2\r\n  \r\n")).toBe("    a = 1\n    b = 2");
+    // Spaces at the end of a line can be part of a string.
+    const text = 's = """left  \nright"""';
+    expect(tidyCode(text)).toBe(text);
     expect(tidyCode("```python\nx = 1\n```\n")).toBe("x = 1");
     expect(tidyCode(" \n ")).toBe("");
   });
@@ -32,6 +35,11 @@ describe("code on the board", () => {
   });
 
   it("names its language", () => {
-    expect(["python", "sql", "cpp", "c++", ""].map(languageName)).toEqual(["Python", "SQL", "C++", "C++", "Code"]);
+    expect(["Python", " SQL", "cpp", "C++"].map((l) => languageName(tidyLanguage(l)))).toEqual([
+      "Python",
+      "SQL",
+      "C++",
+      "C++",
+    ]);
   });
 });

@@ -65,6 +65,7 @@ export function Board({
           kind={point.kind}
           number={number}
           text={text}
+          code={point.code}
           className={i >= before ? "is-new" : ""}
         />
       ),
