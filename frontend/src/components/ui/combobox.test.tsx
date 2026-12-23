@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
@@ -77,6 +77,23 @@ describe("Combobox", () => {
     expect(screen.getByRole("button", { name: "Next" })).toHaveFocus();
     expect(field()).toHaveValue("Jane Street");
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+  });
+
+  it("closes before Tab moves on, so that a long menu can't take the focus", async () => {
+    render(<Harness />);
+    await userEvent.click(field());
+    fireEvent.keyDown(field(), { key: "Tab" });
+    expect(field()).toHaveFocus();
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+  });
+
+  it("brings the menu into view when it opens", async () => {
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
+    render(<Harness />);
+    await userEvent.click(field());
+    expect(scrolled.mock.contexts).toEqual([screen.getByRole("listbox")]);
+    Reflect.deleteProperty(Element.prototype, "scrollIntoView");
   });
 
   it("works from the keyboard", async () => {

@@ -56,6 +56,11 @@ export function Combobox({
   };
 
   useEffect(() => {
+    // Near the bottom of the screen, the menu would open out of sight.
+    if (expanded) menuRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [expanded]);
+
+  useEffect(() => {
     if (expanded && active >= 0) menuRef.current?.children[active]?.scrollIntoView?.({ block: "nearest" });
   }, [expanded, active]);
 
@@ -69,8 +74,9 @@ export function Combobox({
       // With nothing highlighted, Enter keeps what was typed.
       event.preventDefault();
       choose(choices[active] ?? value);
-    } else if (expanded && event.key === "Escape") {
-      event.preventDefault();
+    } else if (expanded && (event.key === "Escape" || event.key === "Tab")) {
+      // Closed before Tab moves on: a menu that scrolls would take the focus itself.
+      if (event.key === "Escape") event.preventDefault();
       setOpen(false);
     }
   }
