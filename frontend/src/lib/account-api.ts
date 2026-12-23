@@ -27,7 +27,7 @@ export const accountApi: AccountApi = {
 
 export type SubmissionDifficulty = "easy" | "medium" | "hard";
 
-/** A question sent in for review (`POST /api/v1/submissions`). */
+/** A question to add to the shared bank (`POST /api/v1/submissions`). */
 export interface SubmissionInput {
   title: string;
   prompt: string;
@@ -40,10 +40,10 @@ export interface SubmissionInput {
   follow_ups: string[];
   year_asked: number | null;
   cohort: string | null;
-  anonymous: boolean;
 }
 
 export interface Submission {
+  /** The new question's id too. */
   id: string;
   status: "pending" | "accepted" | "rejected";
   created_at: string;

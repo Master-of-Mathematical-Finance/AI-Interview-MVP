@@ -127,7 +127,9 @@ export function QuestionModal({ question: q, pool, marks, onToggle, onGo, onPrac
           {isTeaser ? (
             <RichText className="qd__prompt" html={q.prompt} />
           ) : (
-            <div className="qd__prompt">{q.prompt}</div>
+            <div className="qd__prompt" style={{ whiteSpace: "pre-line" }}>
+              <MathText text={q.prompt} />
+            </div>
           )}
           {q.hint ? <Reveal kind="hint" html={q.hint} /> : null}
           {q.solution ? (
@@ -143,7 +145,9 @@ export function QuestionModal({ question: q, pool, marks, onToggle, onGo, onPrac
                 {related.map((o) => (
                   <li key={o.id}>
                     <button type="button" onClick={() => onGo(o.id)}>
-                      <span>{o.title ?? o.prompt}</span>
+                      <span>
+                        <MathText text={o.title ?? o.prompt} />
+                      </span>
                       <span className="muted small">{o.firm ?? topicName(o.topic)}</span>
                       <DifficultyPill difficulty={o.difficulty} />
                     </button>

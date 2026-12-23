@@ -104,7 +104,7 @@ ShortText = Annotated[str, StringConstraints(strip_whitespace=True, max_length=2
 
 
 class SubmissionCreate(BaseModel):
-    """A question a student was asked, sent in for review."""
+    """A question a student was asked, added to the shared bank."""
 
     model_config = ConfigDict(extra="forbid")
 

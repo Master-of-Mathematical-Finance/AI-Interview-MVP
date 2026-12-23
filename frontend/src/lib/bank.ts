@@ -106,7 +106,7 @@ const LOGOS: [RegExp, string, boolean?][] = [
   [/^Cortland/, "cortland.png"],
   [/^Deloitte/, "deloitte.png"],
   [/HOOPP/, "hoopp.svg", true],
-  [/IMCO/, "imco.svg", true],
+  [/\bIMCO\b/, "imco.svg", true],
   [/^Manulife/, "manulife.png"],
   [/^National Bank/, "nbf.png"],
   [/^OMERS/, "omers.png"],
@@ -118,7 +118,7 @@ const LOGOS: [RegExp, string, boolean?][] = [
   [/^RBC/, "rbc.svg"],
   [/^Sagard/, "sagard.png"],
   [/^Scotiabank/, "scotia.svg"],
-  [/^TD/, "td.png"],
+  [/^TD\b/, "td.png"],
 ];
 
 export interface FirmLogo {
@@ -131,8 +131,8 @@ export function firmLogo(name: string): FirmLogo | null {
   return hit ? { src: `/logos/${hit[1]}`, wide: Boolean(hit[2]) } : null;
 }
 
-/** The first letter, for firms without a logo file. */
-export const firmInitial = (name: string) => name.replace(/[^A-Za-z]/g, "")[0] ?? "?";
+/** The first letter, for firms without a logo file. A student may have typed the name, in any case or script. */
+export const firmInitial = (name: string) => name.match(/\p{L}/u)?.[0].toUpperCase() ?? "?";
 
 /** Where a question opens: brain teasers have their own page. */
 export function questionHref(question: Pick<BankQuestion, "id" | "source">): string {

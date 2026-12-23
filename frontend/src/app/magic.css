@@ -946,6 +946,28 @@
   width: max-content;
   max-width: min(420px, calc(100vw - 16px));
 }
+/* A text field with the menu under it (Combobox): it moves with the field, so a phone's
+   keyboard opening, or the page scrolling, doesn't close it. */
+.dd__input {
+  padding-right: 34px;
+}
+.dd__input ~ .dd__chev {
+  position: absolute;
+  top: 13px;
+  right: 12px;
+  pointer-events: none;
+}
+.dd__menu--field {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  width: 100%;
+  max-width: none;
+}
+.dd__menu--field li span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 @keyframes dd-in {
   from {
     opacity: 0;
