@@ -25,7 +25,7 @@ const renderForm = (api = fakeContributeApi()) => {
   return api;
 };
 
-const field = (name: string) => screen.getByLabelText(new RegExp(`^${name}`));
+const field = (name: string) => screen.getByLabelText(new RegExp(`^${name}`), { selector: "input, textarea" });
 const year = new Date().getFullYear();
 
 async function fillRequired() {
@@ -57,8 +57,19 @@ describe("ContributeForm", () => {
 
   it("suggests firms from the question bank", async () => {
     renderForm();
-    await waitFor(() => expect(document.querySelectorAll("#firmList option")).toHaveLength(2));
-    expect(field("Firm")).toHaveAttribute("list", "firmList");
+    await userEvent.type(field("Firm"), "td");
+    await userEvent.click(await screen.findByRole("option", { name: "TD Securities" }));
+    expect(field("Firm")).toHaveValue("TD Securities");
+  });
+
+  it("sends a firm that isn't in the list", async () => {
+    const api = renderForm();
+    await fillRequired();
+    await userEvent.clear(field("Firm"));
+    await userEvent.type(field("Firm"), "Jane Street");
+    await userEvent.click(screen.getByRole("option", { name: 'Add "Jane Street"' }));
+    await userEvent.click(screen.getByRole("button", { name: /Submit for review/ }));
+    await waitFor(() => expect(api.submit).toHaveBeenCalledWith(expect.objectContaining({ firm: "Jane Street" })));
   });
 
   it("previews the question in the modal", async () => {
