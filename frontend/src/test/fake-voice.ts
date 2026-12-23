@@ -145,8 +145,8 @@ export class FakeVoice {
   }
 
   /** A line announced earlier shows up in the history, complete. */
-  agentLineShows(itemId: string, text: string) {
-    this.events.agentSpeaking?.(true);
+  agentLineShows(itemId: string, text: string, responseId?: string) {
+    this.events.agentSpeaking?.(true, false, responseId);
     this.push({
       itemId,
       type: "message",
@@ -186,9 +186,9 @@ export class FakeVoice {
     this.audioDone(responseId);
   }
 
-  /** The interviewer says a whole reply the app asked for (a goodbye, an app message). */
-  appReplies(responseId: string, text: string, afterMessage = this.said) {
-    this.respondsToApp(responseId, afterMessage);
+  /** The whole goodbye: the reply that goes on from the result of the tool that ended the interview. */
+  saysGoodbye(responseId = "resp_bye", text = "Thanks for your time, good luck.") {
+    this.continues(responseId);
     this.agentSays(text, responseId);
     this.agentStops();
     this.audioDone(responseId);
