@@ -3,9 +3,8 @@
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 
 import { Orb, type OrbMode } from "@/components/interview/orb";
-import { VoiceGuide } from "@/components/interview/voice-guide";
+import { SPOKEN_REQUESTS } from "@/components/interview/voice-guide";
 import { Icon } from "@/components/ui/icons";
-import { Modal } from "@/components/ui/modal";
 import { ApiError } from "@/lib/api";
 import { topicName } from "@/lib/bank";
 import type { BoardKind, InterviewApi, InterviewSession, TurnIn, Voice } from "@/lib/interview/api";
@@ -23,6 +22,7 @@ import { TranscriptLog, appMessages, toolResults, type BoardPoint, type MoveReas
 import { keyProblem, readKeyName, type KeyProblem } from "@/lib/openai-key";
 
 import { Board } from "./board";
+import { Canvas } from "./canvas";
 import { PlaceAnswer, QuestionRail, QuestionText } from "./call-parts";
 import { SaveRetry } from "./save-retry";
 import type { CallResult } from "./interview-call";
@@ -276,7 +276,6 @@ export function VoiceCallScreen({
   // The call dropped: the read-aloud call takes over once every turn is placed.
   const [dropped, setDropped] = useState(false);
   const [elapsed, setElapsed] = useState(0);
-  const [guide, setGuide] = useState(false);
   // Some answers couldn't be saved: scoring waits for "Try again".
   const [unsaved, setUnsaved] = useState(false);
   /** The reply that put up the latest point. */
@@ -322,22 +321,15 @@ export function VoiceCallScreen({
     turns: number;
     reply?: string;
     /**
-     * The server knows the interview is over. A move the agent made itself
-     * (a tool call) it knows already; after an on-screen skip, a reply it began
-     * before the app's message arrived is an ordinary reply, not the goodbye.
-     */
-    confirmed: boolean;
-    /**
-     * The goodbye is a reply the app asks for (after an on-screen skip, or a
-     * wrap-up request): a reply the server begins on its own answers speech
-     * already in flight, and is no goodbye. After a tool call the server goes
-     * on by itself, so its next reply is.
+     * The goodbye is a reply the app asks for (a wrap-up request): a reply the
+     * server begins on its own answers speech already in flight, and is no
+     * goodbye. After a tool call the server goes on by itself, so its next reply is.
      */
     requested: boolean;
     /**
      * The app message the goodbye replies to (when the app asks for it): only a
      * reply asked for once it was said is the goodbye, not one asked for
-     * earlier (to Ask again) that starts meanwhile.
+     * earlier (to Try again) that starts meanwhile.
      */
     request?: number;
   } | null>(null);
@@ -356,7 +348,7 @@ export function VoiceCallScreen({
   // stale (`responseMoves` notes each response's).
   const moves = useRef(0);
   // When each move was made (performance.now()), so a turn knows the moves made
-  // when its speech began: "Ask again" moves without a new visit.
+  // when its speech began: "Try again" moves without a new visit.
   const moveTimes = useRef<{ at: number; moves: number }[]>([]);
   const responseMoves = useRef(new Map<string, number>());
   // The candidate's last turn before each reply of the server's own: the one it answers.
@@ -666,17 +658,13 @@ export function VoiceCallScreen({
     onFinish(result);
   };
 
-  /**
-   * The interview is over: let the interviewer say goodbye, then end.
-   * `confirmed: false` when the server hasn't heard yet (`confirmClosing`).
-   */
-  const startClosing = ({ confirmed = true, requested = false } = {}) => {
-    if (closing.current) return closing.current;
+  /** The interview is over: let the interviewer say goodbye, then end. */
+  const startClosing = () => {
+    if (closing.current) return;
     // Ended by a tool call, with speech under way or ended and no reply begun
     // to it yet: the server's next reply answers that speech, not the goodbye.
     // As for speech during the wrap-up, the app asks for the goodbye after it.
-    // (When the app asks for the goodbye, only a reply it asked for counts.)
-    const speechPending = !requested && (turnOrigin.current !== null || endedTurns.current.length > 0);
+    const speechPending = turnOrigin.current !== null || endedTurns.current.length > 0;
     closing.current = {
       mark: log.mark(),
       timer: setTimeout(() => void finish(), CLOSING_TIMEOUT_MS),
@@ -684,11 +672,9 @@ export function VoiceCallScreen({
       played: false,
       heard: speechPending,
       turns: speechPending ? 1 : 0,
-      confirmed,
-      requested,
+      requested: false,
     };
     setPhase("closing");
-    return closing.current;
   };
 
   const checkClosed = () => {
@@ -773,10 +759,10 @@ export function VoiceCallScreen({
   };
 
   /** Tells the agent something; once the server has it, it knows the screen as it is now. */
-  const tell = (message: string, then?: () => void): number | undefined => {
+  const tell = (message: string, then?: () => void) => {
     const at = moves.current;
     // Stamped with the screen it describes: its reply answers that screen.
-    return voiceRef.current?.say(
+    voiceRef.current?.say(
       message,
       () => {
         serverMoves.current = Math.max(serverMoves.current, at);
@@ -975,7 +961,7 @@ export function VoiceCallScreen({
     // visit's turn belongs to that visit: its tools and its lines alike.
     const heard = earlier === undefined ? origin.serverMoves : Math.min(earlier, origin.serverMoves);
     // Its tools answer no newer a screen than the speech it replies to: a turn
-    // begun before "Ask again" can't move the screen on once the server has the
+    // begun before "Try again" can't move the screen on once the server has the
     // repeat, though the visit is the same.
     // A turn placed in a visit began no earlier than that visit. One left out
     // (or never placed) counts from the earliest it can have begun: nobody says
@@ -1266,7 +1252,7 @@ export function VoiceCallScreen({
         // A reply to a turn begun on an earlier visit answers that visit: its
         // tool calls are stale, whatever the server has heard since. Which visit
         // that is may wait for the candidate to place the turn. A reply the app
-        // asked for (to a jump, a skip) answers the app, not the
+        // asked for (to a jump, a repeat) answers the app, not the
         // speech: the turns stay for the server's own reply to them. So does
         // the SDK's own continuation after a tool's result.
         const ownReply = !requested && !continuation;
@@ -1286,21 +1272,19 @@ export function VoiceCallScreen({
         });
         settleResponse(id);
         const c = closing.current;
-        // Begun before the server knew the interview is over: neither the goodbye nor a reply to watch.
-        if (c && !c.confirmed) return;
         if (c?.heard) {
           // The reply to the candidate's speech: the server's own, or one the
           // app asked for once the goodbye's request was said (it has heard
-          // them). A reply asked for earlier (to Ask again) answers that,
+          // them). A reply asked for earlier (to Try again) answers that,
           // not the speech: the goodbye isn't asked for when it ends.
           if (!requested || (c.request !== undefined && (afterMessage ?? 0) >= c.request)) c.reply = id;
         } else if (c) {
           // Begun by the server on its own while the app's request for the
           // goodbye is on its way: a reply to speech already in flight. Nor is
-          // a reply asked for before that request (to Ask again).
+          // a reply asked for before that request (to Try again).
           if (c.requested && !(requested && (c.request === undefined || (afterMessage ?? 0) >= c.request))) return;
           // After a tool call, the goodbye is the server's own going on: a reply
-          // the app asked for earlier (to Ask again), started first, isn't.
+          // the app asked for earlier (to Try again), started first, isn't.
           if (!c.requested && requested) return;
           c.goodbye = id;
           c.played = false;
@@ -1522,24 +1506,6 @@ export function VoiceCallScreen({
   const live = phase === "live";
   const voiceSession = voiceRef.current;
 
-  const skip = () => {
-    if (!voiceSession || !live) return;
-    voiceSession.interrupt();
-    const from = callRef.current.current;
-    const next = skipQuestion(callRef.current);
-    leaveUndecided();
-    show(next);
-    if (next.finished) {
-      // Only a reply begun once the server has this message is the goodbye.
-      const c = startClosing({ confirmed: false, requested: true });
-      c.request = tell(appMessages.skippedLast(from), () => {
-        if (closing.current === c) c.confirmed = true;
-      });
-    } else {
-      tell(appMessages.skipped(from, next.current, questions[next.current], count));
-    }
-  };
-
   /**
    * A question's answer as the rail shows it: the words of its latest attempt
    * that has any, as a fallback, End and a reload read them. A question left
@@ -1563,7 +1529,7 @@ export function VoiceCallScreen({
     tell(appMessages.jumped(index, questions[index], count, answered));
   };
 
-  const askAgain = () => {
+  const tryAgain = () => {
     if (!voiceSession || !live) return;
     voiceSession.interrupt();
     // The interrupted reply's tool calls are stale: it must not move on or end
@@ -1571,14 +1537,6 @@ export function VoiceCallScreen({
     bump();
     const at = callRef.current.current;
     tell(appMessages.repeat(at, questions[at], count));
-  };
-
-  const askFor = (message: typeof appMessages.hint | typeof appMessages.explain) => {
-    if (!voiceSession || !live) return;
-    voiceSession.interrupt();
-    // As for "Ask again": the interrupted reply must not move on or end meanwhile.
-    bump();
-    tell(message(callRef.current.current, count));
   };
 
   const toggleMute = () => {
@@ -1629,30 +1587,24 @@ export function VoiceCallScreen({
             </span>
             <span>{meta.map((m) => ` · ${m}`).join("")}</span>
           </p>
-          <div className="call__with">
-            <button type="button" className="btn btn--ghost btn--sm" onClick={() => setGuide(true)}>
-              What can I say?
-            </button>
-            <div className="call__ai">
-              <Orb mode={orbMode} onLevel={(l) => stageRef.current?.style.setProperty("--you", l.toFixed(3))} />
-              <span className="call__ainame">AI interviewer</span>
-            </div>
+          <div className="call__ai">
+            <Orb mode={orbMode} onLevel={(l) => stageRef.current?.style.setProperty("--you", l.toFixed(3))} />
+            <span className="call__ainame">AI interviewer</span>
           </div>
         </div>
 
-        <div className="call__screen">
+        <Canvas>
           <QuestionText key={question.id} question={question} />
           <Board
             key={`board ${question.id}`}
             points={log.board(call.current)}
             behavioral={question.topic === "behavioral"}
             said={log.candidateText(call.current)}
-            onHint={() => askFor(appMessages.hint)}
-            onExplain={() => askFor(appMessages.explain)}
-            helpDisabled={!live}
+            speaking={agentSpeaking}
           />
           {lastPoints}
-        </div>
+          {live ? <p className="call__say">Say {SPOKEN_REQUESTS}.</p> : null}
+        </Canvas>
 
         <div className="call__bottom">
           {toPlace ? <PlaceAnswer turn={toPlace} quote={phase === "ending"} onPlace={placeAnswer} /> : null}
@@ -1692,12 +1644,18 @@ export function VoiceCallScreen({
               <span>{muted ? "Unmute" : "Mute"}</span>
             </button>
             <span className="call__spacer" />
-            <button type="button" className="btn btn--ghost btn--sm call__skip" disabled={!live} onClick={askAgain}>
-              <Icon name="volume" /> Ask again
-            </button>
-            <button type="button" className="btn btn--ghost btn--sm call__skip" disabled={!live} onClick={skip}>
-              <Icon name="skip" /> Skip
-            </button>
+            {/* Not at the end: "Try again" is then about saving the answers. */}
+            {phase === "ending" ? null : (
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm call__skip"
+                title="Hear the question again"
+                disabled={!live}
+                onClick={tryAgain}
+              >
+                <Icon name="repeat" /> Try again
+              </button>
+            )}
             <button type="button" className="call__end" disabled={phase === "ending"} onClick={endNow}>
               <Icon name="logout" />
               End interview
@@ -1705,13 +1663,6 @@ export function VoiceCallScreen({
           </div>
         </div>
       </div>
-      {guide ? (
-        <Modal onClose={() => setGuide(false)} labelledBy="call-guide-title">
-          <div className="guide-pop">
-            <VoiceGuide headingId="call-guide-title" />
-          </div>
-        </Modal>
-      ) : null}
     </section>
   );
 }

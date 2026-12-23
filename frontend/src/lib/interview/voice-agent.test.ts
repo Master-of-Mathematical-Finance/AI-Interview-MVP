@@ -91,11 +91,8 @@ describe("what the app tells the agent", () => {
   it("marks app messages so the prompt can tell them from the candidate", () => {
     const messages = [
       appMessages.ready(Q[0], 3),
-      appMessages.skipped(0, 1, Q[1], 3),
-      appMessages.skippedLast(2),
       appMessages.jumped(2, Q[2], 3, false),
       appMessages.repeat(1, Q[1], 3),
-      appMessages.explain(1, 3),
     ];
     for (const m of messages) expect(m.startsWith("[Interview app] ")).toBe(true);
   });
@@ -107,10 +104,6 @@ describe("what the app tells the agent", () => {
   });
 
   it("says where the candidate went and what to read", () => {
-    expect(appMessages.skipped(0, 1, Q[1], 3)).toContain("skipped question 1");
-    expect(appMessages.skipped(0, 1, Q[1], 3)).toContain("Read question 2 of 3 now, as written: «Tell me about");
-    expect(appMessages.explain(1, 3)).toMatch(/explain the answer to question 2 of 3\. .*call explaining_answer first/);
-    expect(appMessages.skippedLast(2)).toContain("The interview is over");
     expect(appMessages.jumped(2, Q[2], 3, true)).toContain("picked question 3 of 3 on screen to answer it again");
     for (const answered of [true, false]) {
       expect(appMessages.jumped(2, Q[2], 3, answered)).toContain(
@@ -762,11 +755,11 @@ describe("TranscriptLog: turns the candidate places", () => {
 describe("attempt boundaries", () => {
   const asked0 = "What is E[X] for a fair die?";
 
-  it("Ask again: a word-for-word reading is saved as a line in its attempt, so the reloaded answer keeps the earlier words", () => {
+  it("Try again: a word-for-word reading is saved as a line in its attempt, so the reloaded answer keeps the earlier words", () => {
     const log = new TranscriptLog();
     log.asked(0, Q[0]);
     log.observe([user("u1", "It is three")], 0);
-    log.observe([user("u1", "It is three"), agent("a1", asked0)], 0); // Ask again, read verbatim
+    log.observe([user("u1", "It is three"), agent("a1", asked0)], 0); // Try again, read verbatim
     log.observe([user("u1", "It is three"), agent("a1", asked0), user("u2", "point five.")], 0);
 
     expect(log.candidateText(0)).toBe("It is three point five.");

@@ -18,6 +18,33 @@ describe("splitMath", () => {
     expect(splitMath("It costs \\$5.")).toEqual([{ kind: "text", value: "It costs $5." }]);
   });
 
+  it("takes the other ways models write maths, displayed or inline", () => {
+    expect(splitMath("So $$E = 6$$ and \\[x^2\\] but \\(y\\).")).toEqual([
+      { kind: "text", value: "So " },
+      { kind: "math", value: "E = 6", display: true },
+      { kind: "text", value: " and " },
+      { kind: "math", value: "x^2", display: true },
+      { kind: "text", value: " but " },
+      { kind: "math", value: "y" },
+      { kind: "text", value: "." },
+    ]);
+    // Inside dollars, brackets are the maths' own.
+    expect(splitMath("$a \\\\[2pt] b$")).toEqual([{ kind: "math", value: "a \\\\[2pt] b" }]);
+  });
+
+  it("takes an escaped dollar inside maths, and a price before displayed maths", () => {
+    expect(splitMath("$$\\text{Cost \\$5}$$ or $\\$5x$")).toEqual([
+      { kind: "math", value: "\\text{Cost \\$5}", display: true },
+      { kind: "text", value: " or " },
+      { kind: "math", value: "\\$5x" },
+    ]);
+    expect(splitMath("Pay $5. Then $$x^2$$.")).toEqual([
+      { kind: "text", value: "Pay $5. Then " },
+      { kind: "math", value: "x^2", display: true },
+      { kind: "text", value: "." },
+    ]);
+  });
+
   it("leaves a lone dollar sign alone", () => {
     expect(splitMath("Pay $5 now")).toEqual([{ kind: "text", value: "Pay $5 now" }]);
   });
@@ -32,6 +59,11 @@ describe("MathText", () => {
     // The visual rendering is hidden from assistive technology.
     expect(container.querySelector(".katex-html")?.getAttribute("aria-hidden")).toBe("true");
     expect(container.textContent).toContain("Show ");
+  });
+
+  it("puts displayed maths on a line of its own", () => {
+    const { container } = render(<MathText text="So $$E = 6$$" />);
+    expect(container.querySelector(".katex-display math")).not.toBeNull();
   });
 
   it("shows invalid maths as an error instead of throwing", () => {

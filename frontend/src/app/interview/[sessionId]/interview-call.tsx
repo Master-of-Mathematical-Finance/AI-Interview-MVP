@@ -37,6 +37,7 @@ import { browserRecognition, useDictation, type RecognitionConstructor } from "@
 
 import { callHref } from "../interview-setup";
 import { Board } from "./board";
+import { Canvas } from "./canvas";
 import { QuestionRail, QuestionText } from "./call-parts";
 import { Hint, useHints, type Hints } from "./hint";
 import { LastPoints } from "./last-points";
@@ -539,7 +540,7 @@ export function CallScreen({
           </div>
         </div>
 
-        <div className="call__screen">
+        <Canvas>
           <QuestionText key={question.id} question={question} />
           <Hint
             key={`hint ${question.id}`}
@@ -558,7 +559,7 @@ export function CallScreen({
             />
           ) : null}
           {lastPoints}
-        </div>
+        </Canvas>
 
         <div className="call__bottom">
           <div className="call__captions">
@@ -886,7 +887,7 @@ export function InterviewCall({
           >
             Got it, start the interview
           </button>
-          <p className="muted small">You can open this again during the interview, under “What can I say?”.</p>
+          <p className="muted small">The most useful ones stay on screen during the interview.</p>
         </section>
       </div>
     );
