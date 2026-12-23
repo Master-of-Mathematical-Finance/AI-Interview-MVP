@@ -17,6 +17,16 @@ afterEach(() => {
 });
 
 describe("the board", () => {
+  it("shows a behavioural point's code under its part, also when it has no other text", () => {
+    const code = "\n```sql\nSELECT 1\n```";
+    render(
+      <Board {...base} behavioral points={[point(`Action: the query${code}`), point(`Result:${code}`, "hint")]} />,
+    );
+    expect(screen.getAllByRole("group").map((g) => g.textContent)).toEqual(["SELECT 1", "SELECT 1"]);
+    expect(screen.getByText("The query")).toBeInTheDocument();
+    expect(document.querySelector(".board")).not.toHaveTextContent("```");
+  });
+
   it("writes a new point a second into the interviewer's speech, and those already there at once", () => {
     const { rerender } = render(<Board {...base} points={[point("One")]} />);
     expect(screen.getByText("One")).toBeInTheDocument();

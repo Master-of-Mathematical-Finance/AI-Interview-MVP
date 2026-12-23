@@ -6975,6 +6975,11 @@ a.card:hover,
   flex: 1;
   min-width: 0;
 }
+/* No wider than it is, so that displayed maths starts at the left. */
+.board__text > p {
+  width: fit-content;
+  max-width: 100%;
+}
 .board__code {
   max-width: 76ch;
   margin: 0.4em 0 0.2em;
@@ -7161,7 +7166,7 @@ a.card:hover,
     --write: 18px;
   }
   .board__star > li {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
