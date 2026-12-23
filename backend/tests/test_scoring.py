@@ -904,6 +904,8 @@ def test_what_the_student_works_out_after_a_hint_counts() -> None:
         "What they work out themselves after a hint or a follow-up question counts in full"
         in SCORING_INSTRUCTIONS
     )
+    # Nothing said after an explanation counts, a later follow-up's answer included.
+    assert "if it comes before any explanation." in SCORING_INSTRUCTIONS
 
 
 def test_material_the_student_was_never_shown_costs_nothing() -> None:
