@@ -818,9 +818,12 @@ describe("InterviewCall", () => {
     async (over) => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
       try {
-        await renderCall({ recognition: FakeRecognition });
+        const { speaker } = await renderCall({ recognition: FakeRecognition });
+        vi.setTimerTickMode("manual"); // from here only `wait` moves the clock, however slow the machine
         const wait = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
         const hint = () => screen.queryByRole("button", { name: "Show hint" });
+        await wait(100); // the question is read first: that mutes the microphone
+        expect(speaker.play).toHaveBeenCalledOnce(); // and it plays in no time here
         fireEvent.click(screen.getByRole("button", { name: /Unmute/ }));
         const heard = FakeRecognition.last!;
         await wait(25_000);
@@ -832,7 +835,7 @@ describe("InterviewCall", () => {
         expect(hint()).not.toBeInTheDocument();
         if (over === "its last phrase is final") heard.say("I would hedge");
         else act(() => (over === "recognition ends" ? heard.onend?.() : heard.onspeechend?.()));
-        await wait(20_000); // real time counts too: a slow machine adds a second or more
+        await wait(20_000);
         expect(hint()).not.toBeInTheDocument();
         await wait(11_000);
         expect(hint()).toBeInTheDocument();
@@ -923,7 +926,8 @@ describe("InterviewCall", () => {
       expect(screen.getByText("Your report is ready.").closest("[role=status]")).toBeInTheDocument();
       expect(await screen.findByRole("heading", { name: "Strong answer" })).toBeInTheDocument();
       expect(screen.queryByText("That's the end of your interview")).not.toBeInTheDocument();
-      expect(screen.getByRole("region", { name: "Your report" })).toHaveFocus();
+      // The focus moves just after the report shows.
+      await waitFor(() => expect(screen.getByRole("region", { name: "Your report" })).toHaveFocus());
       expect(screen.getByRole("region", { name: "Your report" })).toHaveClass("iv-report"); // which fades in
       expect(scrollTo).toHaveBeenCalledWith({ top: 0, behavior: "instant" });
     });
