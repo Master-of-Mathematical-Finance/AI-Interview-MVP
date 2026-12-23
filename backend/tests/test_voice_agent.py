@@ -34,6 +34,7 @@ from app.voice_agent import (
     check_offer,
     check_sdp,
     earlier_conversation,
+    earlier_line,
     get_voice_agent_client,
     interviewer_instructions,
     quoted,
@@ -5548,6 +5549,34 @@ def test_a_bullet_gives_direction_never_the_answer_while_they_are_trying() -> No
     assert "It gives direction, NEVER the full answer" in tool
     assert "not worked out for this question" in tool
     assert "may name a formula to recall, not how to use it here" in prompt_section("# Rules")
+
+
+def test_the_coach_shows_the_code_it_talks_about() -> None:
+    tool = prompt_section("## show_point(kind, text)")
+    assert "when you talk about specific code (Python, SQL, C++, pandas), let them see it" in tool
+    assert "12 lines at most, with its language" in tool
+    assert "On anything else, both are null" in tool
+    # The rule for hints holds for their code too.
+    assert 'a skeleton with a gap marked "...". NEVER the solution' in tool
+    assert "NEVER read it out line by line or symbol by symbol" in tool
+    # A browser loaded before the field existed doesn't have it.
+    assert "If show_point has no code field, say in words what the code does" in tool
+    explain = prompt_section("## 3) Explain")
+    assert "your second step at the latest MUST carry a small code example" in explain
+
+
+def test_a_call_that_goes_on_knows_the_code_on_the_board() -> None:
+    question = PRICE
+    shown = TurnIn(
+        speaker="interviewer",
+        kind="hint",
+        content="What does this print?\n```python\nxs = [1]\nprint(xs * 2)\n```",
+        question_id=question.id,
+        attempt_id=uuid.uuid4(),
+    )
+    line = earlier_line(shown, 1, 2000)
+    assert line.startswith("- On the board, your hint (question 1): «What does this print?")
+    assert "xs = [1]" in line and "print(xs * 2)" in line
 
 
 def test_a_fully_explained_question_ends_with_three_to_six_points() -> None:
