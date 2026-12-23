@@ -149,7 +149,7 @@ Every change goes through the [workflow skill](.claude/skills/superday-workflow/
 | `FRONTEND_ORIGIN` | the site's address, e.g. `https://<project>.vercel.app` |
 | `SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_URL` | `https://<project-ref>.supabase.co` |
 | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Supabase → Settings → API Keys |
-| `DATABASE_URL` | Supabase → Connect → **Session pooler**, with the database password. Mark it Sensitive. |
+| `DATABASE_URL` | Supabase → Connect → **Session pooler**, with the database password (percent-encoded) and `?sslmode=require` at the end. Mark it Sensitive. |
 | `OPENAI_KEY_ENCRYPTION_KEY` | `openssl rand -base64 32`. Mark it Sensitive, and keep the same value: keys already saved can't be read with another. |
 
 Don't set `NEXT_PUBLIC_API_URL` or `BACKEND_URL`: `vercel.json` provides both. No `OPENAI_API_KEY` is needed: in production each student uses their own.
@@ -158,7 +158,7 @@ Don't set `NEXT_PUBLIC_API_URL` or `BACKEND_URL`: `vercel.json` provides both. N
 
 **4. Deploy.** Every push to `main` deploys. Check that `https://<site>/api/v1/catalog/summary` answers. The home page's counts appear about a minute after a deploy.
 
-To run both services together on your computer: `npx vercel dev --local`, with the variables above in the shell and `NEXT_PUBLIC_API_URL=/`.
+To run both services together on your computer: `NEXT_PUBLIC_API_URL=/ npx vercel dev --local` from the repo root, with the local values from "Run it locally" in `backend/.env` and `frontend/.env.local`, not the ones above.
 
 Each running copy of the backend holds up to 5 database connections (`backend/app/db.py`), and small Supabase projects allow about 15 to 20, so revisit the pool before heavy use.
 
