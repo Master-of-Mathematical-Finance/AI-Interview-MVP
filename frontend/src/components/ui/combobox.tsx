@@ -75,7 +75,8 @@ export function Combobox({
     fit();
     screen.addEventListener("resize", fit);
     return () => screen.removeEventListener("resize", fit);
-  }, [expanded]);
+    // Also as typing makes the menu longer or shorter.
+  }, [expanded, choices.length]);
 
   useEffect(() => {
     if (expanded && active >= 0) menuRef.current?.children[active]?.scrollIntoView?.({ block: "nearest" });
