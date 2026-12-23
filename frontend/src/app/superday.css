@@ -2066,12 +2066,6 @@ input[type="range"] {
 /* =========================================================
    MOCK INTERVIEW
    ========================================================= */
-.iv-setup {
-  display: grid;
-  grid-template-columns: 1fr 340px;
-  gap: 20px;
-  align-items: start;
-}
 .iv-config {
   display: flex;
   flex-direction: column;
@@ -5547,7 +5541,6 @@ mark.ph {
     grid-template-columns: 1fr;
   }
 
-  .iv-setup,
   .iv-session,
   .drill-layout,
   .contribute {
@@ -7715,42 +7708,36 @@ body.in-call .call {
 
 /* =========================================================
    MOCK INTERVIEW: start page
-   One card: the choices on the left, a photo of the interviewer on the right.
-   With the title it fits a 1366 by 768 screen.
+   One card in the middle of the page, under its title.
    ========================================================= */
-@media (min-width: 821px) {
-  [data-view="interview"]:has(.iv-setup) .page-head {
-    display: flex;
-    align-items: baseline;
-    gap: 16px;
-    padding: 6px 0 12px;
-  }
-  [data-view="interview"]:has(.iv-setup) .page-head h1 {
-    font-size: 28px;
-  }
-  [data-view="interview"]:has(.iv-setup) .page-head .lede {
-    margin: 0;
-    font-size: 16px;
-  }
+[data-view="interview"]:has(.iv-setup) {
+  display: grid;
+  align-content: safe center;
+  min-height: calc(100dvh - var(--nav-h));
+  padding: 24px 0;
 }
-.iv-setup {
-  display: block;
+[data-view="interview"]:has(.iv-setup) .page-head {
+  padding: 0 0 20px;
+  text-align: center;
+}
+[data-view="interview"]:has(.iv-setup) .page-head h1 {
+  font-size: 30px;
+}
+[data-view="interview"]:has(.iv-setup) .page-head .lede {
+  margin: 6px auto 0;
+  font-size: 16px;
 }
 .setup {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 460px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 28px 32px;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 20px;
   box-shadow: var(--shadow);
-  overflow: hidden;
-}
-.setup__form {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  padding: 20px 32px 16px;
-  min-width: 0;
 }
 .setup__h {
   margin: 0 0 8px;
@@ -7766,16 +7753,9 @@ body.in-call .call {
   flex-wrap: wrap;
 }
 .setup__estimate {
-  margin: 0 0 10px;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
+  margin: 0;
   font-size: 14px;
   color: var(--ink-3);
-}
-.setup__estimate .i {
-  width: 16px;
-  height: 16px;
 }
 .setup__estimate b {
   color: var(--ink);
@@ -7861,41 +7841,23 @@ body.in-call .call {
   flex-wrap: wrap;
   padding-top: 4px;
 }
-.setup__checks {
-  list-style: none;
+.setup__check {
   margin: 0;
-  padding: 0;
   display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.setup__checks li {
-  display: inline-flex;
   align-items: center;
   gap: 7px;
   font-size: 13.5px;
-  color: var(--pos);
-}
-.setup__checks li.is-warn {
   color: var(--warn);
 }
-.setup__checks .i {
+.setup__check .i {
+  flex: none;
   width: 15px;
   height: 15px;
 }
 .setup__fine {
   margin: 0;
-  padding-top: 12px;
-  border-top: 1px solid var(--line);
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
   font-size: 13px;
   color: var(--ink-3);
-}
-.setup__fine b {
-  font-weight: 500;
-  color: var(--ink-2);
 }
 .link-btn {
   padding: 0;
@@ -7911,110 +7873,22 @@ body.in-call .call {
   color: var(--ink);
 }
 
-/* Photo of the interviewer, with how it works laid over the bottom */
-.setup__photo {
-  position: relative;
-  margin: 0;
-  min-height: 100%;
-  background: var(--surface-2);
-}
-.setup__photo img {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  object-position: 45% center;
-}
-.setup__photo figcaption {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  padding: 80px 26px 26px;
-  background: linear-gradient(to top, rgba(8, 12, 22, 0.88) 0%, rgba(8, 12, 22, 0.6) 55%, transparent 100%);
-  color: #fff;
-}
-.setup__how {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  counter-reset: how;
-}
-.setup__how li {
-  position: relative;
-  padding-left: 34px;
-  font-size: 14px;
-  line-height: 1.5;
-  color: rgba(255, 255, 255, 0.78);
-  counter-increment: how;
-}
-.setup__how li::before {
-  content: counter(how);
-  position: absolute;
-  left: 0;
-  top: 0;
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  font-weight: 600;
-  background: rgba(255, 255, 255, 0.16);
-  color: #fff;
-}
-.setup__how b {
-  color: #fff;
-  font-weight: 600;
-}
-
-@media (max-width: 1080px) {
+/* A laptop's screen (1366 by 768) holds all of it. */
+@media (min-width: 641px) and (max-height: 820px) {
+  [data-view="interview"]:has(.iv-setup) {
+    padding: 8px 0 16px;
+  }
+  [data-view="interview"]:has(.iv-setup) .page-head {
+    padding-bottom: 12px;
+  }
   .setup {
-    grid-template-columns: minmax(0, 1fr) 300px;
-  }
-  .topic-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-@media (max-width: 820px) {
-  .setup {
-    grid-template-columns: 1fr;
-  }
-  .setup__photo {
-    order: -1;
-    min-height: 280px;
-    display: flex;
-    align-items: flex-end;
-  }
-  /* In the flow: with larger text the photo grows with it. */
-  .setup__photo figcaption {
-    position: relative;
-  }
-  .setup__photo img {
-    object-position: center 60%;
+    gap: 16px;
+    padding: 20px 32px;
   }
 }
 @media (max-width: 640px) {
-  .setup__form {
+  .setup {
     padding: 24px 20px;
-    gap: 26px;
-  }
-  .setup__photo {
-    min-height: 240px;
-  }
-  .setup__photo figcaption {
-    padding: 60px 18px 18px;
-  }
-  .setup__how {
-    gap: 8px;
-  }
-  .setup__how li {
-    font-size: 13px;
   }
   .setup__go .btn {
     width: 100%;
@@ -8026,73 +7900,6 @@ body.in-call .call {
   .topic-opt__name {
     font-size: 14px;
   }
-}
-
-/* Number of questions: a stepper you can type into, plus quick picks */
-.qcount {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-.stepper {
-  display: inline-flex;
-  align-items: center;
-  height: 42px;
-  border: 1px solid var(--line-2);
-  border-radius: 12px;
-  background: var(--surface);
-  overflow: hidden;
-}
-.stepper button {
-  width: 40px;
-  height: 100%;
-  font-size: 18px;
-  color: var(--ink-2);
-  transition:
-    background 0.15s,
-    color 0.15s;
-}
-.stepper button:hover:not(:disabled) {
-  background: var(--surface-2);
-  color: var(--ink);
-}
-.stepper button:disabled {
-  color: var(--line-2);
-  cursor: not-allowed;
-}
-.stepper input {
-  width: 48px;
-  height: 100%;
-  border: 0;
-  border-left: 1px solid var(--line);
-  border-right: 1px solid var(--line);
-  background: transparent;
-  color: var(--ink);
-  text-align: center;
-  font: inherit;
-  font-size: 16px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  -moz-appearance: textfield;
-  appearance: textfield;
-}
-.stepper input::-webkit-outer-spin-button,
-.stepper input::-webkit-inner-spin-button {
-  -webkit-appearance: none;
-  margin: 0;
-}
-.stepper input:focus {
-  outline: none;
-  background: var(--accent-soft);
-}
-.stepper:focus-within {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
-}
-.qcount .segmented button:disabled {
-  opacity: 0.35;
-  cursor: not-allowed;
 }
 
 /* =========================================================
@@ -8377,7 +8184,7 @@ body.in-call .call {
   }
 }
 
-/* Start page: question count and voice side by side; time and checks next to Start */
+/* Start page: question count and voice side by side; time next to Start */
 .setup__voice {
   display: block;
   min-width: 200px;
@@ -8445,9 +8252,6 @@ body.in-call .call {
   display: flex;
   flex-direction: column;
   gap: 4px;
-}
-.setup__meta .setup__estimate {
-  margin: 0;
 }
 
 /* Fluid highlight: one hover pill that glides between rows, and a selection marker that
