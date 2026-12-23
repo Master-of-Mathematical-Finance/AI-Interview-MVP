@@ -1,22 +1,42 @@
-import { render, screen, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { BoardPoint } from "@/lib/interview/voice-agent";
 
-import { Board } from "./board";
+import { Board, writeTiming } from "./board";
 
 const point = (text: string, kind: BoardPoint["kind"] = "point"): BoardPoint => ({ key: text, kind, text });
-const base = { points: [] as BoardPoint[], behavioral: false, said: "", onHint: () => {} };
+const base = { points: [] as BoardPoint[], behavioral: false, said: "" };
+/** Past the moment a new point waits to be written. */
+const written = () => act(() => vi.advanceTimersByTime(writeTiming.unspokenMs));
 
-afterEach(() => vi.unstubAllGlobals());
+beforeEach(() => void vi.useFakeTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 describe("the board", () => {
-  it("says what will appear, and how to ask for a hint, until there is a point", () => {
+  it("writes a new point a second into the interviewer's speech, and those already there at once", () => {
+    const { rerender } = render(<Board {...base} points={[point("One")]} />);
+    expect(screen.getByText("One")).toBeInTheDocument();
+    const two = [point("One"), point("Two")];
+    rerender(<Board {...base} points={two} />); // the point is sent, nothing said yet
+    act(() => vi.advanceTimersByTime(900));
+    rerender(<Board {...base} points={two} speaking />);
+    act(() => vi.advanceTimersByTime(999));
+    expect(screen.queryByText("Two")).not.toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(1));
+    expect(screen.getByText("Two")).toBeInTheDocument();
+  });
+
+  it("writes a point all the same when no speech comes with it", () => {
     const { rerender } = render(<Board {...base} />);
-    expect(screen.getByText(/hints and key points appear here/)).toHaveTextContent(/Ask for a hint out loud, or press/);
     rerender(<Board {...base} points={[point("One")]} />);
-    expect(screen.queryByText(/hints and key points appear here/)).not.toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(3999));
+    expect(screen.queryByText("One")).not.toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(1));
+    expect(screen.getByText("One")).toBeInTheDocument();
   });
 
   it("tells hints from key points, in looks and in words, and renders maths", () => {
@@ -49,11 +69,14 @@ describe("the board", () => {
     const { rerender } = render(<Board {...base} points={[point("One")]} />);
     expect(screen.getByRole("status")).toBeEmptyDOMElement();
     rerender(<Board {...base} points={[point("One"), point("Two")]} />);
+    written();
     expect(screen.getByRole("status")).toHaveTextContent(/^Key point 2 is on the board\.$/);
     // A changed text each time: the same one again isn't read out.
     rerender(<Board {...base} points={[point("One"), point("Two"), point("Three", "hint")]} />);
+    written();
     expect(screen.getByRole("status")).toHaveTextContent(/^Hint 1 is/);
     rerender(<Board {...base} points={[point("One"), point("Two"), point("Three", "hint"), point("Four", "hint")]} />);
+    written();
     expect(screen.getByRole("status")).toHaveTextContent(/^Hint 2 is/);
   });
 
@@ -64,24 +87,15 @@ describe("the board", () => {
       const { rerender } = render(<Board {...base} points={[point("One")]} />);
       expect(scrolled).not.toHaveBeenCalled();
       rerender(<Board {...base} points={[point("One"), point("Two")]} />);
+      written();
       expect(scrolled).toHaveBeenLastCalledWith({ block: "nearest", behavior: "smooth" });
       expect(scrolled.mock.contexts.at(-1)).toHaveTextContent(/Two/);
       vi.stubGlobal("matchMedia", () => ({ matches: true }));
       rerender(<Board {...base} points={[point("One"), point("Two"), point("Three")]} />);
+      written();
       expect(scrolled).toHaveBeenLastCalledWith({ block: "nearest", behavior: "auto" });
     } finally {
       delete (Element.prototype as Partial<Element>).scrollIntoView;
     }
-  });
-
-  it("asks for a hint with the keyboard, and has no button without a live interviewer", async () => {
-    const onHint = vi.fn();
-    const { rerender } = render(<Board {...base} onHint={onHint} />);
-    await userEvent.tab();
-    expect(screen.getByRole("button", { name: "Show hint" })).toHaveFocus();
-    await userEvent.keyboard("{Enter}");
-    expect(onHint).toHaveBeenCalledTimes(1);
-    rerender(<Board {...base} onHint={undefined} />);
-    expect(screen.queryByRole("button")).not.toBeInTheDocument();
   });
 });

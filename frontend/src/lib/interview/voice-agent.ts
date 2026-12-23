@@ -139,12 +139,6 @@ export const appMessages = {
   /** Sent once the call is connected; the agent opens (its prompt says how) and asks question 1. */
   ready: (question: BankQuestion, count: number) =>
     `${APP} The candidate is connected and ready. Open the session as in step 1, then read ${of(0, count)} as written: ${spokenQuestion(question)}`,
-  /** The candidate pressed Skip. */
-  skipped: (from: number, to: number, question: BankQuestion, count: number) =>
-    `${APP} The candidate skipped question ${from + 1} using the on-screen button. Don't comment on it. Read ${of(to, count)} now, as written: ${spokenQuestion(question)}`,
-  /** The candidate skipped the last open question: the interview is over. */
-  skippedLast: (from: number) =>
-    `${APP} The candidate skipped question ${from + 1}, the last one. The interview is over: close it now as in step 5, and do not ask anything else.`,
   /** The candidate picked a question in the list. */
   jumped: (to: number, question: BankQuestion, count: number, answered: boolean) =>
     `${APP} The candidate picked ${of(to, count)} on screen${answered ? " to answer it again (their earlier answer stands unless they give a new one)" : ""}. Acknowledge the move in a few words, then read it as written: ${spokenQuestion(question)}`,
@@ -154,13 +148,7 @@ export const appMessages = {
   /** The candidate spoke during the wrap-up and has had their answer: close now. */
   wrapUp: () =>
     `${APP} The interview is over. Close it now as in step 5, in one or two sentences, and do not ask anything else.`,
-  /** The candidate pressed "Show hint". */
-  hint: (index: number, count: number) =>
-    `${APP} The candidate wants a hint on ${of(index, count)}. Give one now: put it on the board with show_point, then say it in one sentence.`,
-  /** The candidate pressed "Explain it". */
-  explain: (index: number, count: number) =>
-    `${APP} The candidate asks you to explain the answer to ${of(index, count)}. Do it now as in step 3: call explaining_answer first, then explain the first step.`,
-  /** The candidate pressed "Ask again". */
+  /** The candidate pressed "Try again". */
   repeat: (index: number, question: BankQuestion, count: number) =>
     `${APP} The candidate asked to hear the question again. Read ${of(index, count)} again, word for word: ${spokenQuestion(question)}`,
 };
@@ -1265,7 +1253,7 @@ export function inSpokenOrder(turns: TurnIn[]): TurnIn[] {
  * without one (older transcripts) belongs to the attempt open
  * where it was saved. The app's marker (`isMarker`) opens an
  * attempt, and the interviewer reading the question out again doesn't,
- * so "Ask again" keeps the attempt, and leaving the question and coming back starts a fresh one.
+ * so "Try again" keeps the attempt, and leaving the question and coming back starts a fresh one.
  * What the candidate said once the interviewer explained the answer is left out (`ownWords`).
  */
 export function answersFromTurns(turns: TurnIn[], questions: BankQuestion[]): Record<string, string> {

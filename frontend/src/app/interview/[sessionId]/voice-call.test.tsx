@@ -14,6 +14,7 @@ import { answersFromTurns, appMessages, askedText, toolResults } from "@/lib/int
 import { clearOpenAIKey, saveOpenAIKey, setKeyStorage } from "@/lib/openai-key";
 import { FakeVoice } from "@/test/fake-voice";
 
+import { writeTiming } from "./board";
 import { InterviewCall } from "./interview-call";
 import { explanationBatchId, SAVE_TIMEOUT_MS, endTiming } from "./voice-call";
 
@@ -23,11 +24,15 @@ const turn = (speaker: TurnIn["speaker"], content: string, question_id: string) 
 
 // End's wait for speech still on its way is only exercised where a test says so.
 const END_GRACE_MS = endTiming.graceMs;
+// Nor is the moment a point waits for the interviewer to start saying it.
+const WRITE_TIMING = { ...writeTiming };
 beforeEach(() => {
   endTiming.graceMs = 0;
+  Object.assign(writeTiming, { speakingMs: 0, unspokenMs: 0 });
 });
 afterEach(() => {
   endTiming.graceMs = END_GRACE_MS;
+  Object.assign(writeTiming, WRITE_TIMING);
 });
 
 const router = { push: vi.fn(), replace: vi.fn() };
@@ -670,58 +675,6 @@ describe("the voice-agent interview", () => {
     10_000,
   );
 
-  it("Skip tells the agent where the candidate went", async () => {
-    const { voice } = await connected();
-    await userEvent.click(screen.getByRole("button", { name: "Skip" }));
-    expect(voice.session.interrupt).toHaveBeenCalled();
-    expect(lastSaid(voice)).toContain("skipped question 1");
-    expect(lastSaid(voice)).toContain(`Read question 2 of 3 now, as written: «${CALL_QUESTIONS[1].prompt}»`);
-    expect(progress()).toHaveTextContent("Question 2 of 3");
-  });
-
-  it("skipping the last open question closes the interview", async () => {
-    const { voice } = await connected();
-    await userEvent.click(within(rail()).getAllByRole("button")[2]);
-    await userEvent.click(screen.getByRole("button", { name: "Skip" }));
-    expect(lastSaid(voice)).toContain("the last one. The interview is over");
-    expect(screen.getByText("Wrapping up…")).toBeInTheDocument();
-  });
-
-  it("after Skip on the last question, a reply begun before the server has the message isn't taken for the goodbye", async () => {
-    const { api, voice } = await connected();
-    act(() => voice.candidateSays("Answer one."));
-    await userEvent.click(within(rail()).getAllByRole("button")[2]);
-    voice.holdAppMessages = true; // the skip is on its way to the server
-    await userEvent.click(screen.getByRole("button", { name: "Skip" }));
-    expect(screen.getByText("Wrapping up…")).toBeInTheDocument();
-    act(() => voice.agentReplies("resp_old", "Take your time with this one.")); // already in flight
-    await new Promise((r) => setTimeout(r, 20));
-    expect(api.complete).not.toHaveBeenCalled();
-    expect(voice.session.close).not.toHaveBeenCalled();
-    act(() => voice.confirmAppMessages());
-    voice.holdAppMessages = false;
-    act(() => voice.appReplies("resp_bye", "That's the interview, thanks for your time."));
-    await waitFor(() => expect(api.complete).toHaveBeenCalled());
-  });
-
-  it("after Skip on the last question is acknowledged, a reply to earlier speech plays and the call waits for the goodbye", async () => {
-    const { api, voice } = await connected();
-    act(() => voice.candidateSays("Answer one."));
-    await userEvent.click(within(rail()).getAllByRole("button")[2]);
-    act(() => voice.candidateSays("Hmm, let me think.")); // its reply is still to come
-    voice.holdAppMessages = true;
-    await userEvent.click(screen.getByRole("button", { name: "Skip" }));
-    act(() => voice.confirmAppMessages()); // the server has the skip
-    voice.holdAppMessages = false;
-    act(() => voice.agentReplies("resp_speech", "Take your time.")); // the reply to the speech
-    await new Promise((r) => setTimeout(r, 20));
-    expect(api.complete).not.toHaveBeenCalled();
-    expect(voice.session.close).not.toHaveBeenCalled();
-    expect(screen.getByText("Wrapping up…")).toBeInTheDocument();
-    act(() => voice.appReplies("resp_bye", "That's the interview, thanks for your time."));
-    await waitFor(() => expect(api.complete).toHaveBeenCalled());
-  });
-
   /** Turns an earlier page saved: each question's marker and answer, in one attempt. */
   const savedAnswers = (answers: Record<string, string>): TurnIn[] =>
     CALL_QUESTIONS.flatMap((q) =>
@@ -1027,9 +980,9 @@ describe("the voice-agent interview", () => {
     expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "First try." });
   });
 
-  it("Ask again has the agent repeat the current question", async () => {
+  it("Try again has the agent repeat the current question", async () => {
     const { voice } = await connected();
-    await userEvent.click(screen.getByRole("button", { name: /Ask again/ }));
+    await userEvent.click(screen.getByRole("button", { name: /Try again/ }));
     expect(lastSaid(voice)).toContain("Read question 1 of 3 again, word for word");
   });
 
@@ -1925,15 +1878,14 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     show(); // a new connection, still being negotiated
     await waitFor(() => expect(voice.session.connect).toHaveBeenCalledTimes(2));
     expect(screen.getByText(/Connecting to your interviewer/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Skip/ })).toBeDisabled();
-    expect(screen.getByRole("button", { name: /Ask again/ })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Try again/ })).toBeDisabled();
     const says = voice.session.say.mock.calls.length;
     await userEvent.click(within(rail()).getAllByRole("button")[1]); // a jump: nothing to tell it to yet
     expect(progress()).toHaveTextContent("Question 1 of 3");
     expect(voice.session.say).toHaveBeenCalledTimes(says);
 
     await act(async () => up());
-    await waitFor(() => expect(screen.getByRole("button", { name: /Skip/ })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole("button", { name: /Try again/ })).toBeEnabled());
     await userEvent.click(within(rail()).getAllByRole("button")[1]);
     expect(progress()).toHaveTextContent("Question 2 of 3");
   });
@@ -2578,6 +2530,7 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     await act(async () => {
       result = await voice.handlers.showPoint(kind, text, call);
     });
+    await act(() => new Promise((written) => setTimeout(written, 5)));
     return result;
   };
 
@@ -2596,7 +2549,7 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     expect(row(screen.getByText("Discount the payoff"))).toHaveTextContent(CALL_QUESTIONS[1].prompt);
   });
 
-  it("puts each hint and key point on the board as the interviewer gives it, the latest highlighted", async () => {
+  it("puts each hint and key point on the board as the interviewer gives it", async () => {
     const { voice } = await connected();
     fireEvent.click(within(rail()).getAllByRole("button")[1]);
     expect(board()).toEqual([]);
@@ -2609,8 +2562,6 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
       "Key point 1: Condition on the first flip",
       "Key point 2: Solve for the mean",
     ]);
-    const latest = document.querySelectorAll(".board__item.is-latest");
-    expect([...latest].map((li) => li.textContent)).toEqual([expect.stringContaining("Solve for the mean")]);
     expect(await shows(voice, "point", "Solve for the mean")).toBe(toolResults.shown()); // up already: once is enough
     expect(board()).toHaveLength(3);
   });
@@ -2864,37 +2815,22 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     expect(board()).toEqual(["Hint 1: Lead with your role"]);
   });
 
-  it("Show hint asks the interviewer, whose hint goes on the board: there is no other hint", async () => {
+  it("the interviewer speaks first: its point is written a moment into the speech", async () => {
+    Object.assign(writeTiming, { speakingMs: 60, unspokenMs: 60_000 });
     const { api, voice } = await connected();
-    const said = voice.session.say.mock.calls.length;
-    fireEvent.click(screen.getByRole("button", { name: "Show hint" }));
-    expect(voice.session.interrupt).toHaveBeenCalled();
-    expect(voice.session.say.mock.calls.slice(said).map(([message]) => message)).toEqual([appMessages.hint(0, 3)]);
-    act(() => voice.respondsToApp("resp_hint", voice.said, voice.session.say.mock.lastCall?.[2]));
-    await shows(voice, "hint", "Start from the result", { responseId: "resp_hint" });
-    expect(board()).toEqual(["Hint 1: Start from the result"]);
-    expect(api.hint).not.toHaveBeenCalled();
+    expect(await shows(voice, "hint", "Lead with your role")).toBe(toolResults.shown());
+    await waitFor(async () => expect((await api.turns("s1")).map((t) => t.kind)).toContain("hint")); // saved at once
+    expect(board()).toEqual([]);
+    act(() => voice.agentSays("Start with what your role was."));
+    expect(board()).toEqual([]);
+    await waitFor(() => expect(board()).toEqual(["Hint 1: Lead with your role"]));
   });
 
-  it("Explain it asks the interviewer, whose explanation goes on the board", async () => {
-    const { voice } = await connected();
-    fireEvent.click(within(rail()).getAllByRole("button")[1]);
-    voice.session.interrupt.mockClear();
-    const said = voice.session.say.mock.calls.length;
-    fireEvent.click(screen.getByRole("button", { name: "Explain it" }));
-    expect(voice.session.interrupt).toHaveBeenCalled();
-    const sent = voice.session.say.mock.calls.slice(said).map(([message]) => message);
-    expect(sent).toEqual([
-      expect.stringMatching(
-        /explain the answer to question 2 of 3\. .*call explaining_answer first, then explain the first step/,
-      ),
-    ]);
-    act(() => voice.respondsToApp("resp_explain", voice.said, voice.session.say.mock.lastCall?.[2]));
-    let result = "";
-    await act(async () => void (result = await voice.handlers.explainingAnswer({ responseId: "resp_explain" })));
-    expect(result).toBe(toolResults.explaining());
-    await shows(voice, "point", "Start from the payoff", { responseId: "resp_explain" });
-    expect(board()).toEqual(["Key point 1: Start from the payoff"]);
+  it("has three controls, and says on screen what to ask for out loud", async () => {
+    await connected();
+    const controls = screen.getAllByRole("button").filter((b) => !rail().contains(b));
+    expect(controls.map((b) => b.textContent?.trim())).toEqual(["Mute", "Try again", "End interview"]);
+    expect(screen.getByText(/^Say “give me a hint”, “explain it”, “next question” or “go back”\.$/)).toBeVisible();
   });
 
   it("puts up nothing from a reply the candidate has moved on from", async () => {
@@ -3220,10 +3156,10 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     expect(progress()).toHaveTextContent("Question 1 of 3");
   });
 
-  it("Ask again makes the interrupted reply's tool calls stale", async () => {
+  it("Try again makes the interrupted reply's tool calls stale", async () => {
     const { voice } = await connected();
     act(() => voice.responds("resp_cut"));
-    await userEvent.click(screen.getByRole("button", { name: /Ask again/ }));
+    await userEvent.click(screen.getByRole("button", { name: /Try again/ }));
 
     let result = "";
     await act(async () => {
@@ -3679,7 +3615,7 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
   );
 
   it.each(["before", "during"] as const)(
-    "a reply to speech that began before Ask again can't move the screen, even begun after the repeat reached the server (speech ended %s it)",
+    "a reply to speech that began before Try again can't move the screen, even begun after the repeat reached the server (speech ended %s it)",
     async (when) => {
       const { voice } = await connected();
       let turn = "";
@@ -3688,7 +3624,7 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
       });
       if (when === "before") act(() => voice.transcribed(turn, "Hmm, could you say that again?"));
       await new Promise((r) => setTimeout(r, 5));
-      await userEvent.click(screen.getByRole("button", { name: /Ask again/ })); // confirmed at once
+      await userEvent.click(screen.getByRole("button", { name: /Try again/ })); // confirmed at once
       if (when === "during") act(() => voice.transcribed(turn, "Hmm, could you say that again?"));
       act(() => voice.responds("resp_speech")); // the server's reply to that speech
       let result = "";
@@ -4505,11 +4441,11 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     await waitFor(() => expect(api.complete).toHaveBeenCalled());
   });
 
-  it("a reply to Ask again queued when the agent ends the interview isn't the goodbye", async () => {
+  it("a reply to Try again queued when the agent ends the interview isn't the goodbye", async () => {
     const { api, voice } = await connected();
     act(() => voice.candidateSays("My answer."));
     act(() => voice.agentReplies("resp_ack", "Thanks."));
-    await userEvent.click(screen.getByRole("button", { name: "Ask again" })); // its reply is queued
+    await userEvent.click(screen.getByRole("button", { name: "Try again" })); // its reply is queued
     const before = voice.said;
     await act(async () => {
       await voice.handlers.endInterview(); // the reply under way ends the interview
@@ -4524,11 +4460,11 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     await waitFor(() => expect(api.complete).toHaveBeenCalled());
   });
 
-  it("a reply to Ask again that plays during the wrap-up while the candidate speaks doesn't bring the goodbye on", async () => {
+  it("a reply to Try again that plays during the wrap-up while the candidate speaks doesn't bring the goodbye on", async () => {
     const { api, voice } = await connected();
     act(() => voice.candidateSays("My answer."));
     act(() => voice.agentReplies("resp_ack", "Thanks."));
-    await userEvent.click(screen.getByRole("button", { name: "Ask again" })); // its reply is queued
+    await userEvent.click(screen.getByRole("button", { name: "Try again" })); // its reply is queued
     const askedAgain = voice.said;
     await act(async () => {
       await voice.handlers.endInterview();
@@ -4551,13 +4487,13 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     expect((await api.turns("s1")).map((t) => t.content)).toContain("And one last thing about scoring.");
   });
 
-  it("a reply to Ask again that begins after a jump's message is confirmed can't move the new question", async () => {
+  it("a reply to Try again that begins after a jump's message is confirmed can't move the new question", async () => {
     const { voice } = await connected();
-    await userEvent.click(screen.getByRole("button", { name: "Ask again" }));
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
     const stamp = voice.session.say.mock.lastCall?.[2];
     const said = voice.said;
     await userEvent.click(within(rail()).getAllByRole("button")[1]); // question 2; the server confirms the jump
-    act(() => voice.respondsToApp("resp_again", said, stamp)); // only now does Ask again's reply begin
+    act(() => voice.respondsToApp("resp_again", said, stamp)); // only now does Try again's reply begin
     let result: unknown;
     await act(async () => {
       result = await voice.handlers.nextQuestion("answered", { responseId: "resp_again" });
@@ -4584,14 +4520,9 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     );
     const { rerender } = render(ui("s1"));
     const guide = await screen.findByRole("region", { name: "Talk to the interviewer" });
-    for (const [say, click] of [
-      ["Next question", "Skip"],
-      ["Go back", "The question in the list"],
-      ["Give me a hint", "Show hint"],
-      ["Explain it", "Explain it"],
-      ["I'm done", "End interview"],
-    ])
-      expect(within(guide).getByRole("row", { name: `“${say}” ${click}` })).toBeInTheDocument();
+    for (const say of ["Give me a hint", "Explain it", "Can you repeat that?", "Next question", "Go back", "I'm done"])
+      expect(within(guide).getByRole("rowheader", { name: `“${say}”` })).toBeInTheDocument();
+    expect(guide).not.toHaveTextContent(/Skip|Show hint|What can I say/); // controls that are gone
     expect(voice.session.connect).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: /start the interview/ }));
     await waitFor(() => expect(voice.session.connect).toHaveBeenCalledTimes(1));
@@ -4615,37 +4546,6 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     } finally {
       vi.stubGlobal("localStorage", stored);
     }
-  });
-
-  it("the guide opens during the interview without interrupting the call", async () => {
-    const { voice } = await connected();
-    const said = voice.said;
-    await userEvent.click(screen.getByRole("button", { name: "What can I say?" }));
-    expect(screen.getByRole("dialog", { name: "Talk to the interviewer" })).toBeInTheDocument();
-    act(() => voice.candidateSays("Still talking."));
-    await userEvent.keyboard("{Escape}");
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "What can I say?" })).toHaveFocus();
-    expect(voice.said).toBe(said);
-    expect(voice.session.interrupt).not.toHaveBeenCalled();
-    expect(voice.session.mute).not.toHaveBeenCalledWith(true);
-    expect(voice.session.close).not.toHaveBeenCalled();
-  });
-
-  it("everything the guide names is there to click", async () => {
-    const { voice } = await connected();
-    await userEvent.click(screen.getByRole("button", { name: "What can I say?" }));
-    for (const name of ["Skip", "Show hint", "Explain it", "Ask again", "End interview"]) {
-      expect(within(screen.getByRole("dialog")).getByText(name)).toBeInTheDocument();
-      expect(screen.getByRole("button", { name })).toBeEnabled();
-    }
-    // Go back: the question in the list.
-    await userEvent.keyboard("{Escape}");
-    await userEvent.click(screen.getByRole("button", { name: "Skip" }));
-    expect(progress()).toHaveTextContent("Question 2 of 3");
-    await userEvent.click(within(rail()).getAllByRole("button")[0]);
-    expect(progress()).toHaveTextContent("Question 1 of 3");
-    expect(voice.session.say.mock.lastCall?.[0]).toBe(appMessages.jumped(0, CALL_QUESTIONS[0], 3, false));
   });
 
   it("practising again, the live interview offers the points from last time", async () => {
@@ -4675,23 +4575,6 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     await renderVoiceCall({ voice, recognition: null });
     await userEvent.click(await screen.findByRole("button", { name: "See the questions or end" }));
     expect(await screen.findByText(/can't record your answers. Open this page in Chrome/)).toBeInTheDocument();
-  });
-
-  it("after Skip on the last question, a reply to Ask again asked for before the skip isn't the goodbye", async () => {
-    const { api, voice } = await connected();
-    act(() => voice.candidateSays("Answer one."));
-    await userEvent.click(within(rail()).getAllByRole("button")[2]);
-    await userEvent.click(screen.getByRole("button", { name: "Ask again" })); // its reply is asked for now
-    const askedAgain = voice.said;
-    await userEvent.click(screen.getByRole("button", { name: "Skip" })); // the server has the skip at once
-    expect(screen.getByText("Wrapping up…")).toBeInTheDocument();
-    act(() => voice.appReplies("resp_again", "Interesting.", askedAgain)); // the earlier request's reply starts now
-    await new Promise((r) => setTimeout(r, 20));
-    expect(screen.queryByText("Saving your answers…")).not.toBeInTheDocument(); // not ending on it
-    expect(api.complete).not.toHaveBeenCalled();
-    expect(voice.session.close).not.toHaveBeenCalled();
-    act(() => voice.appReplies("resp_bye", "That's the interview, thanks for your time."));
-    await waitFor(() => expect(api.complete).toHaveBeenCalled());
   });
 
   it("speech under way when the agent ends the interview is answered first: that reply isn't the goodbye", async () => {

@@ -6861,7 +6861,6 @@ a.card:hover,
   display: flex;
   flex-direction: column;
   min-width: 0;
-  background: radial-gradient(ellipse 50% 40% at 90% 0%, var(--accent-soft), transparent 70%), var(--surface);
 }
 .call__top {
   display: flex;
@@ -6912,16 +6911,26 @@ a.card:hover,
   display: flex;
   flex-direction: column;
   justify-content: flex-start;
-  gap: 22px;
+  gap: calc(var(--write) * 1.2);
   padding: 28px 56px;
+  --write: 21px; /* the size of the writing: canvas.tsx picks the largest that fits */
+}
+.call__screen[data-fit="1"] {
+  --write: 18px;
+}
+.call__screen[data-fit="2"] {
+  --write: 17px;
+}
+.call__screen[data-fit="3"] {
+  --write: 15px;
 }
 .call__question {
   font-family: var(--font-serif);
-  font-size: clamp(22px, 2.2vw, 30px);
+  font-size: calc(var(--write) * 1.4);
   line-height: 1.38;
   letter-spacing: -0.01em;
   color: var(--ink);
-  max-width: 46ch;
+  max-width: 60ch;
 }
 .call__question .katex-display {
   margin: 0.5em 0;
@@ -6955,55 +6964,28 @@ a.card:hover,
   text-underline-offset: 3px;
 }
 
-/* The board: what the interviewer puts up under the question while talking, like a slide. */
+/* What the interviewer writes under the question while talking: straight on the canvas, no boxes. */
 .board {
   position: relative; /* holds .board__label, which would otherwise lengthen the page */
-  max-width: 860px;
-  padding: 18px 22px 22px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: var(--bg-elev);
 }
-.board__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-.board__head h2 {
-  margin: 0;
+.board h2 {
+  margin: 0 0 8px;
   font-size: 14px;
-  font-weight: 600;
-  color: var(--ink-2);
-}
-.board__asks {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 8px;
-}
-.board__empty {
-  margin: 14px 0 0;
-  max-width: 60ch;
-  font-size: 15px;
-  line-height: 1.55;
+  font-weight: 500;
   color: var(--ink-2);
 }
 .board__list {
-  display: grid;
-  gap: 8px;
-  margin: 14px 0 0;
+  margin: 0;
   padding: 0;
   list-style: none;
 }
 .board__item {
   display: flex;
   align-items: flex-start;
-  gap: 14px;
-  padding: 10px 14px;
-  border: 1px solid transparent;
-  border-radius: 10px;
-  font-size: 19px;
+  gap: 0.6em;
+  break-inside: avoid;
+  padding: 0.3em 0;
+  font-size: var(--write);
   line-height: 1.45;
   color: var(--ink);
   scroll-margin: 16px;
@@ -7013,40 +6995,26 @@ a.card:hover,
   margin: 0;
   overflow-wrap: anywhere;
 }
-.board__item .math {
-  display: inline-block;
-  max-width: 100%;
+.board__item .katex-display {
+  margin: 0.2em 0;
   overflow-x: auto;
   overflow-y: hidden;
-  vertical-align: bottom;
-}
-.board__item.is-latest {
-  border-color: var(--accent-line);
-  background: var(--accent-soft);
-}
-.board__item--hint.is-latest {
-  border-color: var(--gold);
-  background: var(--gold-soft);
 }
 .board__mark {
   flex: none;
   display: grid;
   place-items: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
-  background: var(--accent-soft);
+  width: 1.2em;
+  height: 1.45em;
   color: var(--accent);
-  font-size: 15px;
   font-weight: 600;
 }
 .board__item--hint .board__mark {
-  background: var(--gold-soft);
   color: var(--warn);
 }
 .board__mark .i {
-  width: 16px;
-  height: 16px;
+  width: 1em;
+  height: 1em;
 }
 /* For screen readers only. */
 .sr-only,
@@ -7060,31 +7028,26 @@ a.card:hover,
   white-space: nowrap;
 }
 .board__star {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-  margin: 14px 0 0;
+  margin: 0;
   padding: 0;
   list-style: none;
 }
 .board__star > li {
-  min-width: 0;
-  padding: 12px 14px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--surface);
-}
-.board__star > li.is-hit {
-  border-color: var(--accent-line);
+  display: grid;
+  grid-template-columns: 9em minmax(0, 1fr);
+  break-inside: avoid;
+  padding: 0.3em 0;
+  font-size: var(--write);
+  line-height: 1.45;
 }
 .board__star h3 {
-  display: flex;
-  justify-content: space-between;
   margin: 0;
-  font-size: 14px;
+  font-size: inherit;
+  line-height: inherit;
   font-weight: 600;
 }
 .board__star h3 span {
+  font-size: 13px;
   font-weight: 400;
   color: var(--ink-2);
 }
@@ -7093,20 +7056,19 @@ a.card:hover,
   color: var(--accent);
 }
 .board__star > li > p {
-  margin: 4px 0 0;
-  font-size: 14px;
-  line-height: 1.45;
+  margin: 0;
   color: var(--ink-2);
 }
-.board__star .board__list {
-  margin-top: 8px;
-}
 .board__star .board__item {
-  padding: 6px 8px;
-  gap: 10px;
-  font-size: 17px;
+  padding: 0 0 0.3em;
 }
-/* What can be said, beside what can be clicked. */
+@media (min-width: 901px) {
+  .call__screen:is([data-fit="2"], [data-fit="3"]) :is(.board > .board__list, .board__star) {
+    columns: 2;
+    column-gap: 48px;
+  }
+}
+/* What can be said, and what it does. */
 .guide h2 {
   margin: 0;
   font-size: 22px;
@@ -7136,16 +7098,6 @@ a.card:hover,
 .guide tbody th {
   font-weight: 600;
 }
-.guide__click {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  color: var(--ink-2);
-}
-.guide__click .i {
-  width: 16px;
-  height: 16px;
-}
 .guide-card {
   max-width: 620px;
   margin: 0 auto;
@@ -7156,16 +7108,6 @@ a.card:hover,
 }
 .guide-card > .muted {
   margin: 12px 0 0;
-}
-.guide-pop {
-  padding: 28px 30px;
-}
-.call__with {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 10px;
 }
 /* The points read again: in the report, and from last time. */
 .points {
@@ -7203,16 +7145,11 @@ a.card:hover,
   }
 }
 @media (max-width: 640px) {
-  .board {
-    padding: 14px;
+  .call__screen {
+    --write: 18px;
   }
-  .board__star {
+  .board__star > li {
     grid-template-columns: 1fr;
-  }
-  .board__item {
-    padding: 8px 10px;
-    gap: 10px;
-    font-size: 17px;
   }
 }
 
@@ -7250,6 +7187,11 @@ a.card:hover,
   color: var(--ink-3);
   display: flex;
   align-items: center;
+}
+.call__say {
+  margin: -6px 0 0;
+  font-size: 13.5px;
+  color: var(--ink-2);
 }
 .call__status .sweep {
   display: inline-flex;

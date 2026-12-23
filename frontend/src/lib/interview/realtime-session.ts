@@ -407,7 +407,7 @@ function openSession(
   // A reply under way (created, not yet done), and whether one is still owed:
   // a reply asked for while another was under way is refused by the server
   // (`conversation_already_has_active_response`), so it is asked for again once
-  // that one is done. Otherwise an app message (a skip, a jump, "ask again")
+  // that one is done. Otherwise an app message (a jump, "try again")
   // would be in the conversation but never answered.
   let responding = false;
   let owed = false;

@@ -1,5 +1,3 @@
-import { Icon } from "@/components/ui/icons";
-
 const SEEN = "superday.interview-guide-seen";
 // A browser may refuse storage: the interview goes on, and the guide shows again next time.
 export const guideSeen = () => {
@@ -15,70 +13,36 @@ export const markGuideSeen = () => {
   } catch {}
 };
 
-/** What the student can say in the live interview, and the control that does the same. */
-const WAYS: { say: string; click: React.ReactNode }[] = [
-  {
-    say: "Next question",
-    click: (
-      <>
-        <Icon name="skip" /> Skip
-      </>
-    ),
-  },
-  { say: "Go back", click: "The question in the list" },
-  {
-    say: "Give me a hint",
-    click: (
-      <>
-        <Icon name="bulb" /> Show hint
-      </>
-    ),
-  },
-  {
-    say: "Can you repeat that?",
-    click: (
-      <>
-        <Icon name="volume" /> Ask again
-      </>
-    ),
-  },
-  {
-    say: "Explain it",
-    click: (
-      <>
-        <Icon name="book" /> Explain it
-      </>
-    ),
-  },
-  {
-    say: "I'm done",
-    click: (
-      <>
-        <Icon name="logout" /> End interview
-      </>
-    ),
-  },
+/** The requests a student needs most, always on screen during the live interview. */
+export const SPOKEN_REQUESTS = "“give me a hint”, “explain it”, “next question” or “go back”";
+
+/** What the student can say in the live interview, and what it does. */
+const WAYS = [
+  { say: "Give me a hint", does: "A nudge appears on screen" },
+  { say: "Explain it", does: "It talks you through the answer and writes the key points" },
+  { say: "Can you repeat that?", does: "Reads the question again, as Try again does" },
+  { say: "Next question", does: "Moves on" },
+  { say: "Go back", does: "Returns to the question before. You can also pick one in the list" },
+  { say: "I'm done", does: "Ends the interview, as End interview does" },
 ];
 
 export function VoiceGuide({ headingId }: { headingId: string }) {
   return (
     <div className="guide">
       <h2 id={headingId}>Talk to the interviewer</h2>
-      <p>Say what you want in your own words, or use the button that does the same.</p>
+      <p>There is little to click. Say what you want in your own words.</p>
       <table>
         <thead>
           <tr>
             <th scope="col">Say</th>
-            <th scope="col">Or click</th>
+            <th scope="col">What happens</th>
           </tr>
         </thead>
         <tbody>
-          {WAYS.map(({ say, click }) => (
+          {WAYS.map(({ say, does }) => (
             <tr key={say}>
               <th scope="row">“{say}”</th>
-              <td>
-                <span className="guide__click">{click}</span>
-              </td>
+              <td>{does}</td>
             </tr>
           ))}
         </tbody>
