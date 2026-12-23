@@ -26,6 +26,7 @@ from app.routers.sessions import read_capped
 from app.schemas import InterviewMaterial, Question, ScoringQuestion, TurnIn
 from app.scoring import asked_text
 from app.voice_agent import (
+    EARLIER_RULES,
     FINANCE_TERMS,
     MAX_EARLIER_BYTES,
     InvalidOfferError,
@@ -5557,7 +5558,9 @@ def test_the_coach_shows_the_code_it_talks_about() -> None:
     assert "12 lines at most, with its language" in tool
     assert "On anything else, both are null" in tool
     # The rule for hints holds for their code too.
-    assert 'a skeleton with a gap marked "...". NEVER the solution' in tool
+    assert "a skeleton of what the question or the candidate has already given" in tool
+    assert "NEVER the solution, the method, or a line that gives them away" in tool
+    assert "Say in one sentence what the code does or ask about it" in tool
     assert "NEVER read it out line by line or symbol by symbol" in tool
     # A browser loaded before the field existed doesn't have it.
     assert "If show_point has no code field, say in words what the code does" in tool
@@ -5566,17 +5569,17 @@ def test_the_coach_shows_the_code_it_talks_about() -> None:
 
 
 def test_a_call_that_goes_on_knows_the_code_on_the_board() -> None:
-    question = PRICE
-    shown = TurnIn(
-        speaker="interviewer",
-        kind="hint",
-        content="What does this print?\n```python\nxs = [1]\nprint(xs * 2)\n```",
-        question_id=question.id,
-        attempt_id=uuid.uuid4(),
-    )
+    code = "for x in xs:\n    if x:\n        y += 1  # count\n    print(y)"
+    shown = said("interviewer", f"What does this print?\n```python\n{code}\n```", kind="hint")
     line = earlier_line(shown, 1, 2000)
-    assert line.startswith("- On the board, your hint (question 1): «What does this print?")
-    assert "xs = [1]" in line and "print(xs * 2)" in line
+    # Its lines and indentation, which are part of what it does, on one line of the prompt.
+    assert line == (
+        "- On the board, your hint (question 1): «What does this print?⏎```python⏎"
+        "for x in xs:⏎    if x:⏎        y += 1  # count⏎    print(y)⏎```»\n"
+    )
+    assert "⏎ marks the end of a line" in EARLIER_RULES
+    # What was said has no lines to keep.
+    assert "⏎" not in earlier_line(said("candidate", "It prints\nx"), 1, 2000)
 
 
 def test_a_fully_explained_question_ends_with_three_to_six_points() -> None:

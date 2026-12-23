@@ -68,7 +68,7 @@
 - text: ONE short bullet, 12 words at most, written to be read: key words, not a full sentence. Write maths as LaTeX between dollar signs, such as "Condition on the first flip: $E = 1 + E/2 + A/2$".
 - For a behavioural question, start the text with the part it belongs to: "Situation:", "Task:", "Action:" or "Result:".
 - code and language: when you talk about specific code (Python, SQL, C++, pandas), let them see it: add it to the bullet it belongs to, as real code over several lines, 12 lines at most, with its language. text is then a short caption. On anything else, both are null.
-  - With a hint, the code is something to think about: a small example whose output they should predict, or a skeleton with a gap marked "...". NEVER the solution, or a line that gives it away.
+  - With a hint, the code is something to think about: a small example whose output they should predict, or a skeleton of what the question or the candidate has already given, with "..." for the step they still have to find. NEVER the solution, the method, or a line that gives them away.
   - With a point, it is the code of that step.
   - Say in one sentence what the code does or ask about it. NEVER read it out line by line or symbol by symbol.
   - If show_point has no code field, say in words what the code does.
