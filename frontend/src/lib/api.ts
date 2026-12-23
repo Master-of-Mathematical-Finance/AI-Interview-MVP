@@ -18,7 +18,11 @@ export class ApiError extends Error {
 function apiBase(): string {
   const configured = process.env.NEXT_PUBLIC_API_URL ?? "";
   if (configured !== "/") return configured;
-  return typeof window === "undefined" ? (process.env.BACKEND_URL ?? "") : window.location.origin;
+  if (typeof window !== "undefined") return window.location.origin;
+  if (!process.env.BACKEND_URL) {
+    throw new Error("BACKEND_URL is not set. The host sets it at run time (vercel.json), not during a build.");
+  }
+  return process.env.BACKEND_URL;
 }
 
 export function apiUrl(path: string, baseUrl = apiBase()): string {

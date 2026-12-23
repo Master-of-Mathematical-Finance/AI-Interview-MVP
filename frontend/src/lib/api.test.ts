@@ -29,7 +29,7 @@ describe("apiUrl on a site that serves the API itself", () => {
     vi.stubEnv("BACKEND_URL", "http://backend.internal/");
     expect(apiUrl("/api/v1/tracks")).toBe("http://backend.internal/api/v1/tracks");
     vi.stubEnv("BACKEND_URL", undefined);
-    expect(() => apiUrl("/api/v1/tracks")).toThrow();
+    expect(() => apiUrl("/api/v1/tracks")).toThrow(/^BACKEND_URL/);
   });
 });
 
