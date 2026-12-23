@@ -7,11 +7,12 @@ import { ApiError } from "@/lib/api";
 import type { ContributeApi } from "@/lib/account-api";
 
 import { ContributeForm, cohortsFor, toSubmission } from "./contribute-form";
+import ContributePage from "./page";
 
 function fakeContributeApi(overrides: Partial<ContributeApi> = {}) {
   return {
     firms: vi.fn(async () => ["RBC", "TD Securities"]),
-    submit: vi.fn(async () => ({ id: "sub1", status: "pending" as const, created_at: "" })),
+    submit: vi.fn(async () => ({ id: "sub1", status: "accepted" as const, created_at: "" })),
     ...overrides,
   } satisfies ContributeApi;
 }
@@ -37,7 +38,7 @@ async function fillRequired() {
 describe("ContributeForm", () => {
   it("flags missing required fields instead of submitting", async () => {
     const api = renderForm();
-    await userEvent.click(screen.getByRole("button", { name: /Submit for review/ }));
+    await userEvent.click(screen.getByRole("button", { name: /Add to the question bank/ }));
 
     expect(await screen.findByText("Fill in the required fields first")).toBeInTheDocument();
     expect(screen.getAllByText("Required")).toHaveLength(3);
@@ -68,7 +69,7 @@ describe("ContributeForm", () => {
     await userEvent.clear(field("Firm"));
     await userEvent.type(field("Firm"), "Jane Street");
     await userEvent.click(screen.getByRole("option", { name: 'Add "Jane Street"' }));
-    await userEvent.click(screen.getByRole("button", { name: /Submit for review/ }));
+    await userEvent.click(screen.getByRole("button", { name: /Add to the question bank/ }));
     await waitFor(() => expect(api.submit).toHaveBeenCalledWith(expect.objectContaining({ firm: "Jane Street" })));
   });
 
@@ -93,8 +94,7 @@ describe("ContributeForm", () => {
     await userEvent.click(screen.getByRole("combobox", { name: "Difficulty" }));
     await userEvent.click(screen.getByRole("option", { name: "Hard" }));
     await userEvent.type(field("Follow-up questions"), "What about HT?{Enter}{Enter}And THH?");
-    await userEvent.click(screen.getByRole("checkbox"));
-    await userEvent.click(screen.getByRole("button", { name: /Submit for review/ }));
+    await userEvent.click(screen.getByRole("button", { name: /Add to the question bank/ }));
 
     await waitFor(() => expect(api.submit).toHaveBeenCalledTimes(1));
     expect(api.submit).toHaveBeenCalledWith({
@@ -109,17 +109,55 @@ describe("ContributeForm", () => {
       follow_ups: ["What about HT?", "And THH?"],
       year_asked: year,
       cohort: cohortsFor(year)[0],
-      anonymous: false,
     });
-    expect(await screen.findByText("Thanks! Your submission is in the review queue.")).toBeInTheDocument();
+    expect(await screen.findByText(/Your question is in the bank for every student to see/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open your question" })).toHaveAttribute("href", "/questions/sub1");
     expect(field("Short title")).toHaveValue("");
+  });
+
+  it("offers a new firm for the next question", async () => {
+    const firms = vi.fn(async () => ["RBC"]);
+    renderForm(fakeContributeApi({ firms }));
+    await fillRequired();
+    firms.mockResolvedValue(["Jane Street", "RBC"]);
+    await userEvent.click(screen.getByRole("button", { name: /Add to the question bank/ }));
+    await screen.findByRole("link", { name: "Open your question" });
+    await userEvent.click(field("Firm"));
+    expect(await screen.findByRole("option", { name: "Jane Street" })).toBeInTheDocument();
+  });
+
+  it("says who sees what: the question, but not the name, the cohort or the answer", async () => {
+    render(ContributePage());
+    expect(screen.getByText(/It joins the question bank at once, for every student to see/)).toBeInTheDocument();
+    expect(screen.getByText(/Your name and cohort aren't shown/)).toBeInTheDocument();
+    expect(screen.getByText(/other students don't see it/)).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent(/for review|reviewed|review queue/i);
+    await fillRequired();
+    await userEvent.type(field("Your answer"), "Six.");
+    await userEvent.click(screen.getByRole("button", { name: /Preview/ }));
+    expect(await screen.findByRole("dialog")).not.toHaveTextContent("Six.");
+  });
+
+  it.each([
+    [409, "This question is already in the bank for this firm."],
+    [429, "You can add 10 questions a day. Try again later."],
+  ])("says why a question wasn't added (%i), and keeps what was typed", async (status, message) => {
+    renderForm(fakeContributeApi({ submit: vi.fn(async () => Promise.reject(new ApiError(status, message))) }));
+    await fillRequired();
+    await userEvent.click(screen.getByRole("button", { name: /Add to the question bank/ }));
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(field("Short title")).toHaveValue("Two heads");
+    expect(field("The question")).toHaveValue("Expected flips until $HH$?");
+    expect(field("Firm")).toHaveValue("RBC");
+    expect(screen.queryByRole("link", { name: "Open your question" })).not.toBeInTheDocument();
   });
 
   it("keeps the form when submitting fails", async () => {
     renderForm(fakeContributeApi({ submit: vi.fn(async () => Promise.reject(new ApiError(500, "down"))) }));
     await fillRequired();
-    await userEvent.click(screen.getByRole("button", { name: /Submit for review/ }));
-    expect(await screen.findByText(/Submission failed/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /Add to the question bank/ }));
+    expect(await screen.findByText(/Your question wasn't added/)).toBeInTheDocument();
     expect(field("Short title")).toHaveValue("Two heads");
   });
 
@@ -137,7 +175,6 @@ describe("ContributeForm", () => {
         followUps: "\n a \n\n b ",
         year: "2024",
         cohort: "MMF ’26",
-        anonymous: true,
       },
       2026,
     );
@@ -165,7 +202,6 @@ describe("ContributeForm", () => {
       solution: "",
       followUps: "",
       cohort: "",
-      anonymous: true,
     };
     expect(toSubmission({ ...base, year: null }, 2026).year_asked).toBe(2026);
     expect(toSubmission({ ...base, year: "" }, 2026).year_asked).toBeNull();

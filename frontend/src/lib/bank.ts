@@ -131,8 +131,8 @@ export function firmLogo(name: string): FirmLogo | null {
   return hit ? { src: `/logos/${hit[1]}`, wide: Boolean(hit[2]) } : null;
 }
 
-/** The first letter, for firms without a logo file. */
-export const firmInitial = (name: string) => name.replace(/[^A-Za-z]/g, "")[0] ?? "?";
+/** The first letter, for firms without a logo file. A student may have typed the name, in any case or script. */
+export const firmInitial = (name: string) => name.match(/\p{L}/u)?.[0].toUpperCase() ?? "?";
 
 /** Where a question opens: brain teasers have their own page. */
 export function questionHref(question: Pick<BankQuestion, "id" | "source">): string {

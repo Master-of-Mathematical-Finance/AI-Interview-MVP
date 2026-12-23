@@ -46,6 +46,17 @@ describe("QuestionBank", () => {
     expect(within(filters()).getByText("25%")).toBeInTheDocument();
   });
 
+  it("shows the first letter of a firm without a logo", async () => {
+    const questions = [
+      question({ id: "a", firm: "citadel", prompt: "One?" }),
+      question({ id: "b", firm: "Élan Capital", prompt: "Two?" }),
+      question({ id: "c", firm: "RBC", prompt: "Three?" }),
+    ];
+    const { container } = await renderBank(fakeBankApi({ interview: questions }));
+    const letters = container.querySelectorAll(".bank-group .firm-logo--text, h2 .firm-logo--text");
+    expect([...letters].map((l) => l.textContent)).toEqual(["C", "É"]);
+  });
+
   it("names each firm once, and only what differs on its questions", async () => {
     const shared = { firm: "BMO", role: "Quant Analyst" };
     const questions = [
