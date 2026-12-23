@@ -33,6 +33,7 @@ export function Combobox({
   invalid = false,
 }: ComboboxProps) {
   const menuId = useId();
+  const inputRef = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLUListElement>(null);
   const [open, setOpen] = useState(false);
   // Opened without typing, the menu shows every option.
@@ -42,7 +43,8 @@ export function Combobox({
 
   const name = value.trim();
   const shown = narrow ? options.filter((o) => o.toLowerCase().includes(name.toLowerCase())) : options;
-  const isNew = name !== "" && !options.some((o) => same(o, name));
+  const selected = options.find((o) => o === name) ?? options.find((o) => same(o, name));
+  const isNew = name !== "" && selected === undefined;
   const choices = isNew ? [...shown, name] : shown;
   const expanded = open && choices.length > 0;
   const active = highlighted === null ? -1 : choices.indexOf(highlighted);
@@ -58,8 +60,21 @@ export function Combobox({
   };
 
   useEffect(() => {
-    // Near the bottom of the screen, the menu would open out of sight.
-    if (expanded) menuRef.current?.scrollIntoView?.({ block: "nearest" });
+    const menu = menuRef.current;
+    const screen = window.visualViewport;
+    if (!expanded || !menu || !screen) return;
+    // Near the bottom of the screen, or behind a phone's keyboard, the menu would open out of
+    // sight. Where both don't fit, the field stays in view and the menu takes what is left.
+    const fit = () => {
+      menu.style.maxHeight = "";
+      menu.scrollIntoView({ block: "nearest" });
+      inputRef.current?.scrollIntoView({ block: "nearest" });
+      const room = screen.offsetTop + screen.height - menu.getBoundingClientRect().top - 8;
+      if (room < menu.offsetHeight) menu.style.maxHeight = `${Math.max(room, 90)}px`;
+    };
+    fit();
+    screen.addEventListener("resize", fit);
+    return () => screen.removeEventListener("resize", fit);
   }, [expanded]);
 
   useEffect(() => {
@@ -68,7 +83,8 @@ export function Combobox({
 
   function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
     // These keys are the input method's while it composes a character.
-    if (event.nativeEvent.isComposing) return;
+    // Safari reports the Enter that ends it only by its key code.
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       if (!expanded) return show(false);
@@ -90,6 +106,7 @@ export function Combobox({
   return (
     <div className={`dd${expanded ? " is-open" : ""}`}>
       <input
+        ref={inputRef}
         id={id}
         className="input dd__input"
         role="combobox"
@@ -129,7 +146,7 @@ export function Combobox({
             key={choice}
             id={optionId(i)}
             role="option"
-            aria-selected={same(choice, name) && !isNew}
+            aria-selected={choice === selected}
             className={i === active ? "is-active" : undefined}
             onMouseMove={() => i !== active && setHighlighted(choice)}
             onClick={() => choose(choice)}

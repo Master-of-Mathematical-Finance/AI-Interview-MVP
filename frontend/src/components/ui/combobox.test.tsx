@@ -93,13 +93,35 @@ describe("Combobox", () => {
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
   });
 
-  it("brings the menu into view when it opens", async () => {
+  it("opens in view, and shrinks to what a phone's keyboard leaves, with the field still in view", async () => {
     const scrolled = vi.fn();
     Element.prototype.scrollIntoView = scrolled;
+    const visible = Object.assign(new EventTarget(), { offsetTop: 0, height: 800 });
+    vi.stubGlobal("visualViewport", visible);
     render(<Harness />);
+    const menu = screen.getByRole("listbox", { hidden: true });
+    vi.spyOn(menu, "offsetHeight", "get").mockReturnValue(300);
+    vi.spyOn(menu, "getBoundingClientRect").mockReturnValue({ top: 130 } as DOMRect);
+
     await userEvent.click(field());
-    expect(scrolled.mock.contexts).toEqual([screen.getByRole("listbox")]);
+    expect(scrolled.mock.contexts).toEqual([menu, field()]);
+    expect(menu.style.maxHeight).toBe("");
+
+    visible.height = 270;
+    visible.dispatchEvent(new Event("resize"));
+    expect(scrolled.mock.contexts.at(-1)).toBe(field());
+    expect(menu.style.maxHeight).toBe("132px");
     Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+    vi.unstubAllGlobals();
+  });
+
+  it("marks one option as chosen, though two differ only in their capitals", async () => {
+    render(<Harness firms={["AON", "Aon"]} />);
+    await userEvent.type(field(), "aon");
+    expect(screen.getAllByRole("option", { selected: true })).toHaveLength(1);
+    await userEvent.clear(field());
+    await userEvent.type(field(), "Aon");
+    expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Aon");
   });
 
   it("works from the keyboard", async () => {
@@ -144,6 +166,8 @@ describe("Combobox", () => {
       // Not cancelled, so the input method gets it.
       expect(fireEvent.keyDown(field(), { key, isComposing: true })).toBe(true);
     }
+    // Safari's Enter that ends the composing.
+    expect(fireEvent.keyDown(field(), { key: "Enter", keyCode: 229 })).toBe(true);
     expect(field()).toHaveAttribute("aria-expanded", "true");
     expect(field()).not.toHaveAttribute("aria-activedescendant");
     expect(field()).toHaveValue("rbc");
