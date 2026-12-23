@@ -17,12 +17,16 @@ from sqlalchemy.ext.asyncio import (
 
 from app.config import Settings
 
-# Sized for Supabase's Session pooler (port 5432), where every pooled connection
-# holds a server connection and small projects allow only ~15-20 clients in total:
-# keep workers x (POOL_SIZE + MAX_OVERFLOW) below the pooler's pool size.
+# Per copy of the backend. Supabase's Transaction pooler (port 6543) takes 200 clients
+# or more. Its Session pooler (port 5432) takes only ~15-20 on small projects: there,
+# keep copies x (POOL_SIZE + MAX_OVERFLOW) below its pool size.
 POOL_SIZE = 3
 MAX_OVERFLOW = 2
-POOL_RECYCLE_SECONDS = 1800
+# Short, because a serverless host pauses idle copies, and their connections can die.
+POOL_RECYCLE_SECONDS = 300
+# The Transaction pooler can give each transaction another server connection, where a
+# statement prepared earlier doesn't exist. asyncpg's cache and SQLAlchemy's are both off.
+NO_PREPARED_STATEMENTS = {"statement_cache_size": 0, "prepared_statement_cache_size": 0}
 
 
 def create_engine(settings: Settings) -> AsyncEngine:
@@ -32,6 +36,7 @@ def create_engine(settings: Settings) -> AsyncEngine:
         max_overflow=MAX_OVERFLOW,
         pool_recycle=POOL_RECYCLE_SECONDS,
         pool_pre_ping=True,
+        connect_args=NO_PREPARED_STATEMENTS,
     )
 
 

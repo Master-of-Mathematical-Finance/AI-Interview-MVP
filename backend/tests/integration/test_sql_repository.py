@@ -4,7 +4,7 @@ import uuid
 import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.repository import (
     DEFAULT_INTERVIEW_QUESTIONS,
@@ -14,7 +14,7 @@ from app.repository import (
     SubmissionLimitError,
 )
 from app.schemas import Question, SubmissionCreate, TurnIn
-from tests.integration.conftest import DATABASE_URL, make_user
+from tests.integration.conftest import make_engine, make_user
 
 
 @pytest.fixture
@@ -454,8 +454,7 @@ async def test_code_that_differs_only_in_its_spacing_is_another_question(
 
 async def test_the_same_question_sent_twice_at_once_is_added_once() -> None:
     # Two requests on their own connections, as two API workers would run them.
-    assert DATABASE_URL
-    engine = create_async_engine(DATABASE_URL)
+    engine = make_engine()
     maker = async_sessionmaker(engine, expire_on_commit=False)
     user_id = uuid.uuid4()
     sent = submission(prompt=f"Sent twice at once {user_id}?")
@@ -699,8 +698,7 @@ async def test_a_failed_save_does_not_record_its_batch(
 
 async def test_concurrent_saves_of_one_batch_store_it_once() -> None:
     # Two requests on their own connections, as two API workers would run them.
-    assert DATABASE_URL
-    engine = create_async_engine(DATABASE_URL)
+    engine = make_engine()
     maker = async_sessionmaker(engine, expire_on_commit=False)
     user_id = uuid.uuid4()
     try:
