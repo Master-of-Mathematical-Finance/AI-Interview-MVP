@@ -11,7 +11,17 @@ export class ApiError extends Error {
   }
 }
 
-export function apiUrl(path: string, baseUrl = process.env.NEXT_PUBLIC_API_URL ?? ""): string {
+/**
+ * Where the backend is. "/" means this site itself, which sends `/api/…` to it (vercel.json):
+ * the page's own address in a browser, and the address Vercel gives our server at run time.
+ */
+function apiBase(): string {
+  const configured = process.env.NEXT_PUBLIC_API_URL ?? "";
+  if (configured !== "/") return configured;
+  return typeof window === "undefined" ? (process.env.BACKEND_URL ?? "") : window.location.origin;
+}
+
+export function apiUrl(path: string, baseUrl = apiBase()): string {
   if (!baseUrl) {
     throw new Error("NEXT_PUBLIC_API_URL is not set. Copy frontend/.env.example to .env.local.");
   }
