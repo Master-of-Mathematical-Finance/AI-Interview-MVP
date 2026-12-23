@@ -818,11 +818,12 @@ describe("InterviewCall", () => {
     async (over) => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
       try {
-        await renderCall({ recognition: FakeRecognition });
+        const { speaker } = await renderCall({ recognition: FakeRecognition });
         vi.setTimerTickMode("manual"); // from here only `wait` moves the clock, however slow the machine
         const wait = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
         const hint = () => screen.queryByRole("button", { name: "Show hint" });
         await wait(100); // the question is read first: that mutes the microphone
+        expect(speaker.play).toHaveBeenCalledOnce(); // and it plays in no time here
         fireEvent.click(screen.getByRole("button", { name: /Unmute/ }));
         const heard = FakeRecognition.last!;
         await wait(25_000);
