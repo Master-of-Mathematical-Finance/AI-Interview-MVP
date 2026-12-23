@@ -95,6 +95,7 @@ describe("call helpers", () => {
       ["The fee is $30+X$.", "The fee is 30+X."],
       ["Pay if $30<=X$, or $1 < x$.", "Pay if 30<=X, or 1 < x."],
       ["Use the $30+$ bucket, not $X$.", "Use the 30+ bucket, not X."],
+      ["For a $30 trade, the range is $2σ$–$kσ$.", "For a $30 trade, the range is 2σ–kσ."],
       ["Between $2$-$X$ and $50%$/$Y$.", "Between 2-X and 50%/Y."],
       ["Either $f(2)$+$X$ or $3!$-$Y$.", "Either f(2)+X or 3!-Y."],
     ])
