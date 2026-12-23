@@ -1,6 +1,8 @@
 import { render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { loadSummary } from "@/components/firm-marquee";
+
 import Home from "./page";
 
 vi.mock("next/cache", () => ({ cacheLife: vi.fn() }));
@@ -58,5 +60,18 @@ describe("home page", () => {
 
     expect(screen.getByRole("heading", { level: 1 })).toBeInTheDocument();
     expect(container.querySelector(".mu-marquee")).toBeNull();
+  });
+
+  it("builds without the backend's address, and asks the backend there once the site runs", async () => {
+    const fetchMock = mockSummary(Response.json(SUMMARY));
+    vi.stubEnv("NEXT_PUBLIC_API_URL", "/");
+    vi.stubEnv("BACKEND_URL", undefined);
+    vi.stubGlobal("window", undefined);
+    expect(await loadSummary()).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    vi.stubEnv("BACKEND_URL", "http://backend.internal");
+    expect(await loadSummary()).toEqual(SUMMARY);
+    expect(fetchMock).toHaveBeenCalledWith("http://backend.internal/api/v1/catalog/summary");
   });
 });
