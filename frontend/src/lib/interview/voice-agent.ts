@@ -96,9 +96,10 @@ export const EXPLAINING_ANSWER_TOOL = {
 export const SHOW_POINT_TOOL = {
   name: TOOL_NAMES.point,
   description:
-    "Write one short bullet on the board beside the question, before you say it: a hint (kind " +
-    "hint) or one step of an explanation (kind point). text: 12 words at most, maths as LaTeX " +
-    "between dollar signs. Then say that same point in one sentence.",
+    "Write one short bullet on the board beside the question, before you speak: what a guiding follow-up asks " +
+    "them to think about, or a hint (both kind hint), or one step of an explanation (kind point). text: 12 words " +
+    "at most, maths as LaTeX between dollar signs. Then say that same point in one sentence, or ask your question " +
+    "about it.",
 };
 
 export const GO_TO_QUESTION_TOOL = {
@@ -170,7 +171,8 @@ export const toolResults = {
     "Not recorded: the app couldn't save it. Don't explain yet. Say you need a moment, then call explaining_answer again.",
   cannotExplain: () =>
     "Not recorded: the app can't save it, so don't explain this answer in the interview. Tell the candidate you can't go through it now, and offer a hint or the next question.",
-  shown: () => "On the board. Now say that same point in one sentence.",
+  shown: () =>
+    "On the board. Now say that same point in one sentence, or ask your question about it. If they got something wrong, say so first.",
   badPoint: () => "Not on the board: write one short bullet, 12 words at most, then call show_point again.",
   /** Each point goes up as it is said, so a reply puts up one. */
   onePoint: () =>

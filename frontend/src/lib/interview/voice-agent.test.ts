@@ -8,6 +8,7 @@ import {
   END_INTERVIEW_TOOL,
   EXPLAINING_ANSWER_TOOL,
   NEXT_QUESTION_TOOL,
+  SHOW_POINT_TOOL,
   TranscriptLog,
   askedText,
   markerTexts,
@@ -125,6 +126,12 @@ describe("what the app tells the agent", () => {
       "Call it as soon as the candidate clearly asks to end, without asking them to confirm",
     );
     expect(END_INTERVIEW_TOOL.description).not.toMatch(/has confirmed/);
+  });
+
+  it("puts a guiding follow-up on the board too, and lets the question about it be asked", () => {
+    expect(SHOW_POINT_TOOL.description).toContain("a guiding follow-up");
+    for (const text of [SHOW_POINT_TOOL.description, toolResults.shown()])
+      expect(text).toContain("say that same point in one sentence, or ask your question about it");
   });
 
   it("returns the next question, flags the last one, and closes", () => {
