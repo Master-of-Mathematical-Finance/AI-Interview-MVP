@@ -4579,6 +4579,35 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     },
   );
 
+  it.each(["playing", "played"] as const)(
+    "a goodbye already %s keeps its place, though its line isn't registered yet",
+    async (state) => {
+      const { api, voice } = await connected();
+      act(() => voice.candidateSays("I'd like to stop."));
+      await act(async () => {
+        await voice.handlers.endInterview();
+        await voice.handlers.explainingAnswer(); // late: told that the interview is over
+      });
+      act(() => voice.continues("resp_bye"));
+      act(() => voice.events.agentSpeaking?.(true, false, "resp_bye"));
+      const plays = () =>
+        act(() => {
+          voice.agentStops();
+          voice.audioDone("resp_bye");
+        });
+      if (state === "played") plays();
+      voice.session.interrupt.mockClear();
+      act(() => voice.continues("resp_bye_2"));
+      if (state === "playing") plays();
+      await waitFor(() => expect(voice.session.interrupt).toHaveBeenCalled()); // the second isn't heard
+      expect(voice.session.close).not.toHaveBeenCalled(); // the goodbye's words are still to come
+      const line = voice.agentLineAnnounced("resp_bye");
+      act(() => voice.agentLineShows(line, "Thanks for your time, good luck.", "resp_bye"));
+      act(() => voice.agentStops());
+      await waitFor(() => expect(api.complete).toHaveBeenCalled());
+    },
+  );
+
   it("a goodbye that only called a tool goes on in the next reply", async () => {
     const { api, voice } = await connected();
     act(() => voice.candidateSays("I'd like to stop."));

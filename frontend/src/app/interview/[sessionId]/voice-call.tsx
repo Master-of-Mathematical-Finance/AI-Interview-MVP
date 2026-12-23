@@ -1254,7 +1254,10 @@ export function VoiceCallScreen({
         const c = closing.current;
         if (!c) return;
         // The first to say anything: one that only called a tool goes on in another.
-        const said = c.goodbye !== undefined && responseItems.current.has(c.goodbye);
+        // Its audio may start, and even end, before its line is registered.
+        const said =
+          c.goodbye !== undefined &&
+          (c.played || playing.current === c.goodbye || responseItems.current.has(c.goodbye));
         if (continuation && !said && (stamp ?? c.moves) >= c.moves) c.goodbye = id;
         // Any other reply (to speech that ended just before, or to Try again) is stopped, so that only
         // the goodbye is heard. While that plays, this one waits behind it: `responseAudioDone` stops it.
