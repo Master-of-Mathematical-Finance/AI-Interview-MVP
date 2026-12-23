@@ -6994,6 +6994,9 @@ a.card:hover,
   min-width: 0;
   margin: 0;
   overflow-wrap: anywhere;
+  /* Maths too wide for its point scrolls there. */
+  overflow-x: auto;
+  overflow-y: hidden;
 }
 .board__item .katex-display {
   margin: 0.2em 0;
@@ -7066,6 +7069,10 @@ a.card:hover,
   .call__screen:is([data-fit="2"], [data-fit="3"]) :is(.board > .board__list, .board__star) {
     columns: 2;
     column-gap: 48px;
+  }
+  /* Half as wide: the part's name goes above its points. */
+  .call__screen:is([data-fit="2"], [data-fit="3"]) .board__star > li {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 /* What can be said, and what it does. */

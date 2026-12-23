@@ -755,11 +755,11 @@ describe("TranscriptLog: turns the candidate places", () => {
 describe("attempt boundaries", () => {
   const asked0 = "What is E[X] for a fair die?";
 
-  it("Ask again: a word-for-word reading is saved as a line in its attempt, so the reloaded answer keeps the earlier words", () => {
+  it("Try again: a word-for-word reading is saved as a line in its attempt, so the reloaded answer keeps the earlier words", () => {
     const log = new TranscriptLog();
     log.asked(0, Q[0]);
     log.observe([user("u1", "It is three")], 0);
-    log.observe([user("u1", "It is three"), agent("a1", asked0)], 0); // Ask again, read verbatim
+    log.observe([user("u1", "It is three"), agent("a1", asked0)], 0); // Try again, read verbatim
     log.observe([user("u1", "It is three"), agent("a1", asked0), user("u2", "point five.")], 0);
 
     expect(log.candidateText(0)).toBe("It is three point five.");
