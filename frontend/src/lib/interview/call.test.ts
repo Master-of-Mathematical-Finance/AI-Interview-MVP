@@ -87,6 +87,10 @@ describe("call helpers", () => {
     expect(plainText("GameStop drops from $30 to $20.")).toBe("GameStop drops from $30 to $20.");
     expect(plainText("Flips until $HH$?")).toBe("Flips until HH?");
     expect(plainText("I pay you $5 if $X = 1$, or \\$1 if not.")).toBe("I pay you $5 if X = 1, or $1 if not.");
+    // An amount beside maths, and maths that starts with a number.
+    expect(plainText("The fee is $30+$X$.")).toBe("The fee is $30+X.");
+    expect(plainText("It is $30*$X$, or $5×$Y$.")).toBe("It is $30*X, or $5×Y.");
+    expect(plainText("The fee is $30+X$.")).toBe("The fee is 30+X.");
   });
 
   it("formats the clock, verdict and score colour", () => {
