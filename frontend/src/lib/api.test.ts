@@ -13,6 +13,26 @@ describe("apiUrl", () => {
   });
 });
 
+describe("apiUrl on a site that serves the API itself", () => {
+  beforeEach(() => vi.stubEnv("NEXT_PUBLIC_API_URL", "/"));
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  it("is the page's own address in the browser, in full (a voice call needs it so)", () => {
+    expect(apiUrl("/api/v1/tracks")).toBe(`${window.location.origin}/api/v1/tracks`);
+  });
+
+  it("is the backend's own address on the server, and an error while building, when there is none", () => {
+    vi.stubGlobal("window", undefined);
+    vi.stubEnv("BACKEND_URL", "http://backend.internal/");
+    expect(apiUrl("/api/v1/tracks")).toBe("http://backend.internal/api/v1/tracks");
+    vi.stubEnv("BACKEND_URL", undefined);
+    expect(() => apiUrl("/api/v1/tracks")).toThrow(/^BACKEND_URL/);
+  });
+});
+
 describe("apiFetch", () => {
   const fetchMock = vi.fn();
 
