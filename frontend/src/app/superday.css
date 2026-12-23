@@ -7011,6 +7011,10 @@ a.card:hover,
   color: var(--accent);
   font-weight: 600;
 }
+/* Something to think about, not the answer: quieter than a key point. */
+.board__item--hint {
+  color: var(--ink-2);
+}
 .board__item--hint .board__mark {
   color: var(--warn);
 }
