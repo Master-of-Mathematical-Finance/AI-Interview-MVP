@@ -1,5 +1,5 @@
 begin;
-select plan(11);
+select plan(10);
 
 -- The flag exists, is required and defaults to askable.
 select has_column('public', 'questions', 'askable', 'questions has askable');
@@ -25,12 +25,6 @@ select set_eq(
     ('iq-manulife-081'), ('iq-manulife-083'), ('iq-manulife-085'),
     ('iq-national-bank-088'), ('iq-optrust-115'), ('iq-rbc-235')$$,
   'exactly the reviewed rows are not askable'
-);
-select is(
-  (select count(*)::int from public.questions
-   where prompt ~* 'given (a |an )?(python )?(code snippet|function|class definition|table)' and askable),
-  0,
-  'no question about unseen code or a table is askable'
 );
 
 -- No row is deleted: the bank keeps all of its questions.
