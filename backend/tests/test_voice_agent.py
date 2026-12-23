@@ -5260,7 +5260,7 @@ SECTIONS = [
     "## go_to_question(number) — WHEN THE CANDIDATE NAMES A QUESTION OR ASKS TO GO BACK",
     "## end_interview() — AS SOON AS THE CANDIDATE ASKS TO END",
     "## explaining_answer() — BEFORE YOU EXPLAIN THE ANSWER",
-    "## show_point(kind, text) — BEFORE EACH HINT AND EACH STEP OF AN EXPLANATION",
+    "## show_point(kind, text) — WITH EACH GUIDING FOLLOW-UP, HINT AND EXPLAINED STEP",
     "# Messages From the Interview App",
     "# Rules",
     "# Conversation Flow",
@@ -5524,9 +5524,44 @@ def test_the_coach_puts_each_hint_and_step_on_the_board_then_says_it() -> None:
     assert "call show_point FIRST, then say that same point in one sentence" in tool
     assert "What is on the board and what you say must match" in tool
     assert "ONE short bullet, 12 words at most" in tool
-    assert 'kind "hint": a nudge' in tool and 'kind "point": one step' in tool
+    assert 'kind "hint": guidance' in tool and 'kind "point": one step' in tool
     # A browser loaded before the tool existed doesn't have it.
-    assert "If you don't have this tool, say the hint or the step without it" in tool
+    assert "If you don't have this tool, say the follow-up, the hint or the step without it" in tool
+
+
+def test_the_coach_puts_up_a_bullet_with_each_follow_up_that_guides() -> None:
+    """In #262 three questions got five bullets, all after "I don't know"."""
+    tool = prompt_section("## show_point(kind, text)")
+    assert "Each follow-up that guides them" in tool
+    for what in (
+        "the thing to think about next",
+        "a definition to pin down",
+        "a formula to recall",
+    ):
+        assert what in tool
+    steer = prompt_section("## 2) Steer to the Answer")
+    assert "goes with a bullet: call show_point" in steer
+
+
+def test_a_bullet_gives_direction_never_the_answer_while_they_are_trying() -> None:
+    tool = prompt_section("## show_point(kind, text)")
+    assert "It gives direction, NEVER the full answer" in tool
+    assert "not worked out for this question" in tool
+    assert "may name a formula to recall, not how to use it here" in prompt_section("# Rules")
+
+
+def test_a_fully_explained_question_ends_with_three_to_six_points() -> None:
+    tool = prompt_section("## show_point(kind, text)")
+    assert "EVERY step goes up, so a fully explained question ends with 3 to 6 points" in tool
+    assert (
+        "A hint does not replace a step" in tool
+    )  # "already on the board" is no reason to skip it
+
+
+def test_small_talk_repeats_and_the_question_stay_off_the_board() -> None:
+    tool = prompt_section("## show_point(kind, text)")
+    assert "no small talk, no repeat of the interview question" in tool
+    assert "A bullet stays on the board" in tool and "do not add it again" in tool
 
 
 def test_the_coach_gives_the_hint_asked_for_by_voice_or_with_the_button() -> None:
@@ -5542,7 +5577,7 @@ def test_the_points_on_the_board_add_up_to_a_good_answer() -> None:
     assert "these four instead, in this order: Situation, Task, Action, Result" in explain
     tool = prompt_section("## show_point(kind, text)")
     assert '"Situation:", "Task:", "Action:" or "Result:"' in tool
-    assert "when you explain it again in other words, do not add it again" in tool
+    assert "explain it again in other words, do not add it again" in tool
 
 
 def test_the_coach_finishes_the_explanation_before_asking_again() -> None:
