@@ -6992,7 +6992,6 @@ a.card:hover,
   margin: 0;
   padding: 6px 14px 12px;
   overflow-x: auto;
-  font-family: var(--font-mono);
   font-size: max(13px, 0.76em);
   line-height: 1.5;
   tab-size: 4;
