@@ -58,6 +58,11 @@ class SubmissionLimitError(Exception):
         self.retry_after = retry_after
 
 
+def same_question(prompt: str) -> str:
+    """As `same_text`, but one of several lines may be code, where spacing and capitals matter."""
+    return prompt if "\n" in prompt else same_text(prompt)
+
+
 def same_text(text: str) -> str:
     """What two firms or questions are compared by: capitals and spacing don't count."""
     return " ".join(text.split()).casefold()
@@ -488,7 +493,7 @@ class SqlRepository:
                 """),
             {"firm": firm},
         )
-        if same_text(submission.prompt) in {same_text(prompt) for prompt in asked}:
+        if same_question(submission.prompt) in {same_question(prompt) for prompt in asked}:
             raise DuplicateQuestionError
         # With a limit of n, a place is free when the n-th newest is a day old.
         retry_after = await self.db.scalar(

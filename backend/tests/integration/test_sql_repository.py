@@ -438,6 +438,20 @@ async def test_the_same_question_for_the_same_firm_is_added_once(
     assert len(await bank(repo)) == count + 1
 
 
+async def test_code_that_differs_only_in_its_spacing_is_another_question(
+    db: AsyncSession, repo: SqlRepository
+) -> None:
+    alice = await make_user(db, "alice@mail.utoronto.ca")
+    inside = "What does this print?\nfor i in range(2):\n    print(i)\n    print('done')"
+    after = "What does this print?\nfor i in range(2):\n    print(i)\nprint('done')"
+    for prompt in (inside, after):
+        await repo.create_submission(
+            user_id=alice, submission=submission(prompt=prompt), per_day=10
+        )
+    with pytest.raises(DuplicateQuestionError):
+        await repo.create_submission(user_id=alice, submission=submission(prompt=after), per_day=10)
+
+
 async def test_the_same_question_sent_twice_at_once_is_added_once() -> None:
     # Two requests on their own connections, as two API workers would run them.
     assert DATABASE_URL
