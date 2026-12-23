@@ -74,6 +74,13 @@ describe("dollar amounts", () => {
       { kind: "math", value: "S_0 = 100" },
       { kind: "text", value: ")" },
     ]);
+    expect(splitMath("Pay $5. Then \\[x^2\\]. Finally $y$.")).toEqual([
+      { kind: "text", value: "Pay $5. Then " },
+      { kind: "math", value: "x^2", display: true },
+      { kind: "text", value: ". Finally " },
+      { kind: "math", value: "y" },
+      { kind: "text", value: "." },
+    ]);
     expect(splitMath("Up $40\\%$, as $r = i - \\pi$")).toEqual([
       { kind: "text", value: "Up " },
       { kind: "math", value: "40\\%" },
