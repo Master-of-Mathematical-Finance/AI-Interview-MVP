@@ -50,6 +50,34 @@ describe("splitMath", () => {
   });
 });
 
+describe("dollar amounts", () => {
+  // The bank's questions with more than one amount.
+  it.each([
+    "Suppose you construct a bear put spread by buying a put option with a strike price of $110 for a premium of $12 and selling a put option with a strike price of $100 for a premium of $5.",
+    "If HH occurs, I pay you $5 and the game ends. If HT occurs, you pay me $1 and the game ends.",
+    "Suppose GameStop's stock price drops from $30 to $20, but the price of its call option increases.",
+    "Pay $5-$10, or ($5) or ($10).",
+  ])("are text: %s", (text) => {
+    expect(splitMath(text)).toEqual([{ kind: "text", value: text }]);
+  });
+
+  it("leave the maths beside them typeset", () => {
+    expect(splitMath("Pay $5 to win $X$ or $10, where $E[X] = 7$.")).toEqual([
+      { kind: "text", value: "Pay $5 to win " },
+      { kind: "math", value: "X" },
+      { kind: "text", value: " or $10, where " },
+      { kind: "math", value: "E[X] = 7" },
+      { kind: "text", value: "." },
+    ]);
+    expect(splitMath("Up $40\\%$, as $r = i - \\pi$")).toEqual([
+      { kind: "text", value: "Up " },
+      { kind: "math", value: "40\\%" },
+      { kind: "text", value: ", as " },
+      { kind: "math", value: "r = i - \\pi" },
+    ]);
+  });
+});
+
 describe("MathText", () => {
   it("renders maths as MathML that screen readers can read", () => {
     const { container } = render(<MathText text="Show $d\ln S_t$ here" />);
