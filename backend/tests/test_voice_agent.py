@@ -5368,7 +5368,8 @@ def test_the_coach_says_what_is_wrong_and_asks_one_question_that_leads_to_the_fi
     steer = prompt_section("## 2) Steer to the Answer")
     assert "Something is wrong: say so in a few words, naming the part" in steer
     assert "ask one question that leads them to fix it" in steer
-    # The sample points at the reasoning: it doesn't put the same question again.
+    # The samples point at the reasoning: they don't put the same question again.
+    assert "In 100 days, on how many would the loss exceed the VaR?" in steer
     assert "What do higher rates do to the present value of the strike?" in steer
     assert "Do this FIRST, before anything that is missing" in steer
     tone = prompt_section("## Tone")
