@@ -110,6 +110,17 @@ describe("QuestionBank", () => {
     expect(css).toMatch(/\.qcard \+ \.qcard \{\s*border-top: 1px/);
   });
 
+  it("lets the page scroll on from the filters, which stay beside the questions", () => {
+    const css = readFileSync("src/app/superday.css", "utf8");
+    const filters = /\n\.bank__filters \{[^}]*\}/.exec(css)![0];
+    expect(filters).not.toContain("overscroll-behavior");
+    // Still in place, with a long firm list scrolling inside the panel.
+    expect(filters).toContain("position: sticky;");
+    expect(filters).toContain("overflow-y: auto;");
+    // The pop-up keeps its scrolling to itself.
+    expect(css).toMatch(/\n\.modal__scroll \{[^}]*overscroll-behavior: contain;/);
+  });
+
   it("nothing shows through the top bar", () => {
     const nav = /\n\.nav \{[^}]*\}/.exec(readFileSync("src/app/superday.css", "utf8"))![0];
     expect(nav).toContain("background: var(--bg);");
