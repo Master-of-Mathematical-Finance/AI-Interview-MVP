@@ -12,17 +12,16 @@ from collections.abc import AsyncIterator
 import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from app import repository
 from app.repository import InterviewNotActiveError, SqlRepository, VoiceCallTimeoutError
-from tests.integration.conftest import DATABASE_URL
+from tests.integration.conftest import make_engine
 
 
 @pytest.fixture
 async def engines() -> AsyncIterator[list[AsyncEngine]]:
-    assert DATABASE_URL
-    engines = [create_async_engine(DATABASE_URL) for _ in range(2)]
+    engines = [make_engine() for _ in range(2)]
     yield engines
     for engine in engines:
         await engine.dispose()
@@ -95,7 +94,7 @@ async def test_two_processes_share_one_cap(engines, interview) -> None:
     assert all(r.retry_after and 110 <= r.retry_after <= 120 for r in refused)
 
     # A restart (a fresh engine) still sees the calls.
-    fresh = create_async_engine(DATABASE_URL or "")
+    fresh = make_engine()
     try:
         assert (await reserve(fresh, user_id, session_id)).call_id is None
     finally:
@@ -139,7 +138,7 @@ async def test_two_processes_share_the_student_cap_across_interviews(engines, in
     assert count == 5
 
     # A restart (a fresh engine) still sees the student's calls, on any interview.
-    fresh = create_async_engine(DATABASE_URL or "")
+    fresh = make_engine()
     try:
         for session_id in sessions:
             assert (await attempt(fresh, session_id)).call_id is None

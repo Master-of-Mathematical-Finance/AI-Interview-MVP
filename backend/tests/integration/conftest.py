@@ -10,7 +10,10 @@ from collections.abc import AsyncIterator
 
 import pytest
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession
+
+from app.config import Settings
+from app.db import create_engine
 
 DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
 
@@ -23,10 +26,15 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
                 item.add_marker(pytest.mark.skip(reason="TEST_DATABASE_URL not set"))
 
 
+def make_engine() -> AsyncEngine:
+    """The app's own engine, so the tests also run through Supabase's Transaction pooler."""
+    assert DATABASE_URL
+    return create_engine(Settings(_env_file=None, database_url=DATABASE_URL))
+
+
 @pytest.fixture
 async def connection() -> AsyncIterator[AsyncConnection]:
-    assert DATABASE_URL
-    engine = create_async_engine(DATABASE_URL)
+    engine = make_engine()
     async with engine.connect() as conn:
         transaction = await conn.begin()
         try:

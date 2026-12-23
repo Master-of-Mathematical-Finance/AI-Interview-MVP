@@ -2,14 +2,12 @@
 
 from sqlalchemy import text
 
-from app.config import Settings
-from app.db import create_engine
-from tests.integration.conftest import DATABASE_URL
+from tests.integration.conftest import make_engine
 
 
 async def test_no_prepared_statement_stays_on_the_connection() -> None:
     # Supabase's Transaction pooler may run the next transaction on another connection.
-    engine = create_engine(Settings(_env_file=None, database_url=DATABASE_URL))
+    engine = make_engine()
     async with engine.connect() as conn:
         for number in range(3):
             query = text("select cast(:number as int)")
