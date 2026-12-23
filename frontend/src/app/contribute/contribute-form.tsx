@@ -186,8 +186,17 @@ export function ContributeForm({ api = contributeApi }: { api?: ContributeApi })
   const [added, setAdded] = useState<string | null>(null);
 
   useEffect(() => {
-    api.firms().then(setFirms, () => {});
-  }, [api]);
+    // Again once a question is added: a new firm is one to choose from then. A slower, older
+    // list doesn't replace it.
+    let stale = false;
+    api.firms().then(
+      (list) => !stale && setFirms(list),
+      () => {},
+    );
+    return () => {
+      stale = true;
+    };
+  }, [api, added]);
 
   const cohort = values.cohort || cohorts[0];
   const set = <K extends keyof Values>(key: K, value: Values[K]) => {
@@ -224,8 +233,6 @@ export function ContributeForm({ api = contributeApi }: { api?: ContributeApi })
       const { id } = await api.submit(input);
       setValues(blank(""));
       setAdded(id);
-      // A new firm is one to choose from now.
-      api.firms().then(setFirms, () => {});
     } catch (error) {
       const status = error instanceof ApiError ? error.status : null;
       // Already in the bank, or the day's limit reached: the API says which.

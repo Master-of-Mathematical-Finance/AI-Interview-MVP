@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -126,14 +126,19 @@ describe("ContributeForm", () => {
   });
 
   it("offers a new firm for the next question", async () => {
-    const firms = vi.fn(async () => ["RBC"]);
+    // The list asked for first arrives last.
+    let first: (firms: string[]) => void = () => {};
+    const firms = vi.fn(() => new Promise<string[]>((resolve) => (first = resolve)));
     renderForm(fakeContributeApi({ firms }));
+    const answerFirst = first;
     await fillRequired();
     firms.mockResolvedValue(["Jane Street", "RBC"]);
     await userEvent.click(screen.getByRole("button", { name: /Add to the question bank/ }));
     await screen.findByRole("link", { name: "Open your question" });
     await userEvent.click(field("Firm"));
     expect(await screen.findByRole("option", { name: "Jane Street" })).toBeInTheDocument();
+    await act(async () => answerFirst(["RBC"]));
+    expect(screen.getByRole("option", { name: "Jane Street" })).toBeInTheDocument();
   });
 
   it("says who sees what: the question, but not the name, the cohort or the answer", async () => {
@@ -155,11 +160,13 @@ describe("ContributeForm", () => {
   ])("says why a question wasn't added (%i), and keeps what was typed", async (status, message) => {
     renderForm(fakeContributeApi({ submit: vi.fn(async () => Promise.reject(new ApiError(status, message))) }));
     await fillRequired();
+    await userEvent.type(field("Your answer"), "Six.");
     await userEvent.click(screen.getByRole("button", { name: /Add to the question bank/ }));
     expect(await screen.findByText(message)).toBeInTheDocument();
     expect(field("Short title")).toHaveValue("Two heads");
     expect(field("The question")).toHaveValue("Expected flips until $HH$?");
     expect(field("Firm")).toHaveValue("RBC");
+    expect(field("Your answer")).toHaveValue("Six.");
     expect(screen.queryByRole("link", { name: "Open your question" })).not.toBeInTheDocument();
   });
 
