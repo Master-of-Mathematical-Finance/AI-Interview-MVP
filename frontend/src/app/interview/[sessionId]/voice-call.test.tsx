@@ -284,7 +284,7 @@ describe("the voice-agent interview", () => {
     expect(screen.getByText("Wrapping up…")).toBeInTheDocument();
     expect(voice.session.close).not.toHaveBeenCalled();
 
-    act(() => voice.responds("resp_bye")); // the goodbye reply, after the tool's result
+    act(() => voice.continues("resp_bye")); // the goodbye reply, after the tool's result
     act(() => voice.agentSays("That's all the questions, thanks for your time.", "resp_bye"));
     expect(voice.session.close).not.toHaveBeenCalled(); // still speaking
     act(() => {
@@ -634,12 +634,12 @@ describe("the voice-agent interview", () => {
       result = await voice.handlers.explainingAnswer({ responseId: "resp_old" });
     });
     expect(result).toBe(toolResults.over());
-    act(() => voice.agentReplies("resp_bye", "Thanks for your time."));
+    act(() => voice.saysGoodbye());
     await waitFor(() => expect(api.complete).toHaveBeenCalled());
     expect((await api.turns("s1")).map((t) => t.kind)).not.toContain("explained");
   });
 
-  it("ends early when the agent calls end_interview after the candidate confirms", async () => {
+  it("ends early when the agent calls end_interview", async () => {
     const { api, voice } = await connected();
     act(() => voice.candidateSays("I'd like to stop here."));
     let result = "";
@@ -647,7 +647,7 @@ describe("the voice-agent interview", () => {
       result = await voice.handlers.endInterview();
     });
     expect(result).toContain("at the candidate's request");
-    act(() => voice.agentReplies("resp_bye", "No problem, thanks for your time."));
+    act(() => voice.saysGoodbye());
     await waitFor(() => expect(api.complete).toHaveBeenCalled());
   });
 
@@ -995,20 +995,24 @@ describe("the voice-agent interview", () => {
     expect(voice.session.mute).toHaveBeenLastCalledWith(false);
   });
 
-  it("Mute stays available during the wrap-up, and muting doesn't cut the goodbye off", async () => {
-    const { api, voice } = await connected();
-    act(() => voice.candidateSays("My answer."));
-    await act(async () => {
-      await voice.handlers.endInterview();
-    });
-    expect(screen.getByText("Wrapping up…")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Mute" }));
-    expect(voice.session.mute).toHaveBeenLastCalledWith(true);
-    expect(voice.session.close).not.toHaveBeenCalled(); // the goodbye goes on
-    expect(api.complete).not.toHaveBeenCalled();
-    act(() => voice.agentReplies("resp_bye", "Thanks for your time, good luck."));
-    await waitFor(() => expect(api.complete).toHaveBeenCalled());
-  });
+  it.each(["endInterview", "nextQuestion"] as const)(
+    "the microphone goes off, for good, when %s ends the interview",
+    async (tool) => {
+      const { api, voice } = await connected();
+      if (tool === "nextQuestion") await userEvent.click(within(rail()).getAllByRole("button")[2]); // the last one
+      act(() => voice.candidateSays("My answer."));
+      await act(async () => {
+        await (tool === "endInterview" ? voice.handlers.endInterview() : voice.handlers.nextQuestion("answered"));
+      });
+      expect(screen.getByText("Wrapping up…")).toBeInTheDocument();
+      expect(voice.session.mute).toHaveBeenLastCalledWith(true);
+      expect(screen.getByRole("button", { name: "Unmute" })).toBeDisabled();
+      expect(voice.session.close).not.toHaveBeenCalled(); // the goodbye goes on
+      act(() => voice.saysGoodbye());
+      await waitFor(() => expect(api.complete).toHaveBeenCalled());
+      expect(voice.session.mute).not.toHaveBeenCalledWith(false);
+    },
+  );
 
   it("the question list can't be used while connecting or once the interview is ending", async () => {
     const voice = new FakeVoice();
@@ -2239,24 +2243,67 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     expect(router.replace).not.toHaveBeenCalled(); // not the no-answers path
   });
 
-  it("a goodbye the candidate interrupts doesn't end the call until a goodbye plays out", async () => {
+  it("a goodbye cut off by speech already on its way isn't said again: the report follows", async () => {
     const { api, voice } = await connected();
     act(() => voice.candidateSays("I'd like to stop here."));
     await act(async () => {
       await voice.handlers.endInterview();
     });
-    act(() => voice.responds("resp_bye"));
-    act(() => voice.agentSays("Thanks for your time, good luck."));
+    const said = voice.said;
+    act(() => voice.continues("resp_bye"));
+    act(() => voice.agentSays("Thanks for your", "resp_bye"));
     act(() => {
-      voice.agentInterrupted(); // the transcript is in, but the audio was cut off
-      voice.audioDone("resp_bye"); // even if the buffer then reports stopped
+      voice.candidateSays("Thank you, bye."); // sent before the microphone went off
+      voice.agentInterrupted();
     });
-    await new Promise((r) => setTimeout(r, 20));
-    expect(voice.session.close).not.toHaveBeenCalled();
-
-    act(() => voice.agentReplies("resp_bye_2", "Sorry, go ahead. Thanks again, goodbye."));
-    await waitFor(() => expect(voice.session.close).toHaveBeenCalled());
     await waitFor(() => expect(api.complete).toHaveBeenCalled());
+    expect(voice.session.close).toHaveBeenCalled();
+    expect(voice.said).toBe(said); // no second goodbye is asked for
+    expect((await api.turns("s1")).map((t) => t.content)).toContain("Thank you, bye.");
+  });
+
+  it("speech reported only after the microphone went off is ended, so it gets no reply of its own", async () => {
+    const { api, voice } = await connected();
+    act(() => voice.candidateSays("I'd like to stop here."));
+    await act(async () => {
+      await voice.handlers.endInterview();
+    });
+    voice.session.endTurn.mockClear();
+    let turn = "";
+    act(() => {
+      turn = voice.candidateStarts(); // sent before the microphone went off
+    });
+    expect(voice.session.endTurn).toHaveBeenCalledTimes(1);
+    act(() => voice.transcribed(turn, "Thanks a lot."));
+    act(() => voice.saysGoodbye());
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+    expect((await api.turns("s1")).map((t) => t.content)).toContain("Thanks a lot.");
+  });
+
+  it.each([false, true])("a goodbye that never plays (begun: %s) ends the call after the time limit", async (begun) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { api, voice } = await connected();
+      act(() => voice.candidateSays("I'd like to stop here."));
+      await act(async () => {
+        await voice.handlers.endInterview();
+      });
+      if (begun) {
+        act(() => voice.continues("resp_bye"));
+        act(() => voice.respondsUnheard("resp_bye")); // stopped before it was heard
+      }
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(voice.session.close).not.toHaveBeenCalled();
+      expect(api.complete).not.toHaveBeenCalled();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      await waitFor(() => expect(api.complete).toHaveBeenCalled());
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("an acknowledgment from the reply that called the tool doesn't count as the goodbye", async () => {
@@ -2275,7 +2322,7 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(voice.session.close).not.toHaveBeenCalled();
 
-    act(() => voice.agentReplies("resp_bye", "Thanks for your time, good luck."));
+    act(() => voice.saysGoodbye());
     await waitFor(() => expect(voice.session.close).toHaveBeenCalled());
     await waitFor(() => expect(api.complete).toHaveBeenCalled());
   });
@@ -4427,66 +4474,219 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     }
   });
 
-  it("a reply to the candidate during the wrap-up isn't the goodbye: the app asks for it after", async () => {
-    const { api, voice } = await connected();
-    act(() => voice.candidateSays("My answer."));
-    await act(async () => {
-      await voice.handlers.endInterview();
-    });
-    act(() => voice.candidateSays("Wait, how is it scored?")); // during the wrap-up
-    act(() => voice.agentReplies("resp_answer", "You'll see the feedback next."));
-    await new Promise((r) => setTimeout(r, 20));
-    expect(screen.queryByText("Saving your answers…")).not.toBeInTheDocument();
-    expect(lastSaid(voice)).toMatch(/^\[Interview app\] The interview is over\. Close it now/);
-
-    act(() => voice.appReplies("resp_bye", "Thanks for your time, good luck."));
-    await waitFor(() => expect(api.complete).toHaveBeenCalled());
-  });
-
-  it("a reply to Try again queued when the agent ends the interview isn't the goodbye", async () => {
+  it("a reply to Try again queued when the agent ends the interview is stopped: it isn't the goodbye", async () => {
     const { api, voice } = await connected();
     act(() => voice.candidateSays("My answer."));
     act(() => voice.agentReplies("resp_ack", "Thanks."));
     await userEvent.click(screen.getByRole("button", { name: "Try again" })); // its reply is queued
-    const before = voice.said;
     await act(async () => {
       await voice.handlers.endInterview(); // the reply under way ends the interview
     });
-    act(() => voice.appReplies("resp_again", "Good point.")); // the queued reply starts first and plays out
+    voice.session.interrupt.mockClear();
+    act(() => voice.respondsToApp("resp_again"));
+    await waitFor(() => expect(voice.session.interrupt).toHaveBeenCalledTimes(1));
+    act(() => voice.respondsUnheard("resp_again"));
     await new Promise((r) => setTimeout(r, 20));
-    expect(screen.queryByText("Saving your answers…")).not.toBeInTheDocument(); // not ending on it
-    expect(api.complete).not.toHaveBeenCalled();
     expect(voice.session.close).not.toHaveBeenCalled();
-    expect(voice.said).toBe(before); // the server goes on by itself after the tool: nothing to ask for
-    act(() => voice.agentReplies("resp_bye", "Thanks for your time, good luck.")); // the tool's own continuation
+    act(() => voice.saysGoodbye());
     await waitFor(() => expect(api.complete).toHaveBeenCalled());
   });
 
-  it("a reply to Try again that plays during the wrap-up while the candidate speaks doesn't bring the goodbye on", async () => {
+  it("a reply already queued to speech that ended before the interview did is stopped, and its words are saved", async () => {
     const { api, voice } = await connected();
-    act(() => voice.candidateSays("My answer."));
-    act(() => voice.agentReplies("resp_ack", "Thanks."));
-    await userEvent.click(screen.getByRole("button", { name: "Try again" })); // its reply is queued
-    const askedAgain = voice.said;
+    act(() => voice.candidateSays("I'd like to stop."));
+    act(() => voice.candidateSays("How is it scored?")); // ended by the server: its reply is on its way
     await act(async () => {
       await voice.handlers.endInterview();
     });
-    let turn = "";
+    voice.session.interrupt.mockClear();
+    act(() => voice.responds("resp_answer"));
+    expect(voice.session.interrupt).not.toHaveBeenCalled(); // the SDK doesn't know the reply yet
+    await waitFor(() => expect(voice.session.interrupt).toHaveBeenCalledTimes(1));
     act(() => {
-      turn = voice.candidateStarts(); // the candidate speaks during the wrap-up, and goes on
+      voice.agentInterrupted();
+      voice.respondsUnheard("resp_answer");
     });
-    const said = voice.said;
-    act(() => voice.appReplies("resp_again", "Good point.", askedAgain)); // the queued reply plays out meanwhile
     await new Promise((r) => setTimeout(r, 20));
-    expect(voice.said).toBe(said); // the goodbye isn't asked for: the speech has no reply yet
-    expect(voice.session.mute).not.toHaveBeenCalledWith(true); // they aren't cut off
-    expect(screen.queryByText("Saving your answers…")).not.toBeInTheDocument();
-    act(() => voice.transcribed(turn, "And one last thing about scoring."));
-    act(() => voice.agentReplies("resp_answer", "You'll see the feedback next.")); // the reply to the speech
-    expect(lastSaid(voice)).toMatch(/^\[Interview app\] The interview is over\. Close it now/);
-    act(() => voice.appReplies("resp_bye", "Thanks for your time, good luck."));
+    expect(screen.getByText("Wrapping up…")).toBeInTheDocument(); // still waiting for the goodbye
+    act(() => voice.saysGoodbye());
     await waitFor(() => expect(api.complete).toHaveBeenCalled());
-    expect((await api.turns("s1")).map((t) => t.content)).toContain("And one last thing about scoring.");
+    expect((await api.turns("s1")).map((t) => t.content)).toContain("How is it scored?");
+  });
+
+  it("a reply that starts while the goodbye plays doesn't take its place, nor cut it off", async () => {
+    const { api, voice } = await connected();
+    act(() => voice.candidateSays("How is it scored?"));
+    await act(async () => {
+      await voice.handlers.endInterview();
+    });
+    voice.session.interrupt.mockClear();
+    act(() => voice.continues("resp_bye"));
+    act(() => voice.agentSays("Thanks for your time, good luck.", "resp_bye"));
+    act(() => voice.responds("resp_answer"));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(voice.session.interrupt).not.toHaveBeenCalled();
+    act(() => {
+      voice.agentStops();
+      voice.audioDone("resp_bye");
+    });
+    expect(voice.session.interrupt).toHaveBeenCalled(); // before it is heard
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+  });
+
+  it("a reply to an earlier tool's result isn't the goodbye: it is stopped", async () => {
+    const { api, voice } = await connected();
+    act(() => voice.candidateSays("I'd like to stop."));
+    await act(async () => {
+      await voice.handlers.showPoint("hint", "Pick a project");
+    });
+    const earlier = voice.toolStamp;
+    await act(async () => {
+      await voice.handlers.endInterview();
+    });
+    voice.session.interrupt.mockClear();
+    act(() => voice.continues("resp_hint", earlier)); // asked for before the interview ended
+    await waitFor(() => expect(voice.session.interrupt).toHaveBeenCalledTimes(1));
+    act(() => voice.respondsUnheard("resp_hint"));
+    expect(voice.session.close).not.toHaveBeenCalled();
+    act(() => voice.saysGoodbye());
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+  });
+
+  it.each(["before", "after"] as const)(
+    "a second tool told that the interview is over, its reply begun %s the first's audio, brings no second goodbye",
+    async (when) => {
+      const { api, voice } = await connected();
+      act(() => voice.candidateSays("I'd like to stop."));
+      await act(async () => {
+        await voice.handlers.endInterview();
+        await voice.handlers.explainingAnswer(); // late: told that the interview is over
+      });
+      voice.session.interrupt.mockClear();
+      act(() => voice.continues("resp_bye"));
+      const line = voice.agentLineAnnounced("resp_bye");
+      if (when === "before") act(() => voice.continues("resp_bye_2"));
+      act(() => {
+        voice.agentLineShows(line, "Thanks for your time, good luck.", "resp_bye");
+      });
+      if (when === "after") act(() => voice.continues("resp_bye_2"));
+      act(() => {
+        voice.agentStops();
+        voice.audioDone("resp_bye");
+      });
+      expect(voice.session.interrupt).toHaveBeenCalled(); // the second is stopped before it is heard
+      await waitFor(() => expect(api.complete).toHaveBeenCalled());
+    },
+  );
+
+  it.each(["playing", "played"] as const)(
+    "a goodbye already %s keeps its place, though its line isn't registered yet",
+    async (state) => {
+      const { api, voice } = await connected();
+      act(() => voice.candidateSays("I'd like to stop."));
+      await act(async () => {
+        await voice.handlers.endInterview();
+        await voice.handlers.explainingAnswer(); // late: told that the interview is over
+      });
+      act(() => voice.continues("resp_bye"));
+      act(() => voice.events.agentSpeaking?.(true, false, "resp_bye"));
+      const plays = () =>
+        act(() => {
+          voice.agentStops();
+          voice.audioDone("resp_bye");
+        });
+      if (state === "played") plays();
+      voice.session.interrupt.mockClear();
+      act(() => voice.continues("resp_bye_2"));
+      if (state === "playing") plays();
+      await waitFor(() => expect(voice.session.interrupt).toHaveBeenCalled()); // the second isn't heard
+      expect(voice.session.close).not.toHaveBeenCalled(); // the goodbye's words are still to come
+      const line = voice.agentLineAnnounced("resp_bye");
+      act(() => voice.agentLineShows(line, "Thanks for your time, good luck.", "resp_bye"));
+      act(() => voice.agentStops());
+      await waitFor(() => expect(api.complete).toHaveBeenCalled());
+    },
+  );
+
+  it("two replies that both begin before anything of either arrives bring one goodbye: the first", async () => {
+    const { api, voice } = await connected();
+    act(() => voice.candidateSays("I'd like to stop."));
+    await act(async () => {
+      await voice.handlers.endInterview();
+      await voice.handlers.explainingAnswer(); // late: told that the interview is over
+    });
+    voice.session.interrupt.mockClear();
+    act(() => voice.continues("resp_bye"));
+    act(() => voice.continues("resp_bye_2"));
+    act(() => voice.agentSays("Thanks for your time, good luck.", "resp_bye"));
+    act(() => {
+      voice.agentStops();
+      voice.audioDone("resp_bye");
+    });
+    expect(voice.session.interrupt).toHaveBeenCalled(); // the second is stopped before it is heard
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+  });
+
+  it.each<[string, (voice: FakeVoice, call: ToolCall) => Promise<string>]>([
+    ["next_question", (voice, call) => voice.handlers.nextQuestion("answered", call)],
+    ["go_to_question", (voice, call) => voice.handlers.goToQuestion(2, call)],
+    ["end_interview", (voice, call) => voice.handlers.endInterview(call)],
+    ["explaining_answer", (voice, call) => voice.handlers.explainingAnswer(call)],
+    ["show_point", (voice, call) => voice.handlers.showPoint("hint", "Lead with your role", call)],
+  ])("a goodbye that only called %s goes on in the next reply", async (_tool, calls) => {
+    const { api, voice } = await connected();
+    act(() => voice.candidateSays("I'd like to stop."));
+    await act(async () => {
+      await voice.handlers.endInterview();
+    });
+    act(() => voice.continues("resp_tool"));
+    await act(async () => void (await calls(voice, { responseId: "resp_tool" })));
+    act(() => voice.saysGoodbye());
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+  });
+
+  it("speech that cuts off the reply before the goodbye doesn't end the call without it", async () => {
+    const { api, voice } = await connected();
+    act(() => voice.candidateSays("I'd like to stop."));
+    act(() => voice.responds("resp_ack"));
+    await act(async () => {
+      await voice.handlers.endInterview({ responseId: "resp_ack" });
+    });
+    act(() => voice.agentSays("Sure.", "resp_ack")); // still playing
+    act(() => voice.continues("resp_bye")); // being written
+    act(() => voice.agentInterrupted());
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByText("Wrapping up…")).toBeInTheDocument();
+    expect(voice.session.close).not.toHaveBeenCalled();
+    act(() => voice.agentSays("Thanks for your time, good luck.", "resp_bye"));
+    act(() => {
+      voice.agentStops();
+      voice.audioDone("resp_bye");
+    });
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+  });
+
+  it("scoring waits until what was said before the end is saved", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const api = fakeInterviewApi();
+    const save = api.saveTurns;
+    api.saveTurns = vi.fn(async (id: string, turns: TurnIn[], options?: SaveOptions) => {
+      await gate;
+      return save(id, turns, options);
+    });
+    const { voice } = await connected({ api });
+    act(() => voice.candidateSays("My answer."));
+    await act(async () => {
+      await voice.handlers.endInterview();
+    });
+    act(() => voice.saysGoodbye());
+    await waitFor(() => expect(voice.session.mute).toHaveBeenCalledTimes(2)); // ending
+    await new Promise((r) => setTimeout(r, 50));
+    expect(api.complete).not.toHaveBeenCalled();
+    await act(async () => release());
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+    expect(answersFromTurns(await api.turns("s1"), CALL_QUESTIONS)).toEqual({ q1: "My answer." });
   });
 
   it("a reply to Try again that begins after a jump's message is confirmed can't move the new question", async () => {
@@ -4579,7 +4779,7 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     expect(await screen.findByText(/can't record your answers. Open this page in Chrome/)).toBeInTheDocument();
   });
 
-  it("speech under way when the agent ends the interview is answered first: that reply isn't the goodbye", async () => {
+  it("the student speaking as the interview ends is saved, and hears one goodbye", async () => {
     const { api, voice } = await connected();
     act(() => voice.candidateSays("My answer."));
     let turn = "";
@@ -4589,64 +4789,14 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     await act(async () => {
       await voice.handlers.endInterview();
     });
+    expect(voice.session.endTurn).toHaveBeenCalled(); // transcribed though the microphone is off
+    const said = voice.said;
     act(() => voice.transcribed(turn, "Oh, and one more thing."));
-    act(() => voice.agentReplies("resp_answer", "Noted, thank you.")); // the reply to that speech, played out first
-    await new Promise((r) => setTimeout(r, 20));
-    expect(api.complete).not.toHaveBeenCalled();
-    expect(voice.session.close).not.toHaveBeenCalled();
-    expect(lastSaid(voice)).toMatch(/^\[Interview app\] The interview is over\. Close it now/);
-
-    act(() => voice.appReplies("resp_bye", "Thanks for your time, good luck."));
+    act(() => voice.saysGoodbye());
     await waitFor(() => expect(api.complete).toHaveBeenCalled());
-  });
-
-  it("a second interruption during the wrap-up doesn't let the interrupted reply ask for the goodbye", async () => {
-    const { voice } = await connected();
-    act(() => voice.candidateSays("My answer."));
-    await act(async () => {
-      await voice.handlers.endInterview();
-    });
-    act(() => voice.candidateSays("Wait, how is it scored?")); // during the wrap-up
-    act(() => {
-      voice.responds("resp_answer");
-      voice.agentSays("You'll see the feedback", "resp_answer");
-    });
-    let more = "";
-    act(() => {
-      voice.agentInterrupted(); // the candidate cuts in again
-      more = voice.candidateStarts(); // still talking
-    });
-    const said = vi.mocked(voice.session.say).mock.calls.length;
-    act(() => voice.audioDone("resp_answer")); // the interrupted reply's audio completes late
-    await new Promise((r) => setTimeout(r, 20));
-    expect(vi.mocked(voice.session.say).mock.calls.length).toBe(said); // no wrap-up request yet
-    expect(lastSaid(voice)).not.toMatch(/The interview is over\. Close it now/);
-
-    act(() => voice.transcribed(more, "And when do I get it?"));
-    act(() => voice.agentReplies("resp_answer2", "Right after this call."));
-    await waitFor(() => expect(lastSaid(voice)).toMatch(/^\[Interview app\] The interview is over\. Close it now/));
-  });
-
-  it("a turn begun while the wrap-up request is on its way keeps the next reply from counting as the goodbye", async () => {
-    const { api, voice } = await connected();
-    act(() => voice.candidateSays("My answer."));
-    await act(async () => {
-      await voice.handlers.endInterview();
-    });
-    act(() => voice.candidateSays("Wait, how is it scored?")); // during the wrap-up
-    voice.holdAppMessages = true; // the wrap-up request is on its way
-    act(() => voice.agentReplies("resp_answer", "You'll see the feedback next."));
-    expect(lastSaid(voice)).toMatch(/^\[Interview app\] The interview is over\. Close it now/);
-    const requests = vi.mocked(voice.session.say).mock.calls.length;
-    act(() => voice.candidateSays("And when?")); // before the server has the request
-    act(() => voice.confirmAppMessages());
-    voice.holdAppMessages = false;
-    act(() => voice.agentReplies("resp_when", "Right after this call.")); // answers the new turn
-    await new Promise((r) => setTimeout(r, 20));
-    expect(api.complete).not.toHaveBeenCalled(); // not taken for the goodbye
-    expect(vi.mocked(voice.session.say).mock.calls.length).toBe(requests + 1); // the app asks for it again
-    act(() => voice.appReplies("resp_bye", "Thanks for your time, good luck."));
-    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+    expect(voice.said).toBe(said); // no second goodbye is asked for
+    const saved = (await api.turns("s1")).map((t) => t.content);
+    expect(saved).toEqual(expect.arrayContaining(["My answer.", "Oh, and one more thing."]));
   });
 
   it("an earlier reply's line already in doesn't stand in for a goodbye whose line isn't registered yet", async () => {
@@ -4658,7 +4808,7 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     });
     act(() => voice.agentSays("Sure, let's stop there.", "resp_ack")); // lands after closing began
     act(() => voice.agentStops());
-    act(() => voice.responds("resp_bye"));
+    act(() => voice.continues("resp_bye"));
     act(() => voice.audioDone("resp_bye")); // its audio stopped before its line was registered
     await new Promise((r) => setTimeout(r, 20));
     expect(api.complete).not.toHaveBeenCalled();
@@ -4681,7 +4831,7 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     // The goodbye plays to the end before its transcript arrives.
     let line = "";
     act(() => {
-      voice.responds("resp_bye");
+      voice.continues("resp_bye");
       line = voice.agentLineStarts("resp_bye");
     });
     act(() => {
@@ -4692,7 +4842,6 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     // Still waiting for the goodbye's words, not ending on the acknowledgment's
     // (ending would only wait a short drain for them).
     expect(screen.queryByText("Saving your answers…")).not.toBeInTheDocument();
-    expect(voice.session.mute).not.toHaveBeenCalled();
 
     act(() => voice.agentLineDone(line, "Thanks for your time, good luck."));
     await waitFor(() => expect(api.complete).toHaveBeenCalled());

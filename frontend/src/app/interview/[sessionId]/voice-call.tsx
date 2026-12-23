@@ -304,35 +304,21 @@ export function VoiceCallScreen({
   // the transport is End's to close, even if connecting finishes meanwhile.
   const draining = useRef(false);
   const speakingRef = useRef(false);
-  // The goodbye: when it began (a log mark), the fallback timer, the reply that
-  // says it (the latest response begun since, so not the one that called the
-  // tool), replies the candidate cut off, and whether the goodbye played out.
-  // If the candidate speaks during the wrap-up, the next reply answers them
-  // (`reply`), not the goodbye: once it has played, the app asks for the
-  // goodbye, and only a reply begun after that counts (`heard` until then).
+  // The goodbye: the fallback timer, and the reply that says it, which goes on from
+  // the result of the tool that ended the interview. No other reply is heard, and
+  // the goodbye is said once: cut off, it isn't asked for again.
   const closing = useRef<{
-    mark: number;
     timer: ReturnType<typeof setTimeout>;
     goodbye?: string;
-    cut: Set<string>;
+    /** It called a tool: unless it also speaks, the reply to that tool's result says the goodbye. */
+    calledTool: boolean;
+    /** Its audio has played to the end. */
     played: boolean;
-    heard: boolean;
-    /** Candidate turns begun during the wrap-up. */
-    turns: number;
-    reply?: string;
-    /**
-     * The goodbye is a reply the app asks for (a wrap-up request): a reply the
-     * server begins on its own answers speech already in flight, and is no
-     * goodbye. After a tool call the server goes on by itself, so its next reply is.
-     */
-    requested: boolean;
-    /**
-     * The app message the goodbye replies to (when the app asks for it): only a
-     * reply asked for once it was said is the goodbye, not one asked for
-     * earlier (to Try again) that starts meanwhile.
-     */
-    request?: number;
+    /** The screen's move count once the interview was ending: a reply to an earlier tool's result has a lower one. */
+    moves: number;
   } | null>(null);
+  // The reply whose audio plays now, or played last.
+  const playing = useRef<string | undefined>(undefined);
   const saves = useRef(new Set<Promise<void>>());
   // Questions left behind whose late lines (a transcript that landed after their
   // save, or a turn of an earlier attempt reported only now) are being saved.
@@ -658,30 +644,31 @@ export function VoiceCallScreen({
     onFinish(result);
   };
 
-  /** The interview is over: let the interviewer say goodbye, then end. */
+  /**
+   * The interview is over: let the interviewer say goodbye, then end. The microphone
+   * stays off from here on, so nothing it picks up cuts the goodbye off or gets a
+   * reply of its own; what the candidate was just saying is still transcribed.
+   */
   const startClosing = () => {
     if (closing.current) return;
-    // Ended by a tool call, with speech under way or ended and no reply begun
-    // to it yet: the server's next reply answers that speech, not the goodbye.
-    // As for speech during the wrap-up, the app asks for the goodbye after it.
-    const speechPending = turnOrigin.current !== null || endedTurns.current.length > 0;
+    bump();
     closing.current = {
-      mark: log.mark(),
       timer: setTimeout(() => void finish(), CLOSING_TIMEOUT_MS),
-      cut: new Set(),
+      calledTool: false,
       played: false,
-      heard: speechPending,
-      turns: speechPending ? 1 : 0,
-      requested: false,
+      moves: moves.current,
     };
+    voiceRef.current?.mute(true);
+    voiceRef.current?.endTurn();
+    mutedRef.current = true;
+    setMuted(true);
     setPhase("closing");
   };
 
   const checkClosed = () => {
     const c = closing.current;
     // The goodbye reply's audio played to the end and its words are in. An
-    // acknowledgment from the reply that called the tool doesn't count, nor a
-    // goodbye the candidate cut off: then wait for the next reply (or the timer).
+    // acknowledgment from the reply that called the tool doesn't count.
     if (!c || !c.played || speakingRef.current) return;
     // The goodbye's own lines, complete: not an earlier reply's that landed
     // after closing began. If they never come, the closing timer ends the call.
@@ -1060,10 +1047,17 @@ export function VoiceCallScreen({
     return origin && !origin.retired ? new Promise((go) => origin.waiting.push(go)) : null;
   };
 
+  /** Whether the interview has ended, or is ending: a tool called now changes nothing. */
+  const isOver = (call?: ToolCall) => {
+    const c = closing.current;
+    if (c?.goodbye !== undefined && c.goodbye === call?.responseId) c.calledTool = true;
+    return ended.current || c !== null;
+  };
+
   // The tools the agent calls, and what it hears back.
   const handlers: VoiceHandlers = {
     async nextQuestion(reason: MoveReason, call?: ToolCall) {
-      if (ended.current || closing.current) return toolResults.over();
+      if (isOver(call)) return toolResults.over();
       // A reply to a turn the candidate is still placing: decided once they have.
       const settling = responseSettled(call);
       if (settling) {
@@ -1084,7 +1078,7 @@ export function VoiceCallScreen({
       return toolResults.next(next.current, questions[next.current], count);
     },
     async goToQuestion(number: number, call?: ToolCall) {
-      if (ended.current || closing.current) return toolResults.over();
+      if (isOver(call)) return toolResults.over();
       const settling = responseSettled(call);
       if (settling) {
         await settling;
@@ -1102,7 +1096,7 @@ export function VoiceCallScreen({
       return toolResults.wentTo(to, questions[to], count, answered);
     },
     async endInterview(call?: ToolCall) {
-      if (ended.current || closing.current) return toolResults.ended();
+      if (isOver(call)) return toolResults.ended();
       const settling = responseSettled(call);
       if (settling) {
         await settling;
@@ -1115,7 +1109,7 @@ export function VoiceCallScreen({
       return toolResults.ended();
     },
     async explainingAnswer(call?: ToolCall) {
-      if (ended.current || closing.current) return toolResults.over();
+      if (isOver(call)) return toolResults.over();
       const settling = responseSettled(call);
       if (settling) {
         await settling;
@@ -1142,7 +1136,7 @@ export function VoiceCallScreen({
       return failed < EXPLANATION_SAVES ? toolResults.notRecorded() : toolResults.cannotExplain();
     },
     async showPoint(kind: BoardKind, text: string, call?: ToolCall) {
-      if (ended.current || closing.current) return toolResults.over();
+      if (isOver(call)) return toolResults.over();
       const settling = responseSettled(call);
       if (settling) {
         await settling;
@@ -1189,14 +1183,15 @@ export function VoiceCallScreen({
       },
       agentSpeaking(speaking, interrupted, responseId) {
         speakingRef.current = speaking;
-        const c = closing.current;
-        if (c?.goodbye && interrupted) c.cut.add(c.goodbye);
-        if (c?.reply && interrupted) c.cut.add(c.reply);
         setAgentSpeaking(speaking);
         // Not when it stops: another reply (after a tool call) may be under way by then.
         // Nor when an older reply starts playing: the newer one is still on its way.
         if (speaking) setThinking((reply) => (responseId && reply !== responseId ? reply : undefined));
-        checkClosed();
+        if (speaking) playing.current = responseId;
+        const c = closing.current;
+        // Speech already on its way when the microphone went off cut the goodbye short: that was it.
+        if (interrupted && c?.goodbye !== undefined && c.goodbye === playing.current) void finish();
+        else checkClosed();
       },
       candidateSpeaking(speaking, audioMs) {
         setCandidateSpeaking(speaking);
@@ -1221,16 +1216,8 @@ export function VoiceCallScreen({
       candidateTurn(id, audioStartMs) {
         flowing.current = true;
         reserveTurn(id, audioStartMs);
-        // Said during the wrap-up: the next reply answers it, not the goodbye.
-        const c = closing.current;
-        if (c) {
-          c.heard = true;
-          c.turns += 1;
-          c.goodbye = undefined;
-          // A reply begun before this turn answered what came before it: not this turn.
-          c.reply = undefined;
-          c.played = false;
-        }
+        // Sent before the microphone went off, reported only now: ended here, it gets no reply.
+        if (closing.current) voiceRef.current?.endTurn();
       },
       transcriptFailed(id) {
         log.drop(id);
@@ -1245,8 +1232,11 @@ export function VoiceCallScreen({
       },
       responseUnheard(id) {
         setThinking((reply) => (reply === id ? undefined : reply));
+        // Stopped before it was heard, it was no goodbye: the closing timer ends the call.
+        const c = closing.current;
+        if (c?.goodbye === id && playing.current !== id) c.goodbye = undefined;
       },
-      responseStarted(id, requested, afterMessage, stamp, continuation) {
+      responseStarted(id, requested, _afterMessage, stamp, continuation) {
         setThinking(id);
         if (!opened.current) beforeOpening.current.add(id);
         // A reply to a turn begun on an earlier visit answers that visit: its
@@ -1272,23 +1262,20 @@ export function VoiceCallScreen({
         });
         settleResponse(id);
         const c = closing.current;
-        if (c?.heard) {
-          // The reply to the candidate's speech: the server's own, or one the
-          // app asked for once the goodbye's request was said (it has heard
-          // them). A reply asked for earlier (to Try again) answers that,
-          // not the speech: the goodbye isn't asked for when it ends.
-          if (!requested || (c.request !== undefined && (afterMessage ?? 0) >= c.request)) c.reply = id;
-        } else if (c) {
-          // Begun by the server on its own while the app's request for the
-          // goodbye is on its way: a reply to speech already in flight. Nor is
-          // a reply asked for before that request (to Try again).
-          if (c.requested && !(requested && (c.request === undefined || (afterMessage ?? 0) >= c.request))) return;
-          // After a tool call, the goodbye is the server's own going on: a reply
-          // the app asked for earlier (to Try again), started first, isn't.
-          if (!c.requested && requested) return;
+        if (!c) return;
+        // The first one keeps its place, though nothing of it may have arrived yet. Only one that
+        // called a tool, and has said nothing, goes on in another.
+        const taken =
+          c.goodbye !== undefined &&
+          (!c.calledTool || c.played || playing.current === c.goodbye || responseItems.current.has(c.goodbye));
+        if (continuation && !taken && (stamp ?? c.moves) >= c.moves) {
           c.goodbye = id;
-          c.played = false;
+          c.calledTool = false;
         }
+        // Any other reply (to speech that ended just before, or to Try again) is stopped, so that only
+        // the goodbye is heard. While that plays, this one waits behind it: `responseAudioDone` stops it.
+        // A tick later: the SDK can cancel a reply only once it has handled its start.
+        else if (!c.goodbye || c.played) setTimeout(() => closing.current === c && voiceRef.current?.interrupt());
       },
       responseItem(responseId, itemId) {
         const items = responseItems.current.get(responseId) ?? [];
@@ -1305,24 +1292,9 @@ export function VoiceCallScreen({
       responseAudioDone(id) {
         if (answeredTurns.current.get(id) === undecided.current) undecided.current = null;
         const c = closing.current;
-        if (c?.heard && id === c.reply && !c.cut.has(id)) {
-          // The candidate has had their answer: now ask for the goodbye itself.
-          c.reply = undefined;
-          // Only a reply begun after the server has this request is the goodbye,
-          // unless the candidate spoke again meanwhile: then the next reply answers them.
-          const turns = c.turns;
-          c.requested = true;
-          c.request = voiceRef.current?.say(
-            appMessages.wrapUp(),
-            () => {
-              if (closing.current === c && c.turns === turns) c.heard = false;
-            },
-            moves.current,
-          );
-          return;
-        }
-        if (!c || c.heard || id !== c.goodbye || c.cut.has(id)) return;
+        if (!c || id !== c.goodbye) return;
         c.played = true;
+        voiceRef.current?.interrupt(); // a reply waiting to be heard after it
         checkClosed();
       },
       disconnected() {
@@ -1630,9 +1602,7 @@ export function VoiceCallScreen({
               className={`call__mic${muted ? "" : " is-recording"}`}
               title={muted ? "Unmute to answer" : "Mute your microphone"}
               aria-pressed={muted}
-              // The microphone still sends during the wrap-up: muting it then
-              // doesn't cut the goodbye off.
-              disabled={!live && phase !== "closing"}
+              disabled={!live}
               onClick={toggleMute}
             >
               <svg className="i i--mic" aria-hidden="true">
