@@ -10,10 +10,9 @@ const MAX_CODE_LINES = 20;
 const MAX_CODE_CHARS = 1200;
 
 /** Code as it goes on the board, exactly as written. "" if there is none, null if it is too long. */
-export function tidyCode(code: string): string | null {
-  const source = code.replace(/\r\n?/g, "\n");
+export function tidyCode(source: string): string | null {
   if (!source.trim()) return "";
-  return source.length > MAX_CODE_CHARS || source.split("\n").length > MAX_CODE_LINES ? null : source;
+  return source.length > MAX_CODE_CHARS || source.split(/\r\n?|\n/).length > MAX_CODE_LINES ? null : source;
 }
 
 /** A language's name as it is saved: "Python " → "python". "" if it names none. */
@@ -32,7 +31,11 @@ export function splitCode(content: string): { text: string; code?: BoardCode } {
   return source === undefined ? { text: content } : { text, code: { language, source } };
 }
 
-const NAMES: Record<string, string> = { cpp: "C++", "c++": "C++", sql: "SQL", javascript: "JavaScript" };
+const NAMES = new Map([
+  ["cpp", "C++"],
+  ["sql", "SQL"],
+  ["javascript", "JavaScript"],
+]);
 
 /** "python" → "Python": a code's language as it is shown. */
-export const languageName = (language: string) => NAMES[language] ?? language[0].toUpperCase() + language.slice(1);
+export const languageName = (language: string) => NAMES.get(language) ?? language[0].toUpperCase() + language.slice(1);
