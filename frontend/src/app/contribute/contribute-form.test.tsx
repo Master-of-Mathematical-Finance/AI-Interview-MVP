@@ -77,7 +77,7 @@ describe("ContributeForm", () => {
     const api = renderForm();
     await fillRequired();
     await userEvent.clear(field("Firm"));
-    await userEvent.click(screen.getByRole("button", { name: /Submit for review/ }));
+    await userEvent.click(screen.getByRole("button", { name: /Add to the question bank/ }));
     expect(field("Firm")).toBeInvalid();
     expect(field("Firm")).toHaveFocus();
     expect(api.submit).not.toHaveBeenCalled();
