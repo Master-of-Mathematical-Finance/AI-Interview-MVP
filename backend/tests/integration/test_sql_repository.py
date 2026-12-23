@@ -383,6 +383,8 @@ async def test_a_submitted_question_joins_the_bank(db: AsyncSession, repo: SqlRe
     for track in await repo.list_tracks():
         pool = await repo.askable_track_question_ids(track.id)
         assert (created.id in pool) == (track.slug in ("quant", "mixed")), track.slug
+        if track.slug == "quant":
+            assert pool[-1] == created.id  # last: a track's first questions stay as they were
 
     # The submission is kept, and the answer nobody checked stays in it.
     kept = (
@@ -434,6 +436,66 @@ async def test_the_same_question_for_the_same_firm_is_added_once(
     # Another firm may have asked it too.
     await repo.create_submission(user_id=bob, submission=submission(firm="TD"), per_day=10)
     assert len(await bank(repo)) == count + 1
+
+
+async def test_the_same_question_sent_twice_at_once_is_added_once() -> None:
+    # Two requests on their own connections, as two API workers would run them.
+    assert DATABASE_URL
+    engine = create_async_engine(DATABASE_URL)
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    user_id = uuid.uuid4()
+    sent = submission(prompt=f"Sent twice at once {user_id}?")
+    inserted, release = asyncio.Event(), asyncio.Event()
+    sending: list[asyncio.Task] = []
+    try:
+        async with maker() as setup:
+            await setup.execute(
+                text("insert into auth.users (id, email) values (:id, :email)"),
+                {"id": user_id, "email": f"{user_id}@mail.utoronto.ca"},
+            )
+            await setup.commit()
+
+        async def first() -> None:
+            async with maker() as db:
+                commit = db.commit
+
+                async def held_commit() -> None:
+                    inserted.set()
+                    await release.wait()
+                    await commit()
+
+                db.commit = held_commit  # type: ignore[method-assign]
+                await SqlRepository(db).create_submission(
+                    user_id=user_id, submission=sent, per_day=10
+                )
+
+        async def second() -> None:
+            async with maker() as db:
+                await SqlRepository(db).create_submission(
+                    user_id=user_id, submission=sent, per_day=10
+                )
+
+        sending.append(saving := asyncio.create_task(first()))
+        await asyncio.wait_for(inserted.wait(), 5)
+        sending.append(again := asyncio.create_task(second()))
+        # The second waits for the first: alone, it would finish well within this.
+        done, _ = await asyncio.wait({again}, timeout=1)
+        assert not done
+        release.set()
+        await asyncio.wait_for(saving, 5)
+        with pytest.raises(DuplicateQuestionError):
+            await asyncio.wait_for(again, 5)
+    finally:
+        release.set()  # or a failed test would wait for its own open transaction
+        await asyncio.gather(*sending, return_exceptions=True)
+        async with maker() as cleanup:
+            await cleanup.execute(
+                text("delete from public.questions where prompt = :prompt"),
+                {"prompt": sent.prompt},
+            )
+            await cleanup.execute(text("delete from auth.users where id = :id"), {"id": user_id})
+            await cleanup.commit()
+        await engine.dispose()
 
 
 async def test_a_students_submissions_are_limited_for_a_day(

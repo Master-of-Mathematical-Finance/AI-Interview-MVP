@@ -545,15 +545,16 @@ class SqlRepository:
                 "follow_ups": follow_ups,
             },
         )
-        # In its topic's track and Mixed, at the place of its firm's last question there: the
-        # bank lists questions in Mixed's order, a firm's together. A new firm goes last.
+        # Last in its topic's track. In Mixed, whose order the bank lists questions in, at the
+        # place of its firm's last question, so a firm's stay together; a new firm goes last.
         await self.db.execute(
             text("""
                 insert into public.track_questions (track_id, question_id, position)
                 select t.id, :id, coalesce(
                   (select max(tq.position) from public.track_questions tq
                    join public.questions q on q.id = tq.question_id
-                   where tq.track_id = t.id and q.source = 'interview' and q.firm = :firm),
+                   where t.slug = 'mixed' and tq.track_id = t.id
+                     and q.source = 'interview' and q.firm = :firm),
                   (select max(tq.position) + 1 from public.track_questions tq
                    where tq.track_id = t.id),
                   1)
