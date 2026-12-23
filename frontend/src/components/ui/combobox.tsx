@@ -37,17 +37,19 @@ export function Combobox({
   const [open, setOpen] = useState(false);
   // Opened without typing, the menu shows every option.
   const [narrow, setNarrow] = useState(false);
-  const [active, setActive] = useState(-1);
+  // By name, so that the highlight stays on its choice when the options load.
+  const [highlighted, setHighlighted] = useState<string | null>(null);
 
   const name = value.trim();
   const shown = narrow ? options.filter((o) => o.toLowerCase().includes(name.toLowerCase())) : options;
   const isNew = name !== "" && !options.some((o) => same(o, name));
   const choices = isNew ? [...shown, name] : shown;
   const expanded = open && choices.length > 0;
+  const active = highlighted === null ? -1 : choices.indexOf(highlighted);
 
   const show = (typed: boolean) => {
     setNarrow(typed);
-    setActive(-1);
+    setHighlighted(null);
     setOpen(true);
   };
   const choose = (choice: string) => {
@@ -65,11 +67,13 @@ export function Combobox({
   }, [expanded, active]);
 
   function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    // These keys are the input method's while it composes a character.
+    if (event.nativeEvent.isComposing) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       if (!expanded) return show(false);
       const step = event.key === "ArrowDown" ? 1 : -1;
-      setActive((i) => Math.max(0, Math.min(choices.length - 1, i + step)));
+      setHighlighted(choices[Math.max(0, Math.min(choices.length - 1, active + step))]);
     } else if (expanded && event.key === "Enter") {
       // With nothing highlighted, Enter keeps what was typed.
       event.preventDefault();
@@ -127,7 +131,7 @@ export function Combobox({
             role="option"
             aria-selected={same(choice, name) && !isNew}
             className={i === active ? "is-active" : undefined}
-            onMouseMove={() => i !== active && setActive(i)}
+            onMouseMove={() => i !== active && setHighlighted(choice)}
             onClick={() => choose(choice)}
           >
             <svg className="dd__tick" viewBox="0 0 24 24" aria-hidden="true">

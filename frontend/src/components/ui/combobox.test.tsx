@@ -9,7 +9,13 @@ import { Combobox } from "./combobox";
 
 const FIRMS = ["AON", "RBC", "RBC Capital Markets", "TD Securities"];
 
-function Harness({ onSubmit = () => {}, invalid }: { onSubmit?: () => void; invalid?: boolean }) {
+interface HarnessProps {
+  onSubmit?: () => void;
+  invalid?: boolean;
+  firms?: string[];
+}
+
+function Harness({ onSubmit = () => {}, invalid, firms = FIRMS }: HarnessProps) {
   const [value, setValue] = useState("");
   return (
     <form
@@ -19,7 +25,7 @@ function Harness({ onSubmit = () => {}, invalid }: { onSubmit?: () => void; inva
       }}
     >
       <label htmlFor="firm">Firm</label>
-      <Combobox id="firm" label="Firm" value={value} options={FIRMS} onChange={setValue} invalid={invalid} />
+      <Combobox id="firm" label="Firm" value={value} options={firms} onChange={setValue} invalid={invalid} />
       <button>Next</button>
     </form>
   );
@@ -119,6 +125,28 @@ describe("Combobox", () => {
     expect(field()).toHaveValue("TD");
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
     expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("keeps the highlight on its choice when the firms load", async () => {
+    const { rerender } = render(<Harness firms={[]} />);
+    await userEvent.type(field(), "td{ArrowDown}");
+    rerender(<Harness />);
+    expect(options()).toEqual(["TD Securities", 'Add "td"']);
+    expect(field()).toHaveAttribute("aria-activedescendant", screen.getByRole("option", { name: 'Add "td"' }).id);
+    await userEvent.keyboard("{Enter}");
+    expect(field()).toHaveValue("td");
+  });
+
+  it("leaves an input method its keys while it composes", async () => {
+    render(<Harness />);
+    await userEvent.type(field(), "rbc");
+    for (const key of ["ArrowDown", "Enter"]) {
+      // Not cancelled, so the input method gets it.
+      expect(fireEvent.keyDown(field(), { key, isComposing: true })).toBe(true);
+    }
+    expect(field()).toHaveAttribute("aria-expanded", "true");
+    expect(field()).not.toHaveAttribute("aria-activedescendant");
+    expect(field()).toHaveValue("rbc");
   });
 
   it("says when it is required and missing", () => {
