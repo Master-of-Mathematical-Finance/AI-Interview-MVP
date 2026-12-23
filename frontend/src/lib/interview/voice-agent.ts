@@ -100,7 +100,7 @@ export const SHOW_POINT_TOOL = {
     "Write one short bullet on the board beside the question, before you speak: what a guiding follow-up asks " +
     "them to think about, or a hint (both kind hint), or one step of an explanation (kind point). text: 12 words " +
     "at most, maths as LaTeX between dollar signs. code: only when you talk about specific code, that code over " +
-    "several lines, 12 at most, with its language (python, sql, cpp); otherwise both null. Then say that same point " +
+    "several lines, 12 at most, without a Markdown fence, and its language (python, sql, cpp); otherwise both null. Then say that same point " +
     "in one sentence, or ask your question about it.",
 };
 

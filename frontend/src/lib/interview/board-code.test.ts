@@ -19,12 +19,16 @@ describe("code on the board", () => {
     expect(splitCode("Think of `dict` and ```sets```")).toEqual({ text: "Think of `dict` and ```sets```" });
   });
 
-  it("keeps its indentation, and loses blank edges and a fence the interviewer added", () => {
-    expect(tidyCode("\r\n    a = 1\r\n    b = 2\r\n  \r\n")).toBe("    a = 1\n    b = 2");
-    // Spaces at the end of a line can be part of a string.
-    const text = 's = """left  \nright"""';
-    expect(tidyCode(text)).toBe(text);
-    expect(tidyCode("```python\nx = 1\n```\n")).toBe("x = 1");
+  it("goes up exactly as written", () => {
+    for (const source of [
+      "\n    a = 1\n    b = 2\n\n",
+      's = """left  \nright"""', // spaces that are part of a string
+      "```python\nprint(1)\n```", // an example of Markdown
+    ]) {
+      expect(tidyCode(source)).toBe(source);
+      expect(splitCode(withCode("Look", { language: "markdown", source })).code?.source).toBe(source);
+    }
+    expect(tidyCode("a\r\nb")).toBe("a\nb");
     expect(tidyCode(" \n ")).toBe("");
   });
 
@@ -35,11 +39,16 @@ describe("code on the board", () => {
   });
 
   it("names its language", () => {
-    expect(["Python", " SQL", "cpp", "C++"].map((l) => languageName(tidyLanguage(l)))).toEqual([
+    const shown = (l: string) => languageName(tidyLanguage(l));
+    expect(["Python", " SQL", "cpp", "C++", "C♯", "C#", "Objective-C"].map(shown)).toEqual([
       "Python",
       "SQL",
       "C++",
       "C++",
+      "C#",
+      "C#",
+      "Objective-c",
     ]);
+    expect(["", " ? ", "```", "a\nb", "x".repeat(31)].map(tidyLanguage)).toEqual(["", "", "", "", ""]);
   });
 });

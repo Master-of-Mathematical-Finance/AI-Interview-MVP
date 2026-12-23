@@ -2931,7 +2931,7 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     // A key point is part of an explanation.
     if (kind === "point") await act(async () => void (await voice.handlers.explainingAnswer()));
     const source = "for x in xs:\n    print(x)";
-    const code = { source: `\n${source}\n`, language: "Python" };
+    const code = { source, language: "Python" };
     expect(await shows(voice, kind, "Action: What does this print?", undefined, code)).toBe(toolResults.shown());
     expect(document.querySelector(".board pre")?.textContent).toBe(source);
     await vi.waitFor(() =>
