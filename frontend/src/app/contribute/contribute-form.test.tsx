@@ -73,6 +73,16 @@ describe("ContributeForm", () => {
     await waitFor(() => expect(api.submit).toHaveBeenCalledWith(expect.objectContaining({ firm: "Jane Street" })));
   });
 
+  it("doesn't send a question without a firm", async () => {
+    const api = renderForm();
+    await fillRequired();
+    await userEvent.clear(field("Firm"));
+    await userEvent.click(screen.getByRole("button", { name: /Submit for review/ }));
+    expect(field("Firm")).toBeInvalid();
+    expect(field("Firm")).toHaveFocus();
+    expect(api.submit).not.toHaveBeenCalled();
+  });
+
   it("previews the question in the modal", async () => {
     renderForm();
     await fillRequired();
