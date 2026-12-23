@@ -66,6 +66,8 @@ class Settings(BaseSettings):
     realtime_attempts_per_user_hour: int = Field(40, ge=1)
     # Hints written by OpenAI per student per hour, failed ones included.
     hints_per_user_hour: int = Field(20, ge=1)
+    # Questions a student can add to the shared bank in 24 hours.
+    submissions_per_user_day: int = Field(10, ge=1)
 
     @field_validator("database_url")
     @classmethod

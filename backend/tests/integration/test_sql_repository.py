@@ -6,8 +6,14 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from app.repository import DEFAULT_INTERVIEW_QUESTIONS, InterviewNotActiveError, SqlRepository
-from app.schemas import TurnIn
+from app.repository import (
+    DEFAULT_INTERVIEW_QUESTIONS,
+    DuplicateQuestionError,
+    InterviewNotActiveError,
+    SqlRepository,
+    SubmissionLimitError,
+)
+from app.schemas import Question, SubmissionCreate, TurnIn
 from tests.integration.conftest import DATABASE_URL, make_user
 
 
@@ -283,10 +289,10 @@ async def test_catalog_summary_counts_the_bank(repo: SqlRepository) -> None:
     assert summary.firms == sorted(summary.firms, key=str.casefold)
 
 
-async def test_profile_marks_and_submissions(db: AsyncSession, repo: SqlRepository) -> None:
+async def test_profile_and_marks(db: AsyncSession, repo: SqlRepository) -> None:
     from sqlalchemy import text
 
-    from app.schemas import QuestionMarkUpdate, SubmissionCreate
+    from app.schemas import QuestionMarkUpdate
 
     alice = await make_user(db, "alice@mail.utoronto.ca")
     bob = await make_user(db, "bob@mail.utoronto.ca")
@@ -323,13 +329,228 @@ async def test_profile_marks_and_submissions(db: AsyncSession, repo: SqlReposito
     )
     assert await repo.list_marks(user_id=alice) == []
 
+
+def submission(**change) -> SubmissionCreate:
+    sent = {"title": "HH", "prompt": "Flips until HH?", "topic": "quant", "firm": "RBC"}
+    return SubmissionCreate(**(sent | change))
+
+
+async def bank(repo: SqlRepository, track: str | None = None) -> list[Question]:
+    return await repo.list_questions(
+        track_slug=track, topic=None, difficulty=None, sources=["interview"]
+    )
+
+
+async def test_a_submitted_question_joins_the_bank(db: AsyncSession, repo: SqlRepository) -> None:
+    alice = await make_user(db, "alice@mail.utoronto.ca")
+    before = await repo.catalog_summary()
     created = await repo.create_submission(
         user_id=alice,
-        submission=SubmissionCreate(
-            title="HH", prompt="Flips until HH?", topic="quant", firm="RBC", follow_ups=["HT?"]
+        submission=submission(
+            role="Quant Intern",
+            round="Superday",
+            difficulty="hard",
+            solution="Six.",
+            follow_ups=["HT?"],
         ),
+        per_day=10,
     )
-    assert created.status == "pending"
+
+    assert created.status == "accepted"
+    listed = await bank(repo)
+    [question] = [q for q in listed if q.id == created.id]
+    assert question.model_dump(exclude={"id"}) == {
+        "topic": "quant",
+        "difficulty": 5,
+        "prompt": "Flips until HH?",
+        "slug": None,
+        "source": "interview",
+        "firm": "RBC",
+        "role": "Quant Intern",
+        "round": "Superday",
+        "title": "HH",
+        "hint": None,
+        "solution": None,
+        "follow_ups": ["HT?"],
+    }
+    # With its firm's other questions, so the bank shows one RBC heading.
+    places = [i for i, q in enumerate(listed) if q.firm == "RBC"]
+    assert places == list(range(places[0], places[-1] + 1))
+    after = await repo.catalog_summary()
+    assert after.interview_questions == before.interview_questions + 1
+    assert after.firms == before.firms
+    # Drawn for its topic and Mixed, and no other.
+    for track in await repo.list_tracks():
+        pool = await repo.askable_track_question_ids(track.id)
+        assert (created.id in pool) == (track.slug in ("quant", "mixed")), track.slug
+        if track.slug == "quant":
+            assert pool[-1] == created.id  # last: a track's first questions stay as they were
+
+    # The submission is kept, and the answer nobody checked stays in it.
+    kept = (
+        await db.execute(
+            text(
+                "select user_id, status, solution from public.question_submissions where id = :id"
+            ),
+            {"id": created.id},
+        )
+    ).one()
+    assert tuple(kept) == (alice, "accepted", "Six.")
+    private = await db.execute(
+        text("select reference_answer, rubric from public.questions where id = :id"),
+        {"id": created.id},
+    )
+    assert tuple(private.one()) == (None, [])
+
+
+async def test_a_submissions_firm_joins_the_one_in_the_bank(
+    db: AsyncSession, repo: SqlRepository
+) -> None:
+    alice = await make_user(db, "alice@mail.utoronto.ca")
+    before = await repo.catalog_summary()
+    for n, firm in enumerate(["  rbc  capital MARKETS ", "New  Street", "new street"]):
+        await repo.create_submission(
+            user_id=alice, submission=submission(firm=firm, prompt=f"Question {n}?"), per_day=10
+        )
+    after = await repo.catalog_summary()
+    assert set(after.firms) - set(before.firms) == {"New Street"}
+    firms = [q.firm for q in await bank(repo)]
+    assert firms[-2:] == ["New Street", "New Street"]
+    assert firms.count("RBC Capital Markets") == 1 + sum(
+        q.firm == "RBC Capital Markets" and q.slug is not None for q in await bank(repo)
+    )
+
+
+async def test_the_same_question_for_the_same_firm_is_added_once(
+    db: AsyncSession, repo: SqlRepository
+) -> None:
+    alice = await make_user(db, "alice@mail.utoronto.ca")
+    bob = await make_user(db, "bob@mail.utoronto.ca")
+    await repo.create_submission(user_id=alice, submission=submission(), per_day=10)
+    count = len(await bank(repo))
+    with pytest.raises(DuplicateQuestionError):
+        await repo.create_submission(
+            user_id=bob, submission=submission(prompt="flips  until hh?", firm="rbc"), per_day=10
+        )
+    assert len(await bank(repo)) == count
+    # Another firm may have asked it too.
+    await repo.create_submission(user_id=bob, submission=submission(firm="TD"), per_day=10)
+    assert len(await bank(repo)) == count + 1
+
+
+async def test_code_that_differs_only_in_its_spacing_is_another_question(
+    db: AsyncSession, repo: SqlRepository
+) -> None:
+    alice = await make_user(db, "alice@mail.utoronto.ca")
+    inside = "What does this print?\nfor i in range(2):\n    print(i)\n    print('done')"
+    after = "What does this print?\nfor i in range(2):\n    print(i)\nprint('done')"
+    for prompt in (inside, after):
+        await repo.create_submission(
+            user_id=alice, submission=submission(prompt=prompt), per_day=10
+        )
+    with pytest.raises(DuplicateQuestionError):
+        await repo.create_submission(user_id=alice, submission=submission(prompt=after), per_day=10)
+
+
+async def test_the_same_question_sent_twice_at_once_is_added_once() -> None:
+    # Two requests on their own connections, as two API workers would run them.
+    assert DATABASE_URL
+    engine = create_async_engine(DATABASE_URL)
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    user_id = uuid.uuid4()
+    sent = submission(prompt=f"Sent twice at once {user_id}?")
+    inserted, release = asyncio.Event(), asyncio.Event()
+    sending: list[asyncio.Task] = []
+    try:
+        async with maker() as setup:
+            await setup.execute(
+                text("insert into auth.users (id, email) values (:id, :email)"),
+                {"id": user_id, "email": f"{user_id}@mail.utoronto.ca"},
+            )
+            await setup.commit()
+
+        async def first() -> None:
+            async with maker() as db:
+                commit = db.commit
+
+                async def held_commit() -> None:
+                    inserted.set()
+                    await release.wait()
+                    await commit()
+
+                db.commit = held_commit  # type: ignore[method-assign]
+                await SqlRepository(db).create_submission(
+                    user_id=user_id, submission=sent, per_day=10
+                )
+
+        async def second() -> None:
+            async with maker() as db:
+                await SqlRepository(db).create_submission(
+                    user_id=user_id, submission=sent, per_day=10
+                )
+
+        sending.append(saving := asyncio.create_task(first()))
+        await asyncio.wait_for(inserted.wait(), 5)
+        sending.append(again := asyncio.create_task(second()))
+        # The second waits for the first: alone, it would finish well within this.
+        done, _ = await asyncio.wait({again}, timeout=1)
+        assert not done
+        release.set()
+        await asyncio.wait_for(saving, 5)
+        with pytest.raises(DuplicateQuestionError):
+            await asyncio.wait_for(again, 5)
+    finally:
+        release.set()  # or a failed test would wait for its own open transaction
+        await asyncio.gather(*sending, return_exceptions=True)
+        async with maker() as cleanup:
+            await cleanup.execute(
+                text("delete from public.questions where prompt = :prompt"),
+                {"prompt": sent.prompt},
+            )
+            await cleanup.execute(text("delete from auth.users where id = :id"), {"id": user_id})
+            await cleanup.commit()
+        await engine.dispose()
+
+
+async def test_a_students_submissions_are_limited_for_a_day(
+    db: AsyncSession, repo: SqlRepository
+) -> None:
+    alice = await make_user(db, "alice@mail.utoronto.ca")
+    bob = await make_user(db, "bob@mail.utoronto.ca")
+    for n in range(2):
+        await repo.create_submission(
+            user_id=alice, submission=submission(prompt=f"Question {n}?"), per_day=2
+        )
+    count = len(await bank(repo))
+    with pytest.raises(SubmissionLimitError) as refused:
+        await repo.create_submission(user_id=alice, submission=submission(), per_day=2)
+    assert 86_000 < refused.value.retry_after <= 86_400
+    assert len(await bank(repo)) == count
+
+    await repo.create_submission(user_id=bob, submission=submission(prompt="Bob's?"), per_day=2)
+    await db.execute(
+        text("update public.question_submissions set created_at = now() - interval '25 hours'")
+    )
+    await repo.create_submission(user_id=alice, submission=submission(), per_day=2)
+
+
+async def test_a_question_that_cant_be_published_keeps_no_submission(
+    db: AsyncSession, repo: SqlRepository
+) -> None:
+    alice = await make_user(db, "alice@mail.utoronto.ca")
+    await db.execute(
+        text(
+            "alter table public.questions add constraint no_hh check (prompt <> 'Flips until HH?')"
+        )
+    )
+    await db.commit()
+    with pytest.raises(IntegrityError):
+        await repo.create_submission(user_id=alice, submission=submission(), per_day=10)
+    await db.rollback()
+    left = await db.scalar(
+        text("select count(*) from public.question_submissions where user_id = :id"), {"id": alice}
+    )
+    assert left == 0
 
 
 async def test_twenty_question_session_with_rich_feedback(
