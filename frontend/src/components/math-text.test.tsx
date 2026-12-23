@@ -69,6 +69,11 @@ describe("dollar amounts", () => {
       { kind: "math", value: "E[X] = 7" },
       { kind: "text", value: "." },
     ]);
+    expect(splitMath("A stock at $100 ($S_0 = 100$)")).toEqual([
+      { kind: "text", value: "A stock at $100 (" },
+      { kind: "math", value: "S_0 = 100" },
+      { kind: "text", value: ")" },
+    ]);
     expect(splitMath("Up $40\\%$, as $r = i - \\pi$")).toEqual([
       { kind: "text", value: "Up " },
       { kind: "math", value: "40\\%" },
