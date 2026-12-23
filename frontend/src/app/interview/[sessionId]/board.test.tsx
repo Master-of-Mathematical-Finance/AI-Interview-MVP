@@ -39,6 +39,20 @@ describe("the board", () => {
     expect(screen.getByText("One")).toBeInTheDocument();
   });
 
+  it("keeps a point's moment when its speech is short, or another point comes during it", () => {
+    const { rerender } = render(<Board {...base} />);
+    rerender(<Board {...base} points={[point("One")]} speaking />);
+    act(() => vi.advanceTimersByTime(700));
+    rerender(<Board {...base} points={[point("One"), point("Two")]} speaking />);
+    act(() => vi.advanceTimersByTime(100));
+    rerender(<Board {...base} points={[point("One"), point("Two")]} />); // it has said both
+    act(() => vi.advanceTimersByTime(200));
+    expect(screen.getByText("One")).toBeInTheDocument();
+    expect(screen.queryByText("Two")).not.toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(700));
+    expect(screen.getByText("Two")).toBeInTheDocument();
+  });
+
   it("tells hints from key points, in looks and in words, and renders maths", () => {
     const { container } = render(<Board {...base} points={[point("Try $n = 1$", "hint"), point("Then add up")]} />);
     const [hint, step] = screen.getAllByRole("listitem");

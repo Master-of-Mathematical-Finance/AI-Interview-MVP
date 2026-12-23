@@ -7196,7 +7196,7 @@ a.card:hover,
   align-items: center;
 }
 .call__say {
-  margin: -6px 0 0;
+  margin: auto 0 0; /* at the foot of the canvas */
   font-size: 13.5px;
   color: var(--ink-2);
 }

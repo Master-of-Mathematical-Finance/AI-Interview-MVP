@@ -1603,6 +1603,7 @@ export function VoiceCallScreen({
             speaking={agentSpeaking}
           />
           {lastPoints}
+          {live ? <p className="call__say">Say {SPOKEN_REQUESTS}.</p> : null}
         </Canvas>
 
         <div className="call__bottom">
@@ -1623,7 +1624,6 @@ export function VoiceCallScreen({
               </span>
             </div>
           )}
-          {live ? <p className="call__say">Say {SPOKEN_REQUESTS}.</p> : null}
           <div className="call__controls">
             <button
               type="button"

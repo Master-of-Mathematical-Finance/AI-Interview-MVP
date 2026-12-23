@@ -32,6 +32,19 @@ describe("splitMath", () => {
     expect(splitMath("$a \\\\[2pt] b$")).toEqual([{ kind: "math", value: "a \\\\[2pt] b" }]);
   });
 
+  it("takes an escaped dollar inside maths, and a price before displayed maths", () => {
+    expect(splitMath("$$\\text{Cost \\$5}$$ or $\\$5x$")).toEqual([
+      { kind: "math", value: "\\text{Cost \\$5}", display: true },
+      { kind: "text", value: " or " },
+      { kind: "math", value: "\\$5x" },
+    ]);
+    expect(splitMath("Pay $5. Then $$x^2$$.")).toEqual([
+      { kind: "text", value: "Pay $5. Then " },
+      { kind: "math", value: "x^2", display: true },
+      { kind: "text", value: "." },
+    ]);
+  });
+
   it("leaves a lone dollar sign alone", () => {
     expect(splitMath("Pay $5 now")).toEqual([{ kind: "text", value: "Pay $5 now" }]);
   });

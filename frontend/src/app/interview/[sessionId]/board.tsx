@@ -35,15 +35,16 @@ export function Board({
 }) {
   const [before] = useState(points.length);
   const [written, setWritten] = useState(points.length);
-  const waiting = points.length > written;
+  /** When each point is written. Speech brings it forward; nothing puts it off. */
+  const due = useRef<number[]>(points.map(() => 0));
   useEffect(() => {
-    if (!waiting) return;
-    const timer = setTimeout(
-      () => setWritten(points.length),
-      speaking ? writeTiming.speakingMs : writeTiming.unspokenMs,
-    );
+    const now = Date.now();
+    while (due.current.length < points.length) due.current.push(now + writeTiming.unspokenMs);
+    if (speaking) due.current = due.current.map((at) => Math.min(at, now + writeTiming.speakingMs));
+    if (written >= points.length) return;
+    const timer = setTimeout(() => setWritten(written + 1), due.current[written] - now);
     return () => clearTimeout(timer);
-  }, [waiting, speaking, points.length]);
+  }, [written, speaking, points.length]);
 
   const latestRef = useRef<HTMLLIElement>(null);
   const added = written > before;

@@ -8,7 +8,7 @@ type Segment = { kind: "text" | "math"; value: string; /** On a line of its own.
 export function splitMath(text: string): Segment[] {
   const segments: Segment[] = [];
   const pattern =
-    /(?<!\\)\$\$([^$]+?)(?<!\\)\$\$|(?<!\\)\$([^$]+?)(?<!\\)\$|(?<!\\)\\\[([^]+?)(?<!\\)\\\]|(?<!\\)\\\(([^]+?)(?<!\\)\\\)/g;
+    /(?<!\\)\$\$((?:\\[^]|[^$\\])+)\$\$|(?<![\\$])\$((?:\\[^]|[^$\\])+)\$(?!\$)|(?<!\\)\\\[([^]+?)(?<!\\)\\\]|(?<!\\)\\\(([^]+?)(?<!\\)\\\)/g;
   let last = 0;
   for (const match of text.matchAll(pattern)) {
     if (match.index > last) segments.push({ kind: "text", value: text.slice(last, match.index) });

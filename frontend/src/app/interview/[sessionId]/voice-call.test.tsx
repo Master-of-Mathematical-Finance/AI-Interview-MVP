@@ -2830,7 +2830,9 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     await connected();
     const controls = screen.getAllByRole("button").filter((b) => !rail().contains(b));
     expect(controls.map((b) => b.textContent?.trim())).toEqual(["Mute", "Try again", "End interview"]);
-    expect(screen.getByText(/^Say “give me a hint”, “explain it”, “next question” or “go back”\.$/)).toBeVisible();
+    const say = screen.getByText(/^Say “give me a hint”, “explain it”, “next question” or “go back”\.$/);
+    expect(say).toBeVisible();
+    expect(document.querySelector(".call__screen")).toContainElement(say);
   });
 
   it("puts up nothing from a reply the candidate has moved on from", async () => {
