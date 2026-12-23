@@ -4,6 +4,8 @@
  * keeping it pure makes the flow easy to test.
  */
 
+import { splitMath } from "@/lib/math";
+
 import type { SpeechIntro } from "./api";
 
 export interface Answer {
@@ -80,11 +82,19 @@ export const INTRO_TEXT: Record<SpeechIntro, string> = {
 /**
  * A question's `$maths$` as plain words, for the rail and for speech. Prompts
  * and titles are plain text (only brain-teaser solutions are HTML), so `<` and
- * `>` are maths and stay as written.
+ * `>` are maths and stay as written, and so do the dollars of amounts ("$30").
  */
 export function plainText(text: string): string {
+  return withoutMarkup(
+    splitMath(text)
+      .map((segment) => segment.value.replace(/\\\$/g, "$"))
+      .join(""),
+  );
+}
+
+/** Text without LaTeX's commands, braces and scripts. */
+export function withoutMarkup(text: string): string {
   return text
-    .replace(/\$+/g, "")
     .replace(/\\[a-zA-Z]+/g, " ")
     .replace(/[{}_^]/g, " ")
     .replace(/\s+/g, " ")

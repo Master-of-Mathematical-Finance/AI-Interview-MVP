@@ -47,7 +47,7 @@ import { Unscored } from "./unscored";
 import { VoiceStopped } from "./voice-stopped";
 import { SIGNED_OUT, VoiceCallScreen, withDeadline, type Handoff } from "./voice-call";
 import { realtimeVoiceSession, voiceCallSupported, type VoiceSessionFactory } from "@/lib/interview/realtime-session";
-import { answersFromTurns, boardFromTurns, type BoardPoint } from "@/lib/interview/voice-agent";
+import { answersFromTurns, askedText, boardFromTurns, type BoardPoint } from "@/lib/interview/voice-agent";
 
 /** The longest turn the server takes (some 20 minutes of speech): it would refuse a longer one for good. */
 const MAX_ANSWER_CHARS = 20_000;
@@ -181,7 +181,7 @@ export function CallScreen({
       turns: [
         {
           speaker: "interviewer",
-          content: plainText(q.title ? `${q.title}. ${q.prompt}` : q.prompt),
+          content: askedText(q),
           ...of,
           kind: "marker",
         },

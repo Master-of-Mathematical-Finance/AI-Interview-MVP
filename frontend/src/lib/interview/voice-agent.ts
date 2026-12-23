@@ -13,7 +13,7 @@ import type { RealtimeSessionConfig } from "@openai/agents/realtime";
 
 import type { BankQuestion } from "../bank";
 import type { BoardKind, RealtimeSessionPayload, TurnIn } from "./api";
-import { plainText } from "./call";
+import { withoutMarkup } from "./call";
 
 // ---------------------------------------------------------------------------
 // Session config
@@ -319,9 +319,15 @@ function ownWords<T>(turns: T[], read: (turn: T) => Said): T[] {
   });
 }
 
+/**
+ * A record's form of a question: every dollar sign dropped, an amount's too. The backend and
+ * saved interviews know a question's marker by exactly this text (`plain_text` in `scoring.py`).
+ */
+const recordText = (text: string) => withoutMarkup(text.replace(/\$+/g, ""));
+
 /** The question as the app records it when it puts the question on screen. */
 export function askedText(question: BankQuestion): string {
-  return plainText(question.title ? `${question.title}. ${question.prompt}` : question.prompt);
+  return recordText(question.title ? `${question.title}. ${question.prompt}` : question.prompt);
 }
 
 /**
@@ -331,7 +337,7 @@ export function askedText(question: BankQuestion): string {
  */
 export function markerTexts(question: BankQuestion): Set<string> {
   const source = question.title ? `${question.title}. ${question.prompt}` : question.prompt;
-  const legacy = plainText(
+  const legacy = recordText(
     source
       .replace(/<[^>]+>/g, " ")
       .replace(/&nbsp;/g, " ")
@@ -339,7 +345,7 @@ export function markerTexts(question: BankQuestion): Set<string> {
       .replace(/&lt;/g, "<")
       .replace(/&gt;/g, ">"),
   );
-  return new Set([plainText(source), legacy]);
+  return new Set([recordText(source), legacy]);
 }
 
 /**
