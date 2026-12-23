@@ -1176,7 +1176,6 @@ input[type="range"] {
   gap: 24px;
   max-height: calc(100vh - var(--nav-h) - 40px);
   overflow-y: auto;
-  overscroll-behavior: contain;
   padding-bottom: 4px;
   scrollbar-width: thin;
   scrollbar-color: var(--line-2) transparent;
