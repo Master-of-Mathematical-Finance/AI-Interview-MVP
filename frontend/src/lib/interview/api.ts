@@ -66,8 +66,6 @@ export interface RealtimeSessionPayload {
 /** What the interviewer says before reading a question. */
 export type SpeechIntro = "none" | "first" | "next" | "last";
 
-export const MAX_QUESTIONS = 20;
-
 export interface InterviewSession {
   id: string;
   track_id: string;

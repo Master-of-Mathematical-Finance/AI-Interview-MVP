@@ -35,14 +35,15 @@ export function Board({
 }) {
   const [before] = useState(points.length);
   const [written, setWritten] = useState(points.length);
-  /** When each point is written. Speech brings it forward; nothing puts it off. */
-  const due = useRef<number[]>(points.map(() => 0));
+  /** When each point is written: set again once, by the first speech after it comes. */
+  const due = useRef(points.map(() => ({ at: 0, spoken: true })));
   useEffect(() => {
     const now = Date.now();
-    while (due.current.length < points.length) due.current.push(now + writeTiming.unspokenMs);
-    if (speaking) due.current = due.current.map((at) => Math.min(at, now + writeTiming.speakingMs));
+    while (due.current.length < points.length) due.current.push({ at: now + writeTiming.unspokenMs, spoken: false });
+    if (speaking)
+      due.current = due.current.map((d) => (d.spoken ? d : { at: now + writeTiming.speakingMs, spoken: true }));
     if (written >= points.length) return;
-    const timer = setTimeout(() => setWritten(written + 1), due.current[written] - now);
+    const timer = setTimeout(() => setWritten(written + 1), due.current[written].at - now);
     return () => clearTimeout(timer);
   }, [written, speaking, points.length]);
 
