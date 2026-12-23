@@ -52,6 +52,8 @@ describe("InterviewSummary", () => {
       "Delivery65",
       "Concision75",
     ]);
+    const bars = [...row("01").querySelectorAll<HTMLElement>(".rubric__bar span")].map((bar) => bar.style.width);
+    expect(bars).toEqual(["70%", "80%", "65%", "75%"]);
     expect(first.getByText("STAR breakdown")).toBeInTheDocument();
     expect(first.getByText("No numbers.")).toBeInTheDocument();
     expect(first.getAllByRole("listitem").map((li) => li.textContent)).toEqual(
@@ -113,7 +115,7 @@ describe("InterviewSummary", () => {
     expect(
       within(row("02")).getByText("The interviewer explained the answer · State the assumptions."),
     ).toBeInTheDocument();
-    expect(within(row("02")).getByText("80", { selector: ".score-badge" })).toBeInTheDocument();
+    expect(within(row("02")).getByText("80", { selector: ".score-badge" })).toHaveClass("good");
     expect(within(row("03")).getByText("The interviewer explained the answer · Not answered")).toBeInTheDocument();
   });
 
