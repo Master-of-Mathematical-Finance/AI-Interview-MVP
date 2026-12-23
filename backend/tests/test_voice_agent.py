@@ -5258,7 +5258,7 @@ SECTIONS = [
     "# Tools",
     "## next_question(reason) — ONLY WHEN THE CANDIDATE WANTS TO MOVE ON",
     "## go_to_question(number) — WHEN THE CANDIDATE NAMES A QUESTION OR ASKS TO GO BACK",
-    "## end_interview() — CONFIRMATION FIRST",
+    "## end_interview() — AS SOON AS THE CANDIDATE ASKS TO END",
     "## explaining_answer() — BEFORE YOU EXPLAIN THE ANSWER",
     "## show_point(kind, text) — BEFORE EACH HINT AND EACH STEP OF AN EXPLANATION",
     "# Messages From the Interview App",
@@ -5395,10 +5395,41 @@ def test_the_coach_goes_forward_one_question_and_says_when_the_end_is_next() -> 
     assert "NEVER call it, whatever tools you have: use go_to_question" in tool
     assert 'reason "answered" when they have tried the current question' in tool
     assert '"skipped" when they haven\'t' in tool
-    ending = prompt_section("## end_interview()")
-    assert "call it only after a clear yes" in ending
     going = prompt_section("## 2) Keep the Conversation Going")
     assert "On the last question, offer to finish the interview instead" in going
+
+
+def test_the_coach_ends_the_interview_the_first_time_it_is_asked() -> None:
+    """In #259 the student was asked to confirm after saying they wanted to end."""
+    tool = prompt_section("## end_interview()")
+    assert 'clearly ask to end ("let\'s end the interview", "I want to stop here")' in tool
+    assert "call it in that same turn. Do NOT ask for confirmation" in tool
+    assert "only after a clear yes" not in tool
+
+
+def test_the_coach_asks_once_only_when_a_request_to_end_is_unclear() -> None:
+    tool = prompt_section("## end_interview()")
+    assert 'ONLY when it is unclear whether they mean now ("can we finish soon?"), ask once' in tool
+    assert "Any yes means call it straight away. Never ask twice" in tool
+    # Leaving a question is not leaving the interview.
+    assert "is NOT asking to end the interview: use next_question" in tool
+
+
+def test_a_request_to_end_comes_before_everything_else() -> None:
+    rules = prompt_section("# Rules")
+    end = rules.index("A request to end the interview comes before everything else")
+    assert "also in the middle of an explanation: stop and call end_interview" in rules
+    assert end < rules.index("a request to move on or skip always comes first")
+
+
+def test_the_goodbye_is_one_short_sentence() -> None:
+    close = prompt_section("## 5) Close")
+    assert "say goodbye in ONE short sentence" in close
+    assert "Do not ask anything else" in close
+    samples = re.findall(r'"([^"]+)"', close.split("Sample phrases")[1])
+    assert len(samples) == 2
+    for sample in samples:
+        assert len(re.findall(r"[.?!]", sample)) == 1 and len(sample.split()) <= 20
 
 
 def test_the_coach_explains_the_answer_when_the_candidate_does_not_know() -> None:
@@ -5476,7 +5507,7 @@ def test_the_coach_finishes_the_explanation_before_asking_again() -> None:
 
 def test_the_coach_moves_on_when_asked_even_if_the_candidate_does_not_know() -> None:
     rules = prompt_section("# Rules")
-    assert "A request to move on or skip always comes first" in rules
+    assert "a request to move on or skip always comes first" in rules
     assert "stop explaining and move on (step 4)" in rules
     explain = prompt_section("## 3) Explain")
     assert "at any point they ask to move on (step 4)" in explain
