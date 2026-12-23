@@ -645,6 +645,9 @@ function Setup({
           Your voice is sent to OpenAI during the call. The transcript is saved and graded after it.
         </p>
       </div>
+      {/* After the form, so on a phone it comes below it. */}
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img className="setup__photo" src="/photos/meeting-room.jpg" alt="An empty meeting room with a long table" />
     </div>
   );
 }

@@ -56,6 +56,17 @@ describe("InterviewSetup", () => {
   const keyField = () => screen.getByLabelText("Your OpenAI key");
   const pressStart = () => userEvent.click(screen.getByRole("button", { name: /Start interview/ }));
 
+  it("shows the photo beside the form, after it in the page, from our own site and with no text over it", async () => {
+    await renderSetup();
+    const photo = screen.getByRole("img", { name: "An empty meeting room with a long table" });
+    expect(photo).toHaveAttribute("src", "/photos/meeting-room.jpg");
+    expect(document.querySelector(".iv-setup")!.lastElementChild).toBe(photo);
+    expect(document.querySelector("figcaption")).toBeNull();
+    const start = screen.getByRole("button", { name: "Start interview" });
+    expect(start.compareDocumentPosition(photo) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getAllByRole("group", { name: "Number of questions" })).toHaveLength(1);
+  });
+
   it("asks for a key when there is none, and starts nothing", async () => {
     clearOpenAIKey();
     const api = await renderSetup();
@@ -1017,10 +1028,9 @@ describe("InterviewSetup", () => {
     expect(api.createSession).toHaveBeenCalledWith(expect.objectContaining({ questionCount: count }));
   });
 
-  it("keeps to the choices: no photo, no how-to list, and the microphone only when something is wrong", async () => {
+  it("keeps to the choices: no how-to list, one count control, and the microphone only when something is wrong", async () => {
     vi.stubGlobal("navigator", { ...navigator, mediaDevices: { getUserMedia: () => {} } });
     await renderSetup();
-    expect(screen.queryByRole("img")).not.toBeInTheDocument();
     expect(screen.queryByRole("list")).not.toBeInTheDocument();
     expect(screen.queryByText(/microphone|Mic and/i)).not.toBeInTheDocument();
     expect(screen.getByText(/Your voice is sent to OpenAI during the call/)).toBeInTheDocument();
