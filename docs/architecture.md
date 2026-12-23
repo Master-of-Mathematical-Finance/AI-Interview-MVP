@@ -62,7 +62,7 @@ The browser uses Supabase only for sign-in; all app data goes through the backen
 | GET | `/api/v1/questions` | The question bank, filterable by track, topic, difficulty and `source` (repeatable: interview, mock, brainteaser). Never includes reference answers or rubrics. |
 | GET | `/api/v1/me/marks` | The questions the student marked solved or saved. |
 | PUT | `/api/v1/me/marks/{question_id}` | Set `solved` and/or `saved` on a question. |
-| POST | `/api/v1/submissions` | Submit a question for review ("Add a question"). |
+| POST | `/api/v1/submissions` | Add a question to the shared bank ("Add a question"). It is published at once, for every student, with no review. 409 if the firm already has that question; 429 with `Retry-After` past the daily limit (`SUBMISSIONS_PER_USER_DAY`, 10 by default, in any 24 hours). The student's own answer is kept but never shown. |
 | POST | `/api/v1/sessions` | Start a mock interview on a track: the track's default set, up to 20 chosen `question_ids`, or `question_count` (1–20) questions drawn at random. The response lists the session's `questions` in order. |
 | GET | `/api/v1/sessions/{id}` | One of the student's sessions, with its questions. |
 | POST | `/api/v1/sessions/{id}/speech` | Read one of the session's questions aloud (`audio/mpeg`) in the chosen voice, with an optional interviewer lead-in. |
@@ -71,6 +71,28 @@ The browser uses Supabase only for sign-in; all app data goes through the backen
 | POST | `/api/v1/sessions/{id}/complete` | End the session and score it: per question a score, sub-scores (content, structure, delivery, concision), a model answer and, for behavioural questions, STAR notes. |
 | GET | `/api/v1/sessions/{id}/feedback` | Feedback for a session. |
 | GET | `/api/v1/me/progress` | Scores over time: each session's overall and per-topic scores and how many of its questions were answered, plus per-topic averages. |
+
+### Removing a question a student added
+
+A submission and its question share one id, which is also in the question's address (`/questions/<id>`). To see who sent it, and when, run this in the SQL editor with that id. It changes nothing:
+
+```sql
+select u.email, s.firm, s.prompt, s.created_at
+from question_submissions s join auth.users u on u.id = s.user_id
+where s.id = '<id>';
+```
+
+Only once you are sure it should go, run this to delete it from the bank and from interviews. It can't be undone. The submission stays, as `rejected`:
+
+```sql
+begin;
+update session_turns set question_id = null where question_id = '<id>';
+delete from questions where id = '<id>';
+update question_submissions set status = 'rejected' where id = '<id>';
+commit;
+```
+
+The first update matters only if the question was asked in an interview: transcripts keep their text but no longer point to it. Interviews that included the question lose it from their list, and students lose their marks on it. To keep a question in the bank but out of new interviews, set `askable = false` on it instead.
 
 ## Repository layout
 

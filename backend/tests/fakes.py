@@ -4,7 +4,12 @@ import uuid
 from datetime import UTC, datetime
 
 from app.key_store import StoredKey
-from app.repository import InterviewNotActiveError, in_spoken_order
+from app.repository import (
+    DuplicateQuestionError,
+    InterviewNotActiveError,
+    SubmissionLimitError,
+    in_spoken_order,
+)
 from app.schemas import (
     CatalogSummary,
     Feedback,
@@ -136,10 +141,25 @@ class FakeRepository:
         return mark
 
     async def create_submission(
-        self, *, user_id: uuid.UUID, submission: SubmissionCreate
+        self, *, user_id: uuid.UUID, submission: SubmissionCreate, per_day: int
     ) -> Submission:
+        # Matching firms and the 24 hours are tested against Postgres.
+        if any(q.prompt == submission.prompt for q, _ in self.questions):
+            raise DuplicateQuestionError
+        if sum(owner == user_id for owner, _ in self.submissions) >= per_day:
+            raise SubmissionLimitError(retry_after=3600)
         self.submissions.append((user_id, submission))
-        return Submission(id=uuid.uuid4(), status="pending", created_at=datetime.now(UTC))
+        created = Submission(id=uuid.uuid4(), status="accepted", created_at=datetime.now(UTC))
+        question = Question(
+            id=created.id,
+            source="interview",
+            difficulty=None,
+            **submission.model_dump(
+                include={"topic", "prompt", "firm", "role", "round", "title", "follow_ups"}
+            ),
+        )
+        self.questions.append((question, {"mixed", submission.topic}))
+        return created
 
     async def track_exists(self, track_id: uuid.UUID) -> bool:
         return any(t.id == track_id for t in self.tracks)
