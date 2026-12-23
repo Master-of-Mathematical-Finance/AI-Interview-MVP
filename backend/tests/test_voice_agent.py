@@ -5265,7 +5265,7 @@ SECTIONS = [
     "# Rules",
     "# Conversation Flow",
     "## 1) Opening",
-    "## 2) Keep the Conversation Going",
+    "## 2) Steer to the Answer",
     "## 3) Explain",
     "## 4) Move On",
     "## 5) Close",
@@ -5335,9 +5335,8 @@ def test_the_prompt_waits_through_silence_and_asks_to_repeat_only_unclear_speech
     assert "silent" not in repeat and "noise" not in repeat
 
 
-def test_the_prompt_keeps_the_interviewer_neutral_and_in_english() -> None:
+def test_the_prompt_keeps_the_interviewer_in_english_and_varied() -> None:
     prompt = interviewer_instructions(material(PRICE))
-    assert "NEVER praise an answer" in prompt
     assert "ONLY in English" in prompt
     assert "Do not repeat the same sentence twice" in prompt
 
@@ -5354,17 +5353,61 @@ def prompt_section(heading: str) -> str:
 def test_the_coach_opens_a_practice_session_and_encourages_thinking_aloud() -> None:
     opening = prompt_section("## 1) Opening")
     assert "say this is a practice session" in opening
-    assert "think aloud and speak as much as they can" in opening
+    assert "encourage them to think aloud" in opening
     assert "Then read question 1" in opening
 
 
-def test_the_coach_keeps_asking_with_no_limit_on_follow_ups() -> None:
-    going = prompt_section("## 2) Keep the Conversation Going")
-    assert "Repeat for as long as they stay on the question" in going
-    rules = prompt_section("# Rules")
-    assert "for as long as the candidate stays on the question" in rules
+def test_the_goal_is_a_correct_complete_answer_not_the_most_talk() -> None:
     prompt = interviewer_instructions(material(PRICE))
-    assert "at most TWO" not in prompt and "at most two" not in prompt
+    assert "Your goal: lead the candidate to a correct, complete answer to the question" in prompt
+    assert "as much as they can" not in prompt and "as much as you can" not in prompt
+
+
+def test_the_coach_says_what_is_wrong_and_asks_one_question_that_leads_to_the_fix() -> None:
+    """In #261 a student had the 99% of VaR the wrong way round and wasn't told."""
+    steer = prompt_section("## 2) Steer to the Answer")
+    assert "Something is wrong: say so in a few words, naming the part" in steer
+    assert "ask one question that leads them to fix it" in steer
+    assert "Do this FIRST, before anything that is missing" in steer
+    tone = prompt_section("## Tone")
+    assert "NEVER call a wrong or incomplete answer good" in tone
+    assert "NEVER say whether" not in tone
+    # It works from its own knowledge: it mustn't correct what it isn't sure of.
+    assert "not sure whether something they said is wrong" in prompt_section("# Rules")
+
+
+def test_the_coach_asks_about_what_is_missing_before_any_new_topic() -> None:
+    steer = prompt_section("## 2) Steer to the Answer")
+    assert "Something is missing: ask about that part of the question" in steer
+    rules = prompt_section("# Rules")
+    assert "Do NOT open a new topic" in rules
+    assert "until the question itself is answered" in rules
+    assert "listed follow-ups are for after that" in rules
+
+
+def test_the_coach_says_when_the_answer_is_covered_and_offers_the_next_question() -> None:
+    steer = prompt_section("## 2) Steer to the Answer")
+    assert "The main points are covered: say so in a few words and offer the next question" in steer
+
+
+def test_the_coach_uses_no_filler_and_little_praise() -> None:
+    length = prompt_section("## Length")
+    assert "No filler" in length
+    assert '("Let me start with the key point")' in length
+    tone = prompt_section("## Tone")
+    assert "a word or two is enough" in tone and "No other praise" in tone
+
+
+def test_the_coach_corrects_without_giving_the_answer_away() -> None:
+    steer = prompt_section("## 2) Steer to the Answer")
+    assert "Do not say what the right version is" in steer
+    assert "without naming the answer" in steer
+    rules = prompt_section("# Rules")
+    assert "Do NOT give the answer, the method or a worked solution while" in rules
+    samples = re.findall(r'"([^"]+)"', steer.split("Sample phrases")[1])
+    assert len(samples) == 4
+    for sample in samples:
+        assert len(re.findall(r"[.?!]", sample)) <= 2 and len(sample.split()) <= 20
 
 
 def test_the_coach_moves_on_only_when_the_candidate_wants_to() -> None:
@@ -5395,7 +5438,7 @@ def test_the_coach_goes_forward_one_question_and_says_when_the_end_is_next() -> 
     assert "NEVER call it, whatever tools you have: use go_to_question" in tool
     assert 'reason "answered" when they have tried the current question' in tool
     assert '"skipped" when they haven\'t' in tool
-    going = prompt_section("## 2) Keep the Conversation Going")
+    going = prompt_section("## 2) Steer to the Answer")
     assert "On the last question, offer to finish the interview instead" in going
 
 
@@ -5446,7 +5489,7 @@ def test_the_coach_explains_the_answer_when_the_candidate_does_not_know() -> Non
 def test_the_coach_says_one_short_thing_per_turn_explanations_included() -> None:
     """In #215 one turn of an explanation ran to 320 words."""
     length = prompt_section("## Length")
-    assert "One or two short sentences per turn, about 25 words at most" in length
+    assert "One or two short sentences per turn, about 20 words at most" in length
     assert "explaining included. Only the opening and reading a question may be longer" in length
     assert "ONE idea per turn. Then stop and listen" in length
     assert "Do not repeat or sum up what the candidate just said" in length
@@ -5461,7 +5504,7 @@ def test_the_coach_says_one_short_thing_per_turn_explanations_included() -> None
     samples = re.findall(r'"([^"]+)"', explain.split("Sample phrases")[1])
     assert len(samples) == 3
     for sample in samples:
-        assert len(re.findall(r"[.?!]", sample)) <= 2 and len(sample.split()) <= 25
+        assert len(re.findall(r"[.?!]", sample)) <= 2 and len(sample.split()) <= 20
 
 
 def test_the_coach_reports_an_explanation_before_it_starts_and_never_a_hint() -> None:
@@ -5520,7 +5563,7 @@ def test_the_coach_acknowledges_a_jump_and_remembers_the_session() -> None:
 
 
 def test_the_coach_does_not_talk_over_the_candidate() -> None:
-    going = prompt_section("## 2) Keep the Conversation Going")
+    going = prompt_section("## 2) Steer to the Answer")
     assert "Stay quiet while they think and talk" in going
     assert "When they have clearly finished" in going
 
