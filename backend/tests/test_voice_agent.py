@@ -5563,11 +5563,13 @@ def test_the_coach_shows_the_code_it_talks_about() -> None:
     assert "Say in one sentence what the code does or ask about it" in tool
     assert "NEVER read it out line by line or symbol by symbol" in tool
     # A browser loaded before the field existed doesn't have it.
-    assert "If show_point has no code field, say in words what the code does" in tool
+    assert "- code and language, ONLY if show_point has these fields:" in tool
+    assert "If show_point has no such fields, send only kind and text" in tool
     explain = prompt_section("## 3) Explain")
     # Only where there is a field to put it in.
-    assert "- If show_point has a code field: for a question about a language feature" in explain
-    assert "your second step at the latest MUST carry a small code example in it" in explain
+    assert "- If show_point has a code field and the question is about code" in explain
+    assert "the bullet of your second step MUST have code filled in, never null" in explain
+    assert "A formula goes up together with the few lines that compute it" in explain
 
 
 def test_a_call_that_goes_on_knows_the_code_on_the_board() -> None:
