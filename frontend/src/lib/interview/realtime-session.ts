@@ -17,6 +17,7 @@ import { z } from "zod";
 import { ApiError } from "@/lib/api";
 
 import type { BoardKind, VoiceAgentSetup } from "./api";
+import type { BoardCode } from "./board-code";
 import {
   END_INTERVIEW_TOOL,
   EXPLAINING_ANSWER_TOOL,
@@ -54,7 +55,7 @@ export interface VoiceHandlers {
   goToQuestion(number: number, call?: ToolCall): Promise<string>;
   endInterview(call?: ToolCall): Promise<string>;
   explainingAnswer(call?: ToolCall): Promise<string>;
-  showPoint(kind: BoardKind, text: string, call?: ToolCall): Promise<string>;
+  showPoint(kind: BoardKind, text: string, call?: ToolCall, code?: BoardCode): Promise<string>;
   /**
    * The app's stamp (as for `say`) once a tool has run: the screen its result
    * leaves. The SDK's reply after the result comes back with it (`responseStarted`).
@@ -372,9 +373,21 @@ function openSession(
       }),
       tool({
         ...SHOW_POINT_TOOL,
-        parameters: z.object({ kind: z.enum(["hint", "point"]), text: z.string() }),
-        execute: async ({ kind, text }, _context, details) =>
-          stamped(handlers.showPoint(kind, text, toolCall(details))),
+        parameters: z.object({
+          kind: z.enum(["hint", "point"]),
+          text: z.string(),
+          code: z.string().nullable(),
+          language: z.string().nullable(),
+        }),
+        execute: async ({ kind, text, code, language }, _context, details) =>
+          stamped(
+            handlers.showPoint(
+              kind,
+              text,
+              toolCall(details),
+              code ? { source: code, language: language ?? "" } : undefined,
+            ),
+          ),
       }),
       tool({
         ...GO_TO_QUESTION_TOOL,

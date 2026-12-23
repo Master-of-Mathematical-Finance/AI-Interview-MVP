@@ -8,6 +8,7 @@ import { Icon } from "@/components/ui/icons";
 import { ApiError } from "@/lib/api";
 import { topicName } from "@/lib/bank";
 import type { BoardKind, InterviewApi, InterviewSession, TurnIn, Voice } from "@/lib/interview/api";
+import { type BoardCode, tidyCode } from "@/lib/interview/board-code";
 import { goToQuestion, starPart, skipQuestion, startCall, submitAnswer, type CallState } from "@/lib/interview/call";
 import type {
   ToolCall,
@@ -1135,12 +1136,12 @@ export function VoiceCallScreen({
       unsavedExplanations.current.set(visit, failed);
       return failed < EXPLANATION_SAVES ? toolResults.notRecorded() : toolResults.cannotExplain();
     },
-    async showPoint(kind: BoardKind, text: string, call?: ToolCall) {
+    async showPoint(kind: BoardKind, text: string, call?: ToolCall, code?: BoardCode) {
       if (isOver(call)) return toolResults.over();
       const settling = responseSettled(call);
       if (settling) {
         await settling;
-        return handlersRef.current.showPoint(kind, text, call);
+        return handlersRef.current.showPoint(kind, text, call, code);
       }
       const at = callRef.current.current;
       if (isStale(call)) return toolResults.stale(at, questions[at], count);
@@ -1148,7 +1149,10 @@ export function VoiceCallScreen({
       if (kind === "point" && questions[at].topic === "behavioral" && !starPart(text).part)
         return toolResults.noStarPart();
       if (call && call.responseId === pointFrom.current) return toolResults.onePoint();
-      if (!log.putUp(at, kind, text)) return toolResults.badPoint();
+      const source = code ? tidyCode(code.source) : "";
+      if (source === null) return toolResults.badCode();
+      if (!log.putUp(at, kind, text, source ? { source, language: code!.language } : undefined))
+        return toolResults.badPoint();
       if (call) pointFrom.current = call.responseId;
       rerender();
       // Now, whatever is still being transcribed: a reload in between keeps it. One
@@ -1347,8 +1351,8 @@ export function VoiceCallScreen({
       explainingAnswer: async (call) => (cancelled ? toolResults.over() : handlersRef.current.explainingAnswer(call)),
       goToQuestion: async (number, call) =>
         cancelled ? toolResults.over() : handlersRef.current.goToQuestion(number, call),
-      showPoint: async (kind, text, call) =>
-        cancelled ? toolResults.over() : handlersRef.current.showPoint(kind, text, call),
+      showPoint: async (kind, text, call, code) =>
+        cancelled ? toolResults.over() : handlersRef.current.showPoint(kind, text, call, code),
       // The screen a tool's result leaves: the SDK's reply after it answers that.
       stamp: () => moves.current,
     };

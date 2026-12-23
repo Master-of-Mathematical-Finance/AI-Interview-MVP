@@ -2,6 +2,7 @@ import type { Ref } from "react";
 
 import { MathText } from "@/components/math-text";
 import { Icon } from "@/components/ui/icons";
+import { languageName, splitCode } from "@/lib/interview/board-code";
 import type { BoardPoint } from "@/lib/interview/voice-agent";
 
 /** "Hint 2", "Key point 1": what a point is called, with its number among its kind. */
@@ -28,15 +29,27 @@ export function PointItem({
   className?: string;
   ref?: Ref<HTMLLIElement>;
 }) {
+  const { text: bullet, code } = splitCode(text);
   return (
     <li ref={ref} className={`board__item board__item--${kind} ${className}`}>
       <span className="board__mark" aria-hidden="true">
         {kind === "point" ? number : <Icon name="bulb" />}
       </span>
-      <p>
-        <span className="board__label">{pointLabel(kind, number)}: </span>
-        <MathText text={text} />
-      </p>
+      <div className="board__text">
+        <p>
+          <span className="board__label">{pointLabel(kind, number)}: </span>
+          <MathText text={bullet} />
+        </p>
+        {code ? (
+          <figure className="board__code">
+            <figcaption>{languageName(code.language)}</figcaption>
+            {/* Focusable: a line too long for it scrolls, by keyboard too. */}
+            <pre tabIndex={0} role="group" aria-label={`Code for ${pointLabel(kind, number).toLowerCase()}`}>
+              <code>{code.source}</code>
+            </pre>
+          </figure>
+        ) : null}
+      </div>
     </li>
   );
 }

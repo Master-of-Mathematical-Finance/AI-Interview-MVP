@@ -13,6 +13,7 @@ import type { RealtimeSessionConfig } from "@openai/agents/realtime";
 
 import type { BankQuestion } from "../bank";
 import type { BoardKind, RealtimeSessionPayload, TurnIn } from "./api";
+import { type BoardCode, withCode } from "./board-code";
 import { withoutMarkup } from "./call";
 
 // ---------------------------------------------------------------------------
@@ -98,8 +99,9 @@ export const SHOW_POINT_TOOL = {
   description:
     "Write one short bullet on the board beside the question, before you speak: what a guiding follow-up asks " +
     "them to think about, or a hint (both kind hint), or one step of an explanation (kind point). text: 12 words " +
-    "at most, maths as LaTeX between dollar signs. Then say that same point in one sentence, or ask your question " +
-    "about it.",
+    "at most, maths as LaTeX between dollar signs. code: only when you talk about specific code, that code over " +
+    "several lines, 12 at most, with its language (python, sql, cpp); otherwise both null. Then say that same point " +
+    "in one sentence, or ask your question about it.",
 };
 
 export const GO_TO_QUESTION_TOOL = {
@@ -174,6 +176,8 @@ export const toolResults = {
   shown: () =>
     "On the board. Now say that same point in one sentence, or ask your question about it. If they got something wrong, say so first.",
   badPoint: () => "Not on the board: write one short bullet, 12 words at most, then call show_point again.",
+  badCode: () =>
+    "Not on the board: the code is too long. Cut it to 12 lines at most, only what this point is about, then call show_point again.",
   /** Each point goes up as it is said, so a reply puts up one. */
   onePoint: () =>
     "Not on the board: one point at a time. Say the one you just put up first, then call show_point for the next.",
@@ -229,6 +233,7 @@ interface Line {
 export interface BoardPoint {
   key: string;
   kind: BoardKind;
+  /** Its code, if any, is at the end (`splitCode`). */
   text: string;
 }
 
@@ -480,10 +485,14 @@ export class TranscriptLog {
     return this.explanations.has(visitOf({ question: index, attempt: this.attemptOf(index) }));
   }
 
-  /** The interviewer puts a hint or key point on `index`'s board. False if it isn't one short bullet. */
-  putUp(index: number, kind: BoardKind, content: string): boolean {
-    const text = content.replace(/\s+/g, " ").trim();
-    if (!text || text.length > MAX_POINT_CHARS) return false;
+  /**
+   * The interviewer puts a hint or key point on `index`'s board, with the code
+   * it is about, if any. False if it isn't one short bullet.
+   */
+  putUp(index: number, kind: BoardKind, content: string, code?: BoardCode): boolean {
+    const bullet = content.replace(/\s+/g, " ").trim();
+    if (!bullet || bullet.length > MAX_POINT_CHARS) return false;
+    const text = code ? withCode(bullet, code) : bullet;
     if (this.board(index).some((p) => p.kind === kind && p.text === text)) return true; // there already
     const key = `board:${this.seq}`;
     this.lines.set(key, {

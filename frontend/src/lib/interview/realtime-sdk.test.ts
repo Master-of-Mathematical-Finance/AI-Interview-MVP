@@ -123,8 +123,13 @@ function expectedSession() {
         parameters: {
           $schema: "http://json-schema.org/draft-07/schema#",
           type: "object",
-          properties: { kind: { type: "string", enum: ["hint", "point"] }, text: { type: "string" } },
-          required: ["kind", "text"],
+          properties: {
+            kind: { type: "string", enum: ["hint", "point"] },
+            text: { type: "string" },
+            code: { type: ["string", "null"] },
+            language: { type: ["string", "null"] },
+          },
+          required: ["kind", "text", "code", "language"],
           additionalProperties: false,
         },
       },

@@ -7,6 +7,7 @@ import { markGuideSeen } from "@/components/interview/voice-guide";
 import { ToastProvider } from "@/components/ui/toast";
 import { ApiError } from "@/lib/api";
 import type { SaveOptions, TurnIn } from "@/lib/interview/api";
+import type { BoardCode } from "@/lib/interview/board-code";
 import type { ToolCall } from "@/lib/interview/realtime-session";
 import { CALL_QUESTIONS, FEEDBACK, VOICE_SETUP, fakeInterviewApi, fakeSpeaker } from "@/test/fake-interview";
 import { answers, FakeRecognition, heard } from "@/test/fake-recognition";
@@ -2572,10 +2573,10 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     return [...items].map((p) => p.textContent);
   };
   const explains = (voice: FakeVoice) => act(async () => void (await voice.handlers.explainingAnswer()));
-  const shows = async (voice: FakeVoice, kind: "hint" | "point", text: string, call?: ToolCall) => {
+  const shows = async (voice: FakeVoice, kind: "hint" | "point", text: string, call?: ToolCall, code?: BoardCode) => {
     let result = "";
     await act(async () => {
-      result = await voice.handlers.showPoint(kind, text, call);
+      result = await voice.handlers.showPoint(kind, text, call, code);
     });
     await act(() => new Promise((written) => setTimeout(written, 5)));
     return result;
@@ -2922,6 +2923,29 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     expect(await shows(voice, "point", "The answer is six")).toBe(toolResults.notExplaining());
     expect(await shows(voice, "hint", " ")).toBe(toolResults.badPoint());
     expect(await shows(voice, "hint", "word ".repeat(100))).toBe(toolResults.badPoint());
+    expect(board()).toEqual([]);
+  });
+
+  it("shows a point's code as written, and saves it with the point", async () => {
+    const { voice, api } = await connected();
+    const source = "for x in xs:\n    print(x)";
+    const code = { source: `\n${source}\n`, language: "Python" };
+    expect(await shows(voice, "hint", "What does this print?", undefined, code)).toBe(toolResults.shown());
+    expect(document.querySelector(".board pre")?.textContent).toBe(source);
+    await vi.waitFor(() =>
+      expect(vi.mocked(api.saveTurns).mock.calls.flatMap(([, turns]) => turns)).toContainEqual(
+        expect.objectContaining({ kind: "hint", content: `What does this print?\n\`\`\`python\n${source}\n\`\`\`` }),
+      ),
+    );
+  });
+
+  it("holds code to the rules of its point, and refuses code that is too long", async () => {
+    const { voice } = await connected();
+    const code = { source: "x = 1", language: "python" };
+    expect(await shows(voice, "point", "The answer", undefined, code)).toBe(toolResults.notExplaining());
+    expect(await shows(voice, "hint", " ", undefined, code)).toBe(toolResults.badPoint());
+    const long = { ...code, source: "x = 1\n".repeat(30) };
+    expect(await shows(voice, "hint", "Too long", undefined, long)).toBe(toolResults.badCode());
     expect(board()).toEqual([]);
   });
 
