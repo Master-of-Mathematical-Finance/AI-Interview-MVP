@@ -244,8 +244,8 @@ SUBMISSION = {
 }
 
 
-def test_a_submission_joins_the_bank_at_once(client: TestClient, repo: FakeRepository) -> None:
-    response = client.post("/api/v1/submissions", json=SUBMISSION)
+def test_a_submission_joins_the_bank_at_once(make_client, repo: FakeRepository) -> None:
+    response = make_client(ALICE).post("/api/v1/submissions", json=SUBMISSION)
 
     assert response.status_code == 201
     assert response.json()["status"] == "accepted"
@@ -253,9 +253,11 @@ def test_a_submission_joins_the_bank_at_once(client: TestClient, repo: FakeRepos
     assert owner == ALICE.id
     assert stored.firm == "RBC Capital Markets"
     assert stored.follow_ups == ["What about HT?"]
-    listed = client.get("/api/v1/questions?source=interview").json()
+    # Another student sees it.
+    listed = make_client(BOB).get("/api/v1/questions?source=interview").json()
     [added] = [q for q in listed if q["id"] == response.json()["id"]]
-    assert (added["prompt"], added["firm"]) == (SUBMISSION["prompt"], SUBMISSION["firm"])
+    for field in ("prompt", "topic", "firm", "role", "round"):
+        assert added[field] == SUBMISSION[field]
 
 
 def test_neither_the_response_nor_the_bank_says_who_sent_it(client: TestClient) -> None:
