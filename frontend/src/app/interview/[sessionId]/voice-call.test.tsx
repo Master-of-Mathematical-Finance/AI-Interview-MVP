@@ -4627,16 +4627,20 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     await waitFor(() => expect(api.complete).toHaveBeenCalled());
   });
 
-  it("a goodbye that only called a tool goes on in the next reply", async () => {
+  it.each<[string, (voice: FakeVoice, call: ToolCall) => Promise<string>]>([
+    ["next_question", (voice, call) => voice.handlers.nextQuestion("answered", call)],
+    ["go_to_question", (voice, call) => voice.handlers.goToQuestion(2, call)],
+    ["end_interview", (voice, call) => voice.handlers.endInterview(call)],
+    ["explaining_answer", (voice, call) => voice.handlers.explainingAnswer(call)],
+    ["show_point", (voice, call) => voice.handlers.showPoint("hint", "Lead with your role", call)],
+  ])("a goodbye that only called %s goes on in the next reply", async (_tool, calls) => {
     const { api, voice } = await connected();
     act(() => voice.candidateSays("I'd like to stop."));
     await act(async () => {
       await voice.handlers.endInterview();
     });
     act(() => voice.continues("resp_tool"));
-    await act(async () => {
-      await voice.handlers.endInterview({ responseId: "resp_tool" });
-    });
+    await act(async () => void (await calls(voice, { responseId: "resp_tool" })));
     act(() => voice.saysGoodbye());
     await waitFor(() => expect(api.complete).toHaveBeenCalled());
   });

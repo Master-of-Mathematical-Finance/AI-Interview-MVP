@@ -1057,7 +1057,7 @@ export function VoiceCallScreen({
   // The tools the agent calls, and what it hears back.
   const handlers: VoiceHandlers = {
     async nextQuestion(reason: MoveReason, call?: ToolCall) {
-      if (ended.current || closing.current) return toolResults.over();
+      if (isOver(call)) return toolResults.over();
       // A reply to a turn the candidate is still placing: decided once they have.
       const settling = responseSettled(call);
       if (settling) {
