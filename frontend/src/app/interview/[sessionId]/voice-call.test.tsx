@@ -4608,6 +4608,25 @@ describe("the voice-agent interview: save order, drafts, stale tools, typing and
     },
   );
 
+  it("two replies that both begin before anything of either arrives bring one goodbye: the first", async () => {
+    const { api, voice } = await connected();
+    act(() => voice.candidateSays("I'd like to stop."));
+    await act(async () => {
+      await voice.handlers.endInterview();
+      await voice.handlers.explainingAnswer(); // late: told that the interview is over
+    });
+    voice.session.interrupt.mockClear();
+    act(() => voice.continues("resp_bye"));
+    act(() => voice.continues("resp_bye_2"));
+    act(() => voice.agentSays("Thanks for your time, good luck.", "resp_bye"));
+    act(() => {
+      voice.agentStops();
+      voice.audioDone("resp_bye");
+    });
+    expect(voice.session.interrupt).toHaveBeenCalled(); // the second is stopped before it is heard
+    await waitFor(() => expect(api.complete).toHaveBeenCalled());
+  });
+
   it("a goodbye that only called a tool goes on in the next reply", async () => {
     const { api, voice } = await connected();
     act(() => voice.candidateSays("I'd like to stop."));

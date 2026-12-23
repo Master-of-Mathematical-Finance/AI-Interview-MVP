@@ -310,6 +310,8 @@ export function VoiceCallScreen({
   const closing = useRef<{
     timer: ReturnType<typeof setTimeout>;
     goodbye?: string;
+    /** It called a tool: unless it also speaks, the reply to that tool's result says the goodbye. */
+    calledTool: boolean;
     /** Its audio has played to the end. */
     played: boolean;
     /** The screen's move count once the interview was ending: a reply to an earlier tool's result has a lower one. */
@@ -652,6 +654,7 @@ export function VoiceCallScreen({
     bump();
     closing.current = {
       timer: setTimeout(() => void finish(), CLOSING_TIMEOUT_MS),
+      calledTool: false,
       played: false,
       moves: moves.current,
     };
@@ -1044,6 +1047,13 @@ export function VoiceCallScreen({
     return origin && !origin.retired ? new Promise((go) => origin.waiting.push(go)) : null;
   };
 
+  /** Whether the interview has ended, or is ending: a tool called now changes nothing. */
+  const isOver = (call?: ToolCall) => {
+    const c = closing.current;
+    if (c?.goodbye !== undefined && c.goodbye === call?.responseId) c.calledTool = true;
+    return ended.current || c !== null;
+  };
+
   // The tools the agent calls, and what it hears back.
   const handlers: VoiceHandlers = {
     async nextQuestion(reason: MoveReason, call?: ToolCall) {
@@ -1068,7 +1078,7 @@ export function VoiceCallScreen({
       return toolResults.next(next.current, questions[next.current], count);
     },
     async goToQuestion(number: number, call?: ToolCall) {
-      if (ended.current || closing.current) return toolResults.over();
+      if (isOver(call)) return toolResults.over();
       const settling = responseSettled(call);
       if (settling) {
         await settling;
@@ -1086,7 +1096,7 @@ export function VoiceCallScreen({
       return toolResults.wentTo(to, questions[to], count, answered);
     },
     async endInterview(call?: ToolCall) {
-      if (ended.current || closing.current) return toolResults.ended();
+      if (isOver(call)) return toolResults.ended();
       const settling = responseSettled(call);
       if (settling) {
         await settling;
@@ -1099,7 +1109,7 @@ export function VoiceCallScreen({
       return toolResults.ended();
     },
     async explainingAnswer(call?: ToolCall) {
-      if (ended.current || closing.current) return toolResults.over();
+      if (isOver(call)) return toolResults.over();
       const settling = responseSettled(call);
       if (settling) {
         await settling;
@@ -1126,7 +1136,7 @@ export function VoiceCallScreen({
       return failed < EXPLANATION_SAVES ? toolResults.notRecorded() : toolResults.cannotExplain();
     },
     async showPoint(kind: BoardKind, text: string, call?: ToolCall) {
-      if (ended.current || closing.current) return toolResults.over();
+      if (isOver(call)) return toolResults.over();
       const settling = responseSettled(call);
       if (settling) {
         await settling;
@@ -1253,12 +1263,15 @@ export function VoiceCallScreen({
         settleResponse(id);
         const c = closing.current;
         if (!c) return;
-        // The first to say anything: one that only called a tool goes on in another.
-        // Its audio may start, and even end, before its line is registered.
-        const said =
+        // The first one keeps its place, though nothing of it may have arrived yet. Only one that
+        // called a tool, and has said nothing, goes on in another.
+        const taken =
           c.goodbye !== undefined &&
-          (c.played || playing.current === c.goodbye || responseItems.current.has(c.goodbye));
-        if (continuation && !said && (stamp ?? c.moves) >= c.moves) c.goodbye = id;
+          (!c.calledTool || c.played || playing.current === c.goodbye || responseItems.current.has(c.goodbye));
+        if (continuation && !taken && (stamp ?? c.moves) >= c.moves) {
+          c.goodbye = id;
+          c.calledTool = false;
+        }
         // Any other reply (to speech that ended just before, or to Try again) is stopped, so that only
         // the goodbye is heard. While that plays, this one waits behind it: `responseAudioDone` stops it.
         // A tick later: the SDK can cancel a reply only once it has handled its start.
