@@ -6,7 +6,7 @@ import { RichText } from "@/components/rich-text";
 import { Icon } from "@/components/ui/icons";
 import type { BankQuestion } from "@/lib/bank";
 import type { Feedback, QuestionScore, SubScores } from "@/lib/interview/api";
-import { STAR_PARTS, formatClock, plainText, scoreClass, verdict } from "@/lib/interview/call";
+import { STAR_PARTS, formatClock, outOf100, plainText, scoreClass, verdict } from "@/lib/interview/call";
 import type { BoardPoint } from "@/lib/interview/voice-agent";
 
 const SUB_SCORES: [keyof SubScores, string][] = [
@@ -28,7 +28,7 @@ const wordCount = (text: string) => text.split(/\s+/).filter(Boolean).length;
 function average(scores: QuestionScore[], key: keyof SubScores): string {
   const values = scores.flatMap((s) => (s.scores ? [s.scores[key]] : []));
   if (!values.length) return "—";
-  return (values.reduce((a, v) => a + v, 0) / values.length).toFixed(1);
+  return String(outOf100(values.reduce((a, v) => a + v, 0) / values.length));
 }
 
 /** What the row says under the question: how it went, and whether the interviewer explained it. */
@@ -72,9 +72,9 @@ function AnswerFeedback({ question, score, answer }: { question: BankQuestion; s
             return (
               <div className="rubric__row" key={key}>
                 <span>{label}</span>
-                <b>{value.toFixed(1)}</b>
+                <b>{outOf100(value)}</b>
                 <div className="rubric__bar">
-                  <span style={{ width: `${value * 10}%` }} />
+                  <span style={{ width: `${outOf100(value)}%` }} />
                 </div>
               </div>
             );
@@ -175,7 +175,12 @@ export function InterviewSummary({
   return (
     <div className="card">
       <div className="sum-head">
-        {nothingAnswered ? null : <Ring pct={overall * 10}>{overall.toFixed(1)}</Ring>}
+        {nothingAnswered ? null : (
+          <Ring pct={outOf100(overall)}>
+            {outOf100(overall)}
+            <small>/100</small>
+          </Ring>
+        )}
         <div>
           <p className="eyebrow" style={{ marginBottom: 6 }}>
             Interview complete · {label}
@@ -241,7 +246,7 @@ export function InterviewSummary({
                   <small>{rowNote(score)}</small>
                 </span>
                 {score && isAnswered(score) ? (
-                  <span className={`score-badge ${scoreClass(score.score)}`}>{score.score.toFixed(1)}</span>
+                  <span className={`score-badge ${scoreClass(score.score)}`}>{outOf100(score.score)}</span>
                 ) : (
                   <span className="score-badge">—</span>
                 )}

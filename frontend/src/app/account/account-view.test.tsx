@@ -97,8 +97,8 @@ describe("AccountView", () => {
     renderAccount();
     const recent = within(await screen.findByRole("region", { name: "Recent mock interviews" }));
     expect(recent.getAllByRole("link").map((a) => a.textContent)).toEqual([
-      "Mixed1 question · Dec 9 · 8.0/10",
-      "Quant4 questions · Dec 1 · 6.5/10",
+      "Mixed1 question · Dec 9 · 80/100",
+      "Quant4 questions · Dec 1 · 65/100",
     ]);
     expect(recent.getAllByRole("link")[0]).toHaveAttribute("href", "/interview/s2");
   });

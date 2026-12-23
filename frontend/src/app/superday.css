@@ -2737,7 +2737,13 @@ input[type="range"] {
   height: 120px;
 }
 .sum-head .ring span {
+  align-content: center;
   font-size: 30px;
+}
+.sum-head .ring span small {
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--ink-3);
 }
 .sum-head h2 {
   font-family: var(--font-serif);
@@ -7004,6 +7010,10 @@ a.card:hover,
   height: 1.45em;
   color: var(--accent);
   font-weight: 600;
+}
+/* Something to think about, not the answer: quieter than a key point. */
+.board__item--hint {
+  color: var(--ink-2);
 }
 .board__item--hint .board__mark {
   color: var(--warn);

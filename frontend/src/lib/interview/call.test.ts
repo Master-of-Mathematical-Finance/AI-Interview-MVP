@@ -7,6 +7,7 @@ import {
   goToQuestion,
   introFor,
   markFillers,
+  outOf100,
   plainText,
   questionStatus,
   scoreClass,
@@ -88,6 +89,14 @@ describe("call helpers", () => {
     expect(verdict(6)).toBe("Solid foundation");
     expect(verdict(1)).toBe("Keep practising");
     expect([7.5, 5.5, 2].map(scoreClass)).toEqual(["good", "mid", "low"]);
+  });
+
+  it("shows scores as whole numbers out of 100, worded and coloured by the number shown", () => {
+    expect([0, 4, 6.4, 6.45, 7.25, 10].map(outOf100)).toEqual([0, 40, 64, 65, 73, 100]);
+    expect([8.5, 7, 5.5, 3.5].map(verdict)).toEqual(["Excellent", "Strong answer", "Solid foundation", "Needs work"]);
+    expect([7, 5].map(scoreClass)).toEqual(["good", "mid"]);
+    expect([verdict(6.94), scoreClass(6.94)]).toEqual(["Solid foundation", "mid"]); // reads 69
+    expect([verdict(6.96), scoreClass(6.96)]).toEqual(["Strong answer", "good"]); // reads 70
   });
 
   it("estimates the interview's length", () => {
