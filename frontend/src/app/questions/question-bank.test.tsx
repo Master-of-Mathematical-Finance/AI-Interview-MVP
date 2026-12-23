@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { readFileSync } from "node:fs";
+import { Activity } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ToastProvider } from "@/components/ui/toast";
@@ -51,10 +52,47 @@ describe("QuestionBank", () => {
       question({ id: "a", firm: "citadel", prompt: "One?" }),
       question({ id: "b", firm: "Élan Capital", prompt: "Two?" }),
       question({ id: "c", firm: "RBC", prompt: "Three?" }),
+      question({ id: "d", firm: "PIMCO", prompt: "Four?" }),
+      question({ id: "e", firm: "TDK", prompt: "Five?" }),
     ];
     const { container } = await renderBank(fakeBankApi({ interview: questions }));
-    const letters = container.querySelectorAll(".bank-group .firm-logo--text, h2 .firm-logo--text");
-    expect([...letters].map((l) => l.textContent)).toEqual(["C", "É"]);
+    const letters = container.querySelectorAll("h2 .firm-logo--text");
+    expect([...letters].map((l) => l.textContent)).toEqual(["C", "É", "P", "T"]);
+  });
+
+  it("shows a question added since the bank was last open, without a refresh", async () => {
+    const api = fakeBankApi({ interview: [question({ id: "a", firm: "RBC", prompt: "One?" })] });
+    // Next.js keeps a page the student leaves in a hidden Activity.
+    const page = (mode: "visible" | "hidden") => (
+      <ToastProvider>
+        <Activity mode={mode}>
+          <QuestionBank api={api} />
+        </Activity>
+      </ToastProvider>
+    );
+    const { rerender } = render(page("visible"));
+    await screen.findByText("1 question");
+    rerender(page("hidden"));
+    api.questions.mockResolvedValue([
+      question({ id: "a", firm: "RBC", prompt: "One?" }),
+      question({ id: "b", firm: "Zebra Capital", prompt: "Two?" }),
+    ]);
+    rerender(page("visible"));
+    expect(await screen.findByRole("article", { name: "Two?" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: /Zebra Capital/ })).toBeInTheDocument();
+  });
+
+  it("shows a question's maths and line breaks, and leaves amounts of money alone", async () => {
+    const prompt = "Flips until $HH$?\nIt costs $110 for $12 back.";
+    params = { id: "a" };
+    await renderBank(fakeBankApi({ interview: [question({ id: "a", firm: "RBC", prompt })] }));
+    const shown = screen.getByRole("dialog").querySelector(".qd__prompt");
+    const title = document.querySelector(".qcard__title");
+    for (const element of [shown, title]) {
+      expect(element?.querySelectorAll(".katex")).toHaveLength(1);
+      expect(element).toHaveTextContent("It costs $110 for $12 back.");
+    }
+    expect(shown).toHaveStyle({ whiteSpace: "pre-line" });
   });
 
   it("names each firm once, and only what differs on its questions", async () => {

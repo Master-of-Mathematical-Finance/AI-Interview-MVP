@@ -106,7 +106,7 @@ const LOGOS: [RegExp, string, boolean?][] = [
   [/^Cortland/, "cortland.png"],
   [/^Deloitte/, "deloitte.png"],
   [/HOOPP/, "hoopp.svg", true],
-  [/IMCO/, "imco.svg", true],
+  [/\bIMCO\b/, "imco.svg", true],
   [/^Manulife/, "manulife.png"],
   [/^National Bank/, "nbf.png"],
   [/^OMERS/, "omers.png"],
@@ -118,7 +118,7 @@ const LOGOS: [RegExp, string, boolean?][] = [
   [/^RBC/, "rbc.svg"],
   [/^Sagard/, "sagard.png"],
   [/^Scotiabank/, "scotia.svg"],
-  [/^TD/, "td.png"],
+  [/^TD\b/, "td.png"],
 ];
 
 export interface FirmLogo {

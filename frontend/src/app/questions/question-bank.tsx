@@ -5,6 +5,7 @@ import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 
 import { FluidMarks, NumberFlow, Ring } from "@/components/bank-ui";
+import { MathText } from "@/components/math-text";
 import { QuestionModal } from "@/components/question-modal";
 import { DisplayTitle } from "@/components/ui/display-title";
 import { Icon, type IconName } from "@/components/ui/icons";
@@ -95,7 +96,9 @@ function QuestionCard({
       }}
     >
       <div className="qcard__main">
-        <h3 className="qcard__title">{q.prompt}</h3>
+        <h3 className="qcard__title">
+          <MathText text={q.prompt} />
+        </h3>
         <div className="qcard__meta">
           <span className="tag tag--topic" data-topic={q.topic}>
             {topicName(q.topic)}
