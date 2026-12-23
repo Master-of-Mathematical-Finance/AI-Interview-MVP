@@ -862,18 +862,54 @@ def test_the_scorer_is_told_that_agreeing_to_an_explanation_is_no_answer() -> No
     assert "nor is agreeing to have it explained" in SCORING_INSTRUCTIONS
 
 
-def test_each_score_range_says_how_many_key_points_were_covered() -> None:
-    """In #264 a fair and a good answer both got 4, with nothing said about what a 4 is."""
-    assert "first list the key points of the reference answer and rubric" in SCORING_INSTRUCTIONS
-    for line in (
-        "- 0 to 3.9: few or none of them",
-        "- 4 to 5.9: some of them",
-        "- 6 to 7.9: most of them",
-        "- 8 to 10: all or nearly all of them",
-    ):
-        assert line in SCORING_INSTRUCTIONS
-    # No kinder than before: a pass means what it did.
-    assert '7 means "would pass this question at a typical quant interview"' in SCORING_INSTRUCTIONS
+def test_the_scorer_marks_a_student_who_is_practising() -> None:
+    """In #275 four fair answers came to 26 out of 100, held to the bar for a job offer."""
+    assert "a student who is practising, not a candidate for a job offer" in SCORING_INSTRUCTIONS
+    assert "typical quant interview" not in SCORING_INSTRUCTIONS
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "- 0 to 2.9: mostly wrong, or says almost nothing.",
+        "- 3 to 4.9: partly right: something correct and relevant, but not the central idea.",
+        "- 5 to 6.9: the central idea is right, even when details are missing",
+        "Naming the right method or the most important point is enough for a 5",
+        "- 7 to 7.9: the main points are covered correctly.",
+        "Small gaps or slips don't take it below 7.",
+        "- 8 to 10: a good answer: the main points are correct and explained.",
+        "It doesn't have to be perfect or complete",
+        "what a stronger answer could add goes in improvements and doesn't take it below 8.",
+        "overall_score judges the answered questions only, by the same ranges",
+    ],
+)
+def test_each_score_range_says_what_earns_it(rule: str) -> None:
+    assert rule in SCORING_INSTRUCTIONS
+
+
+def test_a_wrong_answer_still_scores_low() -> None:
+    assert "An answer whose central idea is wrong stays below 5" in SCORING_INSTRUCTIONS
+    assert "however confident or well organised it is" in SCORING_INSTRUCTIONS
+
+
+def test_structure_delivery_and_concision_are_judged_on_their_own() -> None:
+    assert (
+        "Judge structure, delivery and concision on their own: weak content doesn't lower them"
+        in SCORING_INSTRUCTIONS
+    )
+
+
+def test_what_the_student_works_out_after_a_hint_counts() -> None:
+    assert (
+        "What they work out themselves after a hint or a follow-up question counts in full"
+        in SCORING_INSTRUCTIONS
+    )
+
+
+def test_material_the_student_was_never_shown_costs_nothing() -> None:
+    assert (
+        "Don't mark an answer down for material the student was never shown" in SCORING_INSTRUCTIONS
+    )
 
 
 def test_scores_are_asked_for_to_one_decimal_place() -> None:
