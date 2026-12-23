@@ -2926,15 +2926,17 @@ describe("the voice-agent interview: ending, drops and slow starts", () => {
     expect(board()).toEqual([]);
   });
 
-  it("shows a point's code as written, and saves it with the point", async () => {
+  it.each(["hint", "point"] as const)("shows a %s's code as written, and saves it with the point", async (kind) => {
     const { voice, api } = await connected();
+    // A key point is part of an explanation.
+    if (kind === "point") await act(async () => void (await voice.handlers.explainingAnswer()));
     const source = "for x in xs:\n    print(x)";
     const code = { source: `\n${source}\n`, language: "Python" };
-    expect(await shows(voice, "hint", "What does this print?", undefined, code)).toBe(toolResults.shown());
+    expect(await shows(voice, kind, "Action: What does this print?", undefined, code)).toBe(toolResults.shown());
     expect(document.querySelector(".board pre")?.textContent).toBe(source);
     await vi.waitFor(() =>
       expect(vi.mocked(api.saveTurns).mock.calls.flatMap(([, turns]) => turns)).toContainEqual(
-        expect.objectContaining({ kind: "hint", content: `What does this print?\n\`\`\`python\n${source}\n\`\`\`` }),
+        expect.objectContaining({ kind, content: `Action: What does this print?\n\`\`\`python\n${source}\n\`\`\`` }),
       ),
     );
   });
