@@ -26,7 +26,6 @@ from app.routers.sessions import read_capped
 from app.schemas import InterviewMaterial, Question, ScoringQuestion, TurnIn
 from app.scoring import asked_text
 from app.voice_agent import (
-    EARLIER_RULES,
     FINANCE_TERMS,
     MAX_EARLIER_BYTES,
     InvalidOfferError,
@@ -35,7 +34,6 @@ from app.voice_agent import (
     check_offer,
     check_sdp,
     earlier_conversation,
-    earlier_line,
     get_voice_agent_client,
     interviewer_instructions,
     quoted,
@@ -5572,20 +5570,6 @@ def test_the_coach_shows_the_code_it_talks_about() -> None:
     assert "A formula goes up together with the few lines that compute it" in explain
 
 
-def test_a_call_that_goes_on_knows_the_code_on_the_board() -> None:
-    code = "for x in xs:\n    if x:\n        y += 1  # count\n    print(y)"
-    shown = said("interviewer", f"What does this print?\n```python\n{code}\n```", kind="hint")
-    line = earlier_line(shown, 1, 2000)
-    # Its lines and indentation, which are part of what it does, on one line of the prompt.
-    assert line == (
-        "- On the board, your hint (question 1): «What does this print?⏎```python⏎"
-        "for x in xs:⏎    if x:⏎        y += 1  # count⏎    print(y)⏎```»\n"
-    )
-    assert "⏎ marks the end of a line" in EARLIER_RULES
-    # What was said has no lines to keep.
-    assert "⏎" not in earlier_line(said("candidate", "It prints\nx"), 1, 2000)
-
-
 def test_a_fully_explained_question_ends_with_three_to_six_points() -> None:
     tool = prompt_section("## show_point(kind, text)")
     assert "EVERY step goes up, so a fully explained question ends with 3 to 6 points" in tool
@@ -5948,6 +5932,33 @@ def test_a_first_call_has_no_earlier_conversation(repo: FakeRepository, endpoint
     # Nor is the app's record that the interviewer started explaining something said.
     record = said("interviewer", "Explained.", kind="explained", attempt_id=uuid.uuid4())
     assert EARLIER not in instructions_from(repo, endpoint, [marker, record])
+
+
+@pytest.mark.parametrize("endpoint", ["setup", "call"])
+def test_a_call_that_goes_on_knows_the_code_on_the_board(
+    repo: FakeRepository, endpoint: str
+) -> None:
+    code = "for x in xs:\n    if x:\n        y += 1  # count\n    print(y)"
+    board = [
+        said("interviewer", f"What does this print?\n```python\n{code}\n```", kind="hint"),
+        said("candidate", "It prints\nx"),
+        said("interviewer", "Keep every row\n```sql\nSELECT *\n  FROM t\n```", kind="point"),
+    ]
+    for turn in board:
+        turn.attempt_id = uuid.uuid4()
+    earlier = instructions_from(repo, endpoint, board).split(EARLIER, 1)[1]
+    assert "In code on the board, ⏎ marks the end of a line." in earlier
+    # Its lines and indentation, which are part of what it does, on one line of the prompt.
+    number = "(question 1)"
+    assert (
+        f"\n- On the board, your hint {number}: «What does this print?⏎```python⏎"
+        "for x in xs:⏎    if x:⏎        y += 1  # count⏎    print(y)⏎```»\n"
+    ) in earlier
+    assert (
+        f"\n- On the board, your key point {number}: «Keep every row⏎```sql⏎SELECT *⏎  FROM t⏎```»"
+    ) in earlier
+    # What was said has no lines to keep.
+    assert f"\n- Candidate {number}: «It prints x»\n" in earlier
 
 
 @pytest.mark.parametrize("endpoint", ["setup", "call"])
