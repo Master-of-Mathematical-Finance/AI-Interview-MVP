@@ -1,3 +1,4 @@
+import { Analytics } from "@vercel/analytics/next";
 import { Children, isValidElement, type ReactElement, type ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
 
@@ -18,5 +19,10 @@ describe("RootLayout", () => {
     const all = elements(RootLayout({ children: <p>Page</p>, params: Promise.resolve({}) }));
     expect(all.map((e) => e.type)).toEqual(expect.arrayContaining(["html", "body", "main", "p"]));
     expect(all.filter((e) => e.props.suppressHydrationWarning).map((e) => e.type)).toEqual(["body"]);
+  });
+
+  it("counts visits with Vercel Web Analytics on every page, once", () => {
+    const all = elements(RootLayout({ children: <p>Page</p>, params: Promise.resolve({}) }));
+    expect(all.filter((e) => e.type === Analytics)).toHaveLength(1);
   });
 });
