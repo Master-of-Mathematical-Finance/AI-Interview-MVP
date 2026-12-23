@@ -1,3 +1,4 @@
+import { Analytics } from "@vercel/analytics/next";
 import type { Metadata } from "next";
 import { IBM_Plex_Sans } from "next/font/google";
 import { Suspense } from "react";
@@ -51,6 +52,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         <Suspense fallback={null}>
           <PageEffects />
         </Suspense>
+        <Analytics />
       </body>
     </html>
   );
