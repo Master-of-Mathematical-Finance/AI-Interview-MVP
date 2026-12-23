@@ -862,6 +862,32 @@ def test_the_scorer_is_told_that_agreeing_to_an_explanation_is_no_answer() -> No
     assert "nor is agreeing to have it explained" in SCORING_INSTRUCTIONS
 
 
+def test_each_score_range_says_how_many_key_points_were_covered() -> None:
+    """In #264 a fair and a good answer both got 4, with nothing said about what a 4 is."""
+    assert "first list the key points of the reference answer and rubric" in SCORING_INSTRUCTIONS
+    for line in (
+        "- 0 to 3.9: few or none of them",
+        "- 4 to 5.9: some of them",
+        "- 6 to 7.9: most of them",
+        "- 8 to 10: all or nearly all of them",
+    ):
+        assert line in SCORING_INSTRUCTIONS
+    # No kinder than before: a pass means what it did.
+    assert '7 means "would pass this question at a typical quant interview"' in SCORING_INSTRUCTIONS
+
+
+def test_scores_are_asked_for_to_one_decimal_place() -> None:
+    assert "Give every score to one decimal place, such as 6.4" in SCORING_INSTRUCTIONS
+
+
+def test_the_improvements_name_the_key_points_missing_or_wrong() -> None:
+    assert "improvements must name each key point that was missing or wrong" in SCORING_INSTRUCTIONS
+
+
+def test_what_the_interviewer_explained_still_earns_no_credit() -> None:
+    assert "Never credit the candidate for what the interviewer said" in SCORING_INSTRUCTIONS
+
+
 async def test_a_save_that_loses_to_the_end_of_the_interview_is_409(repo: FakeRepository) -> None:
     session = await repo.create_session(user_id=ALICE.id, track_id=TRACK.id, mode="voice")
 
@@ -1017,6 +1043,25 @@ async def test_rich_feedback_round_trips(repo: FakeRepository) -> None:
         assert body["question_scores"][0]["star"] == RICH_SCORE["star"]
     sent = json.loads(upstream.requests[0].content)
     assert sent["text"]["format"]["schema"] == FEEDBACK_SCHEMA
+
+
+async def test_scores_keep_their_decimals(repo: FakeRepository) -> None:
+    score = RICH_SCORE | {
+        "score": 6.4,
+        "scores": {"content": 6.1, "structure": 7.3, "delivery": 5.8, "concision": 6.9},
+    }
+    upstream = Upstream(
+        responses_api_reply(model_output(overall_score=6.4, question_scores=[score]))
+    )
+    session_id = await session_with_transcript(repo)
+    client = client_for(repo, upstream)
+
+    completed = client.post(f"/api/v1/sessions/{session_id}/complete").json()
+    stored = client.get(f"/api/v1/sessions/{session_id}/feedback").json()
+    for body in (completed, stored):
+        assert body["overall_score"] == 6.4
+        assert body["question_scores"][0]["score"] == 6.4
+        assert body["question_scores"][0]["scores"] == score["scores"]
 
 
 async def test_non_behavioural_answers_have_no_star(repo: FakeRepository) -> None:
