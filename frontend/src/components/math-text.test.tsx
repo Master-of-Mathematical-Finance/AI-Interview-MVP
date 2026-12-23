@@ -1,7 +1,9 @@
 import { render } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
-import { MathText, splitMath } from "./math-text";
+import { splitMath } from "@/lib/math";
+
+import { MathText } from "./math-text";
 
 describe("splitMath", () => {
   it("separates inline maths from text", () => {

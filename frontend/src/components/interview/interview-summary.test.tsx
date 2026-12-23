@@ -6,6 +6,7 @@ import type { QuestionScore } from "@/lib/interview/api";
 import { CALL_QUESTIONS, FEEDBACK } from "@/test/fake-interview";
 
 import { InterviewSummary } from "./interview-summary";
+import { SavedAnswers } from "./saved-answers";
 
 function renderSummary(overrides: Partial<Parameters<typeof InterviewSummary>[0]> = {}) {
   const props = {
@@ -61,6 +62,14 @@ describe("InterviewSummary", () => {
     );
     // The model answer keeps safe formatting only.
     expect(first.getByText("result").tagName).toBe("STRONG");
+  });
+
+  it("lists amounts with their dollar signs, in the report and before it", () => {
+    const questions = [{ ...CALL_QUESTIONS[0], title: null, prompt: "It drops from $30 to $20. Is $X$ up?" }];
+    renderSummary({ questions });
+    expect(row("01").querySelector("summary")).toHaveTextContent("It drops from $30 to $20. Is X up?");
+    const { container } = render(<SavedAnswers questions={questions} answers={{}} boards={{}} />);
+    expect(container.querySelector("summary")).toHaveTextContent("It drops from $30 to $20. Is X up?");
   });
 
   it("marks unanswered questions as skipped", () => {

@@ -83,6 +83,12 @@ describe("call helpers", () => {
     expect(plainText("Is $a<b>c$ when a<b and c>d?")).toBe("Is a<b>c when a<b and c>d?");
   });
 
+  it("keeps the dollar signs of amounts, and drops only those of maths", () => {
+    expect(plainText("GameStop drops from $30 to $20.")).toBe("GameStop drops from $30 to $20.");
+    expect(plainText("Flips until $HH$?")).toBe("Flips until HH?");
+    expect(plainText("I pay you $5 if $X = 1$, or \\$1 if not.")).toBe("I pay you $5 if X = 1, or $1 if not.");
+  });
+
   it("formats the clock, verdict and score colour", () => {
     expect(formatClock(75.9)).toBe("1:15");
     expect(verdict(8.6)).toBe("Excellent");

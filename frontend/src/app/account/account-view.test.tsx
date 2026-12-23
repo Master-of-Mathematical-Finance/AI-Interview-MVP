@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { ToastProvider } from "@/components/ui/toast";
 import type { AccountApi } from "@/lib/account-api";
-import { INTERVIEW, TEASERS } from "@/test/fake-bank";
+import { INTERVIEW, TEASERS, question } from "@/test/fake-bank";
 
 import { AccountView, firstName } from "./account-view";
 
@@ -69,6 +69,13 @@ const renderAccount = (api = fakeAccountApi()) =>
   );
 
 describe("AccountView", () => {
+  it("lists a saved question's amounts with their dollar signs", async () => {
+    const q = question({ id: "q1", prompt: "It drops from $30 to $20. Is $X$ up?" });
+    const marks = vi.fn(async () => [mark("q1", false, true, "2026-12-02T00:00:00Z")]);
+    renderAccount(fakeAccountApi({ marks, questions: vi.fn(async () => [q]) }));
+    expect(await screen.findByText("It drops from $30 to $20. Is X up?")).toBeInTheDocument();
+  });
+
   it("greets the student with their cohort and email", async () => {
     renderAccount();
     expect(await screen.findByRole("heading", { name: "Hi, Ada." })).toBeInTheDocument();

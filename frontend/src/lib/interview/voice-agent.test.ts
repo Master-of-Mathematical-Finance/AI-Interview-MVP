@@ -476,6 +476,18 @@ describe("answersFromTurns", () => {
     expect(answersFromTurns([...saved, ...turns], [q])).toEqual({ h: "Second. More. And the rest." });
   });
 
+  it("records a question with amounts as the backend and saved interviews know it, without their dollar signs", () => {
+    const q = question({ id: "h", topic: "finance", prompt: "GameStop drops from $30 to $20. Why?" });
+    expect(askedText(q)).toBe("GameStop drops from 30 to 20. Why?");
+    // Saved before turns had a kind: known by its text, so its answer goes with it.
+    const saved: TurnIn[] = [
+      { speaker: "interviewer", content: "GameStop drops from 30 to 20. Why?", question_id: "h", attempt_id: null },
+      { speaker: "candidate", content: "Volatility", question_id: "h", attempt_id: null },
+      { speaker: "candidate", content: "rose.", question_id: "h", attempt_id: null },
+    ];
+    expect(answersFromTurns(saved, [q])).toEqual({ h: "Volatility rose." });
+  });
+
   it("keeps a question's earlier answer while its newest attempt has none, and a new one replaces it", () => {
     expect(answersFromTurns([marker("t1"), said("First try.", "t1"), marker("t2")], Q)).toEqual({ a: "First try." });
     expect(answersFromTurns([marker("t1"), said("First try.", "t1"), marker("t2"), said("  ", "t2")], Q)).toEqual({
