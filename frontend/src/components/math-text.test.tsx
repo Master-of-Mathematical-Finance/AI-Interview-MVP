@@ -87,6 +87,21 @@ describe("dollar amounts", () => {
       { kind: "math", value: "X" },
       { kind: "text", value: "]." },
     ]);
+    // Maths may end in a bracket itself, or in a sign that is an exponent.
+    expect(splitMath("For $X \\in [0,1[$, as $x \\to 0^+$ or $0^-$, pay $5.")).toEqual([
+      { kind: "text", value: "For " },
+      { kind: "math", value: "X \\in [0,1[" },
+      { kind: "text", value: ", as " },
+      { kind: "math", value: "x \\to 0^+" },
+      { kind: "text", value: " or " },
+      { kind: "math", value: "0^-" },
+      { kind: "text", value: ", pay $5." },
+    ]);
+    expect(
+      splitMath("Pay $5-$X$ or $5/$Y$.")
+        .filter((s) => s.kind === "math")
+        .map((s) => s.value),
+    ).toEqual(["X", "Y"]);
     expect(splitMath("Up $40\\%$, as $r = i - \\pi$")).toEqual([
       { kind: "text", value: "Up " },
       { kind: "math", value: "40\\%" },
