@@ -299,5 +299,7 @@ def test_the_smoke_workflow_is_manual_only_and_reads_the_key_only_from_secrets()
     shell_uses = [line for line in lines if "$OPENAI_API_KEY" in line]
     assert shell_uses
     assert all(line.startswith('run: test -n "$OPENAI_API_KEY" ||') for line in shell_uses)
+    # Without the key the run fails with a message, not a skip that reads as green.
+    assert all("::error::" in line and line.endswith("exit 1; }") for line in shell_uses)
     assert "set -x" not in text
     assert "tests/test_voice_call_browser_live.py" in text
