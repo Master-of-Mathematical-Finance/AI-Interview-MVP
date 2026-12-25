@@ -1,12 +1,10 @@
 # A real browser voice call against OpenAI (backend/tests/test_voice_call_browser_live.py).
 # It opens a billed call and needs the OPENAI_API_KEY repository secret, so it runs
-# by hand or nightly, never on a pull request or a push.
+# only by hand. The app itself doesn't need that secret.
 name: Voice smoke
 
 on:
   workflow_dispatch:
-  schedule:
-    - cron: "23 7 * * *"
 
 permissions:
   contents: read

@@ -286,18 +286,18 @@ async def test_a_browser_call_connects_and_openai_confirms_the_first_session_upd
         thread.join(10)
 
 
-def test_the_smoke_workflow_is_manual_or_nightly_and_reads_the_key_only_from_secrets() -> None:
+def test_the_smoke_workflow_is_manual_only_and_reads_the_key_only_from_secrets() -> None:
     text = WORKFLOW.read_text()
     triggers = text.split("\non:", 1)[1].split("\npermissions:", 1)[0]
-    assert "workflow_dispatch:" in triggers
-    assert "schedule:" in triggers
-    assert "pull_request" not in text and "push:" not in triggers
+    # Only by hand: the repository needs no OpenAI key until someone starts a run.
+    assert triggers.split() == ["workflow_dispatch:"]
     lines = [line.strip() for line in text.splitlines()]
     secret_lines = [line for line in lines if "secrets." in line]
     # The key comes only from the repository secret, handed to a step's environment.
     assert secret_lines and set(secret_lines) == {"OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}"}
     # The shell only tests that it is set: it never prints, logs or traces it.
     shell_uses = [line for line in lines if "$OPENAI_API_KEY" in line]
+    assert shell_uses
     assert all(line.startswith('run: test -n "$OPENAI_API_KEY" ||') for line in shell_uses)
     assert "set -x" not in text
     assert "tests/test_voice_call_browser_live.py" in text
