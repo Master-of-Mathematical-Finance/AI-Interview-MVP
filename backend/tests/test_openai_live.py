@@ -16,7 +16,7 @@ import pytest
 from pydantic import SecretStr
 
 from app.config import Settings
-from app.schemas import InterviewMaterial, Question
+from app.schemas import Interviewer, InterviewMaterial, Question
 from app.voice_agent import VoiceAgentClient, check_answer, realtime_session
 from tests.test_sessions_api import TRADING
 from tests.test_voice_agent import BROWSER_OFFER
@@ -27,11 +27,17 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-async def test_openai_opens_a_call_with_the_default_config_and_an_answer_that_passes() -> None:
+@pytest.mark.parametrize("interviewer", ["standard", "mini"])
+async def test_openai_opens_a_call_with_the_default_config_and_an_answer_that_passes(
+    interviewer: Interviewer,
+) -> None:
     settings = Settings(environment="test", openai_api_key=SecretStr(os.environ["OPENAI_API_KEY"]))
     question = Question(id=uuid.uuid4(), topic="probability", difficulty=2, prompt="Coin flips")
     session = realtime_session(
-        settings, InterviewMaterial(track=TRADING, questions=[question]), "marin"
+        settings,
+        InterviewMaterial(track=TRADING, questions=[question]),
+        "marin",
+        interviewer=interviewer,
     )
     agent = VoiceAgentClient(settings)
     # `start_call` checks the answer against the offer and requires a call id.

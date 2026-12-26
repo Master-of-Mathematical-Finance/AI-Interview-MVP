@@ -25,6 +25,7 @@ from app.schemas import (
     DEFAULT_VOICE,
     Feedback,
     Hint,
+    Interviewer,
     Session,
     SessionCreate,
     SpeechRequest,
@@ -317,7 +318,9 @@ async def voice_agent_setup(
         agent.require_key()
     except VoiceAgentUnavailableError as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=NOT_CONFIGURED) from exc
-    return VoiceAgentSetup(session=realtime_session(agent.settings, material, body.voice, earlier))
+    return VoiceAgentSetup(
+        session=realtime_session(agent.settings, material, body.voice, earlier, body.interviewer)
+    )
 
 
 # Clean-up tasks run to the end even if the request that started them is cancelled.
@@ -688,6 +691,7 @@ async def start_voice_call(
     repo: RepositoryDep,
     agent: VoiceAgentClientDep,
     voice: Voice = DEFAULT_VOICE,
+    interviewer: Interviewer = "standard",
 ) -> Response:
     """Starts the live voice call: takes the browser's WebRTC offer (``application/sdp``),
     opens the Realtime call with the request's OpenAI key and this interview's config, and
@@ -700,10 +704,11 @@ async def start_voice_call(
         )
     raw = await read_capped(request, MAX_OFFER_BYTES)
     session, material, earlier = await voice_material(repo, user, session_id)
+    config = realtime_session(agent.settings, material, voice, earlier, interviewer)
     try:
         offer = raw.decode()
         # The browser receives OpenAI's events, the first of which echo the whole config.
-        largest = session_update_bytes(realtime_session(agent.settings, material, voice, earlier))
+        largest = session_update_bytes(config)
         check_offer(offer, largest_message=largest)
     except (UnicodeDecodeError, InvalidOfferError) as exc:
         raise HTTPException(
@@ -763,7 +768,6 @@ async def start_voice_call(
                 detail="Too many voice calls started. Try again later.",
                 headers={"Retry-After": str(reservation.retry_after or 60)},
             )
-        config = realtime_session(agent.settings, material, voice, earlier)
     except BaseException:
         await _stop(gone)
         raise

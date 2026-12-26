@@ -56,6 +56,8 @@ class Settings(BaseSettings):
     # The live voice interviewer (OpenAI Realtime voice agent). The browser sends its
     # WebRTC offer here and this server opens the call; the key stays here.
     realtime_model: str = "gpt-realtime-2.1"
+    # The cheaper one a student can choose instead.
+    realtime_mini_model: str = "gpt-realtime-2.1-mini"
     realtime_transcription_model: str = "gpt-live-transcribe"
     # For reasoning-capable realtime models; blank turns it off for models without reasoning.
     realtime_reasoning_effort: Literal["minimal", "low", "medium", "high", "xhigh"] | None = "low"

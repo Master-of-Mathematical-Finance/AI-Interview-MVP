@@ -296,6 +296,8 @@ Voice = Literal[
     "alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse", "marin", "cedar"
 ]
 DEFAULT_VOICE: Voice = "marin"
+# Which realtime model runs a voice call: the settings name the model for each.
+Interviewer = Literal["standard", "mini"]
 SpeechIntro = Literal["none", "first", "next", "last"]
 
 
@@ -347,6 +349,7 @@ class VoiceAgentRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     voice: Voice = DEFAULT_VOICE
+    interviewer: Interviewer = "standard"
 
 
 class VoiceCallReservation(BaseModel):
