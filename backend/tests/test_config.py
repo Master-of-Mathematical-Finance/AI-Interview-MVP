@@ -125,6 +125,7 @@ def test_engine_is_disposed_on_shutdown(monkeypatch: pytest.MonkeyPatch) -> None
 def test_realtime_voice_interviewer_defaults() -> None:
     settings = Settings(environment="test")
     assert settings.realtime_model == "gpt-realtime-2.1"
+    assert settings.realtime_mini_model == "gpt-realtime-2.1-mini"
     assert settings.realtime_transcription_model == "gpt-live-transcribe"
     assert settings.realtime_reasoning_effort == "low"
 

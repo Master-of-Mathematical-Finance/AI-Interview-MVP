@@ -207,12 +207,13 @@ def call(
     offer: str | bytes = OFFER,
     *,
     voice: str | None = None,
+    interviewer: str | None = None,
     content_type: str = "application/sdp",
 ):
     url = f"/api/v1/sessions/{session_id}/voice-call"
     return client.post(
         url,
-        params={"voice": voice} if voice else None,
+        params={k: v for k, v in (("voice", voice), ("interviewer", interviewer)) if v},
         content=offer.encode() if isinstance(offer, str) else offer,
         headers={"Content-Type": content_type},
     )
@@ -312,6 +313,35 @@ def test_every_realtime_voice_is_accepted(repo: FakeRepository, voice: str) -> N
     assert response.json()["session"]["audio"]["output"]["voice"] == voice
     assert call(client, session_id, voice=voice).status_code == 201
     assert json.loads(form(sent[0])["session"])["audio"]["output"]["voice"] == voice
+
+
+@pytest.mark.parametrize(
+    ("interviewer", "model"), [("standard", "full-1"), ("mini", "mini-1"), (None, "full-1")]
+)
+def test_the_interviewer_chooses_the_model_and_nothing_else(
+    repo: FakeRepository, interviewer: str | None, model: str
+) -> None:
+    sent: list[httpx.Request] = []
+    client = make_client(
+        repo, recording(sent), realtime_model="full-1", realtime_mini_model="mini-1"
+    )
+    session_id = start(client)
+    standard = setup(client, session_id).json()["session"]
+
+    body = {"interviewer": interviewer} if interviewer else {}
+    config = setup(client, session_id, body).json()["session"]
+    assert config == standard | {"model": model}
+    assert call(client, session_id, interviewer=interviewer).status_code == 201
+    assert json.loads(form(sent[0])["session"]) == config
+
+
+def test_an_unknown_interviewer_is_422_and_starts_no_call(repo: FakeRepository) -> None:
+    sent: list[httpx.Request] = []
+    client = make_client(repo, recording(sent))
+    session_id = start(client)
+    assert setup(client, session_id, {"interviewer": "gpt-4o"}).status_code == 422
+    assert call(client, session_id, interviewer="gpt-4o").status_code == 422
+    assert sent == [] and repo.voice_calls == {}
 
 
 @pytest.mark.parametrize("body", [{"voice": "nova"}, {"voice": ""}, {"model": "gpt-4o"}])

@@ -35,7 +35,7 @@ from fastapi import Depends
 
 from app.config import Settings
 from app.openai_key import KeyRejectedError, RequestSettingsDep
-from app.schemas import BOARD_KINDS, InterviewMaterial, Question, TurnIn, Voice
+from app.schemas import BOARD_KINDS, Interviewer, InterviewMaterial, Question, TurnIn, Voice
 from app.scoring import has_words, marker_texts
 
 logger = logging.getLogger(__name__)
@@ -322,11 +322,14 @@ def realtime_session(
     material: InterviewMaterial,
     voice: Voice,
     earlier: Sequence[TurnIn] = (),
+    interviewer: Interviewer = "standard",
 ) -> dict:
     """The Realtime session config, in OpenAI's shape, for one call of an interview."""
     session: dict[str, Any] = {
         "type": "realtime",
-        "model": settings.realtime_model,
+        "model": (
+            settings.realtime_mini_model if interviewer == "mini" else settings.realtime_model
+        ),
         "instructions": interviewer_instructions(material, earlier),
         "output_modalities": ["audio"],
         "audio": {
