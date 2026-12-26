@@ -38,7 +38,7 @@ import {
   DEFAULT_INTERVIEWER,
   readInterviewer,
   rememberInterviewer,
-  toInterviewer,
+  namedInterviewer,
   type Interviewer,
 } from "@/lib/interview/interviewers";
 import { readVoice, rememberVoice, voiceName } from "@/lib/interview/voices";
@@ -56,7 +56,7 @@ const SETUP_TOPICS = [MIXED, ...TOPICS];
 export const callHref = (sessionId: string, voice: Voice, interviewer: Interviewer, pointsFrom?: string) =>
   `/interview/${sessionId}?${new URLSearchParams({
     voice,
-    ...(interviewer !== DEFAULT_INTERVIEWER && { interviewer }),
+    interviewer,
     ...(pointsFrom && { points: pointsFrom }),
   })}`;
 
@@ -286,7 +286,7 @@ function Setup({
   const returnTo = params.get("return");
   // That interview's own interviewer is the one shown then, and it goes back with the one chosen here.
   const interviewer =
-    chosenInterviewer ?? (returnTo ? toInterviewer(params.get("interviewer")) : rememberedInterviewer);
+    chosenInterviewer ?? (returnTo ? namedInterviewer(params.get("interviewer")) : undefined) ?? rememberedInterviewer;
   const [listening, setListening] = useState(false);
   const [starting, setStarting] = useState(false);
   // Where the key is kept; null until the server says whether it can keep one.
@@ -317,8 +317,9 @@ function Setup({
   const [practiseTried, setPractiseTried] = useState(false);
   // Next.js keeps this route's state while another page is shown. Clear what
   // was in flight when the view is hidden, so Start (or the same practise
-  // question again) works when the student returns, and a key typed but not
-  // saved, which would outlive a sign-out.
+  // question again) works when the student returns, a key typed but not
+  // saved, which would outlive a sign-out, and an interviewer chosen for an
+  // interview the student went back to without saving.
   useEffect(
     () => () => {
       attempt.current += 1;
@@ -329,6 +330,7 @@ function Setup({
       setTypedKey(null);
       setReplacing(false);
       setListening(false);
+      setChosenInterviewer(null);
     },
     [],
   );
@@ -645,13 +647,16 @@ function Setup({
                   name="interviewer"
                   value={value}
                   checked={value === interviewer}
+                  aria-labelledby={`interviewer-${value}-name`}
                   aria-describedby={`interviewer-${value}`}
                   onChange={() => {
                     setChosenInterviewer(value);
                     rememberInterviewer(value);
                   }}
                 />
-                <span className="model-opt__name">{name}</span>
+                <span className="model-opt__name" id={`interviewer-${value}-name`}>
+                  {name}
+                </span>
                 <span className="model-opt__about" id={`interviewer-${value}`}>
                   {about}
                 </span>

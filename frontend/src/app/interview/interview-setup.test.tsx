@@ -96,7 +96,7 @@ describe("InterviewSetup", () => {
     await userEvent.type(keyField(), "sk-good");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     await pressStart();
-    await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s-new?voice=marin"));
+    await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s-new?voice=marin&interviewer=standard"));
   });
 
   it("checks a valid key before it creates the session, and keeps it for this tab only", async () => {
@@ -180,7 +180,9 @@ describe("InterviewSetup", () => {
     expect(api.createSession).not.toHaveBeenCalled();
     expect(screen.getByText("Starting your interview…")).toBeInTheDocument(); // the new one goes on
     await act(async () => answer[1]("valid"));
-    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/interview/s-new?voice=marin"));
+    await waitFor(() =>
+      expect(router.replace).toHaveBeenCalledWith("/interview/s-new?voice=marin&interviewer=standard"),
+    );
     expect(api.createSession).toHaveBeenCalledTimes(1);
   });
 
@@ -210,7 +212,9 @@ describe("InterviewSetup", () => {
     goTo("q2");
     await waitFor(() => expect(api.checkKey).toHaveBeenCalledTimes(3));
     await act(async () => create[0]());
-    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/interview/s-new?voice=marin"));
+    await waitFor(() =>
+      expect(router.replace).toHaveBeenCalledWith("/interview/s-new?voice=marin&interviewer=standard"),
+    );
     expect(createSession).toHaveBeenCalledTimes(2);
 
     // Opened: practising the same question again is a new interview.
@@ -233,7 +237,9 @@ describe("InterviewSetup", () => {
     expect(router.replace).not.toHaveBeenCalled();
     expect(api.createSession).not.toHaveBeenCalled();
     await pressStart();
-    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/interview/s-new?voice=marin"));
+    await waitFor(() =>
+      expect(router.replace).toHaveBeenCalledWith("/interview/s-new?voice=marin&interviewer=standard"),
+    );
     expect(api.createSession).toHaveBeenCalledWith({ trackId: "track-quant", questionIds: ["q2"] });
   });
 
@@ -283,7 +289,9 @@ describe("InterviewSetup", () => {
         await userEvent.clear(keyField());
         if (how !== "shown") goTo("", "hidden");
         goTo("practise=q2");
-        await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/interview/s-new?voice=marin"));
+        await waitFor(() =>
+          expect(router.replace).toHaveBeenCalledWith("/interview/s-new?voice=marin&interviewer=standard"),
+        );
         expect(api.checkKey).toHaveBeenCalledWith("sk-saved");
       },
     );
@@ -411,7 +419,9 @@ describe("InterviewSetup", () => {
     const api = await renderSetup();
     await userEvent.type(keyField(), "sk-new");
     await userEvent.click(screen.getByRole("button", { name: "Save key and go back" }));
-    await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s1?voice=cedar&points=s-old"));
+    await waitFor(() =>
+      expect(router.push).toHaveBeenCalledWith("/interview/s1?voice=cedar&interviewer=standard&points=s-old"),
+    );
     expect(readOpenAIKey()).toBe("sk-new");
     expect(api.createSession).not.toHaveBeenCalled();
   });
@@ -455,7 +465,9 @@ describe("InterviewSetup", () => {
       expect(field).toHaveTextContent("Saved, ending in 9xYz");
       expect(field.querySelector("input")).toBeNull();
       await pressStart();
-      await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s-new?voice=marin"));
+      await waitFor(() =>
+        expect(router.push).toHaveBeenCalledWith("/interview/s-new?voice=marin&interviewer=standard"),
+      );
       expect(api.checkKey).toHaveBeenCalledWith(); // the server's own copy
       expect(api.saveKey).not.toHaveBeenCalled();
     });
@@ -501,7 +513,9 @@ describe("InterviewSetup", () => {
       expect(screen.getByText(/ending in/)).toHaveTextContent("9xYz");
       expect(api.createSession).not.toHaveBeenCalled();
       await pressStart();
-      await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s-new?voice=marin"));
+      await waitFor(() =>
+        expect(router.push).toHaveBeenCalledWith("/interview/s-new?voice=marin&interviewer=standard"),
+      );
     });
 
     it("a key typed stays on screen when another turns out to be saved, and only what is on screen is used", async () => {
@@ -598,7 +612,10 @@ describe("InterviewSetup", () => {
       await act(async () => check("valid"));
       expect(api.saveKey).not.toHaveBeenCalled();
       expect(readOpenAIKey()).toBeNull();
-      if (found) await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/interview/s-new?voice=marin"));
+      if (found)
+        await waitFor(() =>
+          expect(router.replace).toHaveBeenCalledWith("/interview/s-new?voice=marin&interviewer=standard"),
+        );
       else {
         expect(keyField()).toHaveValue("sk-tab-0000");
         expect(api.createSession).not.toHaveBeenCalled();
@@ -748,14 +765,16 @@ describe("InterviewSetup", () => {
           <InterviewSetup api={keepingApi()} />
         </ToastProvider>,
       );
-      await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/interview/s-new?voice=marin"));
+      await waitFor(() =>
+        expect(router.replace).toHaveBeenCalledWith("/interview/s-new?voice=marin&interviewer=standard"),
+      );
     });
 
     it("saving a key goes back to the interview that needed it, and so does the saved one", async () => {
       search = new URLSearchParams("return=s7&voice=coral");
       await renderSetup(keepingApi());
       await userEvent.click(button("Go back to your interview"));
-      await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s7?voice=coral"));
+      await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s7?voice=coral&interviewer=standard"));
     });
 
     it("keeps the key for this tab when the server can't say", async () => {
@@ -787,7 +806,9 @@ describe("InterviewSetup", () => {
     expect(api.checkKey).toHaveBeenCalledTimes(1);
     expect(api.createSession).not.toHaveBeenCalled();
     await pressStart();
-    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/interview/s-new?voice=marin"));
+    await waitFor(() =>
+      expect(router.replace).toHaveBeenCalledWith("/interview/s-new?voice=marin&interviewer=standard"),
+    );
     expect(api.createSession).toHaveBeenCalledTimes(1);
     expect(api.createSession).toHaveBeenCalledWith({ trackId: "track-quant", questionIds: ["q2"] });
   });
@@ -840,7 +861,7 @@ describe("InterviewSetup", () => {
     await userEvent.click(screen.getByRole("button", { name: /Start interview/ }));
 
     expect(api.createSession).toHaveBeenCalledWith({ trackId: "track-quant", questionCount: 5 });
-    await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s-new?voice=coral"));
+    await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s-new?voice=coral&interviewer=standard"));
   });
 
   it("offers all 10 realtime voices, with Marin as the recommended default", async () => {
@@ -862,13 +883,13 @@ describe("InterviewSetup", () => {
     ]);
     await userEvent.click(screen.getByRole("option", { name: "Cedar (recommended)" }));
     await userEvent.click(screen.getByRole("button", { name: /Start interview/ }));
-    await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s-new?voice=cedar"));
+    await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s-new?voice=cedar&interviewer=standard"));
     expect(api.createSession).toHaveBeenCalled();
   });
 
   describe("choosing the interviewer", () => {
     const interviewers = () => screen.getByRole("group", { name: "Interviewer" });
-    const option = (name: string) => within(interviewers()).getByRole("radio", { name: new RegExp(`^${name}`) });
+    const option = (name: string) => within(interviewers()).getByRole("radio", { name });
 
     it("offers Standard, chosen by default, and Mini, and says how they differ", async () => {
       await renderSetup();
@@ -877,7 +898,9 @@ describe("InterviewSetup", () => {
       expect(option("Standard")).toHaveAccessibleDescription(/best quality/);
       expect(option("Mini")).toHaveAccessibleDescription(/Costs less.*may make more mistakes/);
       await pressStart();
-      await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s-new?voice=marin"));
+      await waitFor(() =>
+        expect(router.push).toHaveBeenCalledWith("/interview/s-new?voice=marin&interviewer=standard"),
+      );
     });
 
     it("starts with Mini, and remembers it", async () => {
@@ -911,6 +934,28 @@ describe("InterviewSetup", () => {
       expect(option("Mini")).toBeChecked();
     });
 
+    it("forgets one chosen for an interview the student went back to without saving a key", async () => {
+      search = new URLSearchParams("return=s1&voice=cedar&interviewer=standard");
+      clearOpenAIKey();
+      const api = fakeInterviewApi();
+      const view = (mode: "visible" | "hidden") => (
+        <ToastProvider>
+          <Activity mode={mode}>
+            <InterviewSetup api={api} />
+          </Activity>
+        </ToastProvider>
+      );
+      const { rerender } = render(view("visible"));
+      await screen.findByText(/About/);
+      await userEvent.click(option("Mini"));
+      rerender(view("hidden"));
+      rerender(view("visible"));
+      expect(option("Standard")).toBeChecked();
+      await userEvent.type(keyField(), "sk-new");
+      await userEvent.click(screen.getByRole("button", { name: "Save key and go back" }));
+      await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s1?voice=cedar&interviewer=standard"));
+    });
+
     it("saving a key goes back to the interview with the one chosen here instead", async () => {
       search = new URLSearchParams("return=s1&voice=cedar&interviewer=mini");
       clearOpenAIKey();
@@ -918,7 +963,7 @@ describe("InterviewSetup", () => {
       await userEvent.click(option("Standard"));
       await userEvent.type(keyField(), "sk-new");
       await userEvent.click(screen.getByRole("button", { name: "Save key and go back" }));
-      await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s1?voice=cedar"));
+      await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s1?voice=cedar&interviewer=standard"));
     });
 
     it("saving a key goes back to the interview with its own interviewer", async () => {
@@ -1023,7 +1068,7 @@ describe("InterviewSetup", () => {
       await renderSetup();
       expect(screen.getByRole("combobox", { name: "Interviewer voice" })).toHaveTextContent("Sage");
       await pressStart();
-      await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s-new?voice=sage"));
+      await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s-new?voice=sage&interviewer=standard"));
     });
 
     it("a voice can be chosen though the browser won't remember it", async () => {
@@ -1032,7 +1077,7 @@ describe("InterviewSetup", () => {
       await userEvent.click(screen.getByRole("radio", { name: "Sage" }));
       await userEvent.click(button("Use Sage"));
       await pressStart();
-      await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s-new?voice=sage"));
+      await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s-new?voice=sage&interviewer=standard"));
     });
 
     it("works with the keyboard alone", async () => {
@@ -1157,7 +1202,9 @@ describe("InterviewSetup", () => {
       </ToastProvider>,
     );
     expect(screen.getByText("Starting your interview…")).toBeInTheDocument();
-    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/interview/s-new?voice=marin"));
+    await waitFor(() =>
+      expect(router.replace).toHaveBeenCalledWith("/interview/s-new?voice=marin&interviewer=standard"),
+    );
     expect(api.createSession).toHaveBeenCalledWith({ trackId: "track-quant", questionIds: ["q2"] });
   });
 

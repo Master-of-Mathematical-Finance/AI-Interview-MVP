@@ -46,7 +46,7 @@ import { SaveRetry } from "./save-retry";
 import { Unscored } from "./unscored";
 import { VoiceStopped } from "./voice-stopped";
 import { SIGNED_OUT, VoiceCallScreen, withDeadline, type Handoff } from "./voice-call";
-import { DEFAULT_INTERVIEWER, readInterviewer, type Interviewer } from "@/lib/interview/interviewers";
+import { readInterviewer, type Interviewer } from "@/lib/interview/interviewers";
 import { realtimeVoiceSession, voiceCallSupported, type VoiceSessionFactory } from "@/lib/interview/realtime-session";
 import { answersFromTurns, askedText, boardFromTurns, type BoardPoint } from "@/lib/interview/voice-agent";
 
@@ -659,7 +659,7 @@ function resumedState(turns: TurnIn[], questions: InterviewSession["questions"])
 export function InterviewCall({
   sessionId,
   voice,
-  interviewer = DEFAULT_INTERVIEWER,
+  interviewer,
   api = interviewApi,
   recognition = browserRecognition(),
   speaker,
@@ -668,6 +668,7 @@ export function InterviewCall({
 }: {
   sessionId: string;
   voice: Voice;
+  /** As its link names it: a report opened from the account page names none. */
   interviewer?: Interviewer;
   /** The interview being practised again: its points can be opened. */
   pointsFrom?: string;
@@ -831,9 +832,7 @@ export function InterviewCall({
         trackId: session.track_id,
         questionIds: question ? [question] : session.question_ids,
       });
-      // A link that names none (a report opened from the account page) goes by the one chosen last.
-      const its = interviewer === DEFAULT_INTERVIEWER ? readInterviewer() : interviewer;
-      router.push(callHref(next.id, voice, its, question && sessionId));
+      router.push(callHref(next.id, voice, interviewer ?? readInterviewer(), question && sessionId));
     } catch {
       setRetrying(false);
       toast("Couldn't start the interview. Check your connection and try again.", "error");

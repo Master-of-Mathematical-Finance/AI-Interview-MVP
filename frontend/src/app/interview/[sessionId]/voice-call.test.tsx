@@ -1278,7 +1278,10 @@ describe("the voice-agent interview: when the live interviewer can't start or dr
     voice.connectError = new ApiError(424, "Our API refused the voice call");
     await renderVoiceCall({ voice, api: fakeInterviewApi(overrides), pointsFrom: "s-old" });
     expect(await screen.findByRole("alert")).toHaveTextContent("OpenAI didn't accept your key.");
-    expect(keyLink()).toHaveAttribute("href", "/interview?return=s1&voice=cedar&points=s-old#openai-key");
+    expect(keyLink()).toHaveAttribute(
+      "href",
+      "/interview?return=s1&voice=cedar&interviewer=standard&points=s-old#openai-key",
+    );
     // Back here with another key: only the choice is left.
     act(() => saveOpenAIKey("sk-replaced"));
     expect(keyLink()).not.toBeInTheDocument();

@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 
 import { PageHead } from "@/components/ui/display-title";
-import { toInterviewer } from "@/lib/interview/interviewers";
+import { namedInterviewer } from "@/lib/interview/interviewers";
 import { DEFAULT_VOICE, VOICES, type Voice } from "@/lib/interview/voices";
 
 import { InterviewCall } from "./interview-call";
@@ -26,7 +26,7 @@ async function Call({
       key={sessionId}
       sessionId={sessionId}
       voice={voice}
-      interviewer={toInterviewer(query.interviewer)}
+      interviewer={namedInterviewer(query.interviewer)}
       pointsFrom={pointsFrom}
     />
   );

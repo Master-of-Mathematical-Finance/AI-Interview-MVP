@@ -9,7 +9,7 @@ vi.mock("./interview-call", () => ({
   InterviewCall: ({ sessionId, voice, interviewer, pointsFrom }: Record<string, string | undefined>) => (
     <p>
       {sessionId} with {voice}
-      {interviewer === "standard" ? "" : `, ${interviewer}`}
+      {interviewer ? `, ${interviewer}` : ""}
       {pointsFrom ? `, points from ${pointsFrom}` : ""}
     </p>
   ),
@@ -34,10 +34,11 @@ it.each([
 
 it.each([
   ["mini", "s1 with cedar, mini"],
+  ["standard", "s1 with cedar, standard"],
   ["gpt-4o", "s1 with cedar"],
   [undefined, "s1 with cedar"],
   [["mini", "mini"], "s1 with cedar"],
-])("takes the interviewer %j, or the standard one", async (interviewer, shown) => {
+])("takes the interviewer %j, or none if the link names none we have", async (interviewer, shown) => {
   const query = Promise.resolve({ voice: "cedar", interviewer });
   await act(async () => {
     render(<InterviewSessionPage params={Promise.resolve({ sessionId: "s1" })} searchParams={query} />);

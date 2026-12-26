@@ -3,15 +3,14 @@ export const INTERVIEWERS = ["standard", "mini"] as const;
 export type Interviewer = (typeof INTERVIEWERS)[number];
 export const DEFAULT_INTERVIEWER: Interviewer = "standard";
 
-/** The one named, in a link or in storage, or the default. */
-export const toInterviewer = (name: unknown): Interviewer =>
-  INTERVIEWERS.find((i) => i === name) ?? DEFAULT_INTERVIEWER;
+/** The one a link or storage names, if it does. */
+export const namedInterviewer = (name: unknown): Interviewer | undefined => INTERVIEWERS.find((i) => i === name);
 
 const CHOSEN = "superday.interviewer";
 /** The interviewer the student chose last in this browser, if it lets us remember. */
 export const readInterviewer = (): Interviewer => {
   try {
-    return toInterviewer(localStorage.getItem(CHOSEN));
+    return namedInterviewer(localStorage.getItem(CHOSEN)) ?? DEFAULT_INTERVIEWER;
   } catch {
     return DEFAULT_INTERVIEWER;
   }
