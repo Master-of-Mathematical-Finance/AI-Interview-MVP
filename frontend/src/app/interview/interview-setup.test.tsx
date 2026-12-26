@@ -866,6 +866,54 @@ describe("InterviewSetup", () => {
     expect(api.createSession).toHaveBeenCalled();
   });
 
+  describe("choosing the interviewer", () => {
+    const interviewers = () => screen.getByRole("group", { name: "Interviewer" });
+    const option = (name: string) => within(interviewers()).getByRole("radio", { name: new RegExp(`^${name}`) });
+
+    it("offers Standard, chosen by default, and Mini, and says how they differ", async () => {
+      await renderSetup();
+      expect(within(interviewers()).getAllByRole("radio")).toEqual([option("Standard"), option("Mini")]);
+      expect(option("Standard")).toBeChecked();
+      expect(option("Standard")).toHaveAccessibleDescription(/best quality/);
+      expect(option("Mini")).toHaveAccessibleDescription(/Costs less.*may make more mistakes/);
+      await pressStart();
+      await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s-new?voice=marin"));
+    });
+
+    it("starts with Mini, and remembers it", async () => {
+      await renderSetup();
+      await userEvent.click(screen.getByText("Mini"));
+      expect(option("Mini")).toBeChecked();
+      expect(option("Standard")).not.toBeChecked();
+      await pressStart();
+      await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s-new?voice=marin&interviewer=mini"));
+
+      cleanup();
+      await renderSetup();
+      expect(option("Mini")).toBeChecked();
+    });
+
+    it("a practise link uses the remembered one", async () => {
+      localStorage.setItem("superday.interviewer", "mini");
+      search = new URLSearchParams("practise=q2");
+      render(
+        <ToastProvider>
+          <InterviewSetup api={fakeInterviewApi()} />
+        </ToastProvider>,
+      );
+      await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/interview/s-new?voice=marin&interviewer=mini"));
+    });
+
+    it("saving a key goes back to the interview with its own interviewer", async () => {
+      search = new URLSearchParams("return=s1&voice=cedar&interviewer=mini");
+      clearOpenAIKey();
+      await renderSetup();
+      await userEvent.type(keyField(), "sk-new");
+      await userEvent.click(screen.getByRole("button", { name: "Save key and go back" }));
+      await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s1?voice=cedar&interviewer=mini"));
+    });
+  });
+
   describe("hearing the voices", () => {
     let playing: string | null;
     let players: FakeAudio[];

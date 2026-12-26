@@ -38,13 +38,13 @@ describe("interviewApi and the student's OpenAI key", () => {
   });
 
   it("gets the session config, and points the call at our API with the student's own token", async () => {
-    const setup = await interviewApi.voiceAgent("s 1", "cedar");
+    const setup = await interviewApi.voiceAgent("s 1", "cedar", "mini");
 
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe("http://api.test/api/v1/sessions/s%201/voice-agent");
-    expect(JSON.parse(init.body)).toEqual({ voice: "cedar" });
+    expect(JSON.parse(init.body)).toEqual({ voice: "cedar", interviewer: "mini" });
     expect(setup.session).toEqual(session);
-    expect(setup.callUrl).toBe("http://api.test/api/v1/sessions/s%201/voice-call?voice=cedar");
+    expect(setup.callUrl).toBe("http://api.test/api/v1/sessions/s%201/voice-call?voice=cedar&interviewer=mini");
     expect(init.headers.get("X-OpenAI-Key")).toBe("sk-student");
     expect(setup.headers()).toEqual({ "X-OpenAI-Key": "sk-student" });
     expect(url + setup.callUrl + init.body).not.toContain("sk-student");
@@ -156,7 +156,7 @@ describe("interviewApi and the student's OpenAI key", () => {
   });
 
   it("the token refuses when the student has signed out", async () => {
-    const setup = await interviewApi.voiceAgent("s1", "marin");
+    const setup = await interviewApi.voiceAgent("s1", "marin", "standard");
     auth.token = null;
     await expect(setup.token()).rejects.toMatchObject({ status: 401 });
   });

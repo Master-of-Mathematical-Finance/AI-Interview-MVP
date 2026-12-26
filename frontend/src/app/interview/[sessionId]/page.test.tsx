@@ -6,9 +6,10 @@ import InterviewSessionPage from "./page";
 // The page is a Server Component: a browser-only module anywhere in what it
 // imports, other than through a Client Component, fails the build.
 vi.mock("./interview-call", () => ({
-  InterviewCall: ({ sessionId, voice, pointsFrom }: { sessionId: string; voice: string; pointsFrom?: string }) => (
+  InterviewCall: ({ sessionId, voice, interviewer, pointsFrom }: Record<string, string | undefined>) => (
     <p>
       {sessionId} with {voice}
+      {interviewer === "standard" ? "" : `, ${interviewer}`}
       {pointsFrom ? `, points from ${pointsFrom}` : ""}
     </p>
   ),
@@ -29,6 +30,19 @@ it.each([
     );
   });
   expect(await screen.findByText(`s1 with ${used}`)).toBeInTheDocument();
+});
+
+it.each([
+  ["mini", "s1 with cedar, mini"],
+  ["gpt-4o", "s1 with cedar"],
+  [undefined, "s1 with cedar"],
+  [["mini", "mini"], "s1 with cedar"],
+])("takes the interviewer %j, or the standard one", async (interviewer, shown) => {
+  const query = Promise.resolve({ voice: "cedar", interviewer });
+  await act(async () => {
+    render(<InterviewSessionPage params={Promise.resolve({ sessionId: "s1" })} searchParams={query} />);
+  });
+  expect(await screen.findByText(shown)).toBeInTheDocument();
 });
 
 it("takes the interview whose points can be opened", async () => {

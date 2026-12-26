@@ -1256,6 +1256,17 @@ describe("InterviewCall", () => {
     await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s-new?voice=sage"));
   });
 
+  it("Same questions keeps the interviewer the student chose", async () => {
+    const api = fakeInterviewApi({ session: vi.fn(async () => session({ status: "scored" })) });
+    render(
+      <ToastProvider>
+        <InterviewCall sessionId="s1" voice="sage" interviewer="mini" api={api} recognition={FakeRecognition} />
+      </ToastProvider>,
+    );
+    await userEvent.click(await screen.findByRole("button", { name: /Same questions/ }));
+    await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s-new?voice=sage&interviewer=mini"));
+  });
+
   const boardTurns = (questionId: string): TurnIn[] => [
     { speaker: "interviewer", content: "Condition on the first flip", question_id: questionId, kind: "hint" },
     { speaker: "interviewer", content: "It is $3.5$", question_id: questionId, kind: "point" },

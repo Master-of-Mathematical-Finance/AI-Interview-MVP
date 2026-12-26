@@ -9,6 +9,7 @@ import {
   type SavedKey,
 } from "@/lib/openai-key";
 import { authedApiFetch } from "@/lib/supabase/authed-fetch";
+import type { Interviewer } from "@/lib/interview/interviewers";
 import type { Voice } from "@/lib/interview/voices";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 
@@ -185,7 +186,7 @@ export interface InterviewApi {
   saveTurns(sessionId: string, turns: TurnIn[], options?: SaveOptions): Promise<void>;
   turns(sessionId: string, signal?: AbortSignal): Promise<TurnIn[]>;
   speech(sessionId: string, questionId: string, voice: Voice, intro: SpeechIntro): Promise<Blob>;
-  voiceAgent(sessionId: string, voice: Voice): Promise<VoiceAgentSetup>;
+  voiceAgent(sessionId: string, voice: Voice, interviewer: Interviewer): Promise<VoiceAgentSetup>;
   /** A hint for one of the session's questions: the same one each time. */
   hint(sessionId: string, questionId: string): Promise<string>;
   complete(sessionId: string): Promise<Feedback>;
@@ -283,15 +284,15 @@ export const interviewApi: InterviewApi = {
       voice,
       intro,
     }),
-  async voiceAgent(sessionId, voice) {
+  async voiceAgent(sessionId, voice, interviewer) {
     const path = `/api/v1/sessions/${encodeURIComponent(sessionId)}`;
     const { session } = await keyedApiFetch<{ session: RealtimeSessionPayload }>(
       `${path}/voice-agent`,
-      post({ voice }),
+      post({ voice, interviewer }),
     );
     return {
       session,
-      callUrl: apiUrl(`${path}/voice-call?voice=${encodeURIComponent(voice)}`),
+      callUrl: apiUrl(`${path}/voice-call?${new URLSearchParams({ voice, interviewer })}`),
       token: accessToken,
       headers: () => openAIKeyHeader(),
     };

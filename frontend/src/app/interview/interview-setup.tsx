@@ -34,16 +34,31 @@ import {
 } from "@/lib/openai-key";
 import { ApiError } from "@/lib/api";
 import { voiceCallSupported } from "@/lib/interview/realtime-session";
+import {
+  DEFAULT_INTERVIEWER,
+  readInterviewer,
+  rememberInterviewer,
+  toInterviewer,
+  type Interviewer,
+} from "@/lib/interview/interviewers";
 import { readVoice, rememberVoice, voiceName } from "@/lib/interview/voices";
 import { browserRecognition } from "@/lib/interview/use-dictation";
 
 const COUNTS = [3, 5, 8, 10];
 const VOICE_OPTIONS = VOICES.map((v) => ({ value: v, label: voiceName(v) }));
+const INTERVIEWER_OPTIONS: { value: Interviewer; name: string; about: string }[] = [
+  { value: "standard", name: "Standard", about: "The full model, for the best quality" },
+  { value: "mini", name: "Mini", about: "Costs less on your key, may make more mistakes" },
+];
 const SETUP_TOPICS = [MIXED, ...TOPICS];
 
 /** `pointsFrom` is an earlier interview, whose points on the question can be opened in this one. */
-export const callHref = (sessionId: string, voice: Voice, pointsFrom?: string) =>
-  `/interview/${sessionId}?voice=${encodeURIComponent(voice)}${pointsFrom ? `&points=${encodeURIComponent(pointsFrom)}` : ""}`;
+export const callHref = (sessionId: string, voice: Voice, interviewer: Interviewer, pointsFrom?: string) =>
+  `/interview/${sessionId}?${new URLSearchParams({
+    voice,
+    ...(interviewer !== DEFAULT_INTERVIEWER && { interviewer }),
+    ...(pointsFrom && { points: pointsFrom }),
+  })}`;
 
 const noSubscribe = () => () => {};
 /** Whether this browser can take spoken answers: the live interviewer needs WebRTC and a mic, the read-aloud call speech recognition. */
@@ -264,6 +279,9 @@ function Setup({
     setChosen(next);
     rememberVoice(next);
   };
+  const rememberedInterviewer = useSyncExternalStore(noSubscribe, readInterviewer, () => DEFAULT_INTERVIEWER);
+  const [chosenInterviewer, setChosenInterviewer] = useState<Interviewer | null>(null);
+  const interviewer = chosenInterviewer ?? rememberedInterviewer;
   const [listening, setListening] = useState(false);
   const [starting, setStarting] = useState(false);
   // Where the key is kept; null until the server says whether it can keep one.
@@ -413,8 +431,9 @@ function Setup({
         if (key) toast(readKeyStorage()?.can_save ? "Key saved" : "Key saved for this tab");
         moveFocus.current = true;
         const itsVoice = VOICES.find((v) => v === params.get("voice")) ?? voice;
+        const itsInterviewer = toInterviewer(params.get("interviewer"));
         const itsPoints = params.get("points") ?? undefined;
-        if (returnTo) router.push(callHref(encodeURIComponent(returnTo), itsVoice, itsPoints));
+        if (returnTo) router.push(callHref(encodeURIComponent(returnTo), itsVoice, itsInterviewer, itsPoints));
       }
     } catch {
       if (counts()) toast("Couldn't check the key. Check your connection and try again.", "error");
@@ -475,8 +494,8 @@ function Setup({
       if (!accepted || !counts()) return stop();
       if (session) {
         unopened.delete(id);
-        if (practise) router.replace(callHref(session.id, voice));
-        else router.push(callHref(session.id, voice));
+        if (practise) router.replace(callHref(session.id, voice, interviewer));
+        else router.push(callHref(session.id, voice, interviewer));
         return;
       }
       toast("That question isn't available for a mock interview.", "error");
@@ -614,6 +633,31 @@ function Setup({
             {listening ? <VoiceSamples voice={voice} onChange={setVoice} onClose={() => setListening(false)} /> : null}
           </div>
         </section>
+
+        <fieldset className="setup__sec setup__models">
+          <legend className="setup__h">Interviewer</legend>
+          <div className="model-grid">
+            {INTERVIEWER_OPTIONS.map(({ value, name, about }) => (
+              <label key={value} className="model-opt">
+                <input
+                  type="radio"
+                  name="interviewer"
+                  value={value}
+                  checked={value === interviewer}
+                  aria-describedby={`interviewer-${value}`}
+                  onChange={() => {
+                    setChosenInterviewer(value);
+                    rememberInterviewer(value);
+                  }}
+                />
+                <span className="model-opt__name">{name}</span>
+                <span className="model-opt__about" id={`interviewer-${value}`}>
+                  {about}
+                </span>
+              </label>
+            ))}
+          </div>
+        </fieldset>
 
         <div className="setup__go">
           <button

@@ -18,6 +18,7 @@ import type {
   VoiceSessionFactory,
 } from "@/lib/interview/realtime-session";
 import { AudioClock, placeTurn, speechPaddingMs, type Span } from "@/lib/interview/audio-clock";
+import { DEFAULT_INTERVIEWER, type Interviewer } from "@/lib/interview/interviewers";
 import { TranscriptLog, appMessages, toolResults, type BoardPoint, type MoveReason } from "@/lib/interview/voice-agent";
 
 import { keyProblem, readKeyName, type KeyProblem } from "@/lib/openai-key";
@@ -232,6 +233,7 @@ export function VoiceCallScreen({
   session,
   label,
   voice,
+  interviewer = DEFAULT_INTERVIEWER,
   api,
   connect,
   onFinish,
@@ -243,6 +245,7 @@ export function VoiceCallScreen({
   session: InterviewSession;
   label: string;
   voice: Voice;
+  interviewer?: Interviewer;
   api: InterviewApi;
   connect: VoiceSessionFactory;
   onFinish: (result: CallResult) => void;
@@ -1379,7 +1382,7 @@ export function VoiceCallScreen({
       if (!cancelled) fallbackRef.current("The voice interviewer took too long to connect.");
     }, CONNECT_TIMEOUT_MS);
     (async () => {
-      const setup = await api.voiceAgent(session.id, voice);
+      const setup = await api.voiceAgent(session.id, voice, interviewer);
       if (cancelled || ended.current) return;
       answerAt.current = undefined;
       speechPadding.current = speechPaddingMs(setup.session.audio?.input?.turn_detection);
@@ -1478,7 +1481,7 @@ export function VoiceCallScreen({
       // Hidden (or gone) mid-call: this connection's turns get no transcript now.
       if (departing && !ended.current) connectionClosedRef.current();
     };
-  }, [api, connect, count, log, questions, session.id, voice]);
+  }, [api, connect, count, interviewer, log, questions, session.id, voice]);
 
   const live = phase === "live";
   const voiceSession = voiceRef.current;

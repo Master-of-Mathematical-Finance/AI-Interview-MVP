@@ -46,6 +46,7 @@ import { SaveRetry } from "./save-retry";
 import { Unscored } from "./unscored";
 import { VoiceStopped } from "./voice-stopped";
 import { SIGNED_OUT, VoiceCallScreen, withDeadline, type Handoff } from "./voice-call";
+import { DEFAULT_INTERVIEWER, type Interviewer } from "@/lib/interview/interviewers";
 import { realtimeVoiceSession, voiceCallSupported, type VoiceSessionFactory } from "@/lib/interview/realtime-session";
 import { answersFromTurns, askedText, boardFromTurns, type BoardPoint } from "@/lib/interview/voice-agent";
 
@@ -658,6 +659,7 @@ function resumedState(turns: TurnIn[], questions: InterviewSession["questions"])
 export function InterviewCall({
   sessionId,
   voice,
+  interviewer = DEFAULT_INTERVIEWER,
   api = interviewApi,
   recognition = browserRecognition(),
   speaker,
@@ -666,6 +668,7 @@ export function InterviewCall({
 }: {
   sessionId: string;
   voice: Voice;
+  interviewer?: Interviewer;
   /** The interview being practised again: its points can be opened. */
   pointsFrom?: string;
   api?: InterviewApi;
@@ -828,7 +831,7 @@ export function InterviewCall({
         trackId: session.track_id,
         questionIds: question ? [question] : session.question_ids,
       });
-      router.push(callHref(next.id, voice, question && sessionId));
+      router.push(callHref(next.id, voice, interviewer, question && sessionId));
     } catch {
       setRetrying(false);
       toast("Couldn't start the interview. Check your connection and try again.", "error");
@@ -858,7 +861,7 @@ export function InterviewCall({
       <div className="iv-summary">
         <VoiceStopped
           reason={newKey ? "You've entered a new key. Try again to talk to the live interviewer." : stopped.reason}
-          keyHref={stopped.problem && !newKey ? keyHref(sessionId, voice, pointsFrom) : null}
+          keyHref={stopped.problem && !newKey ? keyHref(sessionId, voice, interviewer, pointsFrom) : null}
           canRecord={recognition !== null}
           busy={reconnecting}
           onRetry={() => void retryVoice(stopped)}
@@ -899,6 +902,7 @@ export function InterviewCall({
           session={session}
           label={label}
           voice={voice}
+          interviewer={interviewer}
           api={api}
           connect={agent}
           saved={saved}
@@ -979,7 +983,7 @@ export function InterviewCall({
           answers={answers}
           boards={boards}
           onLoadBoards={boardsFailed ? () => void loadBoards() : undefined}
-          keyHref={keyHref(sessionId, voice, pointsFrom)}
+          keyHref={keyHref(sessionId, voice, interviewer, pointsFrom)}
           onRetry={() => void score()}
           onNew={() => router.push("/interview")}
         />
