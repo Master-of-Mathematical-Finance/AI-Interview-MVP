@@ -281,7 +281,12 @@ function Setup({
   };
   const rememberedInterviewer = useSyncExternalStore(noSubscribe, readInterviewer, () => DEFAULT_INTERVIEWER);
   const [chosenInterviewer, setChosenInterviewer] = useState<Interviewer | null>(null);
-  const interviewer = chosenInterviewer ?? rememberedInterviewer;
+  const params = useSearchParams();
+  // The interview that sent the student here for a working key.
+  const returnTo = params.get("return");
+  // That interview's own interviewer is the one shown then, and it goes back with the one chosen here.
+  const interviewer =
+    chosenInterviewer ?? (returnTo ? toInterviewer(params.get("interviewer")) : rememberedInterviewer);
   const [listening, setListening] = useState(false);
   const [starting, setStarting] = useState(false);
   // Where the key is kept; null until the server says whether it can keep one.
@@ -310,9 +315,6 @@ function Setup({
   const key = (typedKey ?? storedKey ?? "").trim();
   const hasKey = Boolean(storedKey || saved);
   const [practiseTried, setPractiseTried] = useState(false);
-  const params = useSearchParams();
-  // The interview that sent the student here for a working key.
-  const returnTo = params.get("return");
   // Next.js keeps this route's state while another page is shown. Clear what
   // was in flight when the view is hidden, so Start (or the same practise
   // question again) works when the student returns, and a key typed but not
@@ -431,9 +433,8 @@ function Setup({
         if (key) toast(readKeyStorage()?.can_save ? "Key saved" : "Key saved for this tab");
         moveFocus.current = true;
         const itsVoice = VOICES.find((v) => v === params.get("voice")) ?? voice;
-        const itsInterviewer = toInterviewer(params.get("interviewer"));
         const itsPoints = params.get("points") ?? undefined;
-        if (returnTo) router.push(callHref(encodeURIComponent(returnTo), itsVoice, itsInterviewer, itsPoints));
+        if (returnTo) router.push(callHref(encodeURIComponent(returnTo), itsVoice, interviewer, itsPoints));
       }
     } catch {
       if (counts()) toast("Couldn't check the key. Check your connection and try again.", "error");

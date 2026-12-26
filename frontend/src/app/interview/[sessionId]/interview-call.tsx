@@ -46,7 +46,7 @@ import { SaveRetry } from "./save-retry";
 import { Unscored } from "./unscored";
 import { VoiceStopped } from "./voice-stopped";
 import { SIGNED_OUT, VoiceCallScreen, withDeadline, type Handoff } from "./voice-call";
-import { DEFAULT_INTERVIEWER, type Interviewer } from "@/lib/interview/interviewers";
+import { DEFAULT_INTERVIEWER, readInterviewer, type Interviewer } from "@/lib/interview/interviewers";
 import { realtimeVoiceSession, voiceCallSupported, type VoiceSessionFactory } from "@/lib/interview/realtime-session";
 import { answersFromTurns, askedText, boardFromTurns, type BoardPoint } from "@/lib/interview/voice-agent";
 
@@ -831,7 +831,9 @@ export function InterviewCall({
         trackId: session.track_id,
         questionIds: question ? [question] : session.question_ids,
       });
-      router.push(callHref(next.id, voice, interviewer, question && sessionId));
+      // A link that names none (a report opened from the account page) goes by the one chosen last.
+      const its = interviewer === DEFAULT_INTERVIEWER ? readInterviewer() : interviewer;
+      router.push(callHref(next.id, voice, its, question && sessionId));
     } catch {
       setRetrying(false);
       toast("Couldn't start the interview. Check your connection and try again.", "error");

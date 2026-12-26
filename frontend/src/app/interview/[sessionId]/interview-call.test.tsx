@@ -1267,6 +1267,22 @@ describe("InterviewCall", () => {
     await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s-new?voice=sage&interviewer=mini"));
   });
 
+  it("Same questions in a report opened without an interviewer uses the one chosen last", async () => {
+    localStorage.setItem("superday.interviewer", "mini");
+    try {
+      const api = fakeInterviewApi({ session: vi.fn(async () => session({ status: "scored" })) });
+      render(
+        <ToastProvider>
+          <InterviewCall sessionId="s1" voice="sage" api={api} recognition={FakeRecognition} />
+        </ToastProvider>,
+      );
+      await userEvent.click(await screen.findByRole("button", { name: /Same questions/ }));
+      await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s-new?voice=sage&interviewer=mini"));
+    } finally {
+      localStorage.removeItem("superday.interviewer");
+    }
+  });
+
   const boardTurns = (questionId: string): TurnIn[] => [
     { speaker: "interviewer", content: "Condition on the first flip", question_id: questionId, kind: "hint" },
     { speaker: "interviewer", content: "It is $3.5$", question_id: questionId, kind: "point" },

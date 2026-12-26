@@ -904,10 +904,28 @@ describe("InterviewSetup", () => {
       await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/interview/s-new?voice=marin&interviewer=mini"));
     });
 
+    it("can be changed by keyboard", async () => {
+      await renderSetup();
+      act(() => option("Standard").focus());
+      await userEvent.keyboard("{ArrowRight}");
+      expect(option("Mini")).toBeChecked();
+    });
+
+    it("saving a key goes back to the interview with the one chosen here instead", async () => {
+      search = new URLSearchParams("return=s1&voice=cedar&interviewer=mini");
+      clearOpenAIKey();
+      await renderSetup();
+      await userEvent.click(option("Standard"));
+      await userEvent.type(keyField(), "sk-new");
+      await userEvent.click(screen.getByRole("button", { name: "Save key and go back" }));
+      await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s1?voice=cedar"));
+    });
+
     it("saving a key goes back to the interview with its own interviewer", async () => {
       search = new URLSearchParams("return=s1&voice=cedar&interviewer=mini");
       clearOpenAIKey();
       await renderSetup();
+      expect(option("Mini")).toBeChecked(); // though Standard is what this browser remembers
       await userEvent.type(keyField(), "sk-new");
       await userEvent.click(screen.getByRole("button", { name: "Save key and go back" }));
       await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s1?voice=cedar&interviewer=mini"));
