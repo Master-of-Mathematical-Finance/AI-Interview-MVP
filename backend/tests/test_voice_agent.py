@@ -213,7 +213,7 @@ def call(
     url = f"/api/v1/sessions/{session_id}/voice-call"
     return client.post(
         url,
-        params={k: v for k, v in (("voice", voice), ("interviewer", interviewer)) if v},
+        params={k: v for k, v in (("voice", voice), ("interviewer", interviewer)) if v is not None},
         content=offer.encode() if isinstance(offer, str) else offer,
         headers={"Content-Type": content_type},
     )
@@ -335,12 +335,15 @@ def test_the_interviewer_chooses_the_model_and_nothing_else(
     assert json.loads(form(sent[0])["session"]) == config
 
 
-def test_an_unknown_interviewer_is_422_and_starts_no_call(repo: FakeRepository) -> None:
+@pytest.mark.parametrize("interviewer", ["gpt-4o", ""])
+def test_an_unknown_interviewer_is_422_and_starts_no_call(
+    repo: FakeRepository, interviewer: str
+) -> None:
     sent: list[httpx.Request] = []
     client = make_client(repo, recording(sent))
     session_id = start(client)
-    assert setup(client, session_id, {"interviewer": "gpt-4o"}).status_code == 422
-    assert call(client, session_id, interviewer="gpt-4o").status_code == 422
+    assert setup(client, session_id, {"interviewer": interviewer}).status_code == 422
+    assert call(client, session_id, interviewer=interviewer).status_code == 422
     assert sent == [] and repo.voice_calls == {}
 
 
