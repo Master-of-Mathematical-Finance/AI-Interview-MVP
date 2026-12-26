@@ -1253,7 +1253,59 @@ describe("InterviewCall", () => {
     );
     await userEvent.click(await screen.findByRole("button", { name: /Same questions/ }));
     expect(api.createSession).toHaveBeenCalledWith({ trackId: "track-mixed", questionIds: ["q1", "q2", "q5"] });
-    await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s-new?voice=sage"));
+    await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s-new?voice=sage&interviewer=standard"));
+  });
+
+  it.each([
+    ["mini", "standard"],
+    ["standard", "mini"],
+  ] as const)("Same questions after a %s interview keeps it, though %s was chosen last", async (its, last) => {
+    localStorage.setItem("superday.interviewer", last);
+    try {
+      const api = fakeInterviewApi({ session: vi.fn(async () => session({ status: "scored" })) });
+      render(
+        <ToastProvider>
+          <InterviewCall sessionId="s1" voice="sage" interviewer={its} api={api} recognition={FakeRecognition} />
+        </ToastProvider>,
+      );
+      await userEvent.click(await screen.findByRole("button", { name: /Same questions/ }));
+      await waitFor(() => expect(router.push).toHaveBeenCalledWith(`/interview/s-new?voice=sage&interviewer=${its}`));
+    } finally {
+      localStorage.removeItem("superday.interviewer");
+    }
+  });
+
+  it("Same questions after an interview held here, whose link names no interviewer, keeps Standard", async () => {
+    localStorage.setItem("superday.interviewer", "mini");
+    try {
+      const api = fakeInterviewApi();
+      const [first] = (await api.session("s1")).questions;
+      await api.saveTurns("s1", [{ speaker: "candidate", content: "Answer one.", question_id: first.id }]);
+      await renderCall({ api });
+      await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+      await userEvent.click(await screen.findByRole("button", { name: /Same questions/ }, { timeout: 3000 }));
+      await waitFor(() =>
+        expect(router.push).toHaveBeenCalledWith("/interview/s-new?voice=coral&interviewer=standard"),
+      );
+    } finally {
+      localStorage.removeItem("superday.interviewer");
+    }
+  });
+
+  it("Same questions in a report opened without an interviewer uses the one chosen last", async () => {
+    localStorage.setItem("superday.interviewer", "mini");
+    try {
+      const api = fakeInterviewApi({ session: vi.fn(async () => session({ status: "scored" })) });
+      render(
+        <ToastProvider>
+          <InterviewCall sessionId="s1" voice="sage" api={api} recognition={FakeRecognition} />
+        </ToastProvider>,
+      );
+      await userEvent.click(await screen.findByRole("button", { name: /Same questions/ }));
+      await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s-new?voice=sage&interviewer=mini"));
+    } finally {
+      localStorage.removeItem("superday.interviewer");
+    }
   });
 
   const boardTurns = (questionId: string): TurnIn[] => [
@@ -1273,7 +1325,9 @@ describe("InterviewCall", () => {
     );
     await userEvent.click(await screen.findByRole("button", { name: /Practise again/, hidden: true }));
     expect(api.createSession).toHaveBeenCalledWith({ trackId: "track-mixed", questionIds: ["q5"] });
-    await waitFor(() => expect(router.push).toHaveBeenCalledWith("/interview/s-new?voice=sage&points=s1"));
+    await waitFor(() =>
+      expect(router.push).toHaveBeenCalledWith("/interview/s-new?voice=sage&interviewer=standard&points=s1"),
+    );
   });
 
   it("says when the report's points can't be loaded, and has them after trying again", async () => {

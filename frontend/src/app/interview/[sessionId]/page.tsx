@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 
 import { PageHead } from "@/components/ui/display-title";
+import { namedInterviewer } from "@/lib/interview/interviewers";
 import { DEFAULT_VOICE, VOICES, type Voice } from "@/lib/interview/voices";
 
 import { InterviewCall } from "./interview-call";
@@ -20,7 +21,15 @@ async function Call({
   const [{ sessionId }, query] = await Promise.all([params, searchParams]);
   const voice = isVoice(query.voice) ? query.voice : DEFAULT_VOICE;
   const pointsFrom = typeof query.points === "string" ? query.points : undefined;
-  return <InterviewCall key={sessionId} sessionId={sessionId} voice={voice} pointsFrom={pointsFrom} />;
+  return (
+    <InterviewCall
+      key={sessionId}
+      sessionId={sessionId}
+      voice={voice}
+      interviewer={namedInterviewer(query.interviewer)}
+      pointsFrom={pointsFrom}
+    />
+  );
 }
 
 export default function InterviewSessionPage({ params, searchParams }: PageProps<"/interview/[sessionId]">) {
