@@ -46,7 +46,7 @@ import { SaveRetry } from "./save-retry";
 import { Unscored } from "./unscored";
 import { VoiceStopped } from "./voice-stopped";
 import { SIGNED_OUT, VoiceCallScreen, withDeadline, type Handoff } from "./voice-call";
-import { readInterviewer, type Interviewer } from "@/lib/interview/interviewers";
+import { DEFAULT_INTERVIEWER, readInterviewer, type Interviewer } from "@/lib/interview/interviewers";
 import { realtimeVoiceSession, voiceCallSupported, type VoiceSessionFactory } from "@/lib/interview/realtime-session";
 import { answersFromTurns, askedText, boardFromTurns, type BoardPoint } from "@/lib/interview/voice-agent";
 
@@ -659,7 +659,7 @@ function resumedState(turns: TurnIn[], questions: InterviewSession["questions"])
 export function InterviewCall({
   sessionId,
   voice,
-  interviewer,
+  interviewer: named,
   api = interviewApi,
   recognition = browserRecognition(),
   speaker,
@@ -684,6 +684,8 @@ export function InterviewCall({
   const hints = useHints(api, sessionId);
   const voiceOut = useMemo(() => speaker ?? browserSpeaker(), [speaker]);
   const [session, setSession] = useState<InterviewSession | null>(null);
+  // An interview that runs here has the default unless its link names one. A report leaves it open.
+  const interviewer = named ?? (session?.status === "active" ? DEFAULT_INTERVIEWER : undefined);
   const [label, setLabel] = useState("Mock interview");
   const [phase, setPhase] = useState<Phase>({ kind: "loading" });
   // Bumped by "Try again" after the saved answers couldn't be loaded: loads again.

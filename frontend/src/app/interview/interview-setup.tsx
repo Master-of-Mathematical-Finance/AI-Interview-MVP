@@ -637,7 +637,7 @@ function Setup({
           </div>
         </section>
 
-        <fieldset className="setup__sec setup__models">
+        <fieldset className="setup__sec setup__models" disabled={starting || savingKey}>
           <legend className="setup__h">Interviewer</legend>
           <div className="model-grid">
             {INTERVIEWER_OPTIONS.map(({ value, name, about }) => (

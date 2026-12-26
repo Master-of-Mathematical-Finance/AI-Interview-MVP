@@ -934,6 +934,25 @@ describe("InterviewSetup", () => {
       expect(option("Mini")).toBeChecked();
     });
 
+    it.each([
+      ["Start", "", /Start interview/],
+      ["Save key and go back", "return=s1&voice=marin&interviewer=standard", "Save key and go back"],
+    ])("can't be changed while %s checks the key", async (_, query, button) => {
+      search = new URLSearchParams(query);
+      clearOpenAIKey();
+      let refuse = () => {};
+      const checkKey = vi.fn(() => new Promise<never>((_, reject) => (refuse = () => reject(new Error("down")))));
+      await renderSetup(fakeInterviewApi({ checkKey }));
+      await userEvent.type(keyField(), "sk-new");
+      await userEvent.click(screen.getByRole("button", { name: button }));
+      expect(checkKey).toHaveBeenCalled();
+      await userEvent.click(screen.getByText("Mini"));
+      expect(option("Standard")).toBeChecked();
+      expect(option("Mini")).toBeDisabled();
+      await act(async () => refuse());
+      expect(option("Mini")).toBeEnabled();
+    });
+
     it("forgets one chosen for an interview the student went back to without saving a key", async () => {
       search = new URLSearchParams("return=s1&voice=cedar&interviewer=standard");
       clearOpenAIKey();

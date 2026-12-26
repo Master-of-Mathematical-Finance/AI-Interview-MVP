@@ -1275,6 +1275,23 @@ describe("InterviewCall", () => {
     }
   });
 
+  it("Same questions after an interview held here, whose link names no interviewer, keeps Standard", async () => {
+    localStorage.setItem("superday.interviewer", "mini");
+    try {
+      const api = fakeInterviewApi();
+      const [first] = (await api.session("s1")).questions;
+      await api.saveTurns("s1", [{ speaker: "candidate", content: "Answer one.", question_id: first.id }]);
+      await renderCall({ api });
+      await userEvent.click(screen.getByRole("button", { name: /End interview/ }));
+      await userEvent.click(await screen.findByRole("button", { name: /Same questions/ }, { timeout: 3000 }));
+      await waitFor(() =>
+        expect(router.push).toHaveBeenCalledWith("/interview/s-new?voice=coral&interviewer=standard"),
+      );
+    } finally {
+      localStorage.removeItem("superday.interviewer");
+    }
+  });
+
   it("Same questions in a report opened without an interviewer uses the one chosen last", async () => {
     localStorage.setItem("superday.interviewer", "mini");
     try {

@@ -8,7 +8,7 @@ import { ToastProvider } from "@/components/ui/toast";
 import { ApiError } from "@/lib/api";
 import type { SaveOptions, TurnIn } from "@/lib/interview/api";
 import type { BoardCode } from "@/lib/interview/board-code";
-import { DEFAULT_INTERVIEWER, type Interviewer } from "@/lib/interview/interviewers";
+import type { Interviewer } from "@/lib/interview/interviewers";
 import type { ToolCall } from "@/lib/interview/realtime-session";
 import { CALL_QUESTIONS, FEEDBACK, VOICE_SETUP, fakeInterviewApi, fakeSpeaker } from "@/test/fake-interview";
 import { answers, FakeRecognition, heard } from "@/test/fake-recognition";
@@ -46,7 +46,7 @@ async function renderVoiceCall({
   speaker = fakeSpeaker(),
   recognition = FakeRecognition as typeof FakeRecognition | null,
   pointsFrom = undefined as string | undefined,
-  interviewer = DEFAULT_INTERVIEWER as Interviewer,
+  interviewer = undefined as Interviewer | undefined,
 } = {}) {
   // Next.js keeps a route's state while it is hidden (Activity) and shows it again on return.
   const ui = (mode: "visible" | "hidden") => (
@@ -1286,6 +1286,19 @@ describe("the voice-agent interview: when the live interviewer can't start or dr
     act(() => saveOpenAIKey("sk-replaced"));
     expect(keyLink()).not.toBeInTheDocument();
     expect(screen.getByRole("alert")).toHaveTextContent("You've entered a new key.");
+  });
+
+  it("the link for a new key keeps Standard when the interview's link names no interviewer", async () => {
+    localStorage.setItem("superday.interviewer", "mini");
+    try {
+      const voice = new FakeVoice();
+      voice.connectError = new ApiError(424, "Our API refused the voice call");
+      await renderVoiceCall({ voice });
+      await screen.findByRole("alert");
+      expect(keyLink()).toHaveAttribute("href", "/interview?return=s1&voice=cedar&interviewer=standard#openai-key");
+    } finally {
+      localStorage.removeItem("superday.interviewer");
+    }
   });
 
   it("so does a missing key", async () => {
