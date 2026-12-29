@@ -1,0 +1,59 @@
+###
+### Every model downloads for the project.
+###
+
+models:
+  
+  # ---------- Interviewer + scorer ----------
+  # ALREADY loaded
+  gemma-4-26b-a4b-q4:
+    role: llm
+    repo: google/gemma-4-26B-A4B-it-qat-q4_0-gguf
+    revision: d1c082be9cf3c8a514acf63b8761f4b41935842e
+    files: [gemma-4-26B_q4_0-it.gguf]
+    size_gb: 14.44
+    licence: Apache-2.0
+    notes: >-
+      Default interviewer. Google's own quantization-aware-trained
+      4-bit file, which keeps more quality at 4-bit than a plain conversion.
+
+  # ALREADY loaded
+  qwen3.6-35b-a3b-q4:
+    role: llm
+    repo: ggml-org/Qwen3.6-35B-A3B-GGUF
+    revision: 52f9f9b8052fb9c8b69bba4a95eda0f319ac3d2a
+    files: [Qwen3.6-35B-A3B-UD-IQ4_XS.gguf]
+    size_gb: 17.7
+    licence: Apache-2.0
+    notes: Tight on the 32 GB Mac, but work for more than 3 at the time, see tools/bench_parallel.py
+
+  # Not loaded yet --> to see
+  gemma-4-e4b-q4:
+    role: llm
+    repo: google/gemma-4-E4B-it-qat-q4_0-gguf
+    revision: 4b4a2c1d584be7264f87aac328a1bc739ce81b6c
+    files: [gemma-4-E4B_q4_0-it.gguf]
+    size_gb: 5.15
+    licence: Apache-2.0
+    notes: To test
+
+
+  # ---------- Speech-to-text ----------
+  parakeet-tdt-0.6b-v3-onnx:
+    role: stt
+    repo: istupakov/parakeet-tdt-0.6b-v3-onnx
+    licence: CC-BY-4.0
+    notes: >-
+      ONNX export of NVIDIA's Parakeet TDT 0.6B v3, loaded by services/voice/stt.py
+      through onnx-asr. CC-BY-4.0 requires crediting NVIDIA as the original author.
+
+  # ---------- Text-to-speech ----------
+
+  # Not loaded yet
+  pocket-tts:
+    role: tts
+    repo: kyutai/pocket-tts
+    revision: db04f0e653473e5c7333c69686ac92b7460b0c1d
+    licence: CC-BY-4.0
+    gated: true
+    notes: Voice-cloning weights. Model card lists en, fr, de, pt, it, es.

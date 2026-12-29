@@ -1,0 +1,18 @@
+# Models run on a rented RunPod GPU
+description: Rented RTX 4090 on RunPod, reached through an SSH tunnel.
+
+llm:
+  base_url: http://127.0.0.1:8080/v1   # SSH tunnel to llama-server on the pod
+  model: gemma-4-26b-a4b-q4
+  max_parallel: 3
+
+stt:
+  url: ws://127.0.0.1:8090/stt         # SSH tunnel to the STT server on the pod
+  language: en
+
+tts:
+  engine: pocket                       # in-process, CPU, on the laptop
+  voice_ref: data/voices/interviewer_en.wav
+
+agent:
+  max_concurrent_interviews: 3

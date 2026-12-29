@@ -1,0 +1,36 @@
+# Rules for the local AI interviewer. Paths are relative to interviewer/.
+
+# --- Python / uv ---
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.vscode/
+
+# --- Secrets: never commit ---
+.env
+.env.*
+!.env.example
+.claude/settings.local.json
+
+# Notes for Claude that stay on this PC (the full plan: doc_for_claude/START_PLAN.md)
+doc_for_claude/
+
+# --- Personal data: recordings, transcripts, voice clips, logs ---
+# Matthieu's voice and face are biometrics: anyone with a clean recording can clone them.
+data/*
+!data/.gitkeep
+logs/*
+!logs/.gitkeep
+evals/audio/*
+!evals/audio/.gitkeep
+
+# Hand-scored transcripts from REAL students. Synthetic self-play transcripts
+# in evals/golden/ can be committed; real ones go in evals/golden/real/.
+evals/golden/real/
+
+# --- OS ---
+.DS_Store
+Thumbs.db

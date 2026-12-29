@@ -1,0 +1,52 @@
+###
+### One uv project for all the Python code in this repo (services, tools, evals, tests).
+###
+# Separate from the Superday app (frontend/ and backend/, deployed on Vercel). The agent and its
+# models run on the Mac, an always-on machine Vercel can't replace; the app reaches it through
+# LiveKit. Going live on Vercel: "Going live in the app" in interviewer/AGENTS.md.
+
+[project]
+name = "interview-ai"
+version = "0.1.0"
+description = "AI mock interviewer: interview logic, voice agent, scorer and evals."
+requires-python = ">=3.12"
+dependencies = [
+    "openai>=3.62.2",
+    "pydantic>=2.14.4",
+    "python-dotenv>=1.2.4",
+    "pyyaml>=6.0.4",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+# E/F: errors and pyflakes, I: import order, UP: modern syntax, B: likely bugs
+select = ["E", "F", "I", "UP", "B"]
+
+[dependency-groups]
+agent = [
+    "livekit-agents[openai,silero]~=1.9",
+]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]
+voice = [
+    "fastapi>=0.168.0",
+    "onnx-asr[cpu,hub]>=0.13.0",
+    "pocket-tts>=4.0.1 ; sys_platform == 'darwin'",
+    "python-multipart>=0.0.34",
+    # pocket-tts 4.0.1 calls Tokenizer.get_vocab_size(), removed in tokenizers 1.0
+    "tokenizers<1 ; sys_platform == 'darwin'",
+    "uvicorn>=0.56.0",
+]
+
+[tool.uv]
+default-groups = "all"
